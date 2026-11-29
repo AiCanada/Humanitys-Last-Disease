@@ -775,12 +775,11 @@ _ADMET_RELEASE = "https://github.com/swansonk14/admet_ai/blob/v_2.0.1/admet_ai/r
 for _key, (_basis, _summary, _interpretation, _significance) in {
     "ligand_solubility": (
         "The provider's AqSolDB test of the ADMET-AI water-solubility model",
-        "One signed value per canonical graph on the base-10 logarithm of molar solubility in water; the provider row "
-        "must read log(mol/L) while this screen reports log10(mol/L), and any finite number is accepted with no "
-        "bounds. Five SHA-256 checked regression members run on CPU. The release metadata gives R-squared 0.817 and "
-        "mean absolute error 0.692 log units for a task it lists at 9,980 compounds, against 9,982 from nine sources "
-        "in the original AqSolDB paper. No solubility measured here has been compared with it, and no cutoff is "
-        "applied.",
+        "The provider reports R-squared 0.817 and a mean absolute error of 0.692 log units for 9,980 compounds. "
+        "The original AqSolDB paper lists 9,982 from nine sources. One signed value per canonical graph on the "
+        "base-10 logarithm of molar solubility in water; the provider row must read log(mol/L) while this screen "
+        "reports log10(mol/L), and any finite number is accepted with no bounds. Five SHA-256 checked regression "
+        "members run on CPU. No solubility measured here has been compared with it, and no cutoff is applied.",
         "A higher value means the model expects more of the compound to dissolve in water. A change of one unit "
         "means a tenfold change in concentration. The published average error corresponds to roughly a factor of "
         "five. An individual prediction may miss by more, especially if the salt, solid form or liquid differs "
@@ -790,11 +789,12 @@ for _key, (_basis, _summary, _interpretation, _significance) in {
     ),
     "ligand_ames": (
         "The provider's holdout test of the ADMET-AI bacterial mutation model",
-        "The screen reports one ADMET-AI v2.0.1 probability per canonical molecular graph for the TDC AMES bacterial "
-        "reverse-mutation label, accepted only inside 0 to 1, from a five-member Chemprop classification ensemble "
-        "whose weights are SHA-256 checked against the installed wheel and run on CPU. The release metadata gives ROC "
-        "AUC 0.882 and average precision 0.896 for a task it lists at 7,255 compounds, with no split, replicate or "
-        "spread field. No Ames measurement made here has been compared with it, and the code applies no pass cutoff.",
+        "The provider reports ROC AUC 0.882 and average precision 0.896 for a task listing 7,255 compounds. The "
+        "release table leaves the split, number of repeats and variability unspecified. The screen reports one "
+        "ADMET-AI v2.0.1 probability per canonical molecular graph for the TDC AMES bacterial reverse-mutation "
+        "label, accepted only inside 0 to 1, from a five-member Chemprop classification ensemble whose weights "
+        "are SHA-256 checked against the installed wheel and run on CPU. No Ames measurement made here has been "
+        "compared with it, and the code applies no pass cutoff.",
         "A score near one means the model favors a positive bacterial mutation test. A score near zero favors a "
         "negative result. The published figures describe how the model ranked compounds with known test results. "
         "A score of 0.8 alone does not give an individual chemical an established 80 percent chance of a positive "
@@ -804,10 +804,10 @@ for _key, (_basis, _summary, _interpretation, _significance) in {
     ),
     "ligand_microsomal_clearance": (
         "The provider's test of the ADMET-AI model against AstraZeneca human liver microsome measurements",
-        "One ADMET-AI v2.0.1 regression value per canonical graph, in microlitres per minute per milligram of "
-        "microsomal protein, accepted only as a finite number at or above zero, from the five-member CPU ensemble "
-        "whose human endpoint row and bounds are rechecked before use. The release metadata gives R-squared 0.277 and "
-        "mean absolute error 26.74 uL/min/mg for a task it lists at 1,102 compounds, source assay CHEMBL3301370. "
+        "The provider reports R-squared 0.277 and a mean absolute error of 26.74 uL/min/mg on a task listing "
+        "1,102 compounds from assay CHEMBL3301370. One ADMET-AI v2.0.1 regression value per canonical graph, in "
+        "microlitres per minute per milligram of microsomal protein, accepted only as a finite number at or above "
+        "zero, from the five-member CPU ensemble whose human endpoint row and bounds are rechecked before use. "
         "Nothing here has been measured against a microsomal incubation; the code sets no cutoff and claims no "
         "half-life.",
         "A higher prediction means faster disappearance in a lab preparation containing human liver enzymes. "
@@ -819,11 +819,11 @@ for _key, (_basis, _summary, _interpretation, _significance) in {
     ),
     "ligand_dili": (
         "The provider's holdout figures for ADMET-AI on historical liver-injury labels from 475 drugs",
-        "Each canonical graph gets one ADMET-AI v2.0.1 probability for the binary TDC DILI label, and a value is "
-        "accepted only after the loader confirms the release row is the human head bounded 0 to 1. The release "
-        "metadata gives ROC AUC 0.881 and average precision 0.878 for a task it lists at 475 drugs, drawn from the Xu "
-        "et al. historical set and declared not to be FDA DILIrank 2.0; training split membership is unverified. No "
-        "liver measurement here has been compared with the score, and no pass cutoff is applied.",
+        "The provider reports ROC AUC 0.881 and average precision 0.878 on the task drawn from 475 drugs in the "
+        "historical Xu et al. set. The training split membership is unverified. The labels differ from FDA "
+        "DILIrank 2.0. Each canonical graph gets one ADMET-AI v2.0.1 probability for the binary TDC DILI label, "
+        "and a value is accepted only after the loader confirms the release row is the human head bounded 0 to 1. "
+        "No liver measurement here has been compared with the score, and no pass cutoff is applied.",
         "A higher score means the model favors the label assigned to drugs associated with liver injury in the "
         "historical dataset. The benchmark describes how well it ordered those 475 drugs. An individual patient's "
         "likelihood of liver injury at a particular dose is a separate question.",
@@ -847,12 +847,12 @@ def _group(keys: str, status: str, basis: str, summary: str, interpretation: str
 _group(
     "octant", "source_evidence",
     "Published Octant measurements of CYP3A4 inhibition for the same compound",
+    "The lookup reports the middle IC50 value in nanomolar for an exact chemical identifier match, together with "
+    "the number of readings. The converted release contains 1,084 rows and reports no spread for that median. "
     "Reads the converted CYP3A4 subset built from the OpenADMET Octant inhibition release under CC BY 4.0, whose "
-    "potency column is a negative log10 molar pIC50 turned into nanomolar before storage; the unconverted table is "
-    "refused at lookup, so a 6 cannot be read as 6 nanomolar when it means 1,000. A full InChIKey match returns the "
-    "median of that compound's nanomolar IC50 readings and their count, no spread; conversion kept 1,084 release rows. "
-    "The 10,000 nanomolar cut stored beside the reading is this program's convention. The release measures CYP3A4 "
-    "only.",
+    "potency column is a negative log10 molar pIC50 turned into nanomolar before storage; the unconverted table "
+    "is refused at lookup, so a 6 cannot be read as 6 nanomolar when it means 1,000. The 10,000 nanomolar cut "
+    "stored beside the reading is this program's convention. The release measures CYP3A4 only.",
     "The database reports how much of this exact compound was needed to halve the activity of CYP3A4, an enzyme "
     "involved in breaking down many medicines. A smaller concentration means stronger inhibition in that test. If "
     "there are several readings, the middle value and the count are shown. Their spread is unknown.",
@@ -862,11 +862,12 @@ _group(
 _group(
     "chembl_panel", "source_evidence",
     "Published ChEMBL measurements for the compound, grouped by assay and by what was measured",
-    "Reads measured ChEMBL activity for the nominated compound, matched by InChIKey against ten named targets, "
-    "CHEMBL240 for the hERG channel through CHEMBL6020 for the bile salt export pump, over the public EBI interface "
-    "with no release pinned. IC50, Ki and Kd rows count only where the unit is nanomolar and the relation is exactly "
-    "equals; each endpoint and assay identifier keeps its own median, bounded readings are counted apart, and several "
-    "groups leave no single value. The 10,000 nanomolar cut stored beside each axis is this program's convention.",
+    "For exact nanomolar IC50, Ki or Kd measurements, each assay and endpoint keeps its own median. Bounded "
+    "readings are counted separately. Several groups can therefore have results without one overall value. Reads "
+    "measured ChEMBL activity for the nominated compound, matched by InChIKey against ten named targets, "
+    "CHEMBL240 for the hERG channel through CHEMBL6020 for the bile salt export pump, over the public EBI "
+    "interface with no release pinned. The 10,000 nanomolar cut stored beside each axis is this program's "
+    "convention.",
     "Each row summarizes published measurements for this compound in one assay. Two concentrations can describe "
     "different things, such as binding strength and the amount needed to halve activity. Compare like with like. "
     "A result reported only as above or below a limit is counted separately.",
@@ -876,12 +877,13 @@ _group(
 _group(
     "bindingdb_exact", "source_evidence",
     "BindingDB measurements for the exact chemical identifier recomputed from each structure",
-    "Reads the local BindingDB panel subset, matching on a full InChIKey recomputed from the SMILES by RDKit because "
-    "BindingDB's own ligand key agreed with RDKit on only 64.60 per cent of 4,000 sampled rows. Only rows whose "
-    "relation is exactly equals count; each endpoint, curation marking and study source keeps its own median in "
-    "nanomolar, so several groups leave no single value. Multichain preparations are not filtered by default. The "
-    "10,000 nanomolar axis cut is this program's convention, not a published rule. No held-out error applies to a "
-    "table read.",
+    "This lookup returns published measurements with their sources. Prediction error is inapplicable to the "
+    "retrieval step, and matching the identifier does not verify the original assay. Reads the local BindingDB "
+    "panel subset, matching on a full InChIKey recomputed from the SMILES by RDKit because BindingDB's own ligand "
+    "key agreed with RDKit on only 64.60 per cent of 4,000 sampled rows. Only rows whose relation is exactly "
+    "equals count; each endpoint, curation marking and study source keeps its own median in nanomolar, so several "
+    "groups leave no single value. Multichain preparations are not filtered by default. The 10,000 nanomolar axis "
+    "cut is this program's convention, not a published rule.",
     "The compound identifier matches a published measurement. Within the same test, a smaller concentration "
     "generally means less compound was needed for the reported effect or binding. Read the endpoint and study "
     "beside the value. A missing target entry leaves that target untested in this lookup.",
@@ -891,11 +893,13 @@ _group(
 _group(
     "hpa", "source_evidence",
     "Human Protein Atlas blood concentration for the matched target protein",
-    "Reads the target's blood concentration in pg/L from the Human Protein Atlas search API, requesting columns "
-    "g,gs,up,blconcms,blconcia and matching the accession exactly, since the search is fuzzy. The immunoassay column "
-    "is preferred as the calibrated one and the record names which answered. Published strata exist (Anderson and "
-    "Anderson, Mol Cell Proteomics 1:845-867, 2002) but no concentration is published as a cut, so it stays untested "
-    "until a caller names one. No held-out error exists; a control read albumin at 42,500,000,000,000 pg/L (42.5 g/L).",
+    "An albumin control returned 42,500,000,000,000 pg/L (42.5 g/L). This checks identity and units on one "
+    "reference protein. It does not measure accuracy across donors or targets. Reads the target's blood "
+    "concentration in pg/L from the Human Protein Atlas search API, requesting columns g,gs,up,blconcms,blconcia "
+    "and matching the accession exactly, since the search is fuzzy. The immunoassay column is preferred as the "
+    "calibrated one and the record names which answered. Published strata exist (Anderson and Anderson, Mol Cell "
+    "Proteomics 1:845-867, 2002) but no concentration is published as a cut, so it stays untested until a caller "
+    "names one.",
     "The number estimates how much of the target protein was found in a litre of reference blood. A large value "
     "indicates more circulating protein in that reference. The record identifies the measurement method. An "
     "individual patient's level, the amount in a particular tissue and the dose that would bind it all require "
@@ -906,11 +910,12 @@ _group(
 _group(
     "plasma_fold", "source_evidence",
     "Reported changes in plasma protein levels from the named studies in the supplied table",
-    "Read from a supplied plasma_fold table, not predicted: no public per-target API reports it, UKB-PPP giving "
-    "associations, not fold changes. A fold or fold_change cell is linear; log2_fold_change becomes 2 to its absolute "
-    "value; a linear ratio folds about 1 as the larger of the value and its reciprocal, so a fivefold fall, 0.2, and "
-    "rise, 5, both measure 5. The largest sourced magnitude for the target is a hit at or above --plasma-fold-max; "
-    "with no flag it records threshold_not_set, and with no source, study, reference or doi cell, source_not_named.",
+    "A fivefold fall (ratio 0.2) and a fivefold rise (ratio 5) both produce 5. Linear fold or fold_change values "
+    "are folded around 1. For log2_fold_change, the magnitude is 2 raised to the absolute input value. Read from "
+    "a supplied plasma_fold table, not predicted: no public per-target API reports it, UKB-PPP giving "
+    "associations, not fold changes. The largest sourced magnitude for the target is a hit at or above "
+    "--plasma-fold-max; with no flag it records threshold_not_set, and with no source, study, reference or doi "
+    "cell, source_not_named.",
     "This gives the size of a reported difference between groups. A value of five can mean five times as much "
     "protein or one fifth as much. Both changes have the same magnitude here. When several studies are supplied, "
     "the screen reports the largest change, so consult its source for direction and context.",
@@ -920,11 +925,13 @@ _group(
 _group(
     "string_network", "source_evidence",
     "Physical interaction partners listed for the human target in the STRING database",
-    "Counts distinct physical interaction partners for one identifier from STRING's interaction_partners endpoint at "
-    "species=9606, required_score=700 and network_type=physical; a response reaching the 2000 cap is recorded as "
-    "censored. The physical network is asked because the score filter does not restrict evidence channel: IL5 returns "
-    "80 partners by default and 4 on physical evidence. No published absolute degree defines a hub, so the count stays "
-    "untested until a caller names a cut. No held-out error exists; a lactase control held one physical partner.",
+    "A control lookup returned one physical partner for human lactase. This checks retrieval for one target. The "
+    "count has no verified error estimate for effects in living cells. Counts distinct physical interaction "
+    "partners for one identifier from STRING's interaction_partners endpoint at species=9606, required_score=700 "
+    "and network_type=physical; a response reaching the 2000 cap is recorded as censored. The physical network is "
+    "asked because the score filter does not restrict evidence channel: IL5 returns 80 partners by default and 4 "
+    "on physical evidence. No published absolute degree defines a hub, so the count stays untested until a caller "
+    "names a cut.",
     "The count is the number of partners the database lists for this human protein under the stated evidence "
     "filter. A larger count means more recorded connections. A capped count is a lower bound. An empty response "
     "also occurs when a name cannot be resolved, so it cannot establish that the protein acts alone.",
@@ -934,11 +941,13 @@ _group(
 _group(
     "uniref", "source_evidence",
     "Other reviewed human proteins in the target's UniRef50 sequence cluster",
-    "Counts the other reviewed human proteins sharing the target's UniRef50 cluster, so the stored quantity is a "
-    "member count and not an identity; it is labelled uniref50_cluster_human_members with units human_cluster_members "
-    "for that reason. The 50 per cent clustering boundary is UniProt's own (Suzek et al., Bioinformatics 31:926-932, "
-    "2015). Any other member is a hit; a singleton is recorded untested, never clear, and 25 or more members is "
-    "recorded as truncated. No held-out error exists; a control gave zero other members for human lactase.",
+    "A control lookup found zero other reviewed human cluster members for human lactase. This checks how a "
+    "singleton is reported. Its sensitivity to all related proteins has not been established here. Counts the "
+    "other reviewed human proteins sharing the target's UniRef50 cluster, so the stored quantity is a member "
+    "count and not an identity; it is labelled uniref50_cluster_human_members with units human_cluster_members "
+    "for that reason. The 50 per cent clustering boundary is UniProt's own (Suzek et al., Bioinformatics "
+    "31:926-932, 2015). Any other member is a hit; a singleton is recorded untested, never clear, and 25 or more "
+    "members is recorded as truncated.",
     "This counts other reviewed human proteins in the target's sequence cluster. Three means three listed "
     "relatives. It gives no percentage similarity to any one of them. A singleton leaves the search inconclusive "
     "because relatives outside the cluster can still share a region of interest.",
@@ -948,12 +957,13 @@ _group(
 _group(
     "ensembl_paralog", "source_evidence",
     "Aligned protein sequences of related human genes in Ensembl Compara",
-    "Reports the closest human paralogue's whole-alignment per cent identity, 0 to 100, labelled "
-    "ensembl_compara_paralogues_identity, units percent_identity; both directions of each pair are read and the larger "
-    "kept. Asked over REST for one gene symbol, type=paralogues, target_taxon=9606, only for a UniRef50 singleton and "
-    "only once a caller names a paralogue identity cut, which has no default. Counts are deliberately discarded: ERBB2 "
-    "holds 53 paralogues at median 17.4 per cent. No held-out error exists; a lactase control scored three of four "
-    "homologies.",
+    "In a lactase control, three of four reported homologies had a usable identity score. This checks how missing "
+    "comparisons are handled and leaves the biological meaning of any match a separate question. Reports the "
+    "closest human paralogue's whole-alignment per cent identity, 0 to 100, labelled "
+    "ensembl_compara_paralogues_identity, units percent_identity; both directions of each pair are read and the "
+    "larger kept. Asked over REST for one gene symbol, type=paralogues, target_taxon=9606, only for a UniRef50 "
+    "singleton and only once a caller names a paralogue identity cut, which has no default. Counts are "
+    "deliberately discarded: ERBB2 holds 53 paralogues at median 17.4 per cent.",
     "The percentage describes how many aligned positions match in the closest reported human gene relative's "
     "protein. It describes the full alignment. Even a modest overall match can include a similar local region, "
     "and a high percentage does not demonstrate binding to both proteins.",
@@ -963,11 +973,13 @@ _group(
 _group(
     "cath_s95", "source_evidence",
     "Comparison with protein domains labelled in the CATH S95 v4.4.0 structure index",
-    "Reports cumulative CATH class, architecture, topology and superfamily codes for the chain of interest, from a "
-    "foldseek search over CathDomainList.S95.v4.4.0 and an index of 73,535 labelled domains. A superfamily hit needs "
-    "E-value under 0.061144, length-ratio coverage over 0.459063 and TM-score over 0.634640; a topology hit needs "
-    "0.476641, 0.741603 and 0.513274; that TM-score alone is a neighbour with no code. The six cuts carry no recorded "
-    "source. No held-out error exists; 1UBQ gave 3rulA00 and 3.10.20.90 from 417 rows, matching the authors' reader.",
+    "For 1UBQ, the search selected 3rulA00 from 417 rows and returned CATH code 3.10.20.90, matching the authors' "
+    "reader. This agreement on one example gives no held-out accuracy estimate. Reports cumulative CATH class, "
+    "architecture, topology and superfamily codes for the chain of interest, from a foldseek search over "
+    "CathDomainList.S95.v4.4.0 and an index of 73,535 labelled domains. A superfamily hit needs E-value under "
+    "0.061144, length-ratio coverage over 0.459063 and TM-score over 0.634640; a topology hit needs 0.476641, "
+    "0.741603 and 0.513274; that TM-score alone is a neighbour with no code. The six cuts carry no recorded "
+    "source.",
     "The code names a group of known protein domains with a similar shape. More levels give a more specific "
     "assignment, down to a family when the match supports one. A short or missing code means the search could "
     "support only a broad group or none. The label describes resemblance and does not establish function.",
@@ -977,11 +989,12 @@ _group(
 _group(
     "foldseek_search", "source_evidence",
     "A Foldseek comparison with the closest structural match in the installed index",
-    "Reports the best match's TM-score, the larger of the query-length and target-length normalisations, from foldseek "
-    "easy-search with --alignment-type 1. At or above 0.5 the design is recorded as a known fold, below it as novel; "
-    "0.5 is cited to Xu and Zhang, Bioinformatics 26(7):889-895 (2010), which says strictly above 0.5 while this code "
-    "is inclusive at 0.5. The E-value cut is a deliberately permissive, uncalibrated 1e6. No held-out error exists; a "
-    "ubiquitin control returned 1,000 hits with best query- and target-normalised scores 0.8711 and 0.9864.",
+    "A ubiquitin control returned 1,000 hits. The best query- and target-normalised scores were 0.8711 and "
+    "0.9864. An accuracy estimate for detecting previously unseen folds has not been verified here. Reports the "
+    "best match's TM-score, the larger of the query-length and target-length normalisations, from foldseek "
+    "easy-search with --alignment-type 1. At or above 0.5 the design is recorded as a known fold, below it as "
+    "novel; 0.5 is cited to Xu and Zhang, Bioinformatics 26(7):889-895 (2010), which says strictly above 0.5 "
+    "while this code is inclusive at 0.5. The E-value cut is a deliberately permissive, uncalibrated 1e6.",
     "A high score means a chain resembles a structure in the searched collection. Check which chain matched and "
     "how much aligned. In a two-chain model, the known partner can supply the best hit. A low score only says "
     "that this search did not find a close shape in its index.",
@@ -991,11 +1004,12 @@ _group(
 _group(
     "mmseqs", "source_evidence",
     "MMseqs2 sequence alignment against the installed UniProt human reference proteome",
-    "Reports the strongest off-target alignment's identity as a fraction 0 to 1, coverage being the smaller of query "
-    "and target coverage. MMseqs2 easy-search runs at -s 7.5 against UP000005640_9606; a hit must clear identity 0.5, "
+    "A lysozyme control matched human accession P61626 at full identity and coverage. Recovering this known "
+    "sequence tests the search. Agreement with measured cross-reactivity has not been established. Reports the "
+    "strongest off-target alignment's identity as a fraction 0 to 1, coverage being the smaller of query and "
+    "target coverage. MMseqs2 easy-search runs at -s 7.5 against UP000005640_9606; a hit must clear identity 0.5, "
     "coverage 0.5 and E-value 1e-3, after accessions named as the intended target are dropped. All three cuts are "
-    "program defaults marked suggested; no published cross-reactivity identity cut exists to adopt. No held-out error "
-    "against a real measurement exists; a control matched lysozyme P61626 at full identity and coverage.",
+    "program defaults marked suggested; no published cross-reactivity identity cut exists to adopt.",
     "The reported fraction describes matching sequence letters in the strongest human alignment that met all "
     "three search filters. Zero means no qualifying match in this reference set. Sequence resemblance can "
     "identify a related protein, but neither a match nor its absence determines what the design binds.",
@@ -1005,12 +1019,13 @@ _group(
 _group(
     "posebusters", "reference_dependent",
     "PoseBusters 0.6.5 checks of chemical and geometric plausibility in the submitted pose",
-    "PoseBusters 0.6.5 returns one boolean per rule: 12 in ligand-only mode, for sanitization, radicals, bond lengths "
-    "and angles, internal clashes, ring flatness and energy, and 22 in docking mode, adding distance and "
-    "volume-overlap tests against protein, cofactors and waters. An incomplete set records pose_checks_incomplete. A "
-    "stored run is accepted only if measured equals total ligands and the rate sits on 0 to 1. The upstream aggregate "
-    "publishes a rate over all ligands and another over measured ones, both omitting all_atoms_connected and "
-    "inchi_convertible.",
+    "The upstream study reports separate pass rates for all ligands and for those actually measured. Both omit "
+    "all_atoms_connected and inchi_convertible. A quoted pass rate needs its denominator and rule set. "
+    "PoseBusters 0.6.5 returns one boolean per rule: 12 in ligand-only mode, for sanitization, radicals, bond "
+    "lengths and angles, internal clashes, ring flatness and energy, and 22 in docking mode, adding distance and "
+    "volume-overlap tests against protein, cofactors and waters. An incomplete set records "
+    "pose_checks_incomplete. A stored run is accepted only if measured equals total ligands and the rate sits on "
+    "0 to 1.",
     "Each rule checks one feature of the proposed three-dimensional arrangement, such as a bond length or an "
     "overlap with the surrounding protein. A failure points to the feature to inspect. Passing says the checks "
     "that ran found no violation. For a batch, read the number actually checked alongside the pass rate.",
@@ -1020,11 +1035,12 @@ _group(
 _group(
     "stereochemistry", "reference_dependent",
     "Agreement of local three-dimensional arrangements with a supplied chemical reference",
-    "ChiralAccuracy, in-repo, compares each stereogenic centre and E/Z double bond with a supplied reference, on "
-    "ligand atoms, reporting three endpoints: tetrahedral centres, non-tetrahedral centres and double bonds. A centre "
-    "counts correct when its best-matching template lies in the reference's near-tied set. Despite the percent_correct "
-    "column names the values are means on 0 to 1, while an attached observation may carry a per cent unit to 100. No "
-    "cutoff applies and no held-out error exists; a control scored biotin 1.0 against itself, 0.0 against its mirror.",
+    "A biotin control scored 1.0 against itself and 0.0 against its mirror. This checks two known cases. No "
+    "general error rate or cutoff was established. ChiralAccuracy, in-repo, compares each stereogenic centre and "
+    "E/Z double bond with a supplied reference, on ligand atoms, reporting three endpoints: tetrahedral centres, "
+    "non-tetrahedral centres and double bonds. A centre counts correct when its best-matching template lies in "
+    "the reference's near-tied set. Despite the percent_correct column names the values are means on 0 to 1, "
+    "while an attached observation may carry a per cent unit to 100.",
     "Some atoms or double bonds can be arranged in distinct ways even when the same atoms are connected. This "
     "screen compares those arrangements with the supplied reference. A value of one on the fractional scale means "
     "every assessed feature matched. On a percentage scale the equivalent value is 100.",
@@ -1034,11 +1050,13 @@ _group(
 _group(
     "ccd_geometry", "reference_dependent",
     "Bond lengths inside residues compared with Chemical Component Dictionary reference lengths",
-    "This reader shows stored internal_residue_bond columns: the mean relative gap between each intra-residue bond and "
-    "its Chemical Component Dictionary ideal, split into organic-organic, metal-organic and metal-metal with measured "
-    "and total counts. Dimensionless, zero being exact; a bond drops when its lookup fails. No default metric set runs "
-    "it, so values must pre-exist. The repo's only numbers are one test's 0.04 ceiling on the organic-organic mean, a "
-    "0.01 margin over the native median, and 1 to 2.5 per cent noted as typical. No held-out error exists.",
+    "In the repository, 0.04 is a test ceiling on the organic-organic mean, with a 0.01 margin above the native "
+    "median. The reported typical range is 1 to 2.5 per cent. These values do not establish a universal pass "
+    "threshold. This reader shows stored internal_residue_bond columns: the mean relative gap between each "
+    "intra-residue bond and its Chemical Component Dictionary ideal, split into organic-organic, metal-organic "
+    "and metal-metal with measured and total counts. Dimensionless, zero being exact; a bond drops when its "
+    "lookup fails. No default metric set runs it, so values must pre-exist. No independent error estimate is "
+    "reported for this calculation.",
     "The screen compares bonds inside individual residues with their reference lengths and averages the relative "
     "differences. Near zero means close agreement for the bonds that had a reference entry. Check the number "
     "covered, since missing entries drop out of the average.",
@@ -1048,12 +1066,13 @@ _group(
 _group(
     "clashes", "reference_dependent",
     "Atom pairs flagged by a fixed overcrowding rule in the submitted structure",
-    "The screen reports frac_atoms_clashing_1p5A: the fraction of all atoms in the file with a non-bonded neighbour "
-    "under 1.5 A, excluding bonded pairs and pairs of two fixed-input atoms, plus five always-reported category "
-    "splits. The denominator is the whole complex, target chains included, so a binder-only figure would be larger. "
-    "The panel applies no value cut; a pre-oracle filter and a pass criterion demand zero inter-residue polymer-ligand "
-    "clashing, and a refold test demands zero bar lone ions. No held-out error exists; a control gave zero on "
-    "ubiquitin.",
+    "A native ubiquitin control returned zero flagged clashes. That example checks the rule on one structure. Its "
+    "ability to predict folding or binding has not been measured here. The screen reports "
+    "frac_atoms_clashing_1p5A: the fraction of all atoms in the file with a non-bonded neighbour under 1.5 A, "
+    "excluding bonded pairs and pairs of two fixed-input atoms, plus five always-reported category splits. The "
+    "denominator is the whole complex, target chains included, so a binder-only figure would be larger. The panel "
+    "applies no value cut; a pre-oracle filter and a pass criterion demand zero inter-residue polymer-ligand "
+    "clashing, and a refold test demands zero bar lone ions.",
     "The fraction counts atoms with an unusually close unbonded neighbour under this distance rule. A larger "
     "value means more atoms are flagged. The denominator includes the whole complex, so a local problem in a "
     "small chain may barely move the overall number. Zero means the rule found no qualifying overlaps.",
@@ -1063,11 +1082,13 @@ _group(
 _group(
     "bond_length", "reference_dependent",
     "Model bonds checked against the distance limits for each element pair in atomworks 3.0.4",
-    "The screen reports bond_length.frac_unreasonable: the fraction of the model's bonds that atomworks 3.0.4 "
-    "filter_bonds_by_distance removes as too long, over 1.7 A for C, H, N and O only, over 2.4 A once P or S joins "
-    "those, over 3.6 A otherwise. Its docstring says 1.8 A there; the 1.7 A constant runs. Bond endpoints must be "
-    "finite, and only the overall fraction reaches the panel. No config or panel band applies; one refold test demands "
-    "zero. No held-out error exists; a control gave zero on native ubiquitin and 0.00329 after a bond was stretched.",
+    "Native ubiquitin gave zero flagged bonds. Stretching a bond changed the fraction to 0.00329. This tests "
+    "whether the calculation responds to a known coordinate change, without establishing an experimental error "
+    "rate. The screen reports bond_length.frac_unreasonable: the fraction of the model's bonds that atomworks "
+    "3.0.4 filter_bonds_by_distance removes as too long, over 1.7 A for C, H, N and O only, over 2.4 A once P or "
+    "S joins those, over 3.6 A otherwise. Its docstring says 1.8 A there; the 1.7 A constant runs. Bond endpoints "
+    "must be finite, and only the overall fraction reaches the panel. No config or panel band applies; one refold "
+    "test demands zero.",
     "This is the share of listed bonds whose atoms sit farther apart than the screen allows for their elements. "
     "Zero means all listed bonds fell within those limits. The fraction counts flagged bonds and gives no "
     "information about how closely the other bonds match their ideal lengths.",
@@ -1077,12 +1098,13 @@ _group(
 _group(
     "interface_geometry", "reference_dependent",
     "Surface burial and nearby atoms where the selected chain meets its partners",
-    "biotite_sasa_kdtree_v3, one binder chain against the rest: dsasa_total_a2, buried A^2 over both sides; atom pairs "
-    "within 5.0 A; N/O pairs within 3.5 A; donor-for-acceptor buried unsatisfied polar atoms, 2.4-3.5 A; "
-    "shape_complementarity, Lawrence and Colman 1993, probe 1.7 A, w 0.5. Every term reports no_cut; BindCraft's "
-    "Rosetta values ride alongside as reference on their own scale: 7 interface residues (a project default, not "
-    "published), 3 polar contacts (DEFINITION DIFFERS), 4 buried unsatisfied. 1TIM buried 3,239.869 A^2. No held-out "
-    "error.",
+    "For the 1TIM reference complex the calculated buried area was 3,239.869 A^2. This example supplies a "
+    "geometry check. It cannot calibrate the scores to binding strength. biotite_sasa_kdtree_v3, one binder chain "
+    "against the rest: dsasa_total_a2, buried A^2 over both sides; atom pairs within 5.0 A; N/O pairs within 3.5 "
+    "A; donor-for-acceptor buried unsatisfied polar atoms, 2.4-3.5 A; shape_complementarity, Lawrence and Colman "
+    "1993, probe 1.7 A, w 0.5. Every term reports no_cut; BindCraft's Rosetta values ride alongside as reference "
+    "on their own scale: 7 interface residues (a project default, not published), 3 polar contacts (DEFINITION "
+    "DIFFERS), 4 buried unsatisfied. No independent error estimate is reported for this method.",
     "The panel measures how much surface becomes buried where the two partners meet and counts nearby atoms. A "
     "large area means a broad contact in the submitted pose. The polar-contact estimates depend on geometry "
     "because the file lacks hydrogen positions. None of these quantities measures how tightly the partners bind.",
@@ -1092,11 +1114,13 @@ _group(
 _group(
     "prolif", "reference_dependent",
     "Contact types reported by ProLIF for residue pairs in the supplied ligand pose",
-    "Method prolif_ifp_v2 runs prolif.Fingerprint, pinned prolif>=2.1,<2.2 (Bouysset and Fiorucci 2021), folding eight "
-    "ProLIF names into five: Hydrophobic, PiStacking, HBDonor and HBAcceptor into hbond, Anionic and Cationic into "
-    "salt_bridge, XBAcceptor and XBDonor into halogen. One finite pose is required, and each residue-pair column's "
-    "boolean flag is summed, so a count is flagged residue pairs, not atom pairs. Counts report no_cut: no published "
-    "pass mark. The first bundled Vina pose gave eight typed contacts, zero after separation. No held-out error.",
+    "The first bundled Vina pose gave eight typed contacts. Moving the partners apart gave zero. This checks that "
+    "the fingerprint responds to separation. Method prolif_ifp_v2 runs prolif.Fingerprint, pinned "
+    "prolif>=2.1,<2.2 (Bouysset and Fiorucci 2021), folding eight ProLIF names into five: Hydrophobic, "
+    "PiStacking, HBDonor and HBAcceptor into hbond, Anionic and Cationic into salt_bridge, XBAcceptor and XBDonor "
+    "into halogen. One finite pose is required, and each residue-pair column's boolean flag is summed, so a count "
+    "is flagged residue pairs, not atom pairs. Counts report no_cut: no published pass mark. No independent error "
+    "estimate is reported for this method.",
     "Each number counts pairs of residues that meet the software's rules for a particular contact type in the "
     "supplied pose. Several atom contacts within one pair can still count once. The assigned hydrogen positions "
     "can affect the result. More flagged pairs do not establish stronger binding.",
@@ -1106,11 +1130,13 @@ _group(
 _group(
     "geometric_fingerprint", "reference_dependent",
     "Distance-based counts of nearby atoms and ring centres in one ligand pose",
-    "Method native_geometric_ifp_v2 counts heavy-atom pairs inside project cutoffs in A: hydrophobic 4.5 (ligand "
-    "carbon with no N/O/F neighbour vs protein carbon), hbond 3.5 on N/O/F pairs, pi_stacking 5.5 between aromatic "
-    "ring centroids, salt_bridge 4.5 from ligand formal charge to Asp/Glu or Arg/Lys/His, halogen 3.5 from ligand Cl, "
-    "Br, I to protein N/O/F. Counts are neighbour tallies, not contacts. Every entry is no_cut: no published pass mark "
-    "for these counts. One pose gave 65 hydrophobic proximities, all classes zero on separation. No held-out error.",
+    "One test pose gave 65 hydrophobic proximities. Separating the partners reduced all classes to zero. This "
+    "checks distance counting for a known movement. Method native_geometric_ifp_v2 counts heavy-atom pairs inside "
+    "project cutoffs in A: hydrophobic 4.5 (ligand carbon with no N/O/F neighbour vs protein carbon), hbond 3.5 "
+    "on N/O/F pairs, pi_stacking 5.5 between aromatic ring centroids, salt_bridge 4.5 from ligand formal charge "
+    "to Asp/Glu or Arg/Lys/His, halogen 3.5 from ligand Cl, Br, I to protein N/O/F. Counts are neighbour tallies, "
+    "not contacts. Every entry is no_cut: no published pass mark for these counts. No independent error estimate "
+    "is reported for this method.",
     "The counts describe nearby atoms or ring centres in the supplied pose. For example, two suitable atoms close "
     "together can count as a possible hydrogen bond even when their hydrogens are missing from the file. A larger "
     "tally means more qualifying neighbours. It gives no direct measure of binding strength.",
@@ -1120,12 +1146,13 @@ _group(
 _group(
     "contact_surface", "reference_dependent",
     "Distance-weighted area on the surfaces facing the selected chain",
-    "contact_ms is a distance-weighted interfacial area in A^2, each buried dot counted as area times exp(-weight x "
-    "squared nearest distance), after Lawrence and Colman 1993; TorchCMS runs at probe 1.7 A, weight 0.5. It is the "
-    "target-side figure: the surface of every chain other than the named chain of interest. The disease screen asks "
-    "that side only, on cpu; asking for the target chain returns the binder-side figure. Above 0 is an interface, 0 "
-    "none, null not measured. No pass cut, no held-out error. The 1TIM dimer measured 995.78 A^2, separated chains "
-    "zero.",
+    "The 1TIM dimer measured 995.78 A^2 on the facing side. Separated partners gave zero. These checks show the "
+    "calculation responds to separation. contact_ms is a distance-weighted interfacial area in A^2, each buried "
+    "dot counted as area times exp(-weight x squared nearest distance), after Lawrence and Colman 1993; TorchCMS "
+    "runs at probe 1.7 A, weight 0.5. It is the target-side figure: the surface of every chain other than the "
+    "named chain of interest. The disease screen asks that side only, on cpu; asking for the target chain returns "
+    "the binder-side figure. Above 0 is an interface, 0 none, null not measured. No pass threshold or independent "
+    "binding error estimate is established.",
     "The number describes how much surface on the facing partners lies close to the chain you selected. Closer "
     "surface points carry more weight. Switching the selected chain changes which side is measured. Zero means no "
     "contact under this definition, while a missing value means there was no measurement.",
@@ -1135,12 +1162,13 @@ _group(
 _group(
     "dockq", "reference_dependent",
     "DockQ v2 comparison with a reference complex, checked on matching and displaced partners",
-    "global_dockq is the 0-to-1 figure the DockQ v2 executable prints as Total DockQ, read through --json, with v2's "
-    "automatic chain mapping; it is run as a subprocess since DockQ pins numpy<2. Bands are the authors' own "
-    "(Mirabello and Wallner, Bioinformatics 40(10) 2024): 0.80 high, 0.49 medium, 0.23 acceptable, below that "
-    "incorrect. dockq_sum adds the interfaces, is capped at their count and measured 3.0 on a three-chain identity "
-    "test. dockq_min has no default. Controls: 1TIM 1.0000 against itself, 0.0111 after displacement. No held-out "
-    "error.",
+    "The 1TIM complex scored 1.0000 against itself and 0.0111 after a partner was displaced. These controls show "
+    "how relative position affects the agreement score. global_dockq is the 0-to-1 figure the DockQ v2 executable "
+    "prints as Total DockQ, read through --json, with v2's automatic chain mapping; it is run as a subprocess "
+    "since DockQ pins numpy<2. Bands are the authors' own (Mirabello and Wallner, Bioinformatics 40(10) 2024): "
+    "0.80 high, 0.49 medium, 0.23 acceptable, below that incorrect. dockq_sum adds the interfaces, is capped at "
+    "their count and measured 3.0 on a three-chain identity test. dockq_min has no default. No independent error "
+    "estimate is reported for this method.",
     "A score near one means the partners lie together much as they do in the supplied reference complex. Near "
     "zero means their relative placement differs. The published bands describe agreement with a known "
     "arrangement. They do not measure binding strength or establish which arrangement occurs in a new experiment.",
@@ -1150,11 +1178,13 @@ _group(
 _group(
     "lddt", "reference_dependent",
     "Local distances between atoms compared with a reference structure using Biotite",
-    "all_atom_lddt is a 0-to-1 local distance difference score from biotite's lddt (biotite>=1.6.0) in AllAtomLDDT: "
-    "inclusion_radius 15.0 A, an occupancy>0 mask on the reference, symmetry resolved at subunit then atom level up to "
-    "720 assignments. Atom counts must match and the reference must be one per prediction or shared, or it returns "
-    "NaN; several predictions average into one figure. No pass cut is configured; no held-out error. Controls: "
-    "identical and translated coordinates 1.0, a local displacement 0.8738, two predictions on one reference 0.9369.",
+    "Identical and translated coordinates both scored 1.0. A local displacement scored 0.8738, and averaging two "
+    "predictions against one reference gave 0.9369. These check distinct properties of the implementation. "
+    "all_atom_lddt is a 0-to-1 local distance difference score from biotite's lddt (biotite>=1.6.0) in "
+    "AllAtomLDDT: inclusion_radius 15.0 A, an occupancy>0 mask on the reference, symmetry resolved at subunit "
+    "then atom level up to 720 assignments. Atom counts must match and the reference must be one per prediction "
+    "or shared, or it returns NaN; several predictions average into one figure. No pass threshold or independent "
+    "error estimate is established.",
     "This compares distances between nearby atoms in the model with those in a reference. A score near one means "
     "most assessed distances are similar. Rotating or moving the whole structure leaves those internal distances "
     "unchanged. An average can conceal a local region that fits poorly.",
@@ -1164,11 +1194,13 @@ _group(
 _group(
     "fnat", "reference_dependent",
     "Fraction of reference interface contacts recovered under the CAPRI distance rule",
-    "fnat is on 0-1: reference interface residue pairs the model reproduces, over the reference count, a contact being "
-    "a residue pair with heavy atoms within 5.0 A, the CAPRI convention. Two distinct chains are required; residues "
-    "correspond by chain, number and insertion code. fnonnat is the model's contact fraction absent from the "
-    "reference. Method id fnat_capri_v2; iRMSD and LRMSD are not computed, so this is not DockQ. fnat_min has no "
-    "default. Controls: all 124 native pairs recovered on self-comparison, zero after separation. No held-out error.",
+    "Self-comparison recovered all 124 reference contacts. After the chains were separated, none were recovered. "
+    "This tests known arrangements. fnat is on 0-1: reference interface residue pairs the model reproduces, over "
+    "the reference count, a contact being a residue pair with heavy atoms within 5.0 A, the CAPRI convention. Two "
+    "distinct chains are required; residues correspond by chain, number and insertion code. fnonnat is the "
+    "model's contact fraction absent from the reference. Method id fnat_capri_v2; iRMSD and LRMSD are not "
+    "computed, so this is not DockQ. fnat_min has no default. No independent error estimate is reported for this "
+    "method.",
     "The fraction tells you how many residue contacts in the reference complex also appear in the model. One "
     "means all reference contacts were recovered. Extra contacts in the model are counted separately. Different "
     "chain labels or residue numbering can make equivalent contacts appear missing.",
@@ -1178,12 +1210,12 @@ _group(
 _group(
     "ca_rmsd", "reference_dependent",
     "Aligned backbone distances from the starting structure used in partial diffusion",
-    "ca_rmsd_to_input.rmsd is a distance in A from StructureComparisonMetric: metric_type rmsd, protein C-alpha align "
-    "and subset masks, match_selected_positions true, partial_diffusion batches, biotite superposition. The stored "
-    "value is a plain RMSD; the median reduces across designs. No pass cut is configured. Both figures for one "
-    "ubiquitin pair: 12.637 A from the earlier code on reversed atom records, and 0.000003 A once all 76 C-alpha "
-    "positions are matched one to one. Eight displaced atoms gave 1.628457 A against an independent double-precision "
-    "fit.",
+    "For the same ubiquitin pair, reversed atom order once produced 12.637 A. Matching all 76 backbone positions "
+    "one to one gave 0.000003 A. Correct atom correspondence is essential to this comparison. "
+    "ca_rmsd_to_input.rmsd is a distance in A from StructureComparisonMetric: metric_type rmsd, protein C-alpha "
+    "align and subset masks, match_selected_positions true, partial_diffusion batches, biotite superposition. The "
+    "stored value is a plain RMSD; the median reduces across designs. No pass cut is configured. Eight displaced "
+    "atoms gave 1.628457 A against an independent double-precision fit.",
     "The number summarizes how far matched backbone points moved from the starting structure after the two shapes "
     "were aligned. A value near zero means the starting shape was retained. Large movements count more heavily in "
     "the average, and an incorrect pairing of points can inflate it. The value measures departure from the input.",
@@ -1193,11 +1225,13 @@ _group(
 _group(
     "openfe", "reference_dependent",
     "Repeated OpenFE calculations in the bound and solvent settings for the same molecule pair",
-    "read_openfe_rbfe reads RelativeHybridTopologyProtocolResult JSON for one directed ligand edge, requires both legs "
-    "under one mapping, solvent and settings fingerprint, and reports ddG in kcal/mol as complex mean minus solvent "
-    "mean. Uncertainty is the quadrature of each leg's sample SD across repeats, as in OpenFE 1.12+, so one repeat "
-    "leaves it null; per-repeat MBAR errors are kept apart. It matched the OpenFE 1.13.0 CLI to printed precision on "
-    "nine published TYK2 edges and all 54 per-repeat estimates and MBAR errors. No measured-affinity error, no cutoff.",
+    "The reader matched the OpenFE 1.13.0 command-line output to printed precision on nine published TYK2 "
+    "comparisons, including all 54 per-repeat estimates and MBAR errors. This checks the reader against the "
+    "original software. read_openfe_rbfe reads RelativeHybridTopologyProtocolResult JSON for one directed ligand "
+    "edge, requires both legs under one mapping, solvent and settings fingerprint, and reports ddG in kcal/mol as "
+    "complex mean minus solvent mean. Uncertainty is the quadrature of each leg's sample SD across repeats, as in "
+    "OpenFE 1.12+, so one repeat leaves it null; per-repeat MBAR errors are kept apart. Agreement with "
+    "experimental affinity and a pass threshold have not been established.",
     "The calculation predicts a change in binding when going from the first named molecule to the second. In this "
     "direction a negative value favors the second molecule. Check the spread across repeated runs as well as the "
     "sampling error within each run. A small predicted difference relative to those uncertainties gives weak "
@@ -1208,11 +1242,13 @@ _group(
 _group(
     "alchemlyb", "reference_dependent",
     "Independent calculation from the energy derivatives of one archived simulation stage",
-    "analyze_ti_stage reads one dH/dlambda stage from a Parquet table declaring kelvin temperature and kT derivatives, "
-    "needs regular spacing after the time cut and two samples per window after decorrelate_dhdl, fits alchemlyb's TI "
-    "estimator, converts with to_kcalmol and returns delta G from first to last lambda with the propagated standard "
-    "error of decorrelated window means. Two benzene-in-water stages, 84,021 samples, 21 windows, 4 ns cut per window, "
-    "gave Coulomb +1.8461 +/- 0.0175 and van der Waals -1.8262 +/- 0.0382 kcal/mol. No measured error, no cutoff.",
+    "In two benzene-in-water stages, the recalculated values were +1.8461 +/- 0.0175 for Coulomb interactions and "
+    "-1.8262 +/- 0.0382 kcal/mol for van der Waals interactions. The check used 84,021 samples from 21 windows "
+    "and excluded 4 ns per window. analyze_ti_stage reads one dH/dlambda stage from a Parquet table declaring "
+    "kelvin temperature and kT derivatives, needs regular spacing after the time cut and two samples per window "
+    "after decorrelate_dhdl, fits alchemlyb's TI estimator, converts with to_kcalmol and returns delta G from "
+    "first to last lambda with the propagated standard error of decorrelated window means. No experimental error "
+    "estimate or pass threshold is established.",
     "The signed energy value covers one specified stage of a simulation. Reversing the direction changes the "
     "meaning of the sign. The accompanying error describes variation in the sampled data. Other stages and their "
     "signs are needed to assemble a full free-energy comparison.",
@@ -1222,12 +1258,13 @@ _group(
 _group(
     "pmx", "reference_dependent",
     "Independent check of a pmx energy-change report against the original work records",
-    "read_pmx_bar takes a pmx analyze_dhdl.py report's BAR dG and analytical error in kJ/mol, re-fits BAR with PyMBAR "
-    "from both original work files scaled by pmx's gas constant 0.00831447215 kJ/(mol K) times the recorded "
-    "temperature, and rebuilds the error from pmx's BAR.calc_err work-overlap variance; a mismatch past printed "
-    "rounding is refused, and each direction needs two work samples. Three water-phase tutorial runs gave -8.85, -8.86 "
-    "and -9.15 kJ/mol, errors 0.33, 0.32, 0.34. Its bootstrap error is not reproducible. No measured-affinity error, "
-    "no cutoff.",
+    "Three water-phase tutorial runs gave -8.85, -8.86 and -9.15 kJ/mol, with errors of 0.33, 0.32 and 0.34 "
+    "kJ/mol respectively. The comparison checks whether the recorded work reproduces the reported estimate. "
+    "read_pmx_bar takes a pmx analyze_dhdl.py report's BAR dG and analytical error in kJ/mol, re-fits BAR with "
+    "PyMBAR from both original work files scaled by pmx's gas constant 0.00831447215 kJ/(mol K) times the "
+    "recorded temperature, and rebuilds the error from pmx's BAR.calc_err work-overlap variance; a mismatch past "
+    "printed rounding is refused, and each direction needs two work samples. Its bootstrap error is not "
+    "reproducible. Agreement with experimental affinity and a pass threshold have not been established.",
     "This independently recalculates the reported energy change for one transformation using the recorded "
     "temperature and work in both directions. Agreement within printing precision verifies that arithmetic for "
     "the supplied files. The error describes sampling uncertainty. Agreement alone does not establish agreement "
@@ -1238,11 +1275,12 @@ _group(
 _group(
     "openmm", "reference_dependent",
     "OpenMM energies for the complex and two partners, each prepared independently",
-    "rescore_complex cuts the input into complex, receptor and ligand subsets via biotite, prepares each alone through "
-    "PDBFixer when present, hydrogens at pH 7.0, minimised by default, then returns three OpenMM energies in kcal/mol "
-    "under GBn2 and amber14-all.xml; dg_bind is E(complex) - E(receptor) - E(ligand). Six preparations of one 1TIM "
-    "input gave -79.28 to +26.21 kcal/mol, a sign change. The -5.0 kcal/mol bar is labelled a suggested default for an "
-    "external energy function; the built-in path returns untested behind independently_prepared_subsystems.",
+    "Six preparations of the same 1TIM input gave differences from -79.28 to +26.21 kcal/mol. Even the sign "
+    "depended on preparation. rescore_complex cuts the input into complex, receptor and ligand subsets via "
+    "biotite, prepares each alone through PDBFixer when present, hydrogens at pH 7.0, minimised by default, then "
+    "returns three OpenMM energies in kcal/mol under GBn2 and amber14-all.xml; dg_bind is E(complex) - "
+    "E(receptor) - E(ligand). The -5.0 kcal/mol bar is labelled a suggested default for an external energy "
+    "function; the built-in path returns untested behind independently_prepared_subsystems.",
     "The screen evaluates energies for the complex and its two partners after preparing each separately. "
     "Repeating the preparation of one reference structure even changed the sign of the difference. The component "
     "values can help inspect the setup, but the difference supplies no reliable ranking of binders here.",
@@ -1252,11 +1290,13 @@ _group(
 _group(
     "dynamics", "reference_dependent",
     "Variation across the supplied three-dimensional shapes of one protein chain",
-    "dynamics.measure superposes every frame onto the first by Kabsch, then reports per-residue fluctuation about the "
-    "ensemble mean, that mean's drift from frame one, the mean shape spread and the radius of gyration, in A rounded "
-    "to three decimals, for 5 to 2000 frames of one identical chain of at least 8 residues. All three DynamicsLimits "
-    "cuts default to null, so an unconfigured call returns untested behind rmsf_threshold_not_set. A ten-frame local "
-    "ensemble gave mean fluctuation 0.995 A, 0.99487 unrounded, over 212 residues. No measured error, no cutoff.",
+    "For a ten-frame local example containing 212 residues, the mean fluctuation was 0.995 A (0.99487 before "
+    "rounding). This checks the reported units and precision on one ensemble. dynamics.measure superposes every "
+    "frame onto the first by Kabsch, then reports per-residue fluctuation about the ensemble mean, that mean's "
+    "drift from frame one, the mean shape spread and the radius of gyration, in A rounded to three decimals, for "
+    "5 to 2000 frames of one identical chain of at least 8 residues. All three DynamicsLimits cuts default to "
+    "null, so an unconfigured call returns untested behind rmsf_threshold_not_set. No experimental error estimate "
+    "or pass threshold is established.",
     "The supplied shapes are aligned, then the screen measures how much each part of the chain varies across "
     "them. A large value marks a region that moves more in this collection. A small value says it stayed similar "
     "in the supplied frames. The recorded collection may cover only some of the molecule's possible movements.",
@@ -1266,11 +1306,13 @@ _group(
 _group(
     "ligand_composition", "reference_dependent",
     "Mass recorded for one ligand, checked against its stated chemical formula when available",
-    "Reads _chem_comp.formula_weight for the one named non-water component, to four decimals. If absent or unusable it "
-    "sums _chem_comp.formula over the Chemical Component Dictionary's vintage of the IUPAC conventional weights, "
-    "rounds to three decimals and labels it iupac_conventional. They are compared at the coarser precision, half up; a "
-    "mismatch is formula_weights_disagree. Seven table weights differ from IUPAC 2024, Zn 65.409 against 65.38, kept "
-    "so computed and deposited weights agree. Two or more components return ambiguous. No pass band applies.",
+    "Seven reference weights differ from IUPAC 2024. For example, the table uses 65.409 for Zn while the newer "
+    "value is 65.38. Keeping the table's original convention makes the comparison with the deposited mass "
+    "consistent. Reads _chem_comp.formula_weight for the one named non-water component, to four decimals. If "
+    "absent or unusable it sums _chem_comp.formula over the Chemical Component Dictionary's vintage of the IUPAC "
+    "conventional weights, rounds to three decimals and labels it iupac_conventional. They are compared at the "
+    "coarser precision, half up; a mismatch is formula_weights_disagree. Two or more components return ambiguous. "
+    "No pass band applies.",
     "The mass in daltons comes from the file's named chemical component or its formula. When both are available "
     "the screen checks that they agree at the reported precision. A mismatch calls for checking the component "
     "record. The number describes the entry in the file and carries no performance threshold.",
@@ -1280,12 +1322,11 @@ _group(
 _group(
     "protein_composition", "reference_dependent",
     "Average mass calculated from the amino acids of the unmodified linear chain",
-    "The record holds a count of each standard residue that occurs plus average_molecular_mass_Da, summed from "
-    "free-amino-acid formulas with one water removed per peptide bond and stored to four decimals under mass_basis "
-    "unmodified_linear_chain. Element masses come from the module's _ATOMIC_WEIGHT table, the Chemical Component "
-    "Dictionary's mostly-2005 vintage of the IUPAC conventional weights: all eleven deposited components checked "
-    "reproduce their formula weight exactly, and five stop doing so with IUPAC's 2024 values. Being arithmetic, it has "
-    "no cut.",
+    "Using the module's Chemical Component Dictionary atomic weights, mostly of 2005 vintage, reproduced all "
+    "eleven deposited component formula weights checked. Five no longer matched exactly using IUPAC's 2024 "
+    "values. The record holds a count of each standard residue that occurs plus average_molecular_mass_Da, summed "
+    "from free-amino-acid formulas with one water removed per peptide bond and stored to four decimals under "
+    "mass_basis unmodified_linear_chain. Being arithmetic, it has no cut.",
     "The screen counts the amino acids in the sequence and calculates the average mass of an unmodified linear "
     "chain. Added tags, attached sugars or other changes can shift the mass of a real sample. A discrepancy gives "
     "a reason to check the assumed form and sample identity.",
@@ -1295,11 +1336,13 @@ _group(
 _group(
     "sequence_diversity", "reference_dependent",
     "Counts of distinct sequences, matching positions and shared five-residue stretches in one batch",
-    "A cohort calculation, not a per-design one: it reports how many designed chains were readable, how many are "
-    "distinct strings, and, for equal-length pairs only, maximum and mean positional identity with single-linkage "
-    "group counts at identity 0.9. Unequal-length pairs are counted as uncompared, never aligned; shared five-residue "
-    "windows are a Jaccard similarity at any length. The 0.9 is a reading aid, not a pass band; above 200 chains only "
-    "counts are reported. No held-out error applies; a control read three of four submissions and found two distinct.",
+    "A control read three of four submitted designs and found two distinct sequences. This checks that unreadable "
+    "entries and exact duplicates are accounted for separately. A prediction error rate does not apply to an "
+    "exact count. A cohort calculation, not a per-design one: it reports how many designed chains were readable, "
+    "how many are distinct strings, and, for equal-length pairs only, maximum and mean positional identity with "
+    "single-linkage group counts at identity 0.9. Unequal-length pairs are counted as uncompared, never aligned; "
+    "shared five-residue windows are a Jaccard similarity at any length. The 0.9 is a reading aid, not a pass "
+    "band; above 200 chains only counts are reported.",
     "Subtract the number of distinct sequences from the number read to find the number of exact repeats. "
     "Position-by-position comparisons cover equal-length pairs only. If none qualify, that comparison is missing, "
     "even though exact counts and, when reported, shared five-letter stretches can still be informative.",
