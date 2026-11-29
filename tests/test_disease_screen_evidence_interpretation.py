@@ -8,30 +8,47 @@ from rfproteina.disease import pksim_curves, screen_performance, toxicology
 @pytest.mark.parametrize(
     ("method", "operation", "basis", "readout", "application"),
     [
-        ("cellprofiler", "compute", "matched staining controls", "mean DAB", "pathologist"),
-        ("peptide_rbc_evidence", "native_result_reader", "red-cell assay", "hemolysis percentage", "species and matrix"),
-        ("octant", "native_result_reader", "CYP3A4 inhibition", "median IC50", "metabolizes"),
-        ("chembl_panel", "recorded_evidence", "by assay and endpoint", "determinate nM", "activity records"),
-        ("bindingdb_exact", "native_result_reader", "full InChIKey", "study source", "target preparation"),
-        ("openmm", "recorded_evidence", "Single-structure", "changed the sign", "component energies"),
-        ("dynamics", "recorded_evidence", "ensemble frames", "radius of gyration", "independent samples"),
-        ("gravy", "compute", "Kyte-Doolittle", "-4.5 for arginine", "reverse-phase retention"),
-        ("instability", "compute", "dipeptide weights", "below 40", "thermal"),
-        ("protein_charge", "compute", "Bjellqvist", "pH 0 and 14", "ion-exchange"),
-        ("aggrescan", "compute", "window profile", "-0.02", "light-scattering"),
-        ("aggrescan3d", "compute", "external Aggrescan3D program", "supplied coordinates", "formulation"),
-        # One record per screen, so a scale cannot be read against a number from another scale.
-        ("dockq", "compute", "DockQ v2 executable", "0.23 acceptable", "per-interface"),
-        ("lddt", "compute", "15 A inclusion radius", "fraction on 0 to 1", "CA RMSD"),
-        ("fnat", "compute", "5.0 A CAPRI cutoff", "fnonnat", "recovered and non-native counts"),
-        ("ca_rmsd", "compute", "partial-diffusion input", "unbounded distance", "superposition-free"),
-        ("pmx", "compute", "PyMBAR refit", "kJ/mol", "not the kcal/mol"),
-        ("openfe", "compute", "OpenFE complex and solvent legs", "kcal/mol", "one matched binding assay"),
-        ("gearnet", "compute", "CA-only checkpoint", "never an H level", "corroboration of labelling"),
-        ("contact_surface", "compute", "Connolly surface dots", "square angstroms", "binding titration"),
+        # The basis names the method, the readout pins its own scale, and the application is the
+        # plain-language line: what the number cannot settle, or which scale it must not be read against.
+        ("cellprofiler", "compute", "matched reagent control field", "mean DAB", "arbitrary brightness scale"),
         (
-            "geometric_fingerprint", "compute", "fixed distance cutoffs", "3.5 N/O/F to N/O/F",
-            "not comparable with the residue-level ProLIF",
+            "peptide_rbc_evidence", "native_result_reader", "red-cell hemolysis readings",
+            "hemolysis percentage", "another buffer or another species",
+        ),
+        (
+            "octant", "native_result_reader", "CYP3A4 measurements",
+            "median of that compound's nanomolar IC50", "other nine safety proteins",
+        ),
+        ("chembl_panel", "recorded_evidence", "by assay and endpoint", "unit is nanomolar",
+         "each assay keeps its own number"),
+        ("bindingdb_exact", "native_result_reader", "full InChIKey", "study source",
+         "Repeating the assay on your own material"),
+        ("openmm", "recorded_evidence", "single-structure implicit-solvent", "a sign change", "component energies"),
+        ("dynamics", "recorded_evidence", "Per-residue fluctuation", "radius of gyration",
+         "distances in angstroms"),
+        ("gravy", "compute", "Kyte-Doolittle", "Arg -4.5 to Ile 4.5", "prefers oil to water"),
+        ("instability", "compute", "dipeptide instability index", "below 40",
+         "cannot be read against the hydropathy number"),
+        ("protein_charge", "compute", "Bjellqvist", "pH 0 to 14", "different scales"),
+        ("aggrescan", "compute", "window profile", "-0.02", "window-average scale"),
+        # The catalogue names Aggrescan3D but never runs it, and the record has to say so.
+        ("aggrescan3d", "compute", "external executable only", "No code here runs it", "never run and never read"),
+        # One record per screen, so a scale cannot be read against a number from another scale.
+        ("dockq", "compute", "DockQ v2 reference-complex score", "0.23 acceptable", "not the same scale as the Fnat"),
+        ("lddt", "compute", "All-atom lDDT from Biotite", "inclusion_radius 15.0",
+         "not a distance in A like the C-alpha screen"),
+        ("fnat", "compute", "CAPRI 5.0 A heavy-atom cut", "fnonnat", "different scale from the banded DockQ score"),
+        ("ca_rmsd", "compute", "partial-diffusion output", "0.000003 A", "not on the 0-to-1 scale"),
+        ("pmx", "compute", "PyMBAR", "kJ/mol", "does not compare with the kilocalorie figures"),
+        ("openfe", "compute", "hybrid-topology repeats, both legs", "kcal/mol",
+         "Measured binding for both molecules"),
+        ("gearnet", "compute", "alpha-carbon checkpoint", "1,472 labels for 1,336 outputs",
+         "both rest on the same labelling scheme"),
+        ("contact_surface", "compute", "Distance-weighted contact surface", "995.78",
+         "is not the buried-area number"),
+        (
+            "geometric_fingerprint", "compute", "Native heavy-atom proximity counts", "hbond 3.5 on N/O/F pairs",
+            "not on the per-residue scale of the typed ProLIF",
         ),
     ],
 )
@@ -51,7 +68,8 @@ def test_toxicology_guidance_describes_how_the_reader_handles_bounds(tmp_path):
     resolved = toxicology.measure_toxicology(tmp_path)["herg"]
     assert (resolved["state"], resolved["measurement"], resolved["qualifier"]) == ("clear", 20000, ">")
     evidence = screen_performance.for_method("toxicology_table", "native_result_reader")
-    assert "qualifier" in evidence["summary"] and "bound spans the cutoff" in evidence["interpretation"]
+    assert "bound decides only when" in evidence["summary"]
+    assert "straddles the line decides nothing" in evidence["interpretation"]
 
 
 def test_pksim_guidance_identifies_the_effect_of_the_exported_time_grid():
@@ -62,15 +80,18 @@ def test_pksim_guidance_identifies_the_effect_of_the_exported_time_grid():
     assert (coarse["grid_cmax"], fine["grid_cmax"]) == (1, 3)
     assert (coarse["auc_trapezoidal"], fine["auc_trapezoidal"]) == (2, 4)
     evidence = screen_performance.for_method("pksim", "compute")
-    assert "sampled interval" in evidence["summary"] and "coarse time grid" in evidence["interpretation"]
+    assert "sampled interval" in evidence["summary"]
+    assert "coarse grid can step straight over the true peak" in evidence["interpretation"]
 
 
 def test_the_bindingdb_fallback_names_its_own_fit_and_yields_to_a_local_manifest():
     """The static record is what a reader sees when no manifest validates for that backend."""
     fallback = screen_performance.for_method("bindingdb_forest", "compute", installed=False)
     assert fallback["status"] == "not_verified"
-    assert "ExtraTrees fitted here" in fallback["basis"]
-    assert "censored bounds dropped" in fallback["summary"]
-    assert "one unit is tenfold" in fallback["interpretation"]
+    assert "ExtraTrees fit in this repository" in fallback["basis"]
+    assert "scaffold-balanced 80/10/10 splits" in fallback["summary"]
+    assert "three to four times the concentration" in fallback["interpretation"]
     chemprop = screen_performance.for_method("bindingdb_chemprop", "compute", installed=False)
-    assert "D-MPNN" in chemprop["basis"] and chemprop["summary"] != fallback["summary"]
+    assert "message-passing network" in chemprop["basis"] and chemprop["summary"] != fallback["summary"]
+    # The two fits are scored on different splits, so neither record may imply a head-to-head.
+    assert "not a head-to-head score" in chemprop["interpretation"]

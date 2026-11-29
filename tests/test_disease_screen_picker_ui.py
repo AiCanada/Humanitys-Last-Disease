@@ -9,6 +9,18 @@ import pytest
 from rfproteina.disease import immuscope_study, screen_panel, screen_selection, ui
 
 
+def test_the_panel_adds_the_stake_line_only_where_the_record_carries_one():
+    """Observations saved before the field existed still render, without an empty label."""
+    carried = {"basis": "B", "summary": "S", "interpretation": "I", "significance": "A dose that <clears> early."}
+    rendered = ui._screen_performance_text(carried)
+    assert "<strong>What this means</strong> I<br><strong>Why this matters</strong> " in rendered
+    assert "A dose that &lt;clears&gt; early." in rendered
+    for absent in ({"basis": "B", "summary": "S", "interpretation": "I"},
+                   {"basis": "B", "summary": "S", "interpretation": "I", "significance": ""},
+                   {"basis": "B", "summary": "S", "interpretation": "I", "significance": None}):
+        assert "Why this matters" not in ui._screen_performance_text(absent)
+
+
 def test_screen_picker_explains_each_recommendation_and_cost():
     def choice(key, *, installed=True, applicable=True, recommended=False):
         method = screen_selection.Method(key, key.title(), (), (), "CPU ensemble", "Prioritize an assay.")
@@ -96,7 +108,7 @@ def test_reference_is_scoped_and_separate_from_both_selection_forms(tmp_path, mo
         for choice in choices:
             assert escape(choice.performance["interpretation"]) in page
             assert escape(choice.performance["basis"]) in page
-        assert "Near the planned assay pH" in page and "bidirectional Caco-2 assay" in page
+        assert "Near the assay pH" in page and "A bidirectional cell assay" in page
         reference = re.search(r'<details class="results-tools" data-study-reference>(.*?)</details>', page, re.DOTALL)
         assert bool(reference) == show_study
         if reference:

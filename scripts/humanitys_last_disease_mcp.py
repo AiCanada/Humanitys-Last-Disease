@@ -1780,6 +1780,11 @@ _SCREEN_PERFORMANCE_SCHEMA = {
         "basis": {"type": "string", "description": "How the validation evidence was obtained."},
         "summary": {"type": "string"},
         "interpretation": {"type": "string", "description": "Application to experimental review."},
+        "significance": {
+            "type": "string",
+            "description": "Why the endpoint is worth reading, for someone who does not know the method. "
+                           "Absent on observations saved before this field existed.",
+        },
         "source": {"type": "string", "format": "uri"},
     },
     "required": ["status", "basis", "summary", "interpretation"],

@@ -5145,10 +5145,16 @@ def _screen_performance_text(performance: Mapping) -> str:
         f' <a href="{_esc(source)}" target="_blank" rel="noopener noreferrer">Validation source</a>'
         if isinstance(source, str) and source.startswith("https://") else ""
     )
+    significance = performance.get("significance")
+    # Saved runs predate this field, so the line appears only where the record carries one.
+    why = (
+        f'<br><strong>Why this matters</strong> {_esc(significance)}'
+        if isinstance(significance, str) and significance else ""
+    )
     return (
         f'<strong>Evidence basis</strong> {_esc(basis)}<br><strong>Validation performance</strong> '
         f'{_esc(performance["summary"])}{citation}<br><strong>What this means</strong> '
-        f'{_esc(performance["interpretation"])}'
+        f'{_esc(performance["interpretation"])}{why}'
     )
 
 

@@ -25,13 +25,49 @@ def test_every_registered_method_explains_its_evidence_and_experimental_use():
         assert choice.performance["summary"] != "client edit"
 
 
-def test_no_two_methods_share_one_validation_summary():
+def _evidence(method):
+    return screen_selection.Choice(method, True, True, False, "Manual selection").as_record()["performance"]
+
+
+def test_no_two_methods_share_any_line_of_their_evidence_record():
     """A reader who cannot tell which screen produced a number cannot weigh either one."""
-    summaries: dict[str, list[str]] = {}
+    shared = {}
+    for name in ("basis", "summary", "interpretation", "significance"):
+        index: dict[str, list[str]] = {}
+        for method in screen_selection.METHODS:
+            index.setdefault(_evidence(method)[name], []).append(method.key)
+        pooled = [keys for keys in index.values() if len(keys) > 1]
+        if pooled:
+            shared[name] = pooled
+    assert shared == {}
+
+
+def test_each_record_states_the_stake_of_its_own_endpoint():
+    """The panel's "Why this matters" line is what tells a reader whether to care at all."""
     for method in screen_selection.METHODS:
-        record = screen_selection.Choice(method, True, True, False, "Manual selection").as_record()
-        summaries.setdefault(record["performance"]["summary"], []).append(method.key)
-    assert [keys for keys in summaries.values() if len(keys) > 1] == []
+        evidence = _evidence(method)
+        assert evidence["significance"].strip(), f"{method.key} explains no stake"
+        assert evidence["significance"] != evidence["interpretation"], method.key
+        assert len(evidence["significance"]) <= 320, f"{method.key} is too long to read at a glance"
+
+
+# Statistics belong in the performance line. These are the tokens a reader outside the field
+# cannot expand, so finding one here means the plain-language line was not written plainly.
+SHORTHAND = (
+    "AUROC", "ROC AUC", "AUPRC", "RMSE", "R²", "R^2", "log10", "Spearman", "Pearson",
+    "pLDDT", "ipTM", "ipAE", "scRMSD", "±", "Å", "≥", "≤", "µ",
+)
+
+
+def test_the_reader_facing_lines_avoid_shorthand_they_cannot_expand():
+    offenders = {}
+    for method in screen_selection.METHODS:
+        evidence = _evidence(method)
+        for name in ("interpretation", "significance"):
+            found = [token for token in SHORTHAND if token in evidence[name]]
+            if found:
+                offenders[f"{method.key}.{name}"] = found
+    assert offenders == {}
 
 
 def test_fallback_for_a_new_method_and_attribution_of_saved_benchmarks():
@@ -61,7 +97,8 @@ def test_mcp_requires_an_interpretation_for_each_supported_kind_of_evidence():
 def test_measurement_repeatability_and_model_error_have_distinct_meanings():
     cellprofiler = screen_performance.for_method("cellprofiler", "compute")
     assert cellprofiler["status"] == "reference_dependent"
-    assert "controls" in cellprofiler["summary"] and "pathologist" in cellprofiler["interpretation"]
+    assert "isotype or no-primary control" in cellprofiler["summary"]
+    assert "specificity needs separate evidence" in cellprofiler["interpretation"]
     caco = screen_performance.for_method("ligand_caco2", "compute")
     assert all(x in caco["summary"] for x in ("0.40", "0.19", "retrained"))
     assert "bidirectional" in caco["interpretation"] and "efflux rankings weakly" in caco["interpretation"]
@@ -73,9 +110,11 @@ def test_benchmarks_distinguish_study_design_and_classifier_direction():
     def info(key):
         return screen_performance.for_method(key, "compute")
 
-    assert info("protein_sol")["basis"] == info("prodigy_affinity")["basis"] == "Development-set fit"
-    assert info("spyrmsd")["basis"] == "Agreement between implementations"
-    assert info("ligand_caco2")["basis"] == "External test of an earlier model"
+    # Both are development-set fits, but a shared basis would hide which model produced which number.
+    assert info("protein_sol")["basis"] != info("prodigy_affinity")["basis"]
+    assert "Protein-Sol" in info("protein_sol")["basis"] and "PRODIGY" in info("prodigy_affinity")["basis"]
+    assert "independent RMSD implementation" in info("spyrmsd")["basis"]
+    assert "external macrocycle test of an earlier model" in info("ligand_caco2")["basis"]
     assert "macrocycles" in info("ligand_caco2")["summary"]
     dimorphite = info("dimorphite_dl")
     assert all(x in dimorphite["summary"] for x in ("v1.0", "58.8%", "40.2%", "0.9%", "v2.1.0"))
@@ -83,8 +122,9 @@ def test_benchmarks_distinguish_study_design_and_classifier_direction():
     assert "25 of 30 blockers" in info("bayesherg")["summary"]
     assert "12 of 14 nonblockers" in info("bayesherg")["summary"]
     psr = info("delphi_psr")
-    assert psr["basis"] == "Internal cross-validation"
-    assert "Higher scores favor passing" in psr["interpretation"] and "lower polyreactivity" in psr["interpretation"]
+    assert "cross-validated" in psr["basis"]
+    assert "Higher means cleaner" in psr["interpretation"] and "stickier" in psr["interpretation"]
+    assert "not the viscosity model's 0 to 1 range" in psr["interpretation"]
     for key in ("ligand_ames", "ligand_dili"):
         assert "holdout" in info(key)["basis"] and "average precision" in info(key)["summary"]
 
@@ -111,15 +151,15 @@ def test_admet_display_matches_the_installed_release_when_available():
 
 
 @pytest.mark.parametrize(("key", "status", "scope", "application"), [
-    ("badapple2", "source_evidence", "906", "counterscreen"),
-    ("metfrag", "published_benchmark", "30 of 473", "standard"),
+    ("badapple2", "source_evidence", "906", "disturb the test"),
+    ("metfrag", "published_benchmark", "30 of 473", "reference sample"),
     ("fastsolv", "published_benchmark", "before forming the four-model ensemble", "solid form"),
     ("jazzy", "published_benchmark", "9.19 kJ/mol", "gas-to-water"),
-    ("crest", "reference_dependent", "reduced search", "same molecular form"),
+    ("crest", "reference_dependent", "quick conformer search", "shapes of this one molecule"),
     ("espsim", "published_benchmark", "charge", "prealigned"),
-    ("propka", "published_benchmark", "protein residue", "titration"),
-    ("p2rank", "published_benchmark", "within 4 Å", "receptor sites"),
-    ("openantigens", "source_evidence", "5,328", "control staining"),
+    ("propka", "published_benchmark", "protein residue", "Titrating that group"),
+    ("p2rank", "published_benchmark", "within 4 A of a ligand atom", "dents on a protein surface"),
+    ("openantigens", "source_evidence", "5,328", "Only a binding experiment does"),
 ])
 def test_new_screens_keep_benchmark_scope_and_experimental_application(key, status, scope, application):
     method = next(method for method in screen_selection.METHODS if method.key == key)
