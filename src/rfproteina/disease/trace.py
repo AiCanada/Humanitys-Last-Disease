@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rfproteina.disease.focus import BiologicalFocus, row_role
+from rfproteina.disease.longevity import LONGEVITY_ACCESSIONS, LONGEVITY_MIN_POLYMER_LENGTH, LONGEVITY_ROWS_PER_TARGET
 from rfproteina.disease.provenance import NOT_RECORDED, code_version
 from rfproteina.disease.publish import (
     repository_relative,
@@ -187,6 +188,7 @@ def search_trace(
     live_disease: bool,
     focus: BiologicalFocus | None,
     collected: Mapping[str, Mapping[str, SourceHit]] | None,
+    longevity: bool = False,
 ) -> SearchTrace:
     """Name the services this search called and the database statuses it holds.
 
@@ -195,7 +197,22 @@ def search_trace(
     asked. Statuses already on a hit are copied. A database the hit does not
     mention stays ``not_recorded``.
     """
-    services = _service_notes(live_structures=live_structures, live_disease=live_disease, focus=focus)
+    if longevity:
+        services = (
+            [
+                ServiceNote(
+                    "Curated human longevity panel",
+                    f"UniProt accessions {', '.join(LONGEVITY_ACCESSIONS)}. Up to {LONGEVITY_ROWS_PER_TARGET} "
+                    f"experimental entities per target, at least {LONGEVITY_MIN_POLYMER_LENGTH} residues each.",
+                    "used",
+                ),
+                ServiceNote(*_RCSB_STRUCTURES, "consulted"),
+            ]
+            if live_structures
+            else [ServiceNote(*_LOCAL_STRUCTURES, "used"), ServiceNote(*_RCSB_STRUCTURES, NOT_PERFORMED)]
+        )
+    else:
+        services = _service_notes(live_structures=live_structures, live_disease=live_disease, focus=focus)
     return SearchTrace(services=tuple(services), answers=_answers(collected))
 
 

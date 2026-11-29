@@ -412,7 +412,7 @@ def rcsb_gene_query(symbol: str, *, rows: int = MAX_STRUCTURE_ROWS) -> dict:
 
 
 def collect_structure_options(
-    disease_id: str,
+    disease_id: str | None,
     *,
     post: PostJson = post_json,
     get: GetJson = get_json,
@@ -446,10 +446,12 @@ def collect_structure_options(
     named target, or interaction partners. They are added after the association
     cap, and each list is itself capped, so naming a target does not drop the
     disease proteins and does not make the search unbounded. Omitting them leaves
-    the search unchanged.
+    the search unchanged. A ``None`` disease ID skips disease associations and
+    looks up only explicitly supplied identifiers.
     """
-    accessions, symbols = _associations(disease_accessions(disease_id, post=post), association_limit)
-    if include_related:
+    pairs = disease_accessions(disease_id, post=post) if disease_id is not None else []
+    accessions, symbols = _associations(pairs, association_limit)
+    if include_related and disease_id is not None:
         related_accessions, related_symbols = _related_identifiers(
             disease_id,
             accessions,
@@ -464,18 +466,45 @@ def collect_structure_options(
         accessions = _extend_unique(accessions, [item for item in extra_accessions if item][:association_limit])
     if extra_symbols:
         symbols = _extend_unique(symbols, [item for item in extra_symbols if item][:association_limit])
+    queries = [(accession, "protein", rcsb_accession_query(accession, rows=row_limit)) for accession in accessions]
+    queries.extend((symbol, "gene", rcsb_gene_query(symbol, rows=row_limit)) for symbol in symbols)
+    return collect_rcsb_options(queries, post=post, get=get, row_limit=row_limit, records=records)
+
+
+def collect_rcsb_options(
+    queries: Iterable[tuple[str, str, dict]],
+    *,
+    post: PostJson,
+    get: GetJson,
+    row_limit: int,
+    records: dict[str, dict] | None = None,
+    include_companions: bool = True,
+) -> list[StructureOption]:
+    """Resolve (target identifier, group, RCSB query) triples in picker order.
+
+    A disease search also lists complexes under their companion polymer groups.
+    A target-panel search can list just the matched entity while retaining the
+    full deposit's campaign classifications.
+    """
     found: list[StructureOption] = []
     seen: set[tuple[str, str, str]] = set()
     # One deposit answers many rows and many accessions. Share the record cache across
     # every query of this call, so each identifier costs one request at most. What the
     # caller already holds starts it off, so a restarted flow reads none of it again.
     cache: dict[str, dict] = dict(records) if records is not None else {}
-    for accession in accessions:
-        payload = post(RCSB_SEARCH_URL, rcsb_accession_query(accession, rows=row_limit))
-        _add_hits(found, seen, payload, label=accession, group="protein", get=get, row_limit=row_limit, cache=cache)
-    for symbol in symbols:
-        payload = post(RCSB_SEARCH_URL, rcsb_gene_query(symbol, rows=row_limit))
-        _add_hits(found, seen, payload, label=symbol, group="gene", get=get, row_limit=row_limit, cache=cache)
+    for label, group, query in queries:
+        payload = post(RCSB_SEARCH_URL, query)
+        _add_hits(
+            found,
+            seen,
+            payload,
+            label=label,
+            group=group,
+            get=get,
+            row_limit=row_limit,
+            cache=cache,
+            include_companions=include_companions,
+        )
     if records is not None:
         records.update({key: entry for key, entry in cache.items() if entry})
     return found
@@ -556,6 +585,7 @@ def _add_hits(
     get: GetJson,
     row_limit: int,
     cache: dict[str, dict],
+    include_companions: bool,
 ) -> None:
     rows = (payload.get("result_set") or [])[:row_limit]
     _prefetch_entries(get, rows, cache)
@@ -572,12 +602,18 @@ def _add_hits(
         # row is not known to be experimental, and it must not be selected as though it were.
         methodology_known = bool(method)
         predicted = method.casefold() == "computational"
-        groups = [group, *[item for item in _companion_groups(entry) if item != group]]
+        companions = _companion_groups(entry)
+        groups = [group]
+        if include_companions:
+            groups.extend(item for item in companions if item != group)
         for item_group in groups:
             key = (item_group, entry_id.upper(), chain)
             if key in seen:
                 continue
             seen.add(key)
+            campaigns = _campaigns(item_group, title, entry)
+            if not include_companions and companions and item_group in {"protein", "gene"}:
+                campaigns += ("DNA & RNA",)
             found.append(
                 StructureOption(
                     group=item_group,
@@ -588,7 +624,7 @@ def _add_hits(
                     predicted=predicted,
                     source="rcsb",
                     methodology_known=methodology_known,
-                    campaigns=_campaigns(item_group, title, entry),
+                    campaigns=campaigns,
                 )
             )
 

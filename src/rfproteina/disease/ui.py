@@ -57,6 +57,12 @@ from rfproteina.disease.key_store import (
     save_model_choices,
 )
 from rfproteina.disease.logs import log, redact_fields
+from rfproteina.disease.longevity import (
+    LONGEVITY_SEARCH_ACTION,
+    LONGEVITY_SEARCH_LABEL,
+    LongevityTarget,
+    structure_hit_label,
+)
 from rfproteina.disease.lookup import Disease, related_names
 from rfproteina.disease.machines import LOCAL_NAMES, discover_remote_machines, pick_remote_machine
 from rfproteina.disease.research import (
@@ -1124,6 +1130,7 @@ class OptionForm:
     research: tuple[str, ...] = ()
     models: tuple[str, ...] = ()
     target: tuple[str, ...] = ()
+    longevity_search: bool = False
 
 
 def wants_option_ui(incoming: list[str]) -> bool:
@@ -1319,7 +1326,7 @@ class OptionPanel:
             refused = 0
             where = ""
             hosts_text = None
-            if form.disease or form.catalog:
+            if form.longevity_search or form.disease or form.catalog:
                 return to_argv(form)
             notice = "Enter the scientific or medical name of the disease."
             current = form
@@ -1382,6 +1389,8 @@ class OptionPanel:
         notice: str = "",
         transcript: str = "",
         focus: BiologicalFocus | None = None,
+        search_context: str = "",
+        longevity_targets: Mapping[str, LongevityTarget] | None = None,
     ) -> tuple[str, bool, str | None, list[str]]:
         """Structure ticks, plus the model ticks and the question box.
 
@@ -1403,6 +1412,8 @@ class OptionPanel:
                 notice=notice,
                 transcript=transcript,
                 focus=focus,
+                search_context=search_context,
+                longevity_targets=longevity_targets,
             )
         )
         action = _first(fields, "next") or "download"
@@ -2760,6 +2771,8 @@ def render_options(
         carried += f'<input type="hidden" name="choice" value="{_esc(choice)}">\n'
     if form.run:
         carried += '<input type="hidden" name="run" value="yes">\n'
+    if form.longevity_search:
+        carried += '<input type="hidden" name="longevity_search" value="yes">\n'
     carried += _carried_screening(form)
     carried += _carried_research(form)
     kept_structures = ""
@@ -2790,7 +2803,7 @@ def render_options(
 <h2>Disease</h2>
 <div class="row">
 <label class="field">Disease or Biological Condition
-<input type="text" name="disease" value="{_esc(form.disease or "")}" required>
+<input type="text" name="disease" value="{_esc(form.disease or "")}"{"" if form.longevity_search else " required"}>
 <span>Scientific or medical name.</span>
 </label>
 <label class="field">Catalog JSON
@@ -2798,6 +2811,8 @@ def render_options(
 <span>Optional local file. Leave blank to search the disease name.</span>
 </label>
 </div>
+<p class="hint">For aging research, choose <strong>{_esc(LONGEVITY_SEARCH_LABEL)}</strong>.
+You can leave the disease field blank.</p>
 <div class="row">
 <label class="field">Upload Individual Custom Disease to Investigate - Atomic level Shape .PDB .CIF files
 <input type="file" name="target_structure" accept=".pdb,.cif,.PDB,.CIF">
@@ -2921,7 +2936,11 @@ one of them.</span>
 </div>
 """
     alert = f'<p class="notice">{_esc(notice)}</p>\n' if notice else ""
-    return _page(PANEL_TITLE, alert + body, "Continue")
+    longevity_button = (
+        '<button type="submit" name="__action" '
+        f'value="{LONGEVITY_SEARCH_ACTION}" formnovalidate>{_esc(LONGEVITY_SEARCH_LABEL)}</button>'
+    )
+    return _page(PANEL_TITLE, alert + body, "Continue", extra_actions=longevity_button)
 
 
 def _machine_ticks(machines: tuple[str, ...]) -> str:
@@ -3575,6 +3594,8 @@ def render_structures(
     notice: str = "",
     transcript: str = "",
     focus: BiologicalFocus | None = None,
+    search_context: str = "",
+    longevity_targets: Mapping[str, LongevityTarget] | None = None,
 ) -> str:
     """Structure ticks, campaign counts, and the model ticks at the top.
 
@@ -3639,9 +3660,10 @@ All Structure</label>"""
     # Models that returned a ranking. Every target shows each of them, including a
     # target that model did not rank. The database counts above are not reused here.
     asked_models = _ranking_models(ranking)
+    matched_targets = longevity_targets or {}
     for number, row in numbered:
         mark = ' <span class="badge">predicted</span>' if row.predicted else ""
-        label = f"{number}. {row.entry_id} chain {row.chain} {row.accession} {row.title}"
+        label = f"{number}. {structure_hit_label(row, matched_targets)}"
         role = row_role(row, focus) if focus is not None else ""
         if role:
             label += f" | {role}"
@@ -3715,6 +3737,15 @@ All Structure</label>"""
             '<p class="hint">Tick a search or research reply to include it. '
             "Type any further question in the box, then press Submit question.</p>\n"
         )
+    studies = ""
+    if matched_targets:
+        items = "".join(
+            f"<li><strong>{_esc(target.symbol)}</strong> ({_esc(target.accession)}) &mdash; "
+            f'<a href="https://pubmed.ncbi.nlm.nih.gov/{target.pmid}/" target="_blank" rel="noopener noreferrer">'
+            f"{_esc(target.research)}</a></li>"
+            for target in matched_targets.values()
+        )
+        studies = f"<details><summary>Longevity studies for these targets</summary><ul>{items}</ul></details>"
     question = _esc(transcript)
     body = f"""
 <section>
@@ -3738,6 +3769,8 @@ find structures the program search missed</button>
 {reply_note}{found}
 {review}
 <h2>Structures</h2>
+{('<p class="hint">' + _esc(search_context) + "</p>") if search_context else ""}
+{studies}
 {('<p class="hint">' + _esc(focus_summary(focus)) + "</p>") if focus is not None else ""}
 <p class="hint">You can initiate a binding design campaign against the following targets:
 Click a class to select its structures.</p>
@@ -4254,6 +4287,14 @@ def _screening_from_fields(fields: dict[str, list[str]], *, strict: bool) -> dic
     }
 
 
+def _longevity_from_fields(fields: dict[str, list[str]]) -> bool:
+    # An explicit button click wins even with a disease draft on screen. A
+    # carried mode permits a retry, but typing a disease lets Continue use it.
+    return _first(fields, "__action") == LONGEVITY_SEARCH_ACTION or (
+        _checked(fields, "longevity_search") and not (_first(fields, "disease") or _first(fields, "catalog"))
+    )
+
+
 def form_from_fields(fields: dict[str, list[str]]) -> OptionForm:
     """Read one submitted option panel."""
     kind = _first(fields, "binder_kind") or "protein"
@@ -4266,6 +4307,7 @@ def form_from_fields(fields: dict[str, list[str]]) -> OptionForm:
     return OptionForm(
         disease=_blank(_first(fields, "disease")),
         catalog=_blank(_first(fields, "catalog")),
+        longevity_search=_longevity_from_fields(fields),
         target_structure=_uploaded_structure(fields),
         accept_only=_checked(fields, "accept_only"),
         choice=choice,
@@ -4308,6 +4350,7 @@ def draft_from_fields(fields: dict[str, list[str]]) -> OptionForm:
     return OptionForm(
         disease=_blank(_first(fields, "disease")),
         catalog=_blank(_first(fields, "catalog")),
+        longevity_search=_longevity_from_fields(fields),
         target_structure=_blank(_first(fields, "target_structure")),
         accept_only=_checked(fields, "accept_only"),
         choice=_whole_or_none(_first(fields, "choice")),
@@ -4704,10 +4747,13 @@ def _output_files_hint(directory: str, rows: tuple[tuple[str, str], ...], query:
 def to_argv(form: OptionForm) -> list[str]:
     """Argv for the same parser the flags use. ``--ui`` keeps the later structure page."""
     argv = ["--ui"]
-    if form.disease:
-        argv.extend(["--disease", form.disease])
-    if form.catalog:
-        argv.extend(["--catalog", form.catalog])
+    if form.longevity_search:
+        argv.append("--longevity-search")
+    else:
+        if form.disease:
+            argv.extend(["--disease", form.disease])
+        if form.catalog:
+            argv.extend(["--catalog", form.catalog])
     if form.target_structure:
         argv.extend(["--target-structure", form.target_structure])
     if form.accept_only:
@@ -4763,6 +4809,7 @@ def _form_from_namespace(args: argparse.Namespace) -> OptionForm:
     return OptionForm(
         disease=args.disease,
         catalog=None if args.catalog is None else str(args.catalog),
+        longevity_search=args.longevity_search,
         target_structure=None if args.target_structure is None else str(args.target_structure),
         accept_only=bool(args.accept_only),
         choice=args.choice,
@@ -5823,7 +5870,7 @@ def _retrieve_row(which: str, label: str, action: str, *, accession: bool, label
 """
 
 
-def _page(title: str, body: str, submit: str, *, restart: bool = True) -> str:
+def _page(title: str, body: str, submit: str, *, restart: bool = True, extra_actions: str = "") -> str:
     """One panel page. The project name is the top heading on every page.
 
     Back, Forward, and the action sit beside that heading. The buttons stay
@@ -5834,6 +5881,7 @@ def _page(title: str, body: str, submit: str, *, restart: bool = True) -> str:
         '<div class="page-actions page-actions-top">'
         f"{_session_buttons() if restart else ''}"
         f"{NAV_SLOT}"
+        f"{extra_actions}"
         f'<button type="submit">{_esc(submit)}</button></div>'
     )
     heading = (

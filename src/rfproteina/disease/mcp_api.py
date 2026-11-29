@@ -403,7 +403,8 @@ _CURATED_SOURCE = "axis_evidence"
 #: ``PATH`` is. The MCP entry point defaults it to the checkout; direct library
 #: callers may leave it unset and retain the historical absolute-path behavior.
 _ROOTS_ENV = "RFD4_MCP_ROOTS"
-_BROWSER_ONLY_OPTIONS = {"ui", "validate_output"}
+# The longevity shortcut belongs to the interactive application, not the MCP schema.
+_BROWSER_ONLY_OPTIONS = {"ui", "validate_output", "longevity_search"}
 _VALIDATION_PAGE_SIZE = 100
 _VALIDATION_BYTE_BUDGET = 256 * 1024 * 1024
 _VALIDATION_REPORT_DIR = "validation_reports"

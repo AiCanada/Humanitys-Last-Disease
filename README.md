@@ -24,6 +24,8 @@ https://github.com/AiCanada/Humanitys-Last-Disease (Code)
 
 Not Medically Verified. No warranties, No liability, Use at own Risk 
 
+For aging research, click **Life Extensions/Longevity Search** on the first page. It finds experimental structures for six human proteins and opens the usual structure picker. [Longevity search guide](docs/disease-longevity-search.md)
+
 INPUT=Disease
 
 Then Confirm selection of Disease, and select pathway to investigate.

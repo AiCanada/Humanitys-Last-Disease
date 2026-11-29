@@ -61,6 +61,14 @@ from rfproteina.disease.follow_up import follow_up_commands
 from rfproteina.disease.grok_bot import GROK_BOT, AskDesktop
 from rfproteina.disease.jobs import write_job
 from rfproteina.disease.logs import log, start_log, stop_log
+from rfproteina.disease.longevity import (
+    LONGEVITY_CONTEXT,
+    LONGEVITY_SCOPE_NOTE,
+    LONGEVITY_TARGETS,
+    LongevityTarget,
+    search_longevity_structures,
+    structure_hit_label,
+)
 from rfproteina.disease.lookup import NOT_FOUND_MESSAGE, Disease, DiseaseNotFoundError, confirm_disease, match_diseases
 from rfproteina.disease.publish import (
     repository_relative,
@@ -208,7 +216,9 @@ def _append_found(
         grouped[row.group].append(row)
 
 
-def _print_structures(grouped: dict[str, list[StructureOption]]) -> list[StructureOption]:
+def _print_structures(
+    grouped: dict[str, list[StructureOption]], longevity_targets: Mapping[str, LongevityTarget]
+) -> list[StructureOption]:
     flat = _flat_options(grouped)
     print("You can initiate a binding design campaign against the following targets:")
     for name, count in campaign_counts(flat):
@@ -227,7 +237,7 @@ def _print_structures(grouped: dict[str, list[StructureOption]]) -> list[Structu
                 mark = " method unknown"
             else:
                 mark = ""
-            print(f"  {number}. {row.entry_id} chain {row.chain} {row.accession} {row.title}{mark}")
+            print(f"  {number}. {structure_hit_label(row, longevity_targets)}{mark}")
             number += 1
     return flat
 
@@ -235,7 +245,13 @@ def _print_structures(grouped: dict[str, list[StructureOption]]) -> list[Structu
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="human")
     parser.add_argument("--catalog", type=Path, help="Local disease catalog JSON. Skips the disease search.")
-    parser.add_argument("--disease", help="Disease name. Prompted when omitted.")
+    search_mode = parser.add_mutually_exclusive_group()
+    search_mode.add_argument("--disease", help="Disease name. Prompted when omitted.")
+    search_mode.add_argument(
+        "--longevity-search",
+        action="store_true",
+        help="Find experimental structures for a curated set of human longevity research targets.",
+    )
     parser.add_argument("--accept-only", action="store_true", help="Confirm the single matched disease.")
     parser.add_argument("--choice", type=int, help="1-based index when several similar names match.")
     parser.add_argument("--structures-json", type=Path, help="Local structure records. Skips the structure search.")
@@ -841,6 +857,9 @@ def _run(
             print(str(exc), file=sys.stderr)
             return 2
     selected = build_parser().parse_args(incoming)
+    if selected.longevity_search and selected.catalog is not None:
+        _fail("The longevity search uses a curated structure panel, not a disease catalog.")
+        return 2
     if selected.screen_methods and selected.screen_selection not in {None, "explicit"}:
         _fail("Choose individual screen methods or a screening preset.")
         return 2
@@ -919,7 +938,34 @@ def _run(
             raise ChoiceRequiredError(f"--choice {selected.choice} is outside 1..{len(hits)}.")
         return index
 
+    longevity_records: list[StructureOption] | None = None
     while True:
+        if selected.longevity_search:
+            disease = LONGEVITY_CONTEXT
+            query = ""  # The landing button supplies the protocol. No disease name was entered for this search.
+            try:
+                if selected.structures_json is not None:
+                    longevity_records = _load_records(selected.structures_json, disease.disease_id, post=post, get=get)
+                else:
+                    longevity_records = search_longevity_structures(post=post, get=get, records=entry_records)
+            except (OSError, ValueError) as exc:
+                notice = f"Longevity structure lookup failed: {exc}"
+                status = 2
+            else:
+                if longevity_records:
+                    break
+                notice = "No atomic structures found for the longevity search."
+                status = 0
+            if not selected.ui:
+                if status:
+                    _fail(notice)
+                else:
+                    print(notice)
+                return status
+            incoming = panel.replace_disease(selected, notice)
+            selected = build_parser().parse_args(incoming)
+            longevity_records = None
+            continue
         query = selected.disease if selected.disease is not None else read_line("Disease name: ")
         if selected.catalog is None:
             try:
@@ -956,15 +1002,32 @@ def _run(
         disease = chosen_instead[-1]
     args = selected
 
-    print(f"Confirmed: {disease.name} ({disease.disease_id})")
-    log().info("confirmed disease %s (%s)", disease.name, disease.disease_id)
+    search_context = ""
+    longevity_targets = {}
+    if args.longevity_search:
+        source = "Curated human targets searched in RCSB PDB."
+        if args.structures_json is not None:
+            source = "Local structure file used instead of a live search."
+        else:
+            found_accessions = {row.accession for row in longevity_records or ()}
+            longevity_targets = {
+                target.accession: target for target in LONGEVITY_TARGETS if target.accession in found_accessions
+            }
+        search_context = f"{disease.name}. {source} {LONGEVITY_SCOPE_NOTE}"
+        print(search_context)
+        for target in longevity_targets.values():
+            print(f"  {target.symbol} ({target.accession}) — {target.research}. PMID {target.pmid}")
+        log().info("selected structure search protocol %s", disease.disease_id)
+    else:
+        print(f"Confirmed: {disease.name} ({disease.disease_id})")
+        log().info("confirmed disease %s (%s)", disease.name, disease.disease_id)
     # ``--accept-only`` already skipped the disease page. It skips this page too.
     # A normal panel confirms the disease first, then chooses the biology.
     # Reactome and STRING return a JSON list. ``get`` accepts an object only.
     reader = read_value or get_json_value
     focus = (
         None
-        if not args.ui or args.accept_only
+        if args.longevity_search or not args.ui or args.accept_only
         else _biological_focus(panel, disease, args, post=post, read_value=reader)
     )
     extra_accessions: list[str] = []
@@ -980,20 +1043,23 @@ def _run(
             focus.mechanism,
             bool(focus.target.strip()),
         )
-    try:
-        records = _load_records(
-            args.structures_json,
-            disease.disease_id,
-            post=post,
-            get=get,
-            records=entry_records,
-            extra_accessions=extra_accessions,
-            extra_symbols=extra_symbols,
-            read_value=reader,
-        )
-    except (OSError, ValueError) as exc:
-        _fail(f"Structure lookup failed: {exc}")
-        return 2
+    if longevity_records is not None:
+        records = longevity_records
+    else:
+        try:
+            records = _load_records(
+                args.structures_json,
+                disease.disease_id,
+                post=post,
+                get=get,
+                records=entry_records,
+                extra_accessions=extra_accessions,
+                extra_symbols=extra_symbols,
+                read_value=reader,
+            )
+        except (OSError, ValueError) as exc:
+            _fail(f"Structure lookup failed: {exc}")
+            return 2
     if not records:
         print(f"No atomic structures found for {disease.name}.")
         return 0
@@ -1008,7 +1074,7 @@ def _run(
         print(f"Custom target: {kept}")
         log().info("custom target %s", kept)
     grouped = group_options(records)
-    flat = _print_structures(grouped)
+    flat = _print_structures(grouped, longevity_targets)
     if report is not None:
         report(
             "structure_options",
@@ -1089,6 +1155,8 @@ def _run(
                 notice=notice,
                 transcript=transcript,
                 focus=focus,
+                search_context=search_context,
+                longevity_targets=longevity_targets,
             )
             notice = ""
             # A ticked earlier reply is part of the message. The typed question
@@ -1451,6 +1519,7 @@ def _run(
             live_disease=args.catalog is None,
             focus=focus,
             collected=collected,
+            longevity=args.longevity_search,
         ),
     )
     panel.note_closing(lines, screens)
