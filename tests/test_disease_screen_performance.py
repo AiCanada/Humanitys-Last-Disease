@@ -25,6 +25,15 @@ def test_every_registered_method_explains_its_evidence_and_experimental_use():
         assert choice.performance["summary"] != "client edit"
 
 
+def test_no_two_methods_share_one_validation_summary():
+    """A reader who cannot tell which screen produced a number cannot weigh either one."""
+    summaries: dict[str, list[str]] = {}
+    for method in screen_selection.METHODS:
+        record = screen_selection.Choice(method, True, True, False, "Manual selection").as_record()
+        summaries.setdefault(record["performance"]["summary"], []).append(method.key)
+    assert [keys for keys in summaries.values() if len(keys) > 1] == []
+
+
 def test_fallback_for_a_new_method_and_attribution_of_saved_benchmarks():
     fresh = screen_performance.for_method("bayesherg", "compute")
     saved = screen_performance.for_method("bayesherg", "recorded_evidence")

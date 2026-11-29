@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Program name drafts</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bungee&family=Russo+One&display=swap" rel="stylesheet">
+<style>
+  body { margin: 0; background: #fff; color: #111;
+    font: 14px/1.4 "Segoe UI", sans-serif; }
+  header, section { padding: 16px 20px 4px; }
+  h2 { margin: 18px 0 8px; font-size: 15px; font-weight: 700; }
+  p.note { margin: 0 0 12px; max-width: 70rem; color: #333; }
+  .opt { margin: 0 0 22px; padding: 0; background: none; border: 0; }
+  .opt .n { display: block; margin: 0 0 4px; font: 600 12px/1 "Segoe UI", sans-serif;
+    letter-spacing: 0.04em; color: #444; }
+  .row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+    column-gap: 12px; background: none; }
+  .mark, .name { background: none; }
+  .mark .a, .mark .b, .name {
+    font-style: italic; font-weight: 900; letter-spacing: 0.04em; line-height: 0.95;
+    paint-order: stroke fill; background: none; }
+  .mark .a { display: block; font-size: clamp(22px, 4vw, 36px); }
+  .mark .b { display: block; margin-top: 4px; font-size: 13px; letter-spacing: 0.08em;
+    text-transform: uppercase; }
+  .name { grid-column: 2; margin: 0; text-align: center; font-size: 22px; }
+  .face { font-family: Impact, Haettenschweiler, "Arial Narrow", "Arial Black", sans-serif; }
+  .sf1 { font-family: "Russo One", Impact, sans-serif; font-style: normal; letter-spacing: 0.02em; }
+  .sf2 { font-family: Bungee, Impact, sans-serif; font-style: normal; letter-spacing: 0.01em; }
+</style>
+</head>
+<body>
+<header>
+  <h2>Same font, 20 color pairs</h2>
+  <p class="note">Impact, the face already on the panel. Each sample is two colors only: the letter fill and an orange-family or contrasting outline. The colored outline is repeated downward so the letters look raised, with a wider black outline around each letter. Nothing is drawn behind the words.</p>
+</header>
+<main id="board"></main>
+<section>
+  <h2>Two arcade poster faces</h2>
+  <p class="note">The Street Fighter logo is a Capcom face and is not a free font, so it is not embedded. These two are free faces in that heavy poster style, shown with the same blue fill and the orange taken from the logo you supplied.</p>
+  <div class="opt">
+    <span class="n">Arcade A · Russo One</span>
+    <div class="row sf1" style="--fill:#1565b8;--edge:#e03828;--deep:#c03028">
+      <div class="mark"><span class="a">PROJECT H.U.M.A.N&nbsp;&nbsp;&nbsp;V0.8888</span><span class="b">High Utility Molecular Affinity Nexus</span></div>
+      <p class="name">Humanity's Last Disease</p>
+    </div>
+  </div>
+  <div class="opt">
+    <span class="n">Arcade B · Bungee</span>
+    <div class="row sf2" style="--fill:#1565b8;--edge:#e03828;--deep:#c03028">
+      <div class="mark"><span class="a">PROJECT H.U.M.A.N&nbsp;&nbsp;&nbsp;V0.8888</span><span class="b">High Utility Molecular Affinity Nexus</span></div>
+      <p class="name">Humanity's Last Disease</p>
+    </div>
+  </div>
+</section>
+<script>
+var pairs = [
+  ["#1565b8", "#e03828", "#c03028"],
+  ["#0b6e4f", "#e03828", "#c03028"],
+  ["#0a3d8f", "#ff7a18", "#d35400"],
+  ["#083b7a", "#ff4d00", "#c2410c"],
+  ["#1a237e", "#ff6d00", "#e65100"],
+  ["#004d40", "#ff6f00", "#e65100"],
+  ["#b71c1c", "#ffd54f", "#f9a825"],
+  ["#1b5e20", "#ffeb3b", "#f9a825"],
+  ["#0d47a1", "#ffea00", "#f57f17"],
+  ["#212121", "#ff6d00", "#e65100"],
+  ["#4a148c", "#ff9100", "#ef6c00"],
+  ["#006064", "#ffab00", "#ff8f00"],
+  ["#bf360c", "#ffe082", "#ffca28"],
+  ["#1a237e", "#69f0ae", "#00c853"],
+  ["#880e4f", "#ffd180", "#ffab40"],
+  ["#01579b", "#ff8a65", "#f4511e"],
+  ["#311b92", "#ff7043", "#e64a19"],
+  ["#1b5e20", "#ffcc80", "#ffb74d"],
+  ["#263238", "#ff5722", "#e64a19"],
+  ["#0d47a1", "#ffab91", "#ff8a65"]
+];
+var board = document.getElementById("board");
+pairs.forEach(function (pair, index) {
+  var block = document.createElement("div");
+  block.className = "opt";
+  block.innerHTML =
+    '<span class="n">' + (index + 1) + " · fill " + pair[0] + " · outline " + pair[1] + "</span>" +
+    '<div class="row face" style="--fill:' + pair[0] + ";--edge:" + pair[1] + ";--deep:" + pair[2] + '">' +
+    '<div class="mark"><span class="a">PROJECT H.U.M.A.N&nbsp;&nbsp;&nbsp;V0.8888</span>' +
+    '<span class="b">High Utility Molecular Affinity Nexus</span></div>' +
+    '<p class="name">Humanity\'s Last Disease</p></div>';
+  board.appendChild(block);
+});
+var style = document.createElement("style");
+var ring = [];
+for (var d = 1; d <= 3; d++) {
+  [[d, 0], [-d, 0], [0, d], [0, -d], [d, d], [d, -d], [-d, d], [-d, -d]].forEach(function (offset) {
+    ring.push(offset[0] + "px " + offset[1] + "px 0 #111");
+  });
+}
+style.textContent = ".face .a,.face .b,.face .name,.sf1 .a,.sf1 .b,.sf1 .name,.sf2 .a,.sf2 .b,.sf2 .name{" +
+  "color:var(--fill);-webkit-text-stroke:2px var(--edge);" +
+  "text-shadow:" + ring.join(",") + "," +
+  "3px 4px 0 var(--edge),4px 5px 0 var(--edge),5px 6px 0 var(--deep),6px 7px 0 var(--deep);}";
+document.head.appendChild(style);
+</script>
+</body>
+</html>

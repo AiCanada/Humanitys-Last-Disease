@@ -419,9 +419,26 @@ form.landing > :not(h1):not(.page-actions-top) { grid-column: 1 / -1; }
    middle of whatever is left over beside the title. */
 .title-row { display: grid; grid-template-columns: 1fr auto 1fr;
   align-items: center; column-gap: 12px; margin: 0 0 12px; }
-.title-row > h1 { grid-column: 1; margin: 0; }
-.title-row > .project-name { grid-column: 2; margin: 0; text-align: center;
-  font-size: 20px; font-weight: 700; }
+.title-row > h1.wordmark { grid-column: 1; justify-self: start; margin: 0;
+  padding: 0; text-align: left; background: none; box-shadow: none; }
+.title-row > .project-name { grid-column: 2; margin: 0; text-align: center; }
+.wordmark-main, .wordmark-bar, .title-row > .project-name {
+  font-family: "Russo One", Impact, Haettenschweiler, sans-serif;
+  font-style: normal; font-weight: 400; letter-spacing: 0.02em; line-height: 0.95;
+  color: #1565b8; -webkit-text-stroke: 2px #e03828; paint-order: stroke fill;
+  text-shadow:
+    -1px 0 0 #111, 1px 0 0 #111, 0 -1px 0 #111, 0 1px 0 #111,
+    -1px -1px 0 #111, 1px -1px 0 #111, -1px 1px 0 #111, 1px 1px 0 #111,
+    -2px 0 0 #111, 2px 0 0 #111, 0 -2px 0 #111, 0 2px 0 #111,
+    -2px -2px 0 #111, 2px -2px 0 #111, -2px 2px 0 #111, 2px 2px 0 #111,
+    -3px 0 0 #111, 3px 0 0 #111, 0 -3px 0 #111, 0 3px 0 #111,
+    -3px -3px 0 #111, 3px -3px 0 #111, -3px 3px 0 #111, 3px 3px 0 #111,
+    3px 4px 0 #e03828, 4px 5px 0 #e03828, 5px 6px 0 #c03028, 6px 7px 0 #c03028; }
+.wordmark-main { display: block; font-size: clamp(22px, 4vw, 36px); }
+.wordmark-bar { display: block; margin: 4px 0 0; padding: 0; background: none;
+  font-size: 19px; letter-spacing: 0.06em; text-transform: uppercase; }
+.title-row > .project-name { font-size: 22px; }
+
 .step-title { margin: 0 0 12px; font-size: 20px; font-weight: 700; }
 .page-actions-top button { margin: 0; padding: 6px 10px; font-size: 13px; white-space: nowrap; }
 .file-picks { display: grid; gap: 6px; margin: 0 0 9px; }
@@ -5826,6 +5843,9 @@ def _page(title: str, body: str, submit: str, *, restart: bool = True) -> str:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_esc(" ".join(PANEL_TITLE.splitlines()))}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Russo+One&amp;display=swap" rel="stylesheet">
 <style>{_PAGE_STYLE}</style>
 </head>
 <body>
@@ -5879,9 +5899,20 @@ setTimeout(function () { window.close(); }, 200);
 
 
 def _heading(title: str) -> str:
-    """The page title. A second line stays on its own row, and repeated spaces stay."""
+    """The wordmark. Line one is the name. Line two sits in the bar under it.
+
+    ``PROJECT_NAME`` is not in this heading. It stays in the centre of the
+    title row. Repeated spaces in the wordmark stay.
+    """
     lines = [_heading_line(line) for line in title.splitlines() if line]
-    return "<h1>" + "<br>".join(lines) + "</h1>\n"
+    main = lines[0] if lines else ""
+    bar = lines[1] if len(lines) > 1 else ""
+    return (
+        '<h1 class="wordmark">'
+        f'<span class="wordmark-main">{main}</span>'
+        f'<span class="wordmark-bar">{bar}</span>'
+        "</h1>\n"
+    )
 
 
 def _heading_line(line: str) -> str:

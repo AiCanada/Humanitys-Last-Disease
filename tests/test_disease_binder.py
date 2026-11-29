@@ -4091,8 +4091,11 @@ def test_the_structures_directory_shows_the_screen_for_the_open_folder(tmp_path)
 def test_the_option_panel_uses_dropdowns_and_tick_boxes():
     html = render_options(OptionForm())
     first, second = PANEL_TITLE.splitlines()
-    assert f"<h1>{first.replace('   ', '&nbsp;&nbsp;&nbsp;')}<br>{second}</h1>" in html
+    assert f'<span class="wordmark-main">{first.replace("   ", "&nbsp;&nbsp;&nbsp;")}</span>' in html
+    assert f'<span class="wordmark-bar">{second}</span>' in html
+    assert "Humanity&#x27;s Last Disease" in html
     assert f"<title>{first} {second}</title>" in html
+    assert '<p class="project-name">Humanity&#x27;s Last Disease</p>' in html
     assert "RFD4 cure" not in html
     assert '<select name="binder_kind"' in html
     assert '<select name="where"' in html
@@ -7562,7 +7565,12 @@ def test_the_compare_page_carries_the_structure_page_controls_and_both_listings(
 
 def test_every_panel_page_shows_the_project_title_at_the_top():
     first, second = PANEL_TITLE.splitlines()
-    brand = f"<h1>{first.replace('   ', '&nbsp;&nbsp;&nbsp;')}<br>{second}</h1>"
+    brand = (
+        '<h1 class="wordmark">'
+        f'<span class="wordmark-main">{first.replace("   ", "&nbsp;&nbsp;&nbsp;")}</span>'
+        f'<span class="wordmark-bar">{second}</span>'
+        "</h1>"
+    )
     title = f"<title>{first} {second}</title>"
     disease = Disease(name="Asthma", disease_id="EFO_0000270")
     empty = {"confirmed": [], "in_both": [], "only_program": [], "only_llm": []}
@@ -7575,11 +7583,11 @@ def test_every_panel_page_shows_the_project_title_at_the_top():
         "Confirm inference": render_inference(1),
     }
     for name, page in named.items():
-        assert page.count("<h1>") == 1
+        assert page.count('<h1 class="wordmark">') == 1
         assert page.index(brand) < page.index(f'<p class="step-title">{name}</p>')
         assert title in page
     for page in (render_options(OptionForm()), _done_page()):
-        assert page.count("<h1>") == 1
+        assert page.count('<h1 class="wordmark">') == 1
         assert brand in page
         assert '<p class="step-title">' not in page
         assert title in page
@@ -7592,8 +7600,14 @@ def test_the_choose_structures_page_carries_the_llm_search_at_the_top():
 
     assert "<h2>LLM search</h2>" in page
     first, second = PANEL_TITLE.splitlines()
-    brand = f"<h1>{first.replace('   ', '&nbsp;&nbsp;&nbsp;')}<br>{second}</h1>"
+    brand = (
+        '<h1 class="wordmark">'
+        f'<span class="wordmark-main">{first.replace("   ", "&nbsp;&nbsp;&nbsp;")}</span>'
+        f'<span class="wordmark-bar">{second}</span>'
+        "</h1>"
+    )
     assert brand in page
+    assert '<p class="project-name">Humanity&#x27;s Last Disease</p>' in page
     assert '<p class="step-title">Choose structures</p>' in page
     assert 'class="page-actions page-actions-top"' in page
     assert page.index(brand) < page.index('<p class="step-title">Choose structures</p>')
