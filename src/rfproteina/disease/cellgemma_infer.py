@@ -8,6 +8,7 @@ own ``top_k`` and ``top_p``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from collections.abc import Mapping
@@ -83,10 +84,25 @@ def _device_map(torch) -> dict:
     return {"device_map": "auto"}
 
 
+def _load_decoder_weights(path: Path, job: dict):
+    import safetensors.torch
+
+    # Standalone jobs written before decoder fingerprints used the snapshot directly.
+    if "decoder_weights_sha256" not in job and "decoder_weights_size" not in job:
+        return safetensors.torch.load_file(path)
+    size = job.get("decoder_weights_size")
+    if type(size) is not int or size <= 0:
+        raise ValueError("The CellGemma job has no valid decoder weight size.")
+    with path.open("rb") as stream:
+        raw = stream.read(size + 1)
+    if len(raw) != size or hashlib.sha256(raw).hexdigest() != job.get("decoder_weights_sha256"):
+        raise ValueError("A CellGemma model file changed during screening. Run this screen again.")
+    return safetensors.torch.load(raw)
+
+
 def predict(model_dir: Path, job: dict) -> dict:
     """Return the generated text and one decoder row per named gene."""
     import torch
-    import safetensors.torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     dataset = job["dataset"]
@@ -152,7 +168,7 @@ def predict(model_dir: Path, job: dict) -> dict:
     if mentions and ended and job["decoder_matches_perturbations"] and not expression_scope_issues(job):
         decoder = _decoder_class(torch)(decoder_config["input_dim"], decoder_config["hidden_dims"])
         weights = model_dir / "decoders" / dataset / "model.safetensors"
-        decoder.load_state_dict(safetensors.torch.load_file(weights))
+        decoder.load_state_dict(_load_decoder_weights(weights, job))
         decoder.eval()
         task = [0.0] * 7 + [1.0]
         features = []

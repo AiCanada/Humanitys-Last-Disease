@@ -470,10 +470,31 @@ def test_replacing_decoder_during_screen_invalidates_result(tmp_path, monkeypatc
     monkeypatch.setenv("CELLGEMMA_MODEL", str(snapshot))
     _manifest(tmp_path)
     decoder = snapshot / "decoders" / "tahoe" / "model.safetensors"
+    # Simulate a filesystem that reports identical metadata for both same-length writes.
+    initial_stats = cellgemma._snapshot_files(snapshot, "tahoe")
+    monkeypatch.setattr(cellgemma, "_snapshot_files", lambda root, dataset: initial_stats)
     _worker(tmp_path, monkeypatch, edit=lambda: decoder.write_bytes(b"updated"))
     receipt = cellgemma.SCREEN.run(tmp_path, "compound_01")
     assert receipt["status"] == "untested" and "model file changed" in receipt["blocker"]
     assert "genes" not in receipt
+
+
+def test_worker_loads_only_the_fingerprinted_decoder_bytes(tmp_path):
+    import safetensors.torch
+    import torch
+
+    from rfproteina.disease.cellgemma_infer import _load_decoder_weights
+
+    weights = tmp_path / "model.safetensors"
+    original = safetensors.torch.save({"weight": torch.tensor([1.0])})
+    weights.write_bytes(original)
+    job = {"decoder_weights_sha256": hashlib.sha256(original).hexdigest(), "decoder_weights_size": len(original)}
+    assert _load_decoder_weights(weights, job)["weight"].item() == 1.0
+    weights.write_bytes(safetensors.torch.save({"weight": torch.tensor([2.0])}))
+    assert weights.stat().st_size == len(original)
+    with pytest.raises(ValueError, match="model file changed"):
+        _load_decoder_weights(weights, job)
+    assert _load_decoder_weights(weights, {})["weight"].item() == 2.0
 
 
 def _dong(model: Path) -> None:

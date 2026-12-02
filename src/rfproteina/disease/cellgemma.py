@@ -182,6 +182,12 @@ def _snapshot_files(root: Path, dataset: str) -> dict[str, os.stat_result]:
     }
 
 
+def _decoder_digest(weights: Path, size: int) -> str:
+    # Hub cache snapshots may link to a shared blob. Read the resolved regular file.
+    raw = read_regular(weights.resolve(strict=True), size, "decoder weights", InputError)
+    return hashlib.sha256(raw).hexdigest()
+
+
 def _download_revision(root: Path, files: Mapping[str, os.stat_result]) -> str | None:
     """The common commit recorded by the Hub local-dir downloader for these files."""
     commits = set()
@@ -992,7 +998,13 @@ def measure(directory: Path, settings: dict) -> dict:
     if not isinstance(dataset, str) or dataset not in DECODERS:
         raise InputError("The dataset must name one bundled CellGemma decoder.")
     files = _snapshot_files(snapshot, dataset)
+    weights_name = f"decoders/{dataset}/model.safetensors"
+    weights = snapshot / weights_name
+    weights_size = files[weights_name].st_size
+    weights_sha256 = _decoder_digest(weights, weights_size)
     job = prepare_job(directory, settings, snapshot=snapshot)
+    job["decoder_weights_sha256"] = weights_sha256
+    job["decoder_weights_size"] = weights_size
     python = inference_python()
     worker = worker_path()
     root = checkout_root()
@@ -1034,7 +1046,7 @@ def measure(directory: Path, settings: dict) -> dict:
         not os.path.samestat(before, current[name]) or before.st_size != current[name].st_size
         or before.st_mtime_ns != current[name].st_mtime_ns or before.st_ctime_ns != current[name].st_ctime_ns
         for name, before in files.items()
-    ):
+    ) or _decoder_digest(weights, weights_size) != weights_sha256:
         raise InputError("A CellGemma model file changed during screening. Run this screen again.")
     revision = _download_revision(snapshot, files)
     checked = _check_worker_payload(job, payload)
@@ -1056,6 +1068,7 @@ def measure(directory: Path, settings: dict) -> dict:
         "control_cell_id": job["cell_id"],
         "control_sha256": job["control_sha256"],
         "mean_delta_global_sha256": job["mean_delta_global_sha256"],
+        "decoder_weights_sha256": weights_sha256,
         "control_source_sha256": job["control_source_sha256"],
         "control_source_dataset": job["control_source_dataset"],
         "control_assay_matched": job["control_assay_matched"],
