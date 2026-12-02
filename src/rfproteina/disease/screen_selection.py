@@ -348,7 +348,8 @@ METHODS = (
 METHODS += tuple(
     Method(
         screen.key, screen.label, screen.kinds, screen.picker_inputs,
-        "Local result reader" if screen.operation == "native_result_reader" else "Local CPU calculation",
+        getattr(screen, "workload", "Local result reader" if screen.operation == "native_result_reader"
+                else "Local CPU calculation"),
         screen.purpose, default=False, operation=screen.operation,
     )
     for screen in catalogue_methods.SCREENS

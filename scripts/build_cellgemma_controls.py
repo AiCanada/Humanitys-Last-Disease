@@ -18,6 +18,7 @@ It is read from ``DATA_PATH/cellgemma/reference`` and is not a training control.
 
 from __future__ import annotations
 
+import argparse
 import csv
 import hashlib
 import json
@@ -28,15 +29,17 @@ from pathlib import Path
 
 from rfproteina.disease.cellgemma import (
     DECODERS,
+    build_control_document,
     bundled_cell,
     bundled_cover,
     bundled_dataset_names,
-    build_control_document,
     control_from_bundled_cell,
     library_log1p,
     mean_shift_genes,
     model_dir,
     prefer_gene_id,
+    read_control_pair,
+    read_decoder_mean,
 )
 
 _DEPMAP_FILE = "OmicsExpressionGenesExpectedCountProfile.csv"
@@ -66,7 +69,7 @@ def _unquote(value: str) -> str:
 
 
 def _ensure_data_path() -> None:
-    if os.environ.get("DATA_PATH", "").strip():
+    if os.environ.get("DATA_PATH", "").strip() or os.environ.get("CELLGEMMA_MODEL", "").strip():
         return
     env_file = Path(__file__).resolve().parent.parent / ".env.local"
     if not env_file.is_file():
@@ -316,12 +319,7 @@ def _write_partial(dataset: str, destination: Path, approved, previous, alias, b
             "tissue": tissue["tissue"],
             "genes": gtex_added,
         }
-    (destination / f"{dataset}.json").write_text(
-        json.dumps(document, separators=(",", ":")), encoding="utf-8"
-    )
-    (destination / f"{dataset}.source.json").write_text(
-        json.dumps(provenance, indent=2) + "\n", encoding="utf-8"
-    )
+    _write_new_pair(destination, dataset, document, provenance)
     print(
         f"wrote {dataset} genes={provenance['gene_count']} "
         f"from {source} cell 0 plus {len(added)} DepMap {fill['cell_line']} genes "
@@ -330,49 +328,107 @@ def _write_partial(dataset: str, destination: Path, approved, previous, alias, b
     return True
 
 
-def main() -> int:
-    _ensure_data_path()
-    root = model_dir()
-    if root is None or not root.is_dir():
-        raise SystemExit("CellGemma is not installed.")
-    reference = root.parent / "reference"
+def _write_new_pair(destination: Path, dataset: str, document: dict, provenance: dict) -> None:
+    raw = json.dumps(document, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    receipt = {
+        **provenance,
+        "control_sha256": hashlib.sha256(raw).hexdigest(),
+        "mean_delta_global_sha256": read_decoder_mean(dataset).sha256,
+    }
+    metadata = (json.dumps(receipt, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    # Exclusive creation also protects pairs installed after the initial scan.
+    created = []
+    try:
+        for name, content in ((f"{dataset}.source.json", metadata), (f"{dataset}.json", raw)):
+            path = destination / name
+            with path.open("xb") as handle:
+                created.append(path)
+                handle.write(content)
+    except BaseException:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        raise
+
+
+def _verified_pair(destination: Path, dataset: str) -> bool:
+    """Return False only for a completely absent pair."""
+    control_name = f"{dataset}.json"
+    source = destination / f"{dataset}.source.json"
+    present = (os.path.lexists(destination / control_name), os.path.lexists(source))
+    if not any(present):
+        return False
+    if not all(present):
+        missing = source.name if present[0] else control_name
+        raise ValueError(f"incomplete pair, missing {missing}")
+    mean = read_decoder_mean(dataset)
+    read_control_pair(destination, dataset, control_name, source.name, list(mean.deltas), mean_sha256=mean.sha256)
+    return True
+
+
+def _reference_tables(reference: Path) -> tuple[dict, ...]:
     hgnc_path = reference / "hgnc_complete_set.txt"
     depmap_path = reference / _DEPMAP_FILE
     if not hgnc_path.is_file() or not depmap_path.is_file():
         raise SystemExit("The HGNC table or the DepMap expected-count table is not installed.")
-    digest = hashlib.md5(depmap_path.read_bytes()).hexdigest()
+    with depmap_path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "md5").hexdigest()
     if digest != _DEPMAP_MD5:
         raise SystemExit("The DepMap expected-count table does not match the 24Q4 file.")
     approved, previous, alias, by_id = _load_hgnc(hgnc_path)
     profiles = _depmap_profiles(depmap_path)
     gtex_path = reference / _GTEX_FILE
     gtex = json.loads(gtex_path.read_text(encoding="utf-8")) if gtex_path.is_file() else {}
+    return approved, previous, alias, by_id, profiles, gtex
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build reference control profiles for decoders without bundled cells.")
+    parser.add_argument("--output-dir", type=Path, help="Use this directory for the controls and their source records.")
+    parser.add_argument("--check", action="store_true", help="Verify every required control and source record.")
+    options = parser.parse_args(argv)
+    _ensure_data_path()
+    root = model_dir()
+    if root is None or not root.is_dir():
+        raise SystemExit("CellGemma is not installed.")
     bundled = bundled_dataset_names()
-    destination = root.parent / "controls"
-    destination.mkdir(parents=True, exist_ok=True)
-    written = 0
-    for dataset in DECODERS:
-        if dataset in bundled:
-            continue
-        source = bundled_cover(dataset)
-        if source is not None:
-            document, provenance = control_from_bundled_cell(dataset, source, 0)
-            (destination / f"{dataset}.json").write_text(
-                json.dumps(document, separators=(",", ":")), encoding="utf-8"
-            )
-            (destination / f"{dataset}.source.json").write_text(
-                json.dumps(provenance, indent=2) + "\n", encoding="utf-8"
-            )
-            print(
-                f"wrote {dataset} genes={provenance['gene_count']} "
-                f"from {provenance['source_dataset']} cell {provenance['source_cell_index']}"
-            )
-            written += 1
-            continue
-        if _write_partial(dataset, destination, approved, previous, alias, by_id, profiles, gtex):
-            written += 1
-    print(f"wrote {written}")
-    return 0
+    destination = options.output_dir or root.parent / "controls"
+    required = [dataset for dataset in DECODERS if dataset not in bundled]
+    missing = []
+    verified = 0
+    invalid = False
+    for dataset in required:
+        try:
+            if _verified_pair(destination, dataset):
+                print(f"verified {dataset}")
+                verified += 1
+            else:
+                missing.append(dataset)
+                if options.check:
+                    print(f"missing {dataset}")
+        except (OSError, ValueError, OverflowError, RecursionError) as error:
+            print(f"invalid {dataset}: {error}", file=sys.stderr)
+            invalid = True
+    if missing and not options.check and not invalid:
+        destination.mkdir(parents=True, exist_ok=True)
+        tables = None
+        for dataset in missing:
+            try:
+                source = bundled_cover(dataset)
+                if source is None:
+                    if tables is None:
+                        tables = _reference_tables(root.parent / "reference")
+                    if not _write_partial(dataset, destination, *tables):
+                        continue
+                else:
+                    document, provenance = control_from_bundled_cell(dataset, source, 0)
+                    _write_new_pair(destination, dataset, document, provenance)
+                    print(f"wrote {dataset} genes={provenance['gene_count']} from {source} cell 0")
+                if _verified_pair(destination, dataset):
+                    verified += 1
+            except (OSError, ValueError, OverflowError, RecursionError) as error:
+                print(f"could not build {dataset}: {error}", file=sys.stderr)
+    print(f"verified {verified} of {len(required)} required control profiles")
+    return 0 if verified == len(required) else 1
 
 
 if __name__ == "__main__":

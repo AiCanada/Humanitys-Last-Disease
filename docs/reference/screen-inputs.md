@@ -243,27 +243,65 @@ another assay or the probability that a new compound interferes.
 
 ## CellGemma residual gene response
 
-This optional screen predicts the residual genes a described perturbation moves in one
-control cell, then reconstructs expression with that dataset's decoder. It reads
-the local snapshot of `google/cellgemma-e4b` and does not download at screen time.
-Install it once from the repository root:
+This optional screen reports which genes the model expects to respond differently from
+their typical response across treatments in one dataset. A plus means above that
+expectation and a minus means below it. Earlier genes in each direction have a larger
+predicted departure. For each eligible gene, the decoder estimates the change from its
+expression in the selected control profile. The units come from adjusting the RNA counts for
+the total amount read and applying a log scale. For example, a gene that usually rises
+sharply could rise just a little. It could have a minus sign in the list and a positive
+numerical change from the control.
+
+CellGemma reads its local snapshot of `google/cellgemma-e4b`. Run the installer once from the repository root.
 
 ```sh
 python scripts/install_cellgemma.py
 ```
 
-The snapshot is the whole repository: the language-model weights, the tokenizer, every
+Use `python scripts/install_cellgemma.py --have` to check the selected snapshot and the
+local interpreter. Set `CELLGEMMA_MODEL` to use a complete snapshot already on disk.
+
+The snapshot contains the language-model weights, the tokenizer, every
 bundled decoder, `controls_sample.json` and `kg_sentences.json`. The decoders are
 `tahoe`, `l1000`, `emeraldbay`, `sciplex`, `hepg2`, `jurkat`, `k562`, `rpe1`, `vcc`,
 `norman`, `parse`, `dong` and `tisch`. This revision's sample controls cover `tahoe`
 and `k562` only. Set `cell_index` for those two and omit `control_file`.
 
-A real `control_file` whose genes match that decoder's mean shift is what the other
-screens need. Those decoders are `l1000`, `emeraldbay`, `sciplex`, `hepg2`, `jurkat`,
-`rpe1`, `vcc`, `norman`, `parse`, `dong` and `tisch`. Omit `cell_index` for them.
+For the other eleven decoders, omit both `cell_index` and `control_file` to use the
+installed reference for the selected dataset. The picker checks that the profile and
+its source record are available. When you run the screen, it copies both files from
+the `controls/` folder beside the model snapshot (normally `DATA_PATH/cellgemma/controls/`)
+into the finished run. If the source record names a SHA-256 for the decoder's mean
+response, screening checks it against the local `mean_delta_global.json`.
+For SciPlex it writes `"control_file": "sciplex.json"` and
+`"control_source_file": "sciplex.source.json"` in the run's `cellgemma.json`.
+The source record describes the cell context and any contributions from other studies.
+Subsequent runs use these saved copies. A conflicting filename or an invalid reference
+leaves the screen **untested** and the existing files intact.
 
-Build a control file from a bundled cell when that cell already measures every
-mean-shift gene:
+The local reference set has the following origins.
+
+| Decoders | Control profile |
+| --- | --- |
+| EmeraldBay, SciPlex | Vehicle-treated cells from each original study. |
+| L1000 | An A549 vehicle-control well on Broad's Level 3 scale. Broad measured 965 of the decoder's features directly and inferred the other 10,958. |
+| VCC, Norman | Non-targeting controls from each original study. |
+| HepG2, Jurkat, RPE1 | Gene-matched projections of the bundled K562 profile. |
+| Dong, Parse | Gene-matched projections of the bundled Tahoe profile. |
+| TISCH | A compatibility profile combining two pretreatment tumor-cell sources and the bundled Tahoe profile. |
+
+Gene coverage establishes that a decoder can read a file. For an assay-specific
+comparison, check that the profile also represents the intended sample, technology and
+normalization. [CellGemma preprocessing and assay-specific scales](https://storage.googleapis.com/deepmind-media/gemma/cellgemma-report.pdf#page=31)
+
+Verify all eleven installed profiles and their source records:
+
+```sh
+python scripts/build_cellgemma_controls.py --check
+```
+
+The builder preserves verified pairs. It can build cross-study reference profiles from
+the local tables below and reports which decoders still lack measured features:
 
 ```sh
 python scripts/build_cellgemma_controls.py
@@ -288,18 +326,29 @@ The rows used for genes missing from a K562 cell are K562 (`ACH-000551`,
 `PR-jYCMWD`). The DepMap rows and the GTEx samples are bulk RNA-seq, not the
 decoder's training cells.
 
-`control_file` names a run-local JSON file of at most 8 MiB. The object has `genes` and
+To choose your own control, set `control_file` to a run-local JSON file of at most 8 MiB.
+An explicit profile takes precedence over the installed reference. The object has `genes` and
 `expression`, and nothing else. The arrays are the same length, and each expression
 value belongs to the gene at the same index. The gene set must be exactly the keys of
 that decoder's `decoders/<dataset>/mean_delta_global.json`. Names are matched after
-uppercasing. Expression is that cell's library-size-normalized log1p value, the
-baseline preprocessing stated on the model card. The measurement records the
-SHA-256 of that file and stops if the file changes while the screen is running.
+uppercasing. A profile paired with a source record must also follow the decoder's gene
+order. Expression uses the decoder's baseline scale. Count-based references
+record their library-size normalization and log1p transform; L1000 retains the
+source platform's processed values. The measurement records the SHA-256 of the profile
+and, when selected, its source record. A change to either file during screening
+invalidates the result.
+A supplied profile can combine measurements from different sources. Even when the treatment
+and decoder belong to the same assay family, check the cell context, technology and
+normalization before interpreting a numerical change. [Google DeepMind decoder guidance](https://huggingface.co/google/cellgemma-e4b#5-choosing-an-expressiondecoder)
 
 Place `cellgemma.json` in the finished run. A small-molecule entry uses the candidate's
-SMILES from `ligand_candidates.tsv` when that row exists. A gene knockdown or a cytokine
-uses the gene's sentence from the snapshot. A clinical entry is the treatment name.
-More than one entry is a combinatorial perturbation, written one after another.
+SMILES from `ligand_candidates.tsv` when that row exists. Duplicate rows for that
+candidate or an unreadable table block the screen. The receipt records the table's
+SHA-256 when the table is present, and a change during execution invalidates the result.
+If a manifest lists several drugs, supply a SMILES for each one. At least one must match
+the candidate's nominated structure when its row is present. A gene knockdown or a
+cytokine uses the gene's sentence from the snapshot. A clinical entry is the treatment name.
+The screen presents combination entries to the model in their manifest order.
 
 ```json
 {
@@ -312,24 +361,48 @@ More than one entry is a combinatorial perturbation, written one after another.
 }
 ```
 
-A decoder without a bundled cell uses the same perturbation entries and replaces
-`cell_index` with `control_file`:
+A minimal SciPlex manifest uses the installed reference automatically.
 
 ```json
 {
-  "candidate_id": "ifng",
-  "dataset": "dong",
-  "control_file": "dong_control.json",
+  "candidate_id": "compound_01",
+  "dataset": "sciplex",
   "perturbations": [
-    {"kind": "cytokine", "gene": "IFNG"}
+    {"kind": "small_molecule", "drug_name": "Panobinostat", "concentration": "0.5 uM"}
   ]
 }
 ```
 
-Sampling is the model card's evaluation setup: sampling on, temperature 0.7, and 8192
-new tokens, plus the snapshot's `top_k` and `top_p`. The result is one sample. It is
-not a pass mark. The weights are about 15.5 GB in bfloat16. An 8 GB GPU cannot hold
-them, so the runner keeps the model in system memory.
+Each result records one sample. Read the count of distinct genes separately from the count
+of signed mentions. A gene can appear twice, even once in each direction. The list retains
+both mentions. For new results, the screen reports **untested** when it recognizes no gene.
+It reports **partial** if the output was cut short, its end could not be verified, the
+decoder belongs to a different type of experiment, or the source record marks the control
+as unmatched. For those partial results, the screen keeps the recognized mentions and
+withholds numerical expression estimates. For example, the Norman training study increased
+gene expression. A knockdown requests a reduction, so a Norman knockdown result can report
+only the sampled gene list. [Norman study design](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE133344)
+
+Repeated symbols also make a result partial. When the list is otherwise complete and
+the decoder matches, the screen can still report numbers for genes named exactly once.
+Older receipts can contain numbers for a control marked unmatched or a Norman knockdown.
+The summary explains the mismatch and omits those numbers. Earlier saved runs recorded a
+token count without recording how the sample ended. When you reopen one, the summary
+shows its signed counts and marks completion as unknown.
+The original values remain available in its technical record.
+
+On held-out treatments, the correlation between predicted and measured changes was 0.56
+on Tahoe and 0.28 on SciPlex. The average response across treatments scored 0.26 and 0.10
+on those same tests. These figures describe how closely the overall pattern followed the
+measurements. An individual prediction needs confirmation in a comparable lab assay.
+CellGemma is a research tool with no validated role in patient care. [Google DeepMind model card](https://huggingface.co/google/cellgemma-e4b#benchmark-results)
+
+New results record the exact decoder mean file's SHA-256. The `revision` field is the
+common commit identified by the local Hugging Face download records for the selected
+model files. It is null when those records are missing, inconsistent or stale.
+`expected_revision` identifies the release the installer requests. The saved settings
+also record the sampling temperature, token limit, `top_k` and `top_p`. The weights occupy
+about 15.5 GB in bfloat16. On a smaller GPU the runner can keep part of the model in system memory.
 
 ## Small-molecule aqueous solubility
 

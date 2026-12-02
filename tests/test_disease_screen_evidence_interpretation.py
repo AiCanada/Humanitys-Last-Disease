@@ -110,3 +110,14 @@ def test_the_bindingdb_fallback_names_its_own_fit_and_yields_to_a_local_manifest
     assert "message-passing network" in chemprop["basis"] and chemprop["summary"] != fallback["summary"]
     # The two fits are scored on different splits, so neither record may imply a head-to-head.
     assert "not a head-to-head score" in chemprop["interpretation"]
+
+
+def test_cellgemma_card_distinguishes_the_two_reference_points_and_held_out_datasets():
+    record = screen_performance.for_method("cellgemma", "compute")
+    assert record["status"] == "published_benchmark"
+    assert "0.56 on Tahoe and 0.28 on SciPlex" in record["summary"]
+    assert "0.26 and 0.10" in record["summary"]
+    assert "usual response across treatments" in record["interpretation"]
+    assert "control expression profile" in record["interpretation"]
+    assert "log-normalized scale" in record["interpretation"]
+    assert "diagnosis or treatment decisions" in record["significance"]

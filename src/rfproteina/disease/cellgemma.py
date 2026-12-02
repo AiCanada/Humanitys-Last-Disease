@@ -21,18 +21,26 @@ is one draw at the published sampling settings.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import math
 import os
 import re
+import stat
 import subprocess
+import sys
+import tempfile
+from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from rfproteina.disease.catalogue_screen import CatalogueScreen, InputError
-from rfproteina.disease.cellgemma_infer import FEATURE_WIDTH, parse_genes, turn_wrap
+from rfproteina.disease.catalogue_screen import CatalogueScreen, InputError, local_file
+from rfproteina.disease.cellgemma_infer import FEATURE_WIDTH, expression_scope_issues, parse_genes
+from rfproteina.disease.cellgemma_infer import turn_wrap as turn_wrap
+from rfproteina.disease.ligand_inputs import read_regular
 from rfproteina.disease.screening_tools import checkout_root, data_root
 
 METHOD_ID = "cellgemma"
@@ -64,7 +72,7 @@ DECODERS = {
     "k562": "genetic",
     "rpe1": "genetic",
     "vcc": "genetic",
-    "norman": "genetic",
+    "norman": "genetic_activation",
     "parse": "cytokine",
     "dong": "cytokine",
     "tisch": "clinical",
@@ -78,12 +86,15 @@ _FAMILY_OF_KIND = {
 _FAMILY_LABEL = {
     "small_molecule": "small-molecule",
     "genetic": "genetic-perturbation",
+    "genetic_activation": "gene-activation",
     "cytokine": "cytokine",
     "clinical": "clinical",
 }
 _CONCENTRATION = re.compile(r"^(?:0|[1-9][0-9]*)(?:\.[0-9]+)? (?:pM|nM|uM|µM|mM|M)$")
 _GENE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,31}$")
-_MANIFEST_KEYS = {"candidate_id", "dataset", "cell_index", "perturbations", "seed", "control_file"}
+_MANIFEST_KEYS = {
+    "candidate_id", "dataset", "cell_index", "perturbations", "seed", "control_file", "control_source_file",
+}
 _KIND_KEYS = {
     "small_molecule": {"kind", "drug_name", "concentration", "smiles"},
     "gene_knockdown": {"kind", "gene"},
@@ -132,17 +143,17 @@ def feature_files(path: Path) -> tuple[str, ...]:
 
 
 def _shards(path: Path) -> tuple[str, ...]:
-    index = path / "model.safetensors.index.json"
-    if not index.is_file():
-        return ()
     try:
-        payload = json.loads(index.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+        payload = _read_json(path / "model.safetensors.index.json")
+    except InputError:
         return ()
     weight_map = payload.get("weight_map") if isinstance(payload, dict) else None
-    if not isinstance(weight_map, dict):
+    if not isinstance(weight_map, dict) or not weight_map:
         return ()
-    return tuple(sorted({name for name in weight_map.values() if isinstance(name, str) and name}))
+    if any(not isinstance(name, str) or not re.fullmatch(r"[\w.-]+\.safetensors", name)
+           for name in weight_map.values()):
+        return ()
+    return tuple(sorted(set(weight_map.values())))
 
 
 def weights_present(path: Path | None = None) -> bool:
@@ -150,22 +161,55 @@ def weights_present(path: Path | None = None) -> bool:
     root = path if path is not None else model_dir()
     if root is None or not root.is_dir():
         return False
-    names = feature_files(root) + _shards(root)
-    if not names or not _shards(root):
+    shards = _shards(root)
+    if not shards:
         return False
-    return all((root / name).is_file() and (root / name).stat().st_size > 0 for name in names)
+    try:
+        files = (root / name for name in feature_files(root) + shards)
+        return all(file.is_file() and file.stat().st_size > 0 for file in files)
+    except OSError:
+        return False
 
 
-def inference_python() -> Path | None:
-    """The interpreter that has the CellGemma stack, never this project's."""
-    root = data_root()
+def _snapshot_files(root: Path, dataset: str) -> dict[str, os.stat_result]:
+    """Cheap identities for the selected decoder, shared configuration and actual model shards."""
+    shards = _shards(root)
+    if not shards:
+        raise InputError("The local model weight index does not identify its shards.")
+    return {
+        name: (root / name).stat() for name in feature_files(root) + shards
+        if not name.startswith("decoders/") or name.startswith(f"decoders/{dataset}/")
+    }
+
+
+def _download_revision(root: Path, files: Mapping[str, os.stat_result]) -> str | None:
+    """The common commit recorded by the Hub local-dir downloader for these files."""
+    commits = set()
+    for name, info in files.items():
+        try:
+            metadata = f".cache/huggingface/download/{name}.metadata"
+            lines = read_regular(local_file(root, metadata, limit=4096), 4096, "download record", InputError)
+            commit, etag, stamp = lines.decode("ascii").splitlines()
+            downloaded = float(stamp)
+            if (not re.fullmatch(r"[a-f0-9]{40}", commit) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", etag)
+                    or not math.isfinite(downloaded) or info.st_mtime > downloaded):
+                return None
+            commits.add(commit)
+        except (OSError, ValueError):
+            return None
+    return commits.pop() if len(commits) == 1 else None
+
+
+def inference_python(root: Path | None = None) -> Path | None:
+    """Find this platform's dedicated interpreter under the CellGemma installation root."""
     if root is None:
-        return None
-    for parts in (("cellgemma", "venv", "bin", "python"), ("cellgemma", "venv", "Scripts", "python.exe")):
-        path = root.joinpath(*parts)
-        if path.is_file() and os.access(path, os.X_OK):
-            return path
-    return None
+        data = data_root()
+        if data is None:
+            return None
+        root = data / "cellgemma"
+    executable = "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+    python = root / "venv" / executable
+    return python if python.is_file() and os.access(python, os.X_OK) else None
 
 
 def worker_path() -> Path | None:
@@ -190,7 +234,9 @@ def top_genes(values: Sequence[float], genes: Sequence[str], k: int = SOURCE_GEN
     return " ".join(ranked[:k])
 
 
-def build_prompt(perturbation_text: str, genes: Sequence[str], control: Sequence[float], baseline: Sequence[float]) -> str:
+def build_prompt(
+    perturbation_text: str, genes: Sequence[str], control: Sequence[float], baseline: Sequence[float]
+) -> str:
     """The model card's prompt, including the fixed preamble and section labels."""
     return (
         f"{PREAMBLE}\n\n{perturbation_text}\n\n"
@@ -203,7 +249,10 @@ def build_prompt(perturbation_text: str, genes: Sequence[str], control: Sequence
 def _finite(value: object, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise InputError(f"A {label} value is not a finite number.")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise InputError(f"A {label} value is not a finite number.") from exc
     if not math.isfinite(number):
         raise InputError(f"A {label} value is not a finite number.")
     return number
@@ -219,20 +268,19 @@ def _text(value: object, label: str, limit: int) -> str:
 
 
 @lru_cache(maxsize=8)
-def _cached_json(path: str, mtime_ns: int, size: int) -> object:
-    del mtime_ns, size
-    with open(path, encoding="utf-8") as handle:
-        return json.load(handle)
+def _cached_json(path: Path, inode: int, ctime_ns: int, mtime_ns: int, size: int) -> object:
+    del inode, ctime_ns, mtime_ns, size
+    return _control_json(path.read_bytes(), path.name)
 
 
 def _read_json(path: Path) -> object:
-    if not path.is_file() or path.stat().st_size <= 0:
-        raise InputError("The CellGemma snapshot is incomplete. Run scripts/install_cellgemma.py.")
     try:
         info = path.stat()
-        return _cached_json(str(path), info.st_mtime_ns, info.st_size)
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise InputError("A CellGemma data file could not be read.") from exc
+        if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
+            raise InputError("The CellGemma snapshot is incomplete. Run scripts/install_cellgemma.py.")
+        return _cached_json(path, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size)
+    except OSError as exc:
+        raise InputError(f"The CellGemma snapshot file {path.name} is missing or unreadable.") from exc
 
 
 def _object(payload: object, label: str) -> dict:
@@ -248,17 +296,34 @@ def _bundled_datasets(root: Path) -> set[str]:
     return set(payload)
 
 
-def _mean_deltas(root: Path, dataset: str) -> dict[str, float]:
-    raw = _object(_read_json(root / "decoders" / dataset / "mean_delta_global.json"), "mean_delta_global.json")
-    return {str(key).upper(): _finite(value, "mean-shift") for key, value in raw.items()}
+@dataclass(frozen=True)
+class DecoderMean:
+    deltas: dict[str, float]
+    sha256: str
+
+
+def read_decoder_mean(dataset: str, *, root: Path | None = None) -> DecoderMean:
+    """Parse and fingerprint the same bytes, including on a reopened run."""
+    if dataset not in DECODERS:
+        raise InputError("The dataset must name one bundled CellGemma decoder.")
+    root = _snapshot(root if root is not None else model_dir())
+    path = root / "decoders" / dataset / "mean_delta_global.json"
+    try:
+        # A Hugging Face snapshot may use a link to its cached blob.
+        path = path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise InputError(f"The {dataset} decoder is missing its mean_delta_global.json.") from exc
+    raw = read_regular(path, 8 * 1024 * 1024, "mean_delta_global.json", InputError)
+    values = _object(_control_json(raw, "mean_delta_global.json"), "mean_delta_global.json")
+    genes = _gene_list(list(values), dataset, role="mean shift")
+    deltas = {gene: _finite(value, "mean-shift") for gene, value in zip(genes, values.values(), strict=True)}
+    return DecoderMean(deltas, hashlib.sha256(raw).hexdigest())
 
 
 def _expression_lookup(expression_by_gene: Mapping[str, float]) -> dict[str, float]:
     lookup: dict[str, float] = {}
     for key, value in expression_by_gene.items():
-        if not isinstance(key, str) or not key.strip():
-            raise InputError("An expression entry has a blank gene name.")
-        gene = key.upper()
+        gene = _gene_symbol(key, "supplied expression source")
         number = _finite(value, "control expression")
         if gene in lookup and lookup[gene] != number:
             raise InputError(f"The expression source has two values for {gene}.")
@@ -275,7 +340,7 @@ def build_control_document(dataset: str, expression_by_gene: Mapping[str, float]
     root = _snapshot(model_dir())
     if dataset not in DECODERS:
         raise InputError("The dataset must name one bundled CellGemma decoder.")
-    genes = list(_mean_deltas(root, dataset))
+    genes = list(read_decoder_mean(dataset, root=root).deltas)
     lookup = _expression_lookup(expression_by_gene)
     missing = [gene for gene in genes if gene not in lookup]
     if missing:
@@ -321,7 +386,9 @@ def library_log1p(count: float, total: float, target: float) -> float:
     return math.log1p(count / total * target)
 
 
-def control_from_bundled_cell(dataset: str, source: str, cell_index: int = 0) -> tuple[dict[str, list], dict[str, object]]:
+def control_from_bundled_cell(
+    dataset: str, source: str, cell_index: int = 0
+) -> tuple[dict[str, list], dict[str, object]]:
     """Copy one bundled cell onto ``dataset``'s mean-shift gene order.
 
     The copy is that cell's expression. It is not a new measurement for ``dataset``.
@@ -349,10 +416,7 @@ def bundled_dataset_names() -> set[str]:
 
 def mean_shift_genes(dataset: str) -> list[str]:
     """Gene symbols of one decoder's mean shift, in file order."""
-    root = _snapshot(model_dir())
-    if dataset not in DECODERS:
-        raise InputError("The dataset must name one bundled CellGemma decoder.")
-    return list(_mean_deltas(root, dataset))
+    return list(read_decoder_mean(dataset).deltas)
 
 
 def bundled_cell(source: str, cell_index: int = 0) -> tuple[list[str], list[float], str | None]:
@@ -366,7 +430,7 @@ def bundled_cover(dataset: str, cell_index: int = 0) -> str | None:
     root = _snapshot(model_dir())
     if dataset not in DECODERS:
         raise InputError("The dataset must name one bundled CellGemma decoder.")
-    needed = set(_mean_deltas(root, dataset))
+    needed = set(read_decoder_mean(dataset, root=root).deltas)
     ranked: list[tuple[int, str]] = []
     for source in _bundled_datasets(root):
         genes, _values, _cell_id = _genes_and_cell(root, source, cell_index)
@@ -384,7 +448,7 @@ def first_uncovered_gene(dataset: str, cell_index: int = 0) -> str:
     for source in _bundled_datasets(root):
         genes, _values, _cell_id = _genes_and_cell(root, source, cell_index)
         covered.update(genes)
-    for gene in _mean_deltas(root, dataset):
+    for gene in read_decoder_mean(dataset, root=root).deltas:
         if gene not in covered:
             return gene
     return ""
@@ -397,25 +461,28 @@ def _align(dataset: str, genes: list[str], control: list[float], deltas: Mapping
             f"The {dataset} control gene set does not match that decoder's mean shift. "
             f"The mean shift has no value for {missing[0]}."
         )
-    extra = [gene for gene in deltas if gene not in set(genes)]
+    measured = set(genes)
+    extra = [gene for gene in deltas if gene not in measured]
     if extra:
         raise InputError(
             f"The {dataset} control gene set does not match that decoder's mean shift. "
             f"The control has no expression for {extra[0]}."
         )
-    return [max(0.0, control[index] + deltas[gene]) for index, gene in enumerate(genes)]
+    return [max(0.0, _finite(control[index] + deltas[gene], "baseline")) for index, gene in enumerate(genes)]
 
 
-def _gene_list(raw_genes: object, dataset: str) -> list[str]:
+def _gene_symbol(gene: object, label: str) -> str:
+    if not isinstance(gene, str) or not gene or not gene.isascii() or not gene.isprintable() or " " in gene:
+        raise InputError(f"Each gene name in the {label} must be one printable ASCII token.")
+    return gene.upper()
+
+
+def _gene_list(raw_genes: object, dataset: str, *, role: str = "control") -> list[str]:
     if not isinstance(raw_genes, list) or not raw_genes:
-        raise InputError(f"The {dataset} control has no genes.")
-    genes = []
-    for gene in raw_genes:
-        if not isinstance(gene, str) or not gene.strip():
-            raise InputError(f"The {dataset} control contains a blank gene name.")
-        genes.append(gene.upper())
+        raise InputError(f"The {dataset} {role} has no genes.")
+    genes = [_gene_symbol(gene, f"{dataset} {role}") for gene in raw_genes]
     if len(genes) != len(set(genes)):
-        raise InputError(f"The {dataset} control repeats a gene symbol.")
+        raise InputError(f"The {dataset} {role} repeats a gene symbol.")
     return genes
 
 
@@ -433,32 +500,128 @@ def _genes_and_cell(root: Path, dataset: str, cell_index: int) -> tuple[list[str
     if not isinstance(expression, list) or len(expression) != len(genes):
         raise InputError(f"The bundled {dataset} cell expression does not match its gene list.")
     cell_id = cell.get("cell_id")
-    return genes, [_finite(value, "control expression") for value in expression], cell_id if isinstance(cell_id, str) else None
+    values = [_finite(value, "control expression") for value in expression]
+    return genes, values, cell_id if isinstance(cell_id, str) else None
 
 
-def _genes_from_file(directory: Path, dataset: str, name: object) -> tuple[list[str], list[float], str]:
-    from rfproteina.disease.catalogue_screen import local_file
-    from rfproteina.disease.ligand_inputs import read_regular
+@dataclass(frozen=True)
+class ControlPair:
+    """Validated bytes and the values decoded from that exact control pair."""
 
-    if not isinstance(name, str):
-        raise InputError(
-            f"The snapshot has no bundled {dataset} control cell. "
-            "A real control_file whose genes match that decoder's mean shift is what this screen needs."
-        )
-    path = local_file(directory, name, limit=8 * 1024 * 1024)
-    raw = read_regular(path, 8 * 1024 * 1024, "control_file", InputError)
+    genes: list[str]
+    expression: list[float]
+    control_bytes: bytes
+    source_bytes: bytes
+    control_sha256: str
+    source_sha256: str
+    assay_matched: bool | None
+    source_dataset: str | None
+
+
+def _control_json(raw: bytes, label: str) -> object:
+    def unique(pairs: list[tuple[str, object]]) -> dict:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise InputError(f"The {label} contains a duplicate JSON key.")
+        return result
+
+    def nonfinite(_token: str) -> None:
+        raise InputError(f"The {label} contains a value that is not a finite number.")
+
     try:
-        payload = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
-        raise InputError("control_file must be a UTF-8 JSON object.") from exc
-    body = _object(payload, "control_file")
+        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=nonfinite)
+    except InputError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise InputError(f"The {label} must contain valid UTF-8 JSON.") from exc
+
+
+def _control_values(raw: bytes, dataset: str) -> tuple[list[str], list[float]]:
+    body = _object(_control_json(raw, "control_file"), "control_file")
     if set(body) != {"genes", "expression"}:
         raise InputError("control_file must contain genes and expression, and nothing else.")
     genes = _gene_list(body.get("genes"), dataset)
     expression = body.get("expression")
     if not isinstance(expression, list) or len(expression) != len(genes):
         raise InputError("The supplied control expression does not match its gene list.")
-    return genes, [_finite(value, "control expression") for value in expression], hashlib.sha256(raw).hexdigest()
+    return genes, [_finite(value, "control expression") for value in expression]
+
+
+def _control_bytes(directory: Path, name: object, role: str, limit: int) -> bytes:
+    path = local_file(directory, name, limit=limit)
+    return read_regular(path, limit, role, InputError)
+
+
+def _genes_from_file(directory: Path, dataset: str, name: object) -> tuple[list[str], list[float], str]:
+    if not isinstance(name, str):
+        raise InputError("control_file must name a run-relative profile.")
+    raw = _control_bytes(directory, name, "control_file", 8 * 1024 * 1024)
+    genes, expression = _control_values(raw, dataset)
+    return genes, expression, hashlib.sha256(raw).hexdigest()
+
+
+def _assay_match(metadata: dict, dataset: str) -> bool | None:
+    """Use explicit source declarations, including the original bundled-cell receipts."""
+    evidence = set()
+    for key in ("assay_matched", "same_source_assay"):
+        if key in metadata:
+            if type(metadata[key]) is not bool:
+                raise InputError(f"The source record {key} must be a boolean.")
+            evidence.add(metadata[key])
+    if metadata.get("profile_type") == "cross_study_reference":
+        evidence.add(False)
+    elif metadata.get("profile_type") == "same_assay_reference":
+        evidence.add(True)
+    source = metadata.get("source_dataset")
+    if metadata.get("expression_source") == "bundled cell" and isinstance(source, str) and source and source != dataset:
+        evidence.add(False)
+    if len(evidence) > 1:
+        raise InputError("The source record gives conflicting assay match information.")
+    return next(iter(evidence), None)
+
+
+def read_control_pair(
+    directory: Path, dataset: str, control_name: str, source_name: str, expected_genes: Sequence[str],
+    *, mean_sha256: str | None = None,
+) -> ControlPair:
+    """Read a profile and its provenance once and validate them against this decoder."""
+    try:
+        info = directory.lstat()
+    except OSError as exc:
+        raise InputError("The control pair directory is missing or unreadable.") from exc
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise InputError("The control pair must be in a directory without a symbolic link.")
+    control = _control_bytes(directory, control_name, "control_file", 8 * 1024 * 1024)
+    genes, expression = _control_values(control, dataset)
+    if genes != list(expected_genes):
+        raise InputError("The control genes differ from the decoder panel or its order.")
+    source = _control_bytes(directory, source_name, "source record", 16 * 1024 * 1024)
+    metadata = _control_json(source, "source record")
+    if not isinstance(metadata, dict) or metadata.get("dataset") != dataset:
+        raise InputError("The source record must identify the matching dataset.")
+    if type(metadata.get("gene_count")) is not int or metadata["gene_count"] != len(genes):
+        raise InputError("The source record gene_count does not match the control.")
+    digest = hashlib.sha256(control).hexdigest()
+    if "control_sha256" in metadata and metadata["control_sha256"] != digest:
+        raise InputError("The source record control_sha256 does not match the control bytes.")
+    for key in ("mean_delta_global_sha256", "mean_delta_sha256"):
+        if key in metadata:
+            if mean_sha256 is None:
+                mean_sha256 = read_decoder_mean(dataset).sha256
+            if metadata[key] != mean_sha256:
+                raise InputError(f"The source record {key} does not match the decoder's mean_delta_global.json.")
+    origin = metadata.get("source_dataset")
+    source_dataset = origin.strip() if isinstance(origin, str) else ""
+    return ControlPair(
+        genes=genes,
+        expression=expression,
+        control_bytes=control,
+        source_bytes=source,
+        control_sha256=digest,
+        source_sha256=hashlib.sha256(source).hexdigest(),
+        assay_matched=_assay_match(metadata, dataset),
+        source_dataset=source_dataset if source_dataset.isprintable() and 0 < len(source_dataset) <= 200 else None,
+    )
 
 
 def _kg(root: Path) -> dict[str, str]:
@@ -498,21 +661,23 @@ def _decoder_ready(root: Path, dataset: str) -> None:
     if config.get("input_dim") != FEATURE_WIDTH:
         raise InputError(f"The {dataset} decoder does not take {FEATURE_WIDTH} features.")
     hidden = config.get("hidden_dims")
-    if not isinstance(hidden, list) or not hidden or any(isinstance(item, bool) or not isinstance(item, int) or item < 1 for item in hidden):
+    if not isinstance(hidden, list) or not hidden or any(
+        isinstance(item, bool) or not isinstance(item, int) or item < 1 for item in hidden
+    ):
         raise InputError(f"The {dataset} decoder config has no hidden widths.")
     weights = root / "decoders" / dataset / "model.safetensors"
     if not weights.is_file() or weights.stat().st_size <= 0:
         raise InputError(f"The {dataset} decoder weights are not installed.")
 
 
-def _render(directory: Path, candidate: str, item: Mapping, sentences: Mapping[str, str]) -> str:
+def _render(item: Mapping, sentences: Mapping[str, str], nominated: str | None) -> str:
     kind = item.get("kind")
     if kind == "small_molecule":
         name = _text(item.get("drug_name"), "The drug name", 200)
         concentration = _text(item.get("concentration"), "The concentration", 32)
         if _CONCENTRATION.fullmatch(concentration) is None:
             raise InputError("Write the concentration as a number, a space and a unit, such as 0.5 uM.")
-        smiles = _smiles(directory, candidate, item.get("smiles"))
+        smiles = _smiles(nominated, item.get("smiles"))
         return f"Drug name: {name}\nDrug SMILES: {smiles}\nConcentration: {concentration}"
     if kind in {"gene_knockdown", "cytokine"}:
         gene = _text(item.get("gene"), "The gene symbol", 32)
@@ -529,22 +694,45 @@ def _render(directory: Path, candidate: str, item: Mapping, sentences: Mapping[s
     raise InputError("A perturbation kind must be small_molecule, gene_knockdown, cytokine or clinical.")
 
 
-def _smiles(directory: Path, candidate: str, supplied: object) -> str:
-    from rfproteina.disease.ligand_inputs import named_nominations
+def _ligand_nomination(directory: Path, candidate: str) -> tuple[str | None, str | None]:
+    from rfproteina.disease.ligand_admet import MAX_CANDIDATES, MAX_INPUT_BYTES, valid_candidate_id
+    from rfproteina.disease.ligand_inputs import named_rows_from_bytes, unique_named_smiles
 
-    table = directory / "ligand_candidates.tsv"
-    if table.is_file():
-        names = named_nominations(directory)
-        nominated = names.get(candidate)
-        if nominated is not None:
-            if supplied is not None and supplied != nominated:
-                raise InputError("The perturbation SMILES does not match ligand_candidates.tsv.")
-            return nominated
-    if not isinstance(supplied, str) or not supplied.isascii() or not supplied.isprintable():
-        raise InputError("Supply the compound SMILES on the small_molecule perturbation, or name it in ligand_candidates.tsv.")
-    if not supplied or len(supplied) > 4096 or any(character in supplied for character in " \n\r\t|"):
-        raise InputError("The SMILES must be one token of at most 4096 characters.")
-    return supplied
+    name = "ligand_candidates.tsv"
+    try:
+        (directory / name).lstat()
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        raise InputError("The ligand_candidates.tsv nomination table could not be inspected.") from exc
+    try:
+        raw = read_regular(local_file(directory, name, limit=MAX_INPUT_BYTES), MAX_INPUT_BYTES, name, InputError)
+    except InputError as exc:
+        raise InputError(f"Could not read ligand_candidates.tsv. {exc}") from exc
+    try:
+        rows = named_rows_from_bytes(raw, max_rows=MAX_CANDIDATES)
+    except (csv.Error, ValueError) as exc:
+        raise InputError("Check the header and rows of the ligand_candidates.tsv nomination table.") from exc
+    try:
+        nominated = unique_named_smiles(rows, candidate)
+    except ValueError as exc:
+        raise InputError("ligand_candidates.tsv must have one complete row for the nominated candidate.") from exc
+    if nominated is not None and not valid_candidate_id(candidate):
+        raise InputError("Use a valid named ligand candidate ID for the matching ligand_candidates.tsv row.")
+    return nominated, hashlib.sha256(raw).hexdigest()
+
+
+def _smiles(nominated: str | None, supplied: object) -> str:
+    if nominated is not None and supplied is not None and supplied != nominated:
+        raise InputError("The perturbation SMILES does not match ligand_candidates.tsv.")
+    smiles = nominated if nominated is not None else supplied
+    if not isinstance(smiles, str):
+        raise InputError(
+            "Supply the compound SMILES on the small_molecule perturbation, or name it in ligand_candidates.tsv."
+        )
+    if not (0 < len(smiles) <= 4096 and smiles.isascii() and smiles.isprintable()) or " " in smiles or "|" in smiles:
+        raise InputError("The SMILES must be one printable ASCII token of at most 4096 characters.")
+    return smiles
 
 
 def _perturbations(settings: Mapping) -> list[dict]:
@@ -556,7 +744,7 @@ def _perturbations(settings: Mapping) -> list[dict]:
         if not isinstance(item, dict):
             raise InputError("Each perturbation must be an object.")
         kind = item.get("kind")
-        allowed = _KIND_KEYS.get(kind)
+        allowed = _KIND_KEYS.get(kind) if isinstance(kind, str) else None
         if allowed is None or not set(item) <= allowed or any(key not in item for key in allowed - {"smiles"}):
             raise InputError("A perturbation is missing a field or contains an unknown field.")
         items.append(item)
@@ -572,24 +760,71 @@ def _seed(settings: Mapping) -> int:
     return seed
 
 
-def prepare_job(directory: Path, settings: Mapping) -> dict:
+def _installed_reference(root: Path, dataset: str, mean: DecoderMean) -> ControlPair:
+    try:
+        return read_control_pair(
+            root.parent / "controls", dataset, f"{dataset}.json", f"{dataset}.source.json",
+            list(mean.deltas), mean_sha256=mean.sha256,
+        )
+    except InputError as exc:
+        raise InputError(
+            f"The installed {dataset} reference could not be used. {exc} "
+            f"Verify {dataset}.json and {dataset}.source.json with scripts/build_cellgemma_controls.py --check "
+            "or set control_file to your run-local profile."
+        ) from exc
+
+
+def _pending_control_files(directory: Path, dataset: str, pair: ControlPair) -> dict[str, bytes]:
+    pending = {}
+    for name, raw in ((f"{dataset}.json", pair.control_bytes), (f"{dataset}.source.json", pair.source_bytes)):
+        if os.path.lexists(directory / name):
+            if _control_bytes(directory, name, name, 16 * 1024 * 1024) != raw:
+                raise InputError(f"The run already contains a different {name}. Set control_file to choose a profile.")
+        else:
+            pending[name] = raw
+    return pending
+
+
+def prepare_job(directory: Path, settings: Mapping, *, snapshot: Path | None = None) -> dict:
     """Resolve one manifest against the local snapshot. This does not load the model."""
-    root = _snapshot(model_dir())
+    root = _snapshot(model_dir() if snapshot is None else snapshot)
     if not set(settings) <= _MANIFEST_KEYS:
         raise InputError("The manifest contains an unknown setting.")
     dataset = settings.get("dataset")
-    if dataset not in DECODERS:
+    if not isinstance(dataset, str) or dataset not in DECODERS:
         raise InputError("The dataset must name one bundled CellGemma decoder.")
     cell_index = settings.get("cell_index")
     if "cell_index" in settings and (isinstance(cell_index, bool) or not isinstance(cell_index, int) or cell_index < 0):
         raise InputError("cell_index must be a non-negative integer.")
     items = _perturbations(settings)
     sentences = _kg(root) if any(item["kind"] in {"gene_knockdown", "cytokine"} for item in items) else {}
-    rendered = [_render(directory, str(settings["candidate_id"]), item, sentences) for item in items]
+    nominated = None
+    ligand_provenance = {}
+    chemicals = [item for item in items if item["kind"] == "small_molecule"]
+    if chemicals:
+        nominated, table_sha = _ligand_nomination(directory, settings["candidate_id"])
+        source = "ligand_candidates.tsv" if nominated is not None else "manifest"
+        if len(chemicals) > 1:
+            if any(not item.get("smiles") for item in chemicals):
+                raise InputError("Supply an explicit SMILES for each small molecule in a multi-drug description.")
+            if nominated is not None:
+                if not any(item["smiles"] == nominated for item in chemicals):
+                    raise InputError("No drug in the manifest matches the nominated SMILES in ligand_candidates.tsv.")
+                source = "manifest with nomination verified in ligand_candidates.tsv"
+            # Each drug has its own structure. The single candidate row cannot name its co-treatments.
+            nominated = None
+        ligand_provenance = {
+            "ligand_structure_source": source,
+            "ligand_candidates_sha256": table_sha,
+        }
+    rendered = [_render(item, sentences, nominated) for item in items]
     _decoder_ready(root, dataset)
-    deltas = _mean_deltas(root, dataset)
+    mean = read_decoder_mean(dataset, root=root)
     bundled = _bundled_datasets(root)
     control_sha = None
+    pair = None
+    if "control_source_file" in settings and "control_file" not in settings:
+        raise InputError("Set control_file when specifying control_source_file.")
     if dataset in bundled:
         if "control_file" in settings:
             raise InputError(f"{dataset} has bundled control cells. Remove control_file and set cell_index.")
@@ -601,13 +836,24 @@ def prepare_job(directory: Path, settings: Mapping) -> dict:
         if "cell_index" in settings:
             raise InputError(
                 f"The snapshot has no bundled {dataset} control cell. "
-                "Supply a real control_file whose genes match that decoder's mean shift, and omit cell_index."
+                "Omit cell_index to use its installed reference or specify your own control_file."
             )
-        genes, control, control_sha = _genes_from_file(directory, dataset, settings.get("control_file"))
         cell_id = None
-        cell_index = None
-        control_source = "supplied control file"
-    baseline = _align(dataset, genes, control, deltas)
+        if "control_file" not in settings:
+            pair = _installed_reference(root, dataset, mean)
+            _pending_control_files(directory, dataset, pair)
+        elif "control_source_file" in settings:
+            pair = read_control_pair(
+                directory, dataset, settings["control_file"], settings["control_source_file"],
+                list(mean.deltas), mean_sha256=mean.sha256,
+            )
+        if pair is None:
+            genes, control, control_sha = _genes_from_file(directory, dataset, settings["control_file"])
+            control_source = "supplied control file"
+        else:
+            genes, control, control_sha = pair.genes, pair.expression, pair.control_sha256
+            control_source = "a documented reference profile"
+    baseline = _align(dataset, genes, control, mean.deltas)
     prompt = build_prompt("\n".join(rendered), genes, control, baseline)
     kinds = [item["kind"] for item in items]
     family = DECODERS[dataset]
@@ -616,12 +862,17 @@ def prepare_job(directory: Path, settings: Mapping) -> dict:
         "cell_id": cell_id,
         "control_source": control_source,
         "control_sha256": control_sha,
+        "mean_delta_global_sha256": mean.sha256,
+        "control_source_sha256": pair.source_sha256 if pair else None,
+        "control_source_dataset": pair.source_dataset if pair else None,
+        "control_assay_matched": pair.assay_matched if pair else None,
         "decoder_family": family,
         "decoder_family_label": _FAMILY_LABEL[family],
         "decoder_matches_perturbations": all(_FAMILY_OF_KIND[kind] == family for kind in kinds),
         "cell_index": cell_index,
         "seed": _seed(settings),
         "perturbation_count": len(items),
+        "ligand_provenance": ligand_provenance,
         "perturbation_kinds": ", ".join(kinds),
         "combinatorial": len(items) > 1,
         "prompt": prompt,
@@ -648,9 +899,10 @@ def _expected_rows(text: str, allowed: set[str]) -> tuple[list[tuple[str, str, i
     return rows, discarded
 
 
-def _check_worker_payload(job: Mapping, payload: Mapping, allowed: set[str]) -> dict:
+def _check_worker_payload(job: Mapping, payload: Mapping) -> dict:
     for key in ("prompt_sha256", "do_sample", "temperature", "max_new_tokens", "top_k", "top_p"):
-        if payload.get(key) != job[key]:
+        actual = payload.get(key)
+        if type(actual) is not type(job[key]) or actual != job[key]:
             raise InputError("The runner did not use the published sampling settings.")
     text = payload.get("text")
     if not isinstance(text, str):
@@ -658,31 +910,70 @@ def _check_worker_payload(job: Mapping, payload: Mapping, allowed: set[str]) -> 
     rows = payload.get("genes")
     if not isinstance(rows, list):
         raise InputError("The runner returned no gene table.")
-    expected, discarded = _expected_rows(text, allowed)
+    control_by_gene = dict(zip(job["genes"], job["control_expression"], strict=True))
+    expected, discarded = _expected_rows(text, set(control_by_gene))
     if len(rows) != len(expected):
         raise InputError("The gene table does not match the generated text.")
+    reported = payload.get("discarded_token_count")
+    if isinstance(reported, bool) or not isinstance(reported, int) or reported != discarded:
+        raise InputError("The runner's discarded-token count does not match the generated text.")
+    prompt_tokens = payload.get("prompt_token_count")
+    generated = payload.get("generated_token_count")
+    ended = payload.get("ended_with_stop_token")
+    if (type(prompt_tokens) is not int or prompt_tokens <= 0 or type(generated) is not int
+            or not 0 <= generated <= job["max_new_tokens"] or type(ended) is not bool
+            or (generated == 0 and (ended or text.strip()))
+            or (generated == 1 and ended and expected)):
+        raise InputError("The runner returned inconsistent generation counts or an unknown stopping condition.")
+    up = Counter(symbol for direction, symbol, _ in expected if direction == "up")
+    down = Counter(symbol for direction, symbol, _ in expected if direction == "down")
+    mentions = up + down
+    repeated = {gene for gene, count in mentions.items() if count > 1}
+    issues = []
+    if not expected:
+        issues.append("The sampled output contained no signed gene recognized in this dataset. "
+                      "The cell's response remains unknown.")
+    if not ended:
+        issues.append("The sample reached the output limit before an end token." if generated == job["max_new_tokens"]
+                      else "The sample stopped without an end token.")
+    scope_issues = expression_scope_issues(job)
+    issues.extend(scope_issues)
+    allow_estimates = ended and job["decoder_matches_perturbations"] and not scope_issues
+    if expected and not allow_estimates:
+        issues.append("Expression estimates were withheld for this sample.")
+    if repeated:
+        issues.append("Repeated genes have no single expression estimate in this sample.")
     checked = []
     for row, (direction, symbol, rank) in zip(rows, expected, strict=True):
         if not isinstance(row, dict) or row.get("symbol") != symbol or row.get("direction") != direction:
             raise InputError("The gene table does not match the generated text.")
-        if row.get("model_rank") != rank:
+        if type(row.get("model_rank")) is not int or row["model_rank"] != rank:
             raise InputError("The runner reordered a residual-gene list.")
-        checked.append({
-            "symbol": symbol,
-            "direction": direction,
-            "model_rank": rank,
-            "predicted_expression": _finite(row.get("predicted_expression"), "predicted expression"),
-            "predicted_lfc": _finite(row.get("predicted_lfc"), "log-fold change"),
-        })
-    reported = payload.get("discarded_token_count")
-    if isinstance(reported, bool) or not isinstance(reported, int) or reported != discarded:
-        raise InputError("The runner's discarded-token count does not match the generated text.")
+        reading = {"symbol": symbol, "direction": direction, "model_rank": rank}
+        if allow_estimates and symbol not in repeated:
+            expression = _finite(row.get("predicted_expression"), "predicted expression")
+            change = _finite(row.get("predicted_lfc"), "log-fold change")
+            # The worker computes both values in Python float and JSON preserves those floats exactly.
+            if change != expression - control_by_gene[symbol]:
+                raise InputError("The reported change disagrees with the predicted expression minus the "
+                                 "control expression for that gene.")
+            reading.update(predicted_expression=expression, predicted_lfc=change)
+        checked.append(reading)
+    status = "partial" if issues else "reported"
     return {
+        "status": status if checked else "untested",
+        **({"blocker": " ".join(issues)} if issues else {}),
         "text": text,
         "genes": checked,
         "discarded_token_count": discarded,
-        "up_count": sum(row["direction"] == "up" for row in checked),
-        "down_count": sum(row["direction"] == "down" for row in checked),
+        "prompt_token_count": prompt_tokens,
+        "generated_token_count": generated,
+        "ended_with_stop_token": ended,
+        "up_count": up.total(),
+        "down_count": down.total(),
+        "distinct_gene_count": len(mentions),
+        "repeated_gene_count": len(repeated),
+        "conflicting_gene_count": len(up.keys() & down.keys()),
     }
 
 
@@ -696,13 +987,18 @@ def _mentions(text: str, allowed: set[str]) -> list[tuple[str, str]]:
 
 def measure(directory: Path, settings: dict) -> dict:
     """Run the local model on one manifest and return its residual genes."""
-    job = prepare_job(directory, settings)
+    snapshot = _snapshot(model_dir())
+    dataset = settings.get("dataset")
+    if not isinstance(dataset, str) or dataset not in DECODERS:
+        raise InputError("The dataset must name one bundled CellGemma decoder.")
+    files = _snapshot_files(snapshot, dataset)
+    job = prepare_job(directory, settings, snapshot=snapshot)
     python = inference_python()
     worker = worker_path()
     root = checkout_root()
     if python is None or worker is None or root is None:
         raise InputError("The CellGemma environment is not installed. Run scripts/install_cellgemma.py.")
-    with __import__("tempfile").TemporaryDirectory(prefix="cellgemma-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cellgemma-") as tmp:
         folder = Path(tmp)
         job_path = folder / "job.json"
         out_path = folder / "out.json"
@@ -714,7 +1010,8 @@ def measure(directory: Path, settings: dict) -> dict:
         env["TOKENIZERS_PARALLELISM"] = "false"
         try:
             finished = subprocess.run(
-                [str(python), "-I", str(worker), "--model-dir", str(_snapshot(model_dir())), "--job", str(job_path), "--out", str(out_path)],
+                [str(python), "-I", str(worker), "--model-dir", str(snapshot),
+                 "--job", str(job_path), "--out", str(out_path)],
                 cwd=root,
                 env=env,
                 capture_output=True,
@@ -728,27 +1025,40 @@ def measure(directory: Path, settings: dict) -> dict:
             tail = (finished.stderr or finished.stdout or "").strip().splitlines()
             detail = tail[-1][:300] if tail else "The CellGemma runner failed."
             raise InputError(detail)
-        try:
-            payload = json.loads(out_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise InputError("The CellGemma runner did not write a result.") from exc
+        raw = _control_bytes(folder, out_path.name, "CellGemma worker output", 16 * 1024 * 1024)
+        payload = _control_json(raw, "CellGemma worker output")
     if not isinstance(payload, dict):
         raise InputError("The CellGemma runner did not write a result.")
-    checked = _check_worker_payload(job, payload, set(job["genes"]))
+    current = _snapshot_files(snapshot, dataset)
+    if files.keys() != current.keys() or any(
+        not os.path.samestat(before, current[name]) or before.st_size != current[name].st_size
+        or before.st_mtime_ns != current[name].st_mtime_ns or before.st_ctime_ns != current[name].st_ctime_ns
+        for name, before in files.items()
+    ):
+        raise InputError("A CellGemma model file changed during screening. Run this screen again.")
+    revision = _download_revision(snapshot, files)
+    checked = _check_worker_payload(job, payload)
     first = checked["genes"][0] if checked["genes"] else None
-    counted = {
-        key: payload[key]
-        for key in ("prompt_token_count", "generated_token_count")
-        if isinstance(payload.get(key), int) and not isinstance(payload.get(key), bool) and payload[key] >= 0
-    }
+    ligand_provenance = job["ligand_provenance"]
+    if ligand_provenance:
+        _, current_sha = _ligand_nomination(directory, settings["candidate_id"])
+        if current_sha != ligand_provenance["ligand_candidates_sha256"]:
+            raise InputError("ligand_candidates.tsv changed during CellGemma screening. Run this screen again.")
     return {
-        "status": "reported",
+        **checked,
+        **ligand_provenance,
         "repo_id": REPO_ID,
-        "revision": REVISION,
+        "revision": revision,
+        "revision_source": "local Hugging Face download records" if revision else "unverified",
+        "expected_revision": REVISION,
         "dataset": job["dataset"],
         "control_source": job["control_source"],
         "control_cell_id": job["cell_id"],
         "control_sha256": job["control_sha256"],
+        "mean_delta_global_sha256": job["mean_delta_global_sha256"],
+        "control_source_sha256": job["control_source_sha256"],
+        "control_source_dataset": job["control_source_dataset"],
+        "control_assay_matched": job["control_assay_matched"],
         "decoder_family": job["decoder_family"],
         "decoder_family_label": job["decoder_family_label"],
         "decoder_matches_perturbations": job["decoder_matches_perturbations"],
@@ -763,26 +1073,70 @@ def measure(directory: Path, settings: dict) -> dict:
         "max_new_tokens": job["max_new_tokens"],
         "do_sample": True,
         "prompt_sha256": job["prompt_sha256"],
-        **counted,
-        "up_count": checked["up_count"],
-        "down_count": checked["down_count"],
-        "discarded_token_count": checked["discarded_token_count"],
         "first_gene": None if first is None else first["symbol"],
-        "first_direction": None if first is None else ("upregulated" if first["direction"] == "up" else "downregulated"),
-        "first_lfc": None if first is None else first["predicted_lfc"],
-        "genes": checked["genes"],
-        "text": checked["text"],
+        "first_direction": ("upregulated" if first["direction"] == "up" else "downregulated") if first else None,
+        "first_lfc": first.get("predicted_lfc") if first else None,
     }
 
 
 class CellGemmaScreen(CatalogueScreen):
-    """The catalogue card. Its manifest carries settings, not an extra filename."""
+    """Check reference availability in the picker and pin the chosen pair at execution."""
+
+    workload = "Local model inference on CPU or GPU"
+
+    def measurement_inputs(self, directory: Path, candidate: str | None) -> tuple[dict, str]:
+        from rfproteina.disease.screen_input_files import input_writer_lock, publish_new_files
+
+        settings, digest = self.inputs(directory, candidate)
+        if "control_file" in settings or "cell_index" in settings:
+            return settings, digest
+
+        dataset = settings["dataset"]
+        pinned = {**settings, "control_file": f"{dataset}.json", "control_source_file": f"{dataset}.source.json"}
+        limit = 64 * 1024
+        manifest = directory / self.manifest_name
+
+        def manifest_hash() -> str:
+            return hashlib.sha256(_control_bytes(directory, self.manifest_name, "manifest", limit)).hexdigest()
+
+        try:
+            with input_writer_lock(directory / ".cellgemma-controls.lock"):
+                if manifest_hash() != digest:
+                    # A second worker may have finished pinning this exact selection.
+                    current, current_digest = self.inputs(directory, candidate)
+                    if current == pinned:
+                        return current, current_digest
+                    raise InputError("The CellGemma manifest changed during control selection. Run this screen again.")
+                root = _snapshot(model_dir())
+                pair = _installed_reference(root, dataset, read_decoder_mean(dataset, root=root))
+                pending = _pending_control_files(directory, dataset, pair)
+                raw = (json.dumps(pinned, indent=2) + "\n").encode("utf-8")
+                if len(raw) > limit:
+                    raw = json.dumps(pinned, separators=(",", ":")).encode("utf-8")
+                if len(raw) > limit:
+                    raise InputError("Adding the control filenames would exceed the 64 KiB CellGemma manifest limit.")
+                with tempfile.TemporaryDirectory(dir=directory, prefix=".cellgemma-manifest-") as staging:
+                    staged = Path(staging) / self.manifest_name
+                    with staged.open("xb") as stream:
+                        staged.chmod(stat.S_IMODE(manifest.stat().st_mode))
+                        stream.write(raw)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    with publish_new_files(directory, pending, prefix=".cellgemma-controls-"):
+                        if _pending_control_files(directory, dataset, pair) or manifest_hash() != digest:
+                            raise InputError("A CellGemma input changed while attaching controls. Retry the screen.")
+                        os.replace(staged, manifest)
+        except OSError as exc:
+            raise InputError(
+                f"Could not save the {dataset} control pair in this run. Check write access and conflicting filenames."
+            ) from exc
+        return pinned, hashlib.sha256(raw).hexdigest()
 
     def tracked_files(self, settings: dict) -> dict[str, str]:
         names = super().tracked_files(settings)
-        control = settings.get("control_file")
-        if isinstance(control, str):
-            names["control_file"] = control
+        for field in ("control_file", "control_source_file"):
+            if field in settings:
+                names[field] = settings[field]
         return names
 
     @property
@@ -794,7 +1148,8 @@ class CellGemmaScreen(CatalogueScreen):
             "dataset names a bundled decoder: "
             + ", ".join(DECODERS)
             + ". tahoe and k562 have bundled control cells in this snapshot; set cell_index and omit control_file. "
-            "Every other decoder needs a real control_file whose genes match that decoder's mean shift."
+            "For the other decoders, screening copies the installed reference profile and its source record "
+            "into the run automatically. To use your own profile, set control_file to its run-local filename."
         )
 
 
@@ -803,8 +1158,8 @@ SCREEN = CellGemmaScreen(
     label="CellGemma residual gene response",
     kinds=("protein", "peptide", "ligand", "nucleic"),
     purpose=(
-        "Predict residual genes for a described perturbation in one control cell, "
-        "then reconstruct expression with that dataset's decoder."
+        "Show which genes the model expects to respond differently from the dataset average. "
+        "When the sample supports an estimate, compare predicted expression with the chosen control profile."
     ),
     operation="compute",
     files=(),

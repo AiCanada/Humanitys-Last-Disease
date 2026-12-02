@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from html import escape
 from string import Formatter
 
+from rfproteina.disease.cellgemma_infer import expression_scope_issues
 from rfproteina.disease.chemical import MOTIF_NAMES
 from rfproteina.disease.coevolution import (
     COEVOLUTION_FILE_LIMIT,
@@ -63,13 +64,7 @@ from rfproteina.disease.screen import _GRAVY_MAX, _INSTABILITY_MAX, _METRICS_FIL
 _SNAPSHOT_SENTENCES = {
     "tox21_interference": ("The reference has a deposited observation in {observed_conditions} of "
                            "{total_conditions} conditions for the matched chemical form.",),
-    "cellgemma": (
-        "Using the {dataset} decoder ({control_source}), CellGemma named {up_count} upregulated and "
-        "{down_count} downregulated residual genes.",
-        "The {dataset} decoder is the published {decoder_family_label} assay decoder.",
-        "The perturbation list had {perturbation_count} entries ({perturbation_kinds}).",
-        "The first named gene was {first_gene} ({first_direction}), with a predicted log-fold change of {first_lfc}.",
-    ),
+    "cellgemma": (),
     "tcplfit2": (
         "Across {distinct_concentrations} concentrations, assay {assay_id} gave an activity score of {hitcall} "
         "on a scale from 0 to 1.",
@@ -173,6 +168,68 @@ def _pknca_result_lines(record: Mapping) -> list[str]:
     return lines
 
 
+def _cellgemma_result_lines(record: Mapping) -> list[str]:
+    context = _snapshot_sentence(
+        "This sample used {control_source} with the {dataset} {decoder_family_label} assay decoder.", record)
+    lines = [context or _snapshot_sentence("This sample used the {dataset} decoder ({control_source}).", record)]
+    if record.get("revision_source") == "unverified":
+        lines.append("The local model files could not be attributed to a single download revision.")
+    elif record.get("revision_source") and record.get("revision") != record.get("expected_revision"):
+        lines.append("The local download records identify a different revision from the screen's reference release.")
+    count = record.get("perturbation_count")
+    kinds = _snapshot_text(record.get("perturbation_kinds")).replace("_", " ")
+    if type(count) is int and count > 0 and _snapshot_text(count) and kinds:
+        entries = "entry" if count == 1 else "entries"
+        lines.append(f"The perturbation list had {count} {entries} ({kinds}).")
+    supplied = record.get("control_source") == "supplied control file"
+    if supplied:
+        lines.append("The comparison uses the supplied control profile. Its source determines "
+                     "how closely it represents untreated cells in this assay.")
+    if record.get("control_source_sha256"):
+        lines.append(_snapshot_sentence("The source record identifies the reference as {control_source_dataset}.", record))
+        if record.get("control_assay_matched") is None:
+            lines.append("The source record does not confirm whether the reference and decoder share an assay.")
+    scope_issues = expression_scope_issues(record)
+    blocker = _snapshot_text(record.get("blocker")) if record.get("status") == "partial" else ""
+    for issue in scope_issues:
+        if issue not in blocker:
+            lines.append(issue)
+    if (type(record.get("up_count")) is int and record["up_count"] == 0
+            and type(record.get("down_count")) is int and record["down_count"] == 0):
+        return [*lines, "The sample contained no recognized signed genes. The cell's response remains unknown."]
+    lines.append(_snapshot_sentence(
+        "CellGemma named {up_count} upregulated and {down_count} downregulated entries relative to the "
+        "typical response in this dataset. Each appearance counts once.", record))
+    lines.append(_snapshot_sentence("The number of distinct genes in this sample was {distinct_gene_count}.", record))
+    discarded = record.get("discarded_token_count")
+    if type(discarded) is int and discarded > 0 and _snapshot_text(discarded):
+        noun = "item" if discarded == 1 else "items"
+        lines.append(f"The reader excluded {discarded} output {noun} it could not match to a signed gene "
+                     "in this dataset.")
+    if type(record.get("repeated_gene_count")) is int and record["repeated_gene_count"] > 0:
+        lines.append(_snapshot_sentence("The number appearing more than once was {repeated_gene_count}.", record))
+    if type(record.get("conflicting_gene_count")) is int and record["conflicting_gene_count"] > 0:
+        lines.append(_snapshot_sentence("The number listed in both directions was {conflicting_gene_count}. "
+                                        "This sample gives no single direction for those genes.", record))
+    lines.append(_snapshot_sentence(
+        "The first named gene was {first_gene} ({first_direction}) relative to the typical response.", record))
+    if (record.get("ended_with_stop_token") is True and record.get("decoder_matches_perturbations") is True
+            and not scope_issues):
+        control = "supplied control profile" if supplied else "reference control profile"
+        scale = ("L1000 processed-expression scale" if record.get("dataset") == "l1000"
+                 else "normalized log-expression scale")
+        lines.append(_snapshot_sentence(
+            f"For that gene, the predicted change from the {control} was {{first_lfc}} "
+            f"on the {scale}.", record))
+    elif "ended_with_stop_token" not in record:
+        limit = record.get("max_new_tokens")
+        generated = record.get("generated_token_count")
+        if type(limit) is int and limit > 0 and type(generated) is int and generated == limit:
+            lines.append("The sample used its entire output allowance.")
+        lines.append("This earlier record did not capture whether the sampled list finished.")
+    return lines
+
+
 def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
     """Explain a live or saved reading in its own units, preserving qualifiers and missing values."""
     templates = _SNAPSHOT_SENTENCES.get(key)
@@ -186,8 +243,8 @@ def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
             return [line for line in (blocker, classification) if line]
         return [blocker] if blocker else []
     lines = [_snapshot_sentence(template, record) for template in templates]
-    if key == "cellgemma" and record.get("decoder_matches_perturbations") is False:
-        lines.append("This decoder's assay does not match every perturbation in the list.")
+    if key == "cellgemma":
+        lines.extend(_cellgemma_result_lines(record))
     elif key == "tox21_interference":
         lines.extend(_tox21_call_lines(record))
     elif key == "tcplfit2":

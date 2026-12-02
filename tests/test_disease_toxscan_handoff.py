@@ -1,6 +1,7 @@
 """A manually returned author CSV can be attached only to the nominated molecular structure."""
 
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -86,14 +87,14 @@ def test_existing_conflicts_are_preserved_on_either_side_of_the_pair(tmp_path, c
 def test_second_link_failure_rolls_back_only_files_created_in_that_transaction(tmp_path, monkeypatch):
     table(tmp_path)
     payload = csv_bytes([author_shape("CCO")])
-    link = handoff.os.link
+    link = os.link
 
     def fail_on_manifest(source, destination):
         if destination.name == inputs.MANIFEST:
             raise OSError("simulated write failure")
         return link(source, destination)
 
-    monkeypatch.setattr(handoff.os, "link", fail_on_manifest)
+    monkeypatch.setattr(os, "link", fail_on_manifest)
     for existing in (False, True):
         if existing:
             (tmp_path / inputs.SOURCE_FILE).write_bytes(payload)
@@ -101,7 +102,7 @@ def test_second_link_failure_rolls_back_only_files_created_in_that_transaction(t
             handoff.import_export(tmp_path, "one", payload)
         assert (tmp_path / inputs.SOURCE_FILE).exists() == existing
         assert not (tmp_path / inputs.MANIFEST).exists()
-    monkeypatch.setattr(handoff.os, "link", link)
+    monkeypatch.setattr(os, "link", link)
     assert handoff.import_export(tmp_path, "one", payload)["status"] == "complete"
 
 
@@ -117,14 +118,14 @@ def test_equivalent_legacy_manifest_keeps_original_bytes(tmp_path):
 
 def test_nomination_change_during_publication_rolls_back_the_pair(tmp_path, monkeypatch):
     table(tmp_path)
-    link = handoff.os.link
+    link = os.link
 
     def edit_table_after_publish(source, destination):
         link(source, destination)
         if destination.name == inputs.MANIFEST:
             table(tmp_path, "one\tCC\ntwo\tCCO\n")
 
-    monkeypatch.setattr(handoff.os, "link", edit_table_after_publish)
+    monkeypatch.setattr(os, "link", edit_table_after_publish)
     with pytest.raises(inputs.ToxScanError, match="toxscan_nomination_changed"):
         handoff.import_export(tmp_path, "one", csv_bytes([author_shape("CCO"), author_shape("CC")]))
     assert not (tmp_path / inputs.MANIFEST).exists() and not (tmp_path / inputs.SOURCE_FILE).exists()
@@ -164,3 +165,40 @@ def test_existing_symlink_is_never_followed_on_import(tmp_path):
     with pytest.raises(inputs.ToxScanError, match="toxscan_import_conflict"):
         handoff.import_export(run, "one", payload)
     assert elsewhere.read_bytes() == payload and not (run / inputs.MANIFEST).exists()
+
+
+def test_import_preserves_the_lock_and_reports_an_occupied_lock_path(tmp_path):
+    table(tmp_path)
+    payload = csv_bytes([author_shape("CCO")])
+    lock = tmp_path / ".toxscan-import.lock"
+    lock.mkdir()
+    with pytest.raises(inputs.ToxScanError, match="toxscan_import_conflict"):
+        handoff.import_export(tmp_path, "one", payload)
+    assert lock.is_dir() and not (tmp_path / inputs.SOURCE_FILE).exists()
+    lock.rmdir()
+    lock.write_bytes(b"keep this lock file")
+    info = lock.stat()
+    assert handoff.import_export(tmp_path, "one", payload)["status"] == "complete"
+    assert os.path.samestat(info, lock.stat())
+    assert lock.read_bytes() == b"keep this lock file"
+
+
+def test_failed_import_keeps_a_file_replaced_after_publication(tmp_path, monkeypatch):
+    table(tmp_path)
+    payload = csv_bytes([author_shape("CCO")])
+    link = os.link
+    export = tmp_path / inputs.SOURCE_FILE
+    replacement = tmp_path / "manual.csv"
+    replacement.write_bytes(b"new manual file")
+
+    def replace_before_manifest(source, destination):
+        if destination.name == inputs.MANIFEST:
+            replacement.replace(export)
+            raise OSError("simulated write failure")
+        return link(source, destination)
+
+    monkeypatch.setattr(os, "link", replace_before_manifest)
+    with pytest.raises(inputs.ToxScanError, match="toxscan_import_write_failed"):
+        handoff.import_export(tmp_path, "one", payload)
+    assert export.read_bytes() == b"new manual file"
+    assert not (tmp_path / inputs.MANIFEST).exists()

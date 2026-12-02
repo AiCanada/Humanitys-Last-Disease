@@ -3,16 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
-import stat
-import tempfile
-import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 from rfproteina.disease import toxscan, toxscan_csv
 from rfproteina.disease import toxscan_inputs as inputs
+from rfproteina.disease.screen_input_files import input_writer_lock, publish_new_files
 
 
 def prepare_request(directory: Path, candidate: str) -> dict:
@@ -24,38 +19,6 @@ def prepare_request(directory: Path, candidate: str) -> dict:
         "notice": "Submitting the SMILES on the ToxScan website shares this molecular structure with its operator. "
                   "Copy the SMILES if you wish to submit it, then download the results CSV.",
     }
-
-
-@contextmanager
-def _writer_lock(directory: Path) -> Iterator[None]:
-    # Keep a stable lock inode. Closing the descriptor releases the lock after a crash, and opening it never
-    # truncates existing content. Checking the opened object also protects platforms without O_NOFOLLOW.
-    path = directory / ".toxscan-import.lock"
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    descriptor = os.open(path, flags, 0o600)
-    try:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or not os.path.samestat(info, os.fstat(descriptor)):
-            raise inputs.ToxScanError("toxscan_import_conflict")
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            deadline = time.monotonic() + 10
-            while True:
-                try:
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.05)
-        yield
-    finally:
-        os.close(descriptor)
 
 
 def _pending_files(directory: Path, manifest: dict, data: bytes) -> dict[str, bytes]:
@@ -83,40 +46,6 @@ def _pending_files(directory: Path, manifest: dict, data: bytes) -> dict[str, by
         if recorded != expected:
             raise inputs.ToxScanError("toxscan_import_conflict")
     return pending
-
-
-@contextmanager
-def _publish(directory: Path, pending: dict[str, bytes]) -> Iterator[None]:
-    # Publish complete files without replacing a prior file. The manifest is the commit point: until it exists,
-    # normal readers cannot report a measurement. A process killed before it commits can retry the same CSV.
-    if not pending:
-        yield
-        return
-    with tempfile.TemporaryDirectory(dir=directory, prefix=".toxscan-import-") as staging_dir:
-        staged = Path(staging_dir)
-        published = []
-        try:
-            for name, payload in pending.items():
-                with (staged / name).open("xb") as stream:
-                    (staged / name).chmod(0o600)
-                    stream.write(payload)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-            for name in pending:
-                os.link(staged / name, directory / name)
-                published.append(name)
-            yield
-        except BaseException:
-            # Remove only links created by this transaction, including on interrupted writes. A manual replacement
-            # that raced the importer belongs to its author. Never remove it or roll back a pre-existing file.
-            for name in reversed(published):
-                target = directory / name
-                try:
-                    if os.path.samestat(target.lstat(), (staged / name).stat()):
-                        target.unlink()
-                except FileNotFoundError:
-                    continue
-            raise
 
 
 def _verified_result(directory: Path, manifest: dict) -> dict:
@@ -151,11 +80,11 @@ def import_export(
     if not _pending_files(directory, manifest, data):
         return _verified_result(directory, manifest)
     try:
-        with _writer_lock(directory):
+        with input_writer_lock(directory / ".toxscan-import.lock"):
             if inputs.candidate_structure(directory, candidate) != structure:
                 raise inputs.ToxScanError("toxscan_nomination_changed")
             pending = _pending_files(directory, manifest, data)
-            with _publish(directory, pending):
+            with publish_new_files(directory, pending, prefix=".toxscan-import-"):
                 return _verified_result(directory, manifest)
     except FileExistsError as error:
         raise inputs.ToxScanError("toxscan_import_conflict") from error

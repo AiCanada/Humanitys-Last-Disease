@@ -650,10 +650,9 @@ CORPORA: dict[str, Corpus] = {
             "The CellGemma model card, Model Data, read 2026-12-01. Fine-tuning used Tahoe-100M, SciPlex 3, "
             "EmeraldBay, LINCS L1000, Norman, Nadig and Replogle, the Virtual Cell Challenge, Parse 10M, Dong "
             "and TISCH2. Pretraining used CELLxGENE, the Human Cell Atlas, scBaseCount and WikiCrow. "
-            "This file does not restate a row count."
+            "The training studies have their own source terms."
         ),
         labels=("residual_differential_expression", "post_perturbation_log_fold_change"),
-        licence="Apache-2.0",
     ),
 }
 
@@ -673,7 +672,8 @@ TRAINED_ON: dict[str, TrainedOn] = {
         "cellgemma",
         ("CellGemma-public-perturbation-screens",),
         "Predict residual genes and a dataset decoder's log-fold change for one described perturbation.",
-        "google/cellgemma-e4b model card, Apache-2.0, revision 6212145e0131d3744171739ea5232afc6aaa7c76.",
+        "The google/cellgemma-e4b checkpoint is released under Apache-2.0. "
+        "Model card reference revision 6212145e0131d3744171739ea5232afc6aaa7c76.",
         heads=("residual_differential_expression", "post_perturbation_log_fold_change"),
         weights_installed=True,
     ),

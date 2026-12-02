@@ -23,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from rfproteina.disease.cellgemma import REPO_ID, REVISION, feature_files, weights_present
+from rfproteina.disease.cellgemma import REPO_ID, REVISION, feature_files, inference_python, model_dir, weights_present
 
 
 def _unquote(value: str) -> str:
@@ -36,47 +36,33 @@ def _unquote(value: str) -> str:
 def _ensure_data_path() -> None:
     if os.environ.get("DATA_PATH", "").strip():
         return
-    env_file = Path(__file__).resolve().parent.parent / ".env.local"
+    checkout = Path(__file__).resolve().parent.parent
+    env_file = checkout / ".env.local"
     if not env_file.is_file():
-        raise SystemExit("DATA_PATH is unset and .env.local does not name one.")
+        env_file = checkout / ".env"
+    if not env_file.is_file():
+        raise SystemExit("Set DATA_PATH or put it in .env.local or .env.")
     for raw in env_file.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        if key.strip() == "DATA_PATH":
+        if key.strip() == "DATA_PATH" and _unquote(value):
             os.environ["DATA_PATH"] = _unquote(value)
             return
-    raise SystemExit("DATA_PATH is unset and .env.local does not name one.")
+    raise SystemExit(f"DATA_PATH is unset and {env_file.name} does not name one.")
 
 
-def _root() -> Path:
-    return Path(os.environ["DATA_PATH"]) / "cellgemma"
-
-
-def _snapshot() -> Path:
-    return _root() / "cellgemma-e4b"
-
-
-def _python(root: Path) -> Path:
-    for relative in (Path("venv") / "bin" / "python", Path("venv") / "Scripts" / "python.exe"):
-        path = root / relative
-        if path.is_file():
-            return path
-    raise SystemExit("The CellGemma environment has no interpreter.")
-
-
-def _have(root: Path) -> int:
-    snapshot = root / "cellgemma-e4b"
+def _have(root: Path, snapshot: Path) -> int:
     present = weights_present(snapshot)
-    python = root / "venv" / "bin" / "python"
+    python = inference_python(root)
     print(f"snapshot   {snapshot}")
     print(f"weights    {'present' if present else 'absent'}")
-    print(f"python     {'present' if python.is_file() else 'absent'}")
+    print(f"python     {'present' if python is not None else 'absent'}")
     if present:
         total = sum(path.stat().st_size for path in snapshot.rglob("*") if path.is_file())
         print(f"bytes      {total}")
-    return 0 if present and python.is_file() else 1
+    return 0 if present and python is not None else 1
 
 
 def _download(snapshot: Path) -> None:
@@ -95,10 +81,15 @@ def _venv(root: Path) -> Path:
     uv = shutil.which("uv")
     if uv is None:
         raise SystemExit("uv is not on PATH, so the CellGemma environment cannot be created.")
-    python = root / "venv" / "bin" / "python"
-    if not python.is_file():
-        subprocess.run([uv, "venv", "--python", "3.12", str(root / "venv")], check=True)
-        python = _python(root)
+    python = inference_python(root)
+    if python is None:
+        venv = root / "venv"
+        if venv.is_symlink() or (venv.exists() and (not venv.is_dir() or any(venv.iterdir()))):
+            raise SystemExit("The existing CellGemma environment has no runnable interpreter for this platform.")
+        subprocess.run([uv, "venv", "--python", "3.12", str(venv)], check=True)
+        python = inference_python(root)
+        if python is None:
+            raise SystemExit("uv did not create a runnable CellGemma interpreter.")
     packages = [
         "torch",
         "transformers>=5.18,<6",
@@ -107,7 +98,7 @@ def _venv(root: Path) -> Path:
     ]
     command = [uv, "pip", "install", "--python", str(python), *packages]
     if shutil.which("nvidia-smi") is None:
-        command.extend(["--index-url", "https://download.pytorch.org/whl/cpu"])
+        command.extend(["--torch-backend", "cpu"])
     print("installing the CellGemma runtime")
     subprocess.run(command, check=True)
     return python
@@ -132,12 +123,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--have", action="store_true", help="report the snapshot and the environment, then stop")
     args = parser.parse_args(argv)
     _ensure_data_path()
-    root = _root()
+    root = Path(os.environ["DATA_PATH"].strip()) / "cellgemma"
+    snapshot = model_dir()
+    if snapshot is None:
+        raise SystemExit("Set DATA_PATH to locate the CellGemma snapshot.")
     if args.have:
-        return _have(root)
-    _download(_snapshot())
+        return _have(root, snapshot)
+    if os.environ.get("CELLGEMMA_MODEL", "").strip():
+        if not weights_present(snapshot):
+            raise SystemExit("CELLGEMMA_MODEL must point to a complete local snapshot.")
+    else:
+        _download(snapshot)
     python = _venv(root)
-    _check(python, _snapshot())
+    _check(python, snapshot)
     print("CellGemma is installed.")
     return 0
 

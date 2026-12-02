@@ -103,6 +103,10 @@ class CatalogueScreen:
         names.update({name: name for name in self.fixed_files})
         return names
 
+    def measurement_inputs(self, directory: Path, candidate: str | None) -> tuple[dict, str]:
+        """Resolve inputs for execution. Picker previews call the read-only inputs method."""
+        return self.inputs(directory, candidate)
+
     def run(self, directory: Path, candidate: str | None) -> dict:
         receipt = {
             "method": self.key,
@@ -110,7 +114,7 @@ class CatalogueScreen:
             "corpus_provenance": corpus_provenance.declare(self.key),
         }
         try:
-            settings, digest = self.inputs(directory, candidate)
+            settings, digest = self.measurement_inputs(directory, candidate)
             receipt.update(candidate_id=settings["candidate_id"], manifest_sha256=digest)
             filenames = self.tracked_files(settings)
 

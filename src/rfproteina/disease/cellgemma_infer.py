@@ -10,9 +10,24 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 FEATURE_WIDTH = 12
+
+
+def expression_scope_issues(record: Mapping) -> list[str]:
+    """Qualify the numeric decoder consistently for workers, receipts and older saved samples."""
+    issues = []
+    kinds = record.get("perturbation_kinds")
+    if record.get("dataset") == "norman" and isinstance(kinds, str) and "gene_knockdown" in kinds.split(", "):
+        issues.append("The Norman assay measured gene activation. This sample describes gene knockdown.")
+    elif record.get("decoder_matches_perturbations") is False:
+        issues.append("The decoder's assay family does not cover every perturbation in this sample.")
+    if record.get("control_assay_matched") is False:
+        issues.append("The source record marks this control as unmatched. "
+                      "A reference from another study or assay may use a different expression scale.")
+    return issues
 
 
 def turn_wrap(prompt: str) -> str:
@@ -110,6 +125,7 @@ def predict(model_dir: Path, job: dict) -> dict:
         )
     prompt_tokens = int(inputs["input_ids"].shape[1])
     generated_tokens = int(outputs.shape[1] - prompt_tokens)
+    ended = generated_tokens > 0 and int(outputs[0, -1]) in (tokenizer.eos_token_id, end_of_turn)
     text = tokenizer.decode(outputs[0, prompt_tokens:], skip_special_tokens=True).strip()
     genes = list(job["genes"])
     allowed = set(genes)
@@ -117,8 +133,7 @@ def predict(model_dir: Path, job: dict) -> dict:
     gene_to_index = {gene: index for index, gene in enumerate(genes)}
     baseline = job["baseline"]
     control = job["control_expression"]
-    # A repeated symbol keeps its own rank and decoder output. Generation order
-    # is the order the model wrote, which is what "listed earlier" refers to.
+    # Keep the order of every mention, including repeated symbols.
     seen = {"up": 0, "down": 0}
     mentions: list[tuple[str, str, int, int]] = []
     for token in text.split():
@@ -130,8 +145,11 @@ def predict(model_dir: Path, job: dict) -> dict:
         seen[direction] += 1
     if seen["up"] != len(up) or seen["down"] != len(down):
         raise RuntimeError("The generated gene list could not be ranked.")
-    rows = []
-    if mentions:
+    rows = [
+        {"symbol": gene, "direction": direction, "model_rank": rank}
+        for direction, gene, rank, _ in mentions
+    ]
+    if mentions and ended and job["decoder_matches_perturbations"] and not expression_scope_issues(job):
         decoder = _decoder_class(torch)(decoder_config["input_dim"], decoder_config["hidden_dims"])
         weights = model_dir / "decoders" / dataset / "model.safetensors"
         decoder.load_state_dict(safetensors.torch.load_file(weights))
@@ -147,14 +165,11 @@ def predict(model_dir: Path, job: dict) -> dict:
         with torch.no_grad():
             deltas = decoder(torch.tensor(features, dtype=torch.float32), torch.tensor(controls, dtype=torch.float32))
         values = deltas.cpu().numpy().flatten()
-        for (direction, gene, rank, index), delta in zip(mentions, values, strict=True):
+        for row, (_, _, _, index), delta in zip(rows, mentions, values, strict=True):
             change = float(delta)
             if change != change or change in (float("inf"), float("-inf")):
                 raise RuntimeError("The expression decoder returned a non-finite value.")
-            rows.append({
-                "symbol": gene,
-                "direction": direction,
-                "model_rank": rank,
+            row.update({
                 "predicted_expression": float(baseline[index]) + change,
                 "predicted_lfc": float(baseline[index]) + change - float(control[index]),
             })
@@ -167,6 +182,7 @@ def predict(model_dir: Path, job: dict) -> dict:
         "top_p": job["top_p"],
         "prompt_token_count": prompt_tokens,
         "generated_token_count": generated_tokens,
+        "ended_with_stop_token": ended,
         "text": text,
         "genes": rows,
         "discarded_token_count": discarded,

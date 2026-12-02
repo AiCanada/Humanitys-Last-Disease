@@ -215,6 +215,11 @@ def matching_named_smiles(directory: Path, candidate: str) -> str | None:
     )
     if blocker or scope != "candidate_table":
         raise ValueError("The named candidate table could not be validated.")
+    return unique_named_smiles(rows, candidate)
+
+
+def unique_named_smiles(rows: Iterable[Sequence[str]], candidate: str) -> str | None:
+    """A candidate's one complete nomination, or None if it has no row."""
     found = list(nominated_rows(rows, candidate))
     if not found:
         return None

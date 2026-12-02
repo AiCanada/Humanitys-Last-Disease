@@ -124,18 +124,22 @@ def for_method(key: str, operation: str, *, installed: bool = True) -> dict[str,
 _METHODS = {
     "cellgemma": Evidence(
         "published_benchmark",
-        "On the model card, Pearson delta for Tahoe unseen perturbations is 0.56 ± 0.02, "
-        "against a mean-shift baseline of 0.26 ± 0.02. The card reports 32 held-out splits. "
-        "This screen does not turn those correlations into a pass or a fail.",
-        "The output is one sampled list of residual genes and that dataset decoder's log-fold changes "
-        "for the genes the sample named. Another sample can name different genes. A decoder belongs to "
-        "one public assay and its normalization.",
+        "For treatments held out of training, the correlation between predicted and measured changes "
+        "was 0.56 on Tahoe and 0.28 on SciPlex. Using each dataset's average response alone gave "
+        "0.26 and 0.10, respectively. A value closer to 1 means the changes across genes followed "
+        "the measured pattern more closely. It gives no probability for an individual gene.",
+        "A plus or minus marks a gene predicted to respond above or below its usual response across "
+        "treatments in this dataset. Earlier genes in each direction have larger predicted departures "
+        "from that pattern. The numerical change compares the prediction with the control expression profile "
+        "on the assay's log-normalized scale. A gene can rise less than usual and still rise above the control.",
         "https://huggingface.co/google/cellgemma-e4b",
-        basis="Published Pearson delta on held-out perturbation splits in the CellGemma model card",
+        basis="Published comparisons of predicted and measured gene-expression changes using Pearson delta "
+        "across 32 held-out splits from 10 public benchmarks",
         significance=(
-            "A gene near the start of the list is a hypothesis about a larger residual change, not a "
-            "measured response. A laboratory measurement in the same cell context can check it before "
-            "that gene is treated as a result."
+            "The list describes one possible response. Another sample can name different genes. "
+            "If the control is marked as unmatched, the screen reports only the ranked gene list. "
+            "A lab measurement in the same type of cell can check whether a predicted change occurred. "
+            "The screen has no validated use for diagnosis or treatment decisions."
         ),
     ),
     "tox21_interference": Evidence(
