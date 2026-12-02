@@ -377,7 +377,7 @@ Nothing needed downloading, so nothing was downloaded.
 | `mhc_ligand_full.tsv` | 9.56 GB | `none` | Nothing. Cannot feed the `mhc_i` axis and displaces it if renamed. Use section 4.3 instead. |
 | `tcell_full_v3.tsv` | 1.26 GB | `none` | Nothing. Same hazard for `immunogenicity`. |
 | `aggregated_ada_values.csv` | 9.09 MB | `none` | Nothing. Same hazard for `ada`. |
-| `blood_pea_disease_de.tsv` | 63.29 MB | `convert` | `plasma_fold` axis, via `plasma_fold_from_hpa`. CC BY-SA 3.0. |
+| `blood_pea_disease_de.tsv` | 63.29 MB | `convert` | `plasma_fold` axis, via `plasma_fold_from_hpa`. Verify the release of this cached copy. Current HPA copyrightable content is CC BY 4.0 and v22 used CC BY-SA 3.0. [HPA terms](https://www.proteinatlas.org/about/licence) |
 | `UP000005640_9606.fasta.gz` | 7.38 MB | `operator` | `proteome_offtarget` axis. Read where it lies; the tool confirms "off-target axis can read UP000005640_9606.fasta.gz where it lies (not staged)", so no `HUMAN_PROTEOME` edit was needed. CC BY 4.0. |
 
 Checksums were not computed: the two large files are 9.56 GB and 1.26 GB and
@@ -1507,7 +1507,9 @@ Neither carries a pass cut. BioPhi reports a percentile against clinical-stage
 therapeutics rather than a pass mark, and no publication gives a
 pseudo-log-likelihood cutoff.
 
-IgFold was not used: academic-use only.
+IgFold was excluded. The JHU licence covers noncommercial use of the code and weights,
+including noncommercial work at commercial entities. Commercial use requires a separate
+licence. [IgFold licence](https://github.com/Graylab/IgFold#license)
 
 ## C.6 MHC class II
 
@@ -1750,7 +1752,7 @@ into the existing `OracleMetric` contract; the long-commented `oracle_off_target
 specificity oracle, wired to the paralog axis and fetching off-target structures
 from AFDB on first use; a ThermoMPNN stability (ddG) screen as the free
 replacement for Rosetta ddG; an ImmuneBuilder antibody-structure oracle in place
-of academic-only IgFold; and a working, tested MM-GBSA rescoring stage plus a
+of IgFold, whose JHU licence permits noncommercial use, and a tested MM-GBSA rescoring stage plus a
 documented FEP scaffold. No existing Python module was edited. No GPU or design
 run was started; all heavy model calls are lazy-imported and mocked in tests. No
 weights were downloaded.

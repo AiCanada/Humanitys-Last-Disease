@@ -2768,11 +2768,16 @@ second.
 
 | Source | On disk as | Reaches the screen as | Licence |
 |---|---|---|---|
-| Human Protein Atlas disease blood | `blood_pea_disease_de.tsv` | `plasma_fold.tsv`, by conversion | CC BY-SA 3.0 |
+| Human Protein Atlas disease blood | `blood_pea_disease_de.tsv` | `plasma_fold.tsv`, by conversion | Current HPA copyrightable database content is CC BY 4.0. Third-party terms may apply. |
 | UniProt human reference proteome | `UP000005640_9606.fasta.gz` | `--proteome`, and the gene→accession map `--stage` needs | CC BY 4.0 |
 | IEDB MHC ligand assays | `mhc_ligand_full.tsv` | **nothing** | CC BY 4.0 |
 | IEDB T cell assays | `tcell_full_v3.tsv` | **nothing** | CC BY 4.0 |
 | IDC anti-drug antibody incidence | `aggregated_ada_values.csv` | **nothing** | CC BY 4.0 |
+
+Cite the Human Protein Atlas and the release-specific URL for the table you used.
+The download points to the current release. For a cached file, retain the terms of its
+original release. For example, HPA v22 specified CC BY-SA 3.0.
+[Current HPA terms](https://www.proteinatlas.org/about/licence) · [HPA v22 terms](https://v22.proteinatlas.org/about/licence)
 
 ### Why three of them reach nothing
 
@@ -4064,8 +4069,20 @@ observations it found. It preserves each method's scale and the attachment's att
 PoseBusters accepts named 3D records in `ligand_candidates.sdf` for molecule-mode checks.
 RDKit alerts, Octant, BindingDB and GtoPdb accept the same SMILES nominations as ADMET-AI.
 BindingDB exact measurements, fingerprint neighbours and model predictions have separate
-options. The
-toxicology reader accepts a run-level `toxicology.tsv` or `toxicology.csv`. To verify
+options. For measured data, record the release and the curator of each reading.
+
+- The OpenADMET Octant release lists CC BY 4.0 in the dataset metadata and Apache 2.0
+  in the card text. Its data licence remains unresolved. The authors ask users to cite
+  the accompanying blog and link the dataset. [Dataset card](https://huggingface.co/datasets/openadmet/Octant_CYP_inhibition_reactivity_blog_release) · [Building the OpenADMET Data Engine](https://openadmet.org/Octant_CYP_blog_post/)
+- BindingDB staff-curated records in the November 2026 release are CC BY 4.0. ChEMBL
+  imports carry CC BY-SA 3.0. Preserve the original terms for other sources or older
+  releases. Cite BindingDB and the original reference attached to
+  the measurement. [BindingDB terms](https://bindingdb.org/rwd/bind/info.jsp) · [Database paper](https://doi.org/10.1093/nar/gkae1075)
+- The IUPHAR/BPS Guide to PHARMACOLOGY uses ODbL 1.0 for the database and CC BY-SA 4.0
+  for its contents. Cite the Guide and the underlying references for the records used.
+  [GtoPdb terms](https://www.guidetopharmacology.org/webServices.jsp) · [Database paper](https://doi.org/10.1093/nar/gkaf1067)
+
+The toxicology reader accepts a run-level `toxicology.tsv` or `toxicology.csv`. To verify
 completed free-energy outputs, supply one of the following manifests with its source files
 directly in the run directory. The named candidate identifies the comparison being reviewed.
 

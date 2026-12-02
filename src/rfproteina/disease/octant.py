@@ -1,8 +1,9 @@
 """Octant CYP3A4 inhibition, loaded once and stored in nanomolar.
 
 The OpenADMET release
-``openadmet/Octant_CYP_inhibition_reactivity_blog_release`` is CC BY 4.0
-and 2,269,722 bytes. ``inhibition.tsv`` is one row per compound and its
+``openadmet/Octant_CYP_inhibition_reactivity_blog_release`` is 2,269,722 bytes.
+The publisher gives conflicting licence statements for the data.
+``inhibition.tsv`` is one row per compound and its
 potency column is ``CYP3A4_pIC50``, defined by the dataset card as
 -log10(IC50 in molar). :mod:`rfproteina.disease.toxicology` reads only
 nanomolar concentrations, so the conversion ``10 ** (9 - pIC50)`` happens
@@ -31,6 +32,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from rfproteina.disease.combinations import LIGAND_AXES, panel_cut, panel_cut_source
+from rfproteina.disease.corpus_provenance import CORPORA
 from rfproteina.disease.ligand_safety import (
     BINDINGDB_PANEL_ACCESSIONS,
     AxisMeasurement,
@@ -44,9 +46,8 @@ from rfproteina.disease.limits import USER_AGENT
 from rfproteina.disease.screening_tools import data_dir
 from rfproteina.disease.tables import PANEL_SUBSET_COLUMNS, SubsetResult
 
-#: Dataset-card licence tag ``license: cc-by-4.0``. The release is 2,269,722 bytes.
-OCTANT_LICENCE = "CC BY 4.0"
-OCTANT_RELEASE = "https://huggingface.co/datasets/openadmet/Octant_CYP_inhibition_reactivity_blog_release"
+OCTANT_LICENCE = CORPORA["Octant-CYP"].licence
+OCTANT_RELEASE = CORPORA["Octant-CYP"].locator
 OCTANT_RELEASE_BYTES = 2_269_722
 _DOWNLOAD = f"{OCTANT_RELEASE}/resolve/main/"
 #: Every file in the release. Loaded once; only ``inhibition.tsv`` feeds the panel.
@@ -61,7 +62,9 @@ INHIBITION_FILE = "inhibition.tsv"
 SUBSET_FILE = "octant_cyp3a4_subset.tsv"
 SUBSET_REQUIRED_COLUMNS = ("inchikey", "panel_axis", "affinity_nanomolar", "accession", "assay", "relation", "curation")
 
-OCTANT_CURATION = "OpenADMET Octant CYP inhibition (CC BY 4.0)"
+OCTANT_CURATION = f"OpenADMET Octant CYP inhibition. {OCTANT_LICENCE}"
+# Older converted subsets and run tables used the card's metadata alone.
+OCTANT_SOURCE_LABELS = frozenset({OCTANT_CURATION, "OpenADMET Octant CYP inhibition (CC BY 4.0)"})
 OCTANT_METHOD = "octant_cyp3a4_pic50_to_nm_v1"
 OCTANT_AXIS = "cyp3a4"
 #: UniProt accession of human CYP3A4, the same one the other panel sources use.
@@ -399,7 +402,7 @@ def _matching_nanomolar(subset: Path, inchikey: str) -> tuple[list[float], list[
             if (row.get("inchikey") or "").strip() != inchikey:
                 continue
             if (None in row or row.get("accession") != OCTANT_ACCESSION or row.get("assay") != "IC50"
-                    or row.get("relation") != "=" or row.get("curation") != OCTANT_CURATION):
+                    or row.get("relation") != "=" or row.get("curation") not in OCTANT_SOURCE_LABELS):
                 raise SafetyBackendUnavailableError("octant_subset_measurement_mismatch")
             try:
                 value = float((row.get("affinity_nanomolar") or "").strip())
@@ -410,7 +413,7 @@ def _matching_nanomolar(subset: Path, inchikey: str) -> tuple[list[float], list[
             values.append(value)
             source = (row.get("source") or "").strip()
             if source:
-                notes.append(source)
+                notes.append(source if row["curation"] == OCTANT_CURATION else f"original table attribution: {source}")
     return values, notes
 
 

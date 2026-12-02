@@ -88,32 +88,32 @@ verified_on = "2026-11-20"
 # modified file carry a notice saying it was changed; NOTICE in this directory
 # is that notice, and what it records is the whole of what was changed.
 [[third_party]]
-path = "RBase/_ext/openfold"
+path = "rbase/_ext/openfold"
 project = "OpenFold"
 upstream = "https://github.com/aqlaboratory/openfold"
 spdx = "Apache-2.0"
-licence_file = "RBase/_ext/openfold/LICENSE.txt"
+licence_file = "rbase/_ext/openfold/LICENSE.txt"
 modified = "import paths only, from `confrover._ext` to `rbase._ext`"
 
 [[third_party]]
-path = "RBase/_ext/ligo_af3"
+path = "rbase/_ext/ligo_af3"
 project = "Ligo-Biosciences AlphaFold3"
 upstream = "https://github.com/Ligo-Biosciences/AlphaFold3"
 spdx = "Apache-2.0"
-licence_file = "RBase/_ext/ligo_af3/LICENSE.txt"
+licence_file = "rbase/_ext/ligo_af3/LICENSE.txt"
 modified = "import paths only, from `confrover._ext` to `rbase._ext`"
 
 [[third_party]]
-path = "RBase/model/decoder/confdiff/diffuser"
+path = "rbase/model/decoder/confdiff/diffuser"
 project = "SE(3) diffusion (via ConfDiff)"
 upstream = "https://github.com/jasonkyuyim/se3_diffusion"
-licence_file = "RBase/model/decoder/confdiff/diffuser/LICENSE"
+licence_file = "rbase/model/decoder/confdiff/diffuser/LICENSE"
 modified = "import paths only"
 
 [[third_party]]
-path = "RBase/utils/hydra_utils"
+path = "rbase/utils/hydra_utils"
 project = "Hydra template utilities"
-licence_file = "RBase/utils/hydra_utils/LICENSE"
+licence_file = "rbase/utils/hydra_utils/LICENSE"
 modified = "import paths only"
 
 # The ensemble viewer and the mp4 maker, vendored beside the model code because

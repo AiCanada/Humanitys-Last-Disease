@@ -493,9 +493,12 @@ CORPORA: dict[str, Corpus] = {
         name="BindingDB",
         publisher="BindingDB",
         locator="https://www.bindingdb.org/",
-        read_from="ligand_regressor.CorpusReport.licence and its saved manifest notes, 2026-11-18",
+        read_from="BindingDB provider terms at https://bindingdb.org/rwd/bind/info.jsp, checked 2026-12-02.",
         labels=("nav1_5", "bcrp", "bsep"),
-        licence="BindingDB; cite BindingDB and the per-row reference",
+        licence=(
+            "CC BY 4.0 for BindingDB staff curation and CC BY-SA 3.0 for ChEMBL imports. "
+            "Retain the original terms for other sources or older releases. Cite BindingDB and the row reference."
+        ),
     ),
     "IEDB": Corpus(
         name="IEDB",
@@ -570,10 +573,10 @@ CORPORA: dict[str, Corpus] = {
     "Octant-CYP": Corpus(
         name="OpenADMET Octant CYP inhibition release",
         publisher="OpenADMET",
-        locator="openadmet/Octant_CYP_inhibition_reactivity_blog_release",
-        read_from="octant.py's release constants, 2026-11-18",
+        locator="https://huggingface.co/datasets/openadmet/Octant_CYP_inhibition_reactivity_blog_release",
+        read_from="The publisher's dataset card metadata and citation section, checked 2026-12-02.",
         labels=("cyp3a4",),
-        licence="CC BY 4.0",
+        licence="Data licence unresolved (metadata lists CC BY 4.0 and the card text lists Apache 2.0)",
     ),
     "P2Rank-Chen11-fpocket": Corpus(
         name="P2Rank Chen11 binding-site training set",
@@ -1088,7 +1091,7 @@ TRAINED_ON: dict[str, TrainedOn] = {
         model="octant_cyp3a4_pic50_to_nm_v1",
         corpora=("Octant-CYP",),
         role="Measured CYP3A4 pIC50 converted to nM. A table read, not a fit.",
-        declared_from="octant.py's release constants and CC BY 4.0 licence",
+        declared_from="octant.py's release constants and the OpenADMET dataset card",
         heads=("cyp3a4",),
         unaligned_kind=RUNTIME_LOOKUP,
     ),

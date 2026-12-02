@@ -1099,7 +1099,7 @@ def test_offtarget_profile_is_never_a_reading_of_this_design(tmp_path):
             assert not [key for key in hit if key.endswith("_nm")]
             assert hit["similarity"] and hit["neighbour_inchikey"] and hit["neighbour_name"]
     assert any("DIFFERENT molecule" in note for note in record["notes"])
-    assert any("ODbL" in note for note in record["notes"]), "the licence travels with the analogy"
+    assert any("ODbL 1.0 for the database and CC BY-SA 4.0 for its contents" in note for note in record["notes"])
     ls.assert_no_probability_in_nm(record)
 
 

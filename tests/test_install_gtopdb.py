@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from rfproteina.disease.tables import BINDINGDB_PANEL_SUBSET_FILE, GTOPDB_FILES, PANEL_SUBSET_COLUMNS
+from rfproteina.disease.tables import BINDINGDB_PANEL_SUBSET_FILE, GTOPDB_CURATION, GTOPDB_FILES, PANEL_SUBSET_COLUMNS
 from tests.helpers import PROJECT_ROOT
 
 SCRIPT = PROJECT_ROOT / "scripts" / "install_gtopdb.py"
@@ -247,7 +247,7 @@ def test_a_current_bindingdb_subset_is_merged_with_the_gtopdb_rows(data_path, st
     with merged.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
     assert len(rows) == 2, "BindingDB's row and GtoPdb's, both kept"
-    assert {row["curation"] for row in rows} == {"bdb", "IUPHAR/BPS GtoPdb (ODbL)"}
+    assert {row["curation"] for row in rows} == {"bdb", GTOPDB_CURATION}
     assert "merge  refused" not in capsys.readouterr().out
 
 

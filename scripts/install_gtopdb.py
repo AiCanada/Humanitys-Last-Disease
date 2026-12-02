@@ -26,9 +26,9 @@ disk. It is reported, never forced: a subset written by an older build of
 ``bindingdb_panel_subset`` can be missing a column this one writes, and
 rewriting somebody else's derived table to fit is not this script's business.
 
-Licence: Open Database License (ODbL) 1.0. Share-alike reaches any derivative
-that is *redistributed*, which these reductions would be; nothing here uploads
-them.
+IUPHAR/BPS publishes the database under ODbL 1.0 and the contents under
+CC BY-SA 4.0. Cite the Guide and the references attached to the records used.
+See https://www.guidetopharmacology.org/webServices.jsp for the terms and citation.
 
     python scripts/install_gtopdb.py
     python scripts/install_gtopdb.py --have

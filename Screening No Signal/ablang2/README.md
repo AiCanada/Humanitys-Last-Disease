@@ -12,4 +12,7 @@ scores as humanness or as pass/fail decisions.
 | [Regression tests](test_disease_humanness.py.txt) | `tests/test_disease_humanness.py` |
 
 The text copies preserve the prior implementation, references, attribution, and
-licence notes. No external package or checkpoint is included.
+licence notes. The archive contains only these text snapshots.
+The archived implementation describes IgFold as academic-use only.
+IgFold's authors permit noncommercial use of the code and models, including at
+commercial entities. [Current IgFold terms](https://github.com/Graylab/IgFold#license)

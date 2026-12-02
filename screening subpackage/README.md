@@ -14,6 +14,7 @@ and data under `DATA_PATH`, and the resolver in
 | --- | --- | --- | --- |
 | `crossabsense/CrossAbSense/` | 1.0 MB, 66 `.py` | [SimonCrouzet/CrossAbSense](https://huggingface.co/SimonCrouzet/CrossAbSense) | Apache-2.0 |
 | `thermompnn/ThermoMPNN/` | 268 KB, 16 `.py` | [Kuhlman-Lab/ThermoMPNN](https://github.com/Kuhlman-Lab/ThermoMPNN), commit `370f76ec62bd929f7425e311d8df04a0d094990f` | MIT |
+| `confrover/rbase/`, `confrover/viz/` | 2.3 MB at vendoring | RBase, the project's modified ConfRover distribution. [Source provenance](confrover/manifest.toml) | Apache-2.0 for RBase. Embedded components retain their own licences. [Component notices](confrover/NOTICE) |
 | `commec/tools/usr/` | 76.6 MB, 363 files | HMMER 3.4, NCBI BLAST+, Infernal, bundled by Commec | each upstream's own |
 | `commec/bin/zstd` | 1.2 MB | `zstd` | BSD-3-Clause / GPL-2.0 dual |
 | `mmseqs/mmseqs` | 23.1 MB | [soedinglab/MMseqs2](https://github.com/soedinglab/MMseqs2), commit `6b89b5ca0e0135b6a41fce80add4d17c3f586fb7` | MIT |
@@ -57,21 +58,18 @@ of weights plus 94 MB of training data stay where large binaries belong.
 
 ### Vendored, not cloned
 
-`crossabsense/CrossAbSense/` and `thermompnn/ThermoMPNN/` are the two trees whose
-upstream source is tracked here. Neither carries a `.git`: git would record a
-clone as a bare gitlink pointing at a repository nobody else has, so the files
-themselves are tracked and the tool's `manifest.toml` records the upstream commit
-they came from, which is what lets the tree be checked against upstream or
-re-cloned.
+`crossabsense/CrossAbSense/` and `thermompnn/ThermoMPNN/` contain upstream
+snapshots. Each tool's `manifest.toml` records its upstream commit. Git tracks
+the selected files directly, so their blob IDs can be compared with that commit.
+The recorded verification found that each tracked snapshot file matched its
+upstream blob. The `-text` rules in `.gitattributes` preserve the files' line
+endings. The exclusions for Ruff and `nbstripout` preserve formatting and
+notebook outputs.
 
-Every vendored file is byte-identical to upstream's blob at that commit, so
-`git hash-object <file>` equals upstream's id for it — verified against a clone
-of each upstream repository, not assumed. Three rules protect that:
-`.gitattributes` marks both trees `-text`, because their upstream files are CRLF
-and this repository's LF rules would otherwise rewrite them on commit;
-`pyproject.toml` excludes `screening subpackage/**` from ruff, so `make format`
-does not restyle upstream's code; and `.pre-commit-config.yaml` excludes it from
-`nbstripout`, which would otherwise strip the vendored notebooks' outputs.
+RBase is maintained here under `confrover/rbase/`, with its ensemble viewer
+under `confrover/viz/`. Its manifest records the commit from which the source
+diverged and the digests of the imported code and viewer. Its notice identifies
+the embedded components, their licences and the local changes. [RBase manifest](confrover/manifest.toml) · [RBase NOTICE](confrover/NOTICE)
 
 The CRLF hazard is not theoretical. CrossAbSense was committed before the
 `-text` rule existed, and 37 of its 89 files were silently normalised to LF on
@@ -121,9 +119,9 @@ Python modules belong in `src/rfproteina/disease/`.
 
 ## What git tracks here
 
-The recipe, plus the two vendored source trees: this file, `NOTICE`, each tool's
-`manifest.toml`, `LICENSE`, `README.md` and `install_*.py`, and everything under
-`crossabsense/CrossAbSense/` and `thermompnn/ThermoMPNN/`. The rest of the
+Git tracks tool recipes and notices, the CrossAbSense and ThermoMPNN source
+snapshots, and the RBase source and viewer under `confrover/rbase/` and
+`confrover/viz/`. The rest of the
 payload above — roughly 101 MB today — is ignored by rules at the end of the
 repository's `.gitignore`, which ignore broadly and re-include those few names,
 so a missed rule costs one untracked file rather than gigabytes in a public

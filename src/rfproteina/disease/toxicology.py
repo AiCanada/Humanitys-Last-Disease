@@ -154,12 +154,12 @@ def measure_toxicology(directory: Path, *, ligand_smiles: str | None = None) -> 
         return _every("toxicology_unreadable")
     if not rows:
         return _every("toxicology_not_reported")
-    from rfproteina.disease.octant import OCTANT_CURATION
+    from rfproteina.disease.octant import OCTANT_CURATION, OCTANT_SOURCE_LABELS
 
     keys = {row["inchikey"] for row in rows if row.get("inchikey")}
     if len(keys) > 1:
         return _every(blocker="ligand_identity_mismatch")
-    if ligand_smiles is not None and (keys or any(row.get("source") == OCTANT_CURATION for row in rows)):
+    if ligand_smiles is not None and (keys or any(row.get("source") in OCTANT_SOURCE_LABELS for row in rows)):
         from rfproteina.disease.ligand_safety import LigandUnreadableError, _inchikey
 
         try:
@@ -176,7 +176,10 @@ def measure_toxicology(directory: Path, *, ligand_smiles: str | None = None) -> 
     groups: dict[tuple[str, str, str, str], list[dict[str, str]]] = {}
     for row in rows:
         method = row.get("method") or TOXICOLOGY_METHOD
-        group = (method, row.get("source", ""), row.get("standard_type", ""), row.get("assay_id", ""))
+        source = row.get("source", "")
+        if source in OCTANT_SOURCE_LABELS:
+            source = OCTANT_CURATION
+        group = (method, source, row.get("standard_type", ""), row.get("assay_id", ""))
         groups.setdefault(group, []).append(row)
     by_axis: dict[str, list[dict[str, object]]] = {axis: [] for axis in LIGAND_AXES}
     for (method, source, endpoint, assay), group_rows in groups.items():

@@ -54,7 +54,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from rfproteina.disease.combinations import LIGAND_AXES
-from rfproteina.disease.ligand_safety import BINDINGDB_PANEL_ACCESSIONS
+from rfproteina.disease.corpus_provenance import CORPORA
+from rfproteina.disease.ligand_safety import BINDINGDB_PANEL_ACCESSIONS, GTOPDB_LICENCE
 from rfproteina.disease.limits import USER_AGENT
 from rfproteina.disease.screening_tools import data_dir
 from rfproteina.disease.target_liability import FOLD_FILE_LIMIT, FOLD_ROW_LIMIT
@@ -366,7 +367,10 @@ SOURCES: tuple[Source, ...] = (
         handoff="convert",
         axis="plasma_fold",
         size=7_700_305,
-        licence="CC BY-SA 3.0 (proteinatlas.org; check before redistributing)",
+        licence=(
+            "Current HPA copyrightable database content is CC BY 4.0. Third-party terms may apply. "
+            "For a cached file, use the licence of its recorded release (v22 specified CC BY-SA 3.0)."
+        ),
         note=(
             "The aggregated, group-level public layer. Individual-level NPX values are "
             "restricted and are not in it. plasma_fold wants a fold change with a named "
@@ -403,7 +407,7 @@ SOURCES: tuple[Source, ...] = (
         handoff="none",
         axis=", ".join(LIGAND_AXES),
         size=7_560_316,
-        licence="Open Database License (ODbL) 1.0 -- share-alike applies to any redistributed derivative",
+        licence=GTOPDB_LICENCE,
         note=(
             "24,968 expert-curated ligand-target interactions, 19,987 of them Human, each with "
             "a PubMed id. Measured, and already in real units: the 'Original Affinity Median nm' "
@@ -460,7 +464,7 @@ SOURCES: tuple[Source, ...] = (
         handoff="none",
         axis="companion to interactions.csv; feeds no axis by itself",
         size=6_880_425,
-        licence="Open Database License (ODbL) 1.0 -- share-alike applies to any redistributed derivative",
+        licence=GTOPDB_LICENCE,
         note=(
             "Not a table the screen reads, and there is nothing to rename it to: it is an input "
             "to the two reductions, never an axis. "
@@ -486,7 +490,7 @@ SOURCES: tuple[Source, ...] = (
         handoff="none",
         axis="companion to interactions.csv; feeds no axis by itself",
         size=1_896_910,
-        licence="Open Database License (ODbL) 1.0 -- share-alike applies to any redistributed derivative",
+        licence=GTOPDB_LICENCE,
         note=(
             "Not a table the screen reads, and there is nothing to rename it to: it is an input "
             "to the off-target reduction, never an axis. "
@@ -515,10 +519,7 @@ SOURCES: tuple[Source, ...] = (
         handoff="none",
         axis=", ".join(LIGAND_AXES),
         size=594_284_548,
-        licence=(
-            "Mixed and marked per row: CC BY 3.0 on BindingDB's own curation, CC BY-SA 3.0 on the "
-            "ChEMBL-derived rows, so the share-alike rows govern any redistribution"
-        ),
+        licence=CORPORA["BindingDB"].licence,
         note=(
             "The November 2026 ZIP is 594,284,548 bytes. Its TSV member is 9,004,582,822 bytes. "
             "bindingdb_panel_subset streams the member directly and retains human panel measurements of Ki, "
@@ -1522,7 +1523,7 @@ def _gtopdb_source(row: Mapping[str, str], version: str) -> str:
     pubmed = (row.get(_GTOPDB_PUBMED) or "").strip()
     if pubmed:
         parts.append(f"PMID {pubmed}")
-    parts.append("ODbL")
+    parts.append(GTOPDB_LICENCE)
     return "; ".join(parts)
 
 
@@ -1541,10 +1542,8 @@ class SubsetResult:
     blocker: str | None = None
     missing: tuple[str, ...] = ()
     skipped: Mapping[str, int] = field(default_factory=dict)
-    #: Distinct ``Curation/DataSource`` values kept, with counts. The licence is
-    #: per row -- CC BY 3.0 for BindingDB's own curation, CC BY-SA 3.0 for the
-    #: ChEMBL-derived rows -- so this says which obligations the written subset
-    #: carries rather than leaving a redistributor to guess.
+    #: Original ``Curation/DataSource`` values kept, with counts. Resolve each
+    #: source's terms against the release that supplied the input.
     curation: Mapping[str, int] = field(default_factory=dict)
 
     @property
@@ -1656,11 +1655,9 @@ def bindingdb_panel_subset(
     * **The relation is inside the value.** ``>10000`` and ``> 10000`` are
       bounds, not numbers; the operator is split off and kept in its own column
       for the reader to judge, never stripped to leave an exact-looking figure.
-    * **The licence is per row.** ``Curation/DataSource`` marks BindingDB's own
-      curation (CC BY 3.0) apart from ChEMBL-derived rows (CC BY-SA 3.0), so it
-      is carried into every written row and summarised in
-      :attr:`SubsetResult.curation`. A derived table that drops it cannot be
-      redistributed honestly.
+    * **The licence depends on the source.** Keep the original
+      ``Curation/DataSource`` in every written row and summarise it in
+      :attr:`SubsetResult.curation` so readers can apply the terms of the input release.
 
     ``chains`` records the release's declared number of protein chains. An
     invalid or conflicting declaration is encoded as zero (unknown). Older exports
@@ -1847,11 +1844,8 @@ def bindingdb_panel_subset(
 _GTOPDB_SUBSET_FILE = "gtopdb_panel_subset.tsv"
 #: What a merge of several sources writes.
 _MERGED_SUBSET_FILE = "panel_subset.tsv"
-#: GtoPdb's licence marking. The whole database is ODbL, so unlike BindingDB
-#: there is nothing per-row to distinguish -- but a merged file needs to say
-#: which obligation a row carries, and share-alike by ODbL is not the same
-#: obligation as share-alike by CC BY-SA.
-GTOPDB_CURATION = "IUPHAR/BPS GtoPdb (ODbL)"
+#: Include the terms for both layers in each new extract, including merged subsets.
+GTOPDB_CURATION = f"IUPHAR/BPS GtoPdb ({GTOPDB_LICENCE})"
 #: ``ligands.csv``'s own column spellings.
 _GTOPDB_LIGAND_KEY = "Ligand ID"
 _GTOPDB_LIGAND_SMILES = "SMILES"
@@ -2041,8 +2035,7 @@ def merge_panel_subsets(sources: Sequence[Path], destination: Path) -> SubsetRes
     BindingDB supplies the larger set of compounds. GtoPdb contributes
     measurements curated from the primary literature. Both sources reach the same lookup and the
     same read-across. ``curation`` keeps saying which source and which licence
-    each row came from, which matters because the obligations differ -- ODbL
-    share-alike on GtoPdb's rows, CC BY-SA on BindingDB's ChEMBL-derived ones.
+    each row came from. Preserve the original release markings on older subsets.
 
     A row repeated between sources is written once. Identity is the whole row,
     so the same compound measured twice at different values is two

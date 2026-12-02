@@ -39,8 +39,9 @@ Licences, each read from the distributing project on 2026-11-16:
 * AbLang-2 (``ablang2`` 0.2.1) -- BSD-3-Clause (PyPI metadata),
   https://github.com/oxpig/AbLang2. Historical provenance only.
 
-IgFold is deliberately absent: its licence is academic-use only, which fails
-this program's free-and-open rule.
+The JHU academic software licence permits noncommercial use of IgFold code and
+weights, including use at commercial entities for noncommercial purposes.
+Commercial use needs a separate written agreement, so this program excludes IgFold.
 """
 
 from __future__ import annotations
@@ -123,11 +124,16 @@ def humanness_options() -> list[HumannessOption]:
         ),
         HumannessOption(
             name="IgFold",
-            licence="academic use only",
-            licence_verified="not wired in; excluded on licence grounds by this program's rule",
-            weights="n/a",
+            licence="JHU academic software licence for noncommercial use, including at commercial entities",
+            licence_verified=(
+                "Upstream README and https://github.com/Graylab/IgFold/blob/main/LICENSE.md, read 2026-12-02"
+            ),
+            weights="Pretrained IgFold weights carry the same noncommercial terms as the code.",
             installed_here=False,
-            note="Excluded. ImmuneBuilder (BSD-3) is the structure-prediction replacement, and is not humanness.",
+            note=(
+                "Excluded. Commercial use requires a separate written agreement. "
+                "ImmuneBuilder provides structure predictions."
+            ),
         ),
     ]
 

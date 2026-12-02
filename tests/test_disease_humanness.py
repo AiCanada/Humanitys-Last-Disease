@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+from pathlib import Path
+
 import pytest
+import yaml
 
 from rfproteina.disease import humanness
 from rfproteina.disease.humanness import (
@@ -112,7 +116,18 @@ def test_every_option_states_a_licence_and_how_it_was_verified() -> None:
     igfold = [option for option in options if option.name == "IgFold"]
     assert igfold and igfold[0].installed_here is False
     assert "academic" in igfold[0].licence
+    assert "noncommercial use, including at commercial entities" in igfold[0].licence
+    assert "noncommercial" in igfold[0].weights
     retired = next(option for option in options if option.name.startswith("AbLang-2"))
     assert retired.licence == "BSD-3-Clause"
     assert retired.installed_here is False
     assert "Retired" in retired.note
+
+
+def test_igfold_licence_metadata_matches_the_review_config() -> None:
+    option = next(option for option in humanness_options() if option.name == "IgFold")
+    config_path = (
+        Path(__file__).resolve().parents[1] / "configs/metrics/antibody_developability/antibody_developability.yaml"
+    )
+    options = yaml.safe_load(config_path.read_text(encoding="utf-8"))["humanness"]["options"]
+    assert next(item for item in options if item["name"] == "IgFold") == asdict(option)

@@ -29,6 +29,7 @@ import pytest
 from rfproteina.disease.tables import (
     BINDINGDB_PANEL_ACCESSIONS,
     BINDINGDB_PANEL_SUBSET_FILE,
+    GTOPDB_CURATION,
     GTOPDB_FILES,
     GTOPDB_OFFTARGET_COLUMNS,
     GTOPDB_PANEL_GENES,
@@ -465,7 +466,8 @@ def test_gtopdb_is_registered_and_closes_no_gap_by_itself():
     source = next(item for item in SOURCES if "Guide to PHARMACOLOGY" in item.name)
     assert source.handoff == "none"
     assert source.stem == TOXICOLOGY_TABLE, "the stem names the tempting destination"
-    assert "ODbL" in source.licence
+    assert "ODbL 1.0 for the database" in source.licence
+    assert "CC BY-SA 4.0 for its contents" in source.licence
     assert source.hazard
 
 
@@ -490,7 +492,8 @@ def test_gtopdb_subset_writes_the_shared_format(tmp_path):
     assert row["smiles"] == _GTOPDB_SMILES
     assert row["inchikey"] and row["inchikey"] != "PUBLISHED-KEY-N", "recomputed, not taken on trust"
     assert row["inchikey_upstream"] == "PUBLISHED-KEY-N", "and theirs kept beside it"
-    assert "GtoPdb" in row["curation"] and "ODbL" in row["curation"]
+    assert "GtoPdb" in row["curation"]
+    assert "ODbL 1.0 for the database and CC BY-SA 4.0 for its contents" in row["curation"]
     assert "12636153" in row["source"]
 
 
@@ -620,7 +623,7 @@ def test_merge_joins_two_sources_and_keeps_their_licences_apart(tmp_path):
     assert merged.path.name == "panel_subset.tsv"
     assert merged.rows == 2
     assert merged.ligands == 1, "one compound, two measurements"
-    assert merged.curation == {"IUPHAR/BPS GtoPdb (ODbL)": 1, "ChEMBL": 1}
+    assert merged.curation == {GTOPDB_CURATION: 1, "ChEMBL": 1}
 
 
 def test_merge_writes_a_repeated_row_once(tmp_path):
@@ -726,7 +729,8 @@ def test_bindingdb_is_registered_and_closes_no_gap_by_itself():
     assert source.handoff == "none", "coverage() counts a convert source as a gap a download could close"
     assert source.member == "BindingDB_All.tsv"
     assert source.size == 594_284_548, "Content-Length, measured, not the download page's claim"
-    assert "CC BY 3.0" in source.licence and "CC BY-SA 3.0" in source.licence
+    assert "CC BY 4.0 for BindingDB staff curation" in source.licence
+    assert "CC BY-SA 3.0 for ChEMBL imports" in source.licence
     assert source.hazard
 
 
@@ -1084,7 +1088,7 @@ def test_every_gtopdb_file_the_reductions_need_is_registered():
 def test_the_gtopdb_companions_are_odbl_and_feed_no_axis_on_their_own():
     for name in ("ligands.csv", "targets_and_families.csv"):
         source = next(item for item in SOURCES if item.file == name)
-        assert "ODbL" in source.licence, f"{name} must carry the share-alike obligation"
+        assert "ODbL 1.0 for the database and CC BY-SA 4.0 for its contents" in source.licence
         assert source.handoff == "none"
         assert source.stem is None, "a stem reads as 'rename the download to this', and these are inputs"
         assert source.size, "the size is pinned so a new quarterly release is noticed"

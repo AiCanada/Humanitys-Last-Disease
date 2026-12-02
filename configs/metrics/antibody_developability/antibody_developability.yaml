@@ -147,11 +147,11 @@ humanness:
     installed_here: true
     note: Antibody-likeness, not humanness. See ABLANG2_NOT_HUMANNESS.
   - name: IgFold
-    licence: academic use only
-    licence_verified: not wired in; excluded on licence grounds by this program's rule
-    weights: n/a
+    licence: JHU academic software licence for noncommercial use, including at commercial entities
+    licence_verified: Upstream README and https://github.com/Graylab/IgFold/blob/main/LICENSE.md, read 2026-12-02
+    weights: Pretrained IgFold weights carry the same noncommercial terms as the code.
     installed_here: false
-    note: Excluded. ImmuneBuilder (BSD-3) is the structure-prediction replacement, and is not humanness.
+    note: Excluded. Commercial use requires a separate written agreement. ImmuneBuilder provides structure predictions.
 mhc_class_i:
   predictor: mhcflurry 2.3.x (Apache-2.0), installed in its own virtual environment
   command_environment_variable: MHCFLURRY_PREDICT

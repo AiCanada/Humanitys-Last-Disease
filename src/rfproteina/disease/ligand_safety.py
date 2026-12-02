@@ -147,6 +147,7 @@ _READ_ACROSS_NEEDED = (
 #: the panel read-across because it answers a wider question over a different
 #: file: every target GtoPdb curated, not the ten tox axes.
 OFFTARGET_METHOD = "gtopdb_offtarget_read_across_v1"
+GTOPDB_LICENCE = "ODbL 1.0 for the database and CC BY-SA 4.0 for its contents"
 
 #: Columns :func:`offtarget_profile` needs from the off-target subset.
 #: ``test_disease_tables`` asserts these stay a subset of what
@@ -1242,7 +1243,7 @@ def offtarget_profile(
         "Approval and withdrawal flags reflect affirmative release annotations.",
         "nothing here may be written into an *_nm column for this design",
         f"matched by {_MORGAN_METHOD} at or above Tanimoto {min_similarity}",
-        "GtoPdb is ODbL; share-alike follows any redistributed derivative",
+        f"IUPHAR/BPS GtoPdb publishes under {GTOPDB_LICENCE}.",
     ]
     if different_identity:
         notes.insert(0, "A concentration on a DIFFERENT molecule belongs to the named release compound.")

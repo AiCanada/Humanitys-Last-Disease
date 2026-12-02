@@ -9,11 +9,12 @@ refolding is its own metric family and how a design can carry more than one refo
 [metrics reference](../reference/metrics.md); for how individual refolds get named, see the
 [output format reference](../reference/output-format.md).
 
-If you cannot run an oracle locally — the AlphaFold 3 weights are licence-gated and the container
-runtime may be unavailable — you can refold a handful of designs on the free hosted AlphaFold Server
-instead and file the results at these same canonical paths. See
-[Refold on the hosted AlphaFold Server](af3-server.md). It is a way to check what the model produced,
-not a screening backend: that account allows 30 jobs a day.
+Google distributes the AlphaFold 3 parameters directly under its model-parameter terms.
+Predictions made with those parameters carry separate output terms. [Google's release](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters) · [Parameter terms](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) · [Output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md)
+
+For occasional refolds when a local runtime is unavailable, the hosted AlphaFold Server
+has its own terms and usage limits. Its results can be filed at the same paths as local
+predictions. [Hosted server guide](af3-server.md)
 
 ## Set up the oracle
 

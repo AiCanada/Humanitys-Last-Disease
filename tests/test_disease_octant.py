@@ -74,7 +74,10 @@ def test_the_subset_stores_nanomolar_not_the_pic50(tmp_path: Path):
     assert row["affinity_nanomolar"] != "7.0"
     assert row["relation"] == "="
     assert row["assay"] == "IC50"
-    assert "CC BY 4.0" in row["curation"]
+    for field in ("curation", "source"):
+        assert "unresolved" in row[field]
+        assert "CC BY 4.0" in row[field]
+        assert "Apache 2.0" in row[field]
     assert "10**(9-pIC50)" in row["source"]
     assert row["inchikey"]
 
@@ -87,17 +90,45 @@ def test_octant_unrepresentable_concentration_cannot_become_zero_or_abort_a_batc
     assert octant.octant_cyp3a4_subset(raw, tmp_path / "out").rows == 1
 
 
-def test_octant_subset_cannot_relabel_a_bound_as_an_exact_measurement(tmp_path):
+@pytest.mark.parametrize(("field", "value"), [("relation", ">"), ("curation", "another curator")])
+def test_octant_rejects_a_mismatched_measurement(tmp_path, field, value):
     raw = _write(tmp_path / "inhibition.tsv", [_row(CYP3A4_pIC50="6")])
     path = octant.octant_cyp3a4_subset(raw, tmp_path / "out").path
     rows = _subset_rows(path)
-    rows[0]["relation"] = ">"
+    rows[0][field] = value
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]), delimiter="\t")
         writer.writeheader()
         writer.writerows(rows)
     with pytest.raises(SafetyBackendUnavailableError, match="measurement_mismatch"):
         octant.measured_nm_from_octant(_SMILES, path)
+
+
+def test_legacy_octant_attribution_preserves_measurement_and_ligand_guard(tmp_path):
+    legacy = "OpenADMET Octant CYP inhibition (CC BY 4.0)"
+    raw = _write(tmp_path / "inhibition.tsv", [_row()])
+    subset = octant.octant_cyp3a4_subset(raw, tmp_path / "out").path
+    (row,) = _subset_rows(subset)
+    row.update(curation=legacy, source="Octant; CC BY 4.0; OCNT-1")
+    _write(subset, [row], list(row))
+    original = subset.read_bytes()
+    measured = octant.measured_nm_from_octant(_SMILES, subset)
+    assert measured.axes["cyp3a4"]["value_nm"] == pytest.approx(1000)
+    assert measured.axes["cyp3a4"]["source"] == octant.OCTANT_CURATION
+    assert "original table attribution: Octant; CC BY 4.0; OCNT-1" in measured.axes["cyp3a4"]["note"]
+    assert subset.read_bytes() == original
+
+    table = tmp_path / "toxicology.tsv"
+    octant.write_toxicology_tsv(table, measured)
+    (prior,) = _subset_rows(table)
+    prior["source"] = legacy
+    _write(table, [prior], list(prior))
+    record = measure_toxicology(tmp_path, ligand_smiles=_SMILES)["cyp3a4"]
+    assert record["assay_source"] == octant.OCTANT_CURATION
+    assert record["measurement"] == pytest.approx(1000)
+    prior["inchikey"] = ""
+    _write(table, [prior], list(prior))
+    assert measure_toxicology(tmp_path, ligand_smiles=_SMILES)["cyp3a4"]["blocker"] == "ligand_identity_unverified"
 
 
 def test_cyp2j2_in_the_same_file_is_not_a_panel_row(tmp_path: Path):

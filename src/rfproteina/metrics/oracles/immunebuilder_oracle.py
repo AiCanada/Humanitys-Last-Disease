@@ -1,11 +1,13 @@
-"""ImmuneBuilder (ABodyBuilder2) antibody-structure oracle: free, in place of IgFold.
+"""ImmuneBuilder (ABodyBuilder2) antibody-structure oracle.
 
-ImmuneBuilder (https://github.com/oxpig/ImmuneBuilder) is released under the
-BSD 3-Clause License, verified on 2026-11-16 from the repository's own
-``LICENSE``. It is the free replacement for IgFold, whose licence is academic-use
-only. ABodyBuilder2 predicts an antibody Fv structure from its heavy- and
-light-chain sequences, with a per-residue error estimate derived from an
-ensemble (README, 2026-11-16).
+ABodyBuilder2 predicts an antibody Fv structure from its heavy- and light-chain
+sequences and estimates per-residue error from an ensemble. ImmuneBuilder
+releases its code under BSD-3-Clause (https://github.com/oxpig/ImmuneBuilder)
+and its original ABodyBuilder2 weights under CC BY 4.0
+(https://zenodo.org/records/7258553). This project uses ImmuneBuilder in place
+of IgFold. The JHU licence covers IgFold code and weights for noncommercial
+use, including at commercial entities. Commercial use requires a separate
+written agreement (https://github.com/Graylab/IgFold/blob/main/LICENSE.md).
 
 How it fits the oracle slot, honestly
 -------------------------------------
