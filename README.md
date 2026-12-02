@@ -375,8 +375,8 @@ tools' sources are vendored rather than fetched — CrossAbSense and ThermoMPNN,
 commit and byte-identical to it. No weights are vendored anywhere. A screen that cannot find its tool records `untested` with a blocker
 naming what is missing — it never substitutes a guess.
 
-Every licence below was read from the tool's own distribution: a shipped `LICENSE` file, a
-`License-Expression` field, or an OSI classifier in the installed package metadata. Where a
+Licence sources include the tool's shipped `LICENSE` file, the publisher's model card, and
+the installed package's `License-Expression` field or OSI classifier. Where a
 project's PyPI metadata and its repository `LICENSE` disagree, the repository file governs
 and the disagreement is recorded. Per-screen method, thresholds and threshold provenance
 are in [`docs/screening-implementation-handoff.md`](docs/screening-implementation-handoff.md),
@@ -392,6 +392,7 @@ records — including the date each licence was read and the quote it was read f
 | [DeepSP](https://github.com/Lailabcode/DeepSP) | published weights | MIT | 30 sequence-derived spatial aggregation and charge descriptors |
 | [DeepViscosity](https://github.com/Lailabcode/DeepViscosity) | 102-model ensemble | MIT | viscosity class at 150 mg/mL (≤ 20 cP or > 20 cP) |
 | [CrossAbSense](https://huggingface.co/SimonCrouzet/CrossAbSense) | v0.9 | Apache-2.0 | HIC, polyreactivity, AC-SINS, Tm2 and titer oracles |
+| [CellGemma E4B (Google DeepMind)](https://huggingface.co/google/cellgemma-e4b) | checkpoint `6212145` | [Apache-2.0](https://gemma.ai/resources/apache-2/) (model weights) | Predicts which genes respond more or less than the selected dataset's average response to a perturbation |
 | [promb](https://github.com/MSDLLCPapers/promb) | 1.0.2 | MIT | the OASis 9-mer peptide set behind the humanness score |
 | [AbLang-2](https://github.com/oxpig/AbLang2) | 0.2.1 | BSD-3-Clause | Retired antibody pseudo-log-likelihood screen. [Archive](Screening%20No%20Signal/ablang2/) |
 | [MHCflurry](https://github.com/openvax/mhcflurry) | 2.3.30 | Apache-2.0 | MHC class I presentation; own venv at `DATA_PATH/mhcflurry` |
@@ -478,13 +479,14 @@ which is GPL-3.0.
 
 ### Cite these when a screen is reported
 
-Cite the tools whose screens you report. Author lists, journals and DOIs below were
-verified against PubMed on 2026-11-18, except ANARCII's, which is a preprint and is quoted
-from the citation block in the installed package's own metadata.
+Cite the tools whose screens you report. Journal citations were verified against PubMed on
+2026-11-18. The ANARCII preprint citation comes from the installed package metadata and
+the CellGemma citation comes from the authors' technical report.
 
 - **DeepSP** — Kalejaye LA, Wu I-E, Terry T, Lai P-K. *DeepSP: Deep learning-based spatial properties to predict monoclonal antibody stability.* Comput Struct Biotechnol J 23:2220–2229 (2024). [10.1016/j.csbj.2024.05.029](https://doi.org/10.1016/j.csbj.2024.05.029)
 - **DeepViscosity** — Kalejaye LA, Chu J-M, Wu I-E, et al., Lai P-K. *Accelerating high-concentration monoclonal antibody development with large-scale viscosity data and ensemble deep learning.* mAbs 17(1):2483944 (2025). [10.1080/19420862.2025.2483944](https://doi.org/10.1080/19420862.2025.2483944)
 - **ANARCII** — Greenshields-Watson A, Agarwal P, Robinson SA, et al., Deane CM. *ANARCII: A generalised language model for antigen receptor numbering.* bioRxiv 2025.04.16.648720. [10.1101/2025.04.16.648720](https://doi.org/10.1101/2025.04.16.648720)
+- **CellGemma E4B** — Wang E, Mahmoudieh P, Zhou W, et al. *Predicting Transcriptional Responses to Diverse Perturbations with CellGemma.* Technical report, 1 December 2026. [Report](https://storage.googleapis.com/deepmind-media/gemma/cellgemma-report.pdf)
 - **AbLang-2** — Olsen TH, Moal IH, Deane CM. *Addressing the antibody germline bias and its effect on language models for improved antibody design.* Bioinformatics 40(11) (2024). [10.1093/bioinformatics/btae618](https://doi.org/10.1093/bioinformatics/btae618)
 - **BioPhi and OASis** — Prihoda D, Maamary J, Waight A, et al., Bitton DA. *BioPhi: A platform for antibody design, humanization, and humanness evaluation based on natural antibody repertoires and deep learning.* mAbs 14(1):2020203 (2022). [10.1080/19420862.2021.2020203](https://doi.org/10.1080/19420862.2021.2020203)
 - **MHCflurry 2.0** — O'Donnell TJ, Rubinsteyn A, Laserson U. *MHCflurry 2.0: Improved pan-allele prediction of MHC class I-presented peptides by incorporating antigen processing.* Cell Syst 11(1):42–48.e7 (2020). [10.1016/j.cels.2020.06.010](https://doi.org/10.1016/j.cels.2020.06.010)
