@@ -28,6 +28,7 @@ import pytest
 from rfproteina.metrics.oracles.af3_oracle import AF3Oracle
 from rfproteina.metrics.oracles.oracle_metric import OracleJobInput
 from rfproteina.utils.common import design_output_dir
+from rfproteina.utils.metrics_files import file_sha256
 
 _SOCKET_ENV = "AF3_LAUNCHER_SOCKET_TEMPLATE"
 
@@ -40,12 +41,36 @@ def no_launcher_socket(monkeypatch):
 
 
 def cached(oracle: AF3Oracle, out_dir: Path, example_id: str) -> None:
-    """Put a refold where the oracle looks for one, as place_refold would."""
+    """Put a refold where the oracle looks for one, as place_refold would.
+
+    The checksum is load-bearing, not decoration. ``refold_artifacts_present``
+    treats an import as attested by ``imported_structure_sha256`` and falls back
+    to *parsing* the coordinates only when no checksum is claimed -- and
+    ``readable_refold_coordinates`` wants observed atoms with finite
+    coordinates, which a two-line stub CIF does not have. So a fixture that
+    omits the checksum is rejected for an entirely correct reason, and every
+    test resting on it fails with "no refold on disk" for a design whose files
+    are right there.
+
+    ``place_refold`` always writes this key, setting it from the bytes it just
+    copied, so a helper standing in for it has to do the same. Computing it from
+    the file rather than hardcoding a digest means the attestation path is the
+    one actually exercised here.
+    """
     directory = design_output_dir(out_dir, example_id)
     directory.mkdir(parents=True, exist_ok=True)
-    oracle.refolded_cif_path(out_dir, example_id).write_text("data_x\n#\n", encoding="utf-8")
+    coordinates = oracle.refolded_cif_path(out_dir, example_id)
+    coordinates.write_text("data_x\n#\n", encoding="utf-8")
     oracle.confidence_path(out_dir, example_id).write_text(
-        json.dumps({"imported_refold": True, "oracle_name": oracle.oracle_name, "overall_ptm": 61.0}) + "\n",
+        json.dumps(
+            {
+                "imported_refold": True,
+                "oracle_name": oracle.oracle_name,
+                "overall_ptm": 61.0,
+                "imported_structure_sha256": file_sha256(coordinates),
+            }
+        )
+        + "\n",
         encoding="utf-8",
     )
 
