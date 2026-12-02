@@ -16,6 +16,7 @@ from pathlib import Path
 from rfproteina.disease import (
     badapple2,
     canagliflozin,
+    catalogue_methods,
     cellprofiler_runtime,
     cellprofiler_stain,
     crest,
@@ -34,7 +35,6 @@ from rfproteina.disease import (
     ligand_dili,
     ligand_microsomal_clearance,
     ligand_solubility,
-    metfrag,
     molprobity_geometry,
     openantigens,
     p2rank,
@@ -48,15 +48,16 @@ from rfproteina.disease import (
     screen_inventory,
     screen_performance,
     screen_physical,
+    screen_retirement,
     scscore,
     scscore_model,
     spyrmsd_pose,
     sygma_engine,
-    tnp,
     toxscan,
     toxscan_ames,
     vina_pose,
 )
+from rfproteina.disease.catalogue_screen import InputError
 
 
 @dataclass(frozen=True)
@@ -211,14 +212,6 @@ METHODS = (
         "Review human target topology and public structure or assembly evidence before experimental validation.",
     ),
     Method(
-        metfrag.METHOD_ID,
-        "MetFrag MS/MS fragment evidence",
-        LIGAND,
-        (metfrag.MANIFEST,),
-        "Local CPU fragment scoring",
-        "Compare nominated structures against one measured tandem mass spectrum.",
-    ),
-    Method(
         fastsolv.METHOD_ID,
         "fastsolv organic-solvent solubility",
         LIGAND,
@@ -309,15 +302,6 @@ METHODS = (
         False,
     ),
     Method(
-        "tnp_profile",
-        "Therapeutic Nanobody Profiler",
-        ("protein",),
-        ("tnp_domains.json",),
-        "CPU model ensemble and structure refinement",
-        "Characterize an explicitly identified VHH domain.",
-        False,
-    ),
-    Method(
         delphi_psr.METHOD_ID,
         "DELPHI antibody polyreactivity (PSR)",
         ("protein",),
@@ -361,7 +345,15 @@ METHODS = (
         operation="native_result_reader",
     ),
 )
-NATIVE_IDS = tuple(method.key for method in METHODS)
+METHODS += tuple(
+    Method(
+        screen.key, screen.label, screen.kinds, screen.picker_inputs,
+        "Local result reader" if screen.operation == "native_result_reader" else "Local CPU calculation",
+        screen.purpose, default=False, operation=screen.operation,
+    )
+    for screen in catalogue_methods.SCREENS
+)
+NATIVE_IDS = tuple(method.key for method in METHODS if method.key not in screen_retirement.RETIRED_METHOD_IDS)
 _PURPOSES = {
     "dockq": "Review stored DockQ with the reference complex and the model-to-reference chain assignment.",
     "prolif": "Review stored ProLIF interaction types with their ligand pose, partner and frame.",
@@ -370,7 +362,6 @@ _PURPOSES = {
     "interface_geometry": "Review the stored interface measurement with the identities of both partners.",
     "chembl_panel": "Review the recorded ChEMBL assay, compound identity, target and concentration units.",
     "bayesherg": "Review the stored BayeshERG model output with its release and endpoint scale.",
-    "boltz_affinity": "Review the stored Boltz affinity endpoint with its ligand, target and output scale.",
     "foldseek_search": "Review the recorded structural match with the query chain and reference database.",
     "foldseek_clustering": "Review the recorded Foldseek cluster against its input cohort and clustering settings.",
     "mmseqs": "Review the recorded alignment with its query chain, coverage and human reference release.",
@@ -380,7 +371,6 @@ _PURPOSES = {
     ),
     "deepsp": "Review stored DeepSP descriptors with their model release and paired-chain identities.",
     "deepviscosity": "Review the recorded viscosity endpoint with its concentration and formulation conditions.",
-    "openmm": "Review the recorded potential-energy difference with its structures, force field and units.",
     "alchemlyb": "Review thermodynamic integration with the transformation, simulation states and uncertainty.",
     "dynamics": "Review stored trajectory statistics with the atom selection, trajectory and sampling interval.",
     "hpa": "Review recorded plasma abundance with the target protein, assay and concentration units.",
@@ -397,10 +387,8 @@ _PURPOSES = {
     "ccd_geometry": "Review stored internal bond geometry with the component identifier and CCD reference.",
     "contact_surface": "Review the stored contact surface with its two partners, surface definition and units.",
     "gravy": "Measure mean hydropathy of the designed chain for comparison with handling and solubility observations.",
-    "instability": "Report the sequence instability index alongside experimental stability measurements.",
     "protein_composition": "Calculate residue counts and the expected unmodified mass for identity checks.",
     "protein_charge": "Estimate the designed chain's isoelectric point and charge at pH 7.4.",
-    "aggrescan": "Report the sequence aggregation score alongside aggregation assay results.",
     "psea": "Measure helix, sheet and loop fractions in the supplied coordinates.",
     "clashes": "Check the supplied coordinates for unusually close atomic contacts.",
     "bond_length": "Check observed bond lengths against the element-dependent geometry rules.",
@@ -424,11 +412,9 @@ _REQUIREMENTS = {
     propka.METHOD_ID: "Requires PROPKA 3.5.1 with the verified parameter files and Gemmi in this runtime.",
     crest.METHOD_ID: "Requires the verified CREST 3.0.2 Linux release and RDKit in this runtime.",
     openantigens.METHOD_ID: "Requires the verified local OpenAntigens human reference snapshot.",
-    metfrag.METHOD_ID: "Requires the verified MetFrag 2.6.11 release, Java 21, and a Linux offline runtime.",
     fastsolv.METHOD_ID: "Requires four verified fastsolv checkpoints and the local CPU descriptor runtime.",
     jazzy.METHOD_ID: "Requires the isolated Jazzy 0.1.4 CPU runtime with its pinned RDKit and Kallisto versions.",
     espsim.METHOD_ID: "Requires the verified ESP-Sim 0.0.1 scoring sources and the local scientific Python runtime.",
-    "tnp_profile": "Requires the TNP runtime, NanoBodyBuilder2 checkpoints and DSSP.",
     delphi_psr.METHOD_ID: "Requires the verified DELPHI PSR checkpoint and local CPU antibody runtime.",
     molprobity_geometry.METHOD_ID: "Requires the local MolProbity CCTBX runtime and its geometry reference data.",
     "ligand_solubility": "Requires the ADMET-AI regression ensemble and its endpoint definitions.",
@@ -460,6 +446,7 @@ METHODS += tuple(
         "structure_measurement" if source.key in screen_physical.METHODS else "recorded_evidence",
     )
     for source in screen_inventory.SOURCES
+    if source.key not in screen_retirement.RETIRED_METHOD_IDS
 )
 METHOD_IDS = tuple(method.key for method in METHODS)
 
@@ -502,7 +489,10 @@ def _with_installation(choice: Choice, available: bool) -> Choice:
     if not available and usable:
         reason = f"{reason} The local reader can open these saved results. The producing software is unavailable."
     elif not available and not choice.resolved:
-        required = _REQUIREMENTS.get(choice.method.key, "Requires the local provider and its configured assets.")
+        catalogue = catalogue_methods.BY_KEY.get(choice.method.key)
+        required = catalogue.requirement if catalogue else _REQUIREMENTS.get(
+            choice.method.key, "Requires the local provider and its configured assets."
+        )
         reason = f"Unavailable in this runtime. {required} {reason}"
     return replace(
         choice, installed=usable, recommended=usable and choice.recommended,
@@ -547,9 +537,11 @@ def installations(keys: set[str] | None = None) -> dict[str, bool]:
     """Check the provider, executable and required assets without loading a model or starting a screen."""
     batch = _BATCH.get()
     requested = set(METHOD_IDS) if keys is None else keys
+    retired = requested & screen_retirement.RETIRED_METHOD_IDS
+    requested = requested - retired
     missing = requested if batch is None else requested.difference(batch)
     if not missing:
-        return {k: batch[k] for k in requested} if batch is not None else {}
+        return dict.fromkeys(retired, False) | ({k: batch[k] for k in requested} if batch is not None else {})
 
     def rdkit_alerts() -> bool:
         ligand_alerts.missing_catalogues()
@@ -572,6 +564,7 @@ def installations(keys: set[str] | None = None) -> dict[str, bool]:
         )
 
     probes = {
+        **{screen.key: screen.installed for screen in catalogue_methods.SCREENS},
         cellprofiler_stain.METHOD_ID: lambda: _modules("PIL.Image", "numpy") and cellprofiler_runtime.installed(),
         pksim.METHOD_ID: lambda: _modules("rdkit") and pksim_runtime.installed(),
         canagliflozin.METHOD_ID: canagliflozin.installed,
@@ -595,7 +588,6 @@ def installations(keys: set[str] | None = None) -> dict[str, bool]:
         propka.METHOD_ID: propka.installed,
         crest.METHOD_ID: crest.installed,
         openantigens.METHOD_ID: openantigens.installed,
-        metfrag.METHOD_ID: metfrag.installed,
         fastsolv.METHOD_ID: fastsolv.installed,
         jazzy.METHOD_ID: jazzy.installed,
         espsim.METHOD_ID: espsim.installed,
@@ -604,7 +596,6 @@ def installations(keys: set[str] | None = None) -> dict[str, bool]:
         scscore.METHOD_ID: scscore_model.installed,
         cypstrate.METHOD_ID: cypstrate_runtime.installed,
         "prodigy_affinity": lambda: _modules("Bio", "prodigy_prot", "freesasa"),
-        "tnp_profile": lambda: _modules("gemmi") and _worker_ready(tnp._interpreter(), "tnp"),
         "protein_sol": lambda: True,
         "solubility": lambda: True,
     }
@@ -619,8 +610,8 @@ def installations(keys: set[str] | None = None) -> dict[str, bool]:
     found.update(screen_inventory.installations(missing))
     if batch is not None:
         batch.update(found)
-        return {k: batch[k] for k in requested}
-    return found
+        return dict.fromkeys(retired, False) | {k: batch[k] for k in requested}
+    return dict.fromkeys(retired, False) | found
 
 
 def _regular(path: Path) -> bool:
@@ -632,7 +623,7 @@ def _regular(path: Path) -> bool:
 
 _READ_LIMIT = 16 * 1024 * 1024
 _RUN_LEVEL = {"toxicology_table", openantigens.METHOD_ID, canagliflozin.METHOD_ID}
-_PREPARED_STRUCTURES = {"tnp_profile", "vina_pose", "prodigy_affinity"}
+_PREPARED_STRUCTURES = {"vina_pose", "prodigy_affinity"}
 _CRITERIA = {
     cellprofiler_stain.METHOD_ID: screen_criteria.cellprofiler_staining,
     pksim.METHOD_ID: screen_criteria.pksim_exposure,
@@ -649,7 +640,6 @@ _CRITERIA = {
     propka.METHOD_ID: screen_criteria.propka_nomination,
     crest.METHOD_ID: screen_criteria.crest_nomination,
     openantigens.METHOD_ID: screen_criteria.openantigens_target,
-    metfrag.METHOD_ID: screen_criteria.metfrag_nominations,
     fastsolv.METHOD_ID: screen_criteria.fastsolv_conditions,
     jazzy.METHOD_ID: screen_criteria.jazzy_nominations,
     espsim.METHOD_ID: screen_criteria.espsim_pair,
@@ -681,6 +671,8 @@ def _input_requirement(directory: Path, method: Method, kind: str, example: str 
     # A present invalid higher-priority input must never fall through to another candidate source.
     path = next((directory / n for n in inputs if (directory / n).exists() or (directory / n).is_symlink()), None)
     if path is None or not _regular(path):
+        if method.key in catalogue_methods.BY_KEY:
+            return catalogue_methods.BY_KEY[method.key].missing_input
         return "Requires a regular " + " or ".join(inputs) + " file."
     if path.stat().st_size > _READ_LIMIT:
         return "The supplied input exceeds the size limit for interactive screening."
@@ -688,6 +680,11 @@ def _input_requirement(directory: Path, method: Method, kind: str, example: str 
         fasta = directory / "protein_sol.fasta"
         if (fasta.exists() or fasta.is_symlink()) and not screen_inventory.Evidence.safe_table(fasta):
             return "Requires a readable regular protein_sol.fasta for sample attribution."
+    if method.key in catalogue_methods.BY_KEY:
+        try:
+            catalogue_methods.BY_KEY[method.key].inputs(directory, example)
+        except InputError as exc:
+            return str(exc)
     return None
 
 
@@ -906,6 +903,7 @@ def select(choices: Sequence[Choice], mode: str, explicit: Sequence[str] = ()) -
         raise ValueError("Choose one screening mode or individual methods.")
     if isinstance(explicit, str | bytes) or any(not isinstance(key, str) for key in explicit):
         raise ValueError("Screen methods must be a list of method IDs.")
+    screen_retirement.require_active(explicit)
     if len(set(explicit)) != len(explicit) or set(explicit).difference(METHOD_IDS):
         raise ValueError("Choose distinct screen IDs from the current plan.")
     unavailable = [c.method.label for c in choices if c.method.key in explicit and not c.installed and not c.resolved]
@@ -914,7 +912,7 @@ def select(choices: Sequence[Choice], mode: str, explicit: Sequence[str] = ()) -
     return tuple(
         c.method.key
         for c in choices
-        if (
+        if c.method.key not in screen_retirement.RETIRED_METHOD_IDS and (
             (mode == "recommended" and c.recommended)
             or (mode == "all_installed" and c.installed)
             or (mode == "explicit" and c.method.key in explicit)

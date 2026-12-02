@@ -1,16 +1,17 @@
 """Published-method checks on the sequence and safety-panel halves of the screen.
 
-Each test here pins a rule to the source that states it. GRAVY and the
-instability index are ExPASy ProtParam definitions over the twenty amino
-acids, so a DNA chain spelled A, C, G and T has neither; the stability cut is
-"smaller than 40", so exactly 40 is not stable; and a panel column that names
-no unit is not a nanomolar reading just because the cut is in nM.
+Each test here pins a rule to the source that states it. GRAVY is defined over
+amino acids, so a DNA chain spelled A, C, G and T still gets no GRAVY value.
+Archived records keep their original strict instability cutoff, and a panel
+column that names no unit is not a nanomolar reading just because the cut is.
 
 Nothing here reaches the network: every input is a table or a CIF written into
 ``tmp_path``.
 """
 
 from pathlib import Path
+
+import pytest
 
 from rfproteina.disease.combinations import LIGAND_AXES, ligand_states
 
@@ -24,7 +25,7 @@ from rfproteina.disease.screen import screen_generation
 from rfproteina.disease.toxicology import measure_toxicology
 from tests.helpers.disease import (
     UBIQUITIN,
-    no_developer_proteome,  # noqa: F401
+    no_developer_files,  # noqa: F401
     screen_page,
 )
 
@@ -91,70 +92,88 @@ def test_a_dna_design_gets_no_gravy_or_instability(tmp_path: Path) -> None:
     assert "Oligonucleotide triage" in page
 
 
-def test_a_protein_design_still_gets_both_metrics(tmp_path: Path) -> None:
-    """The gate is on the kind, not on the letters: a protein is unaffected.
+def test_a_protein_screen_measures_gravy_without_running_retired_screens(tmp_path: Path, monkeypatch) -> None:
+    from rfproteina.disease import screen, screen_physical
+    from rfproteina.metrics.physics import developability_metrics
+    from rfproteina.utils import sequence_properties
 
-    Ubiquitin's published values, which the audit reproduced against
-    Biopython: GRAVY -0.489474 and instability index 36.055263.
-    """
+    def forbidden(*args, **kwargs):
+        raise AssertionError("retired calculation called")
+
+    class NoProfiles:
+        configured = staticmethod(forbidden)
+
+    # Trap both former instability imports and both former invocation points.
+    monkeypatch.setattr(developability_metrics, "compute_instability_index", forbidden)
+    monkeypatch.setattr(sequence_properties, "compute_instability_index", forbidden)
+    monkeypatch.setattr(screen, "RunProfiles", NoProfiles, raising=False)
+    run = tmp_path / "gene_1ABC_1"
+    run.mkdir()
+    (run / "tnp_domains.json").write_text('{"samples": {"binder_0": {}}}', encoding="utf-8")
+
     record = _run(tmp_path, _UBIQUITIN, kind="protein")
     sequence = _sequence_of(record)
     assert sequence["gravy"] == -0.4895
-    assert sequence["instability_index"] == 36.0553
+    assert sequence["instability_index"] is None
     assert sequence["sequence_pass"] is True
+    assert sequence["sequence_pass_basis"] == "gravy_only"
     assert "sequence_blocker" not in sequence
+    assert "instability_max" not in record["cuts"]
+    assert "instability_max_source" not in record["cuts"]
+    assert "tnp_profile" not in record
+    assert record["samples"][0]["sequence_pass_basis"] == "gravy_only"
+    assert record["samples"][0]["instability_index"] is None
     page = screen_page(record)
     assert "<strong>GRAVY</strong>" in page
-    assert "<strong>Instability</strong>" in page
+    assert "<strong>Instability</strong>" not in page
+    assert "GRAVY-only sequence check passed" in page
+
+    selected = screen_physical.Structures(run)
+    for method in ("instability", "aggrescan"):
+        assert method not in screen_physical.METHODS
+        assert selected.measure(method) == {
+            "method": method, "status": "untested", "blocker": "retired_no_signal",
+        }
+    assert selected.measure("gravy")["samples"][0]["gravy"] == pytest.approx(-0.489474, abs=5e-7)
 
 
-def test_an_instability_index_of_exactly_forty_does_not_pass(tmp_path: Path, monkeypatch) -> None:
-    """ExPASy ProtParam: a protein whose instability index is "smaller than 40" is stable.
+@pytest.mark.parametrize(("value", "passed"), [(0.1, True), (0.1001, False)])
+def test_gravy_only_retains_inclusive_program_cut(tmp_path: Path, monkeypatch, value, passed) -> None:
+    from rfproteina.utils import sequence_properties
 
-    40.0 itself is not, and ``sequence_pass`` used to call it stable. The
-    value is forced here because the index is 10/L times a sum of table
-    values, and landing on 40.0000 with a real chain is a coincidence.
-    """
-    import rfproteina.metrics.physics.developability_metrics as dm
-
-    monkeypatch.setattr(dm, "compute_gravy", lambda sequence: 0.0)
-    monkeypatch.setattr(dm, "compute_instability_index", lambda sequence: 40.0)
-    record = _run(tmp_path, _UBIQUITIN, kind="protein")
+    monkeypatch.setattr(sequence_properties, "compute_gravy", lambda sequence: value)
+    record = _run(tmp_path, _UBIQUITIN)
     sequence = _sequence_of(record)
-    assert sequence["gravy"] == 0.0
-    assert sequence["instability_index"] == 40.0
-    assert sequence["sequence_pass"] is False
+    assert sequence["gravy"] == value
+    assert sequence["sequence_pass"] is passed
+    assert sequence["sequence_pass_basis"] == "gravy_only"
+    assert record["cuts"]["gravy_max_source"] == "program_convention"
+    assert record["samples"][0]["sequence_pass"] is passed
+
+
+@pytest.mark.parametrize(("value", "passed"), [(40.0, False), (39.9999, True)])
+def test_archived_instability_verdicts_keep_the_original_strict_cut(value, passed) -> None:
+    record = {
+        "call": "untested",
+        "sequence_developability": {"gravy": 0.0, "instability_index": value, "sequence_pass": passed},
+    }
     page = screen_page(record)
-    assert "instability 40 is not below 40" in page
+    if passed:
+        assert "instability is below 40." in page
+    else:
+        assert "instability 40 is not below 40" in page
     assert "Below 40 passes this half" in page
     assert "At or below 40 passes this half" not in page
 
 
-def test_an_instability_index_just_under_forty_still_passes(tmp_path: Path, monkeypatch) -> None:
-    """Only the equality moved. Everything below 40 is still stable."""
-    import rfproteina.metrics.physics.developability_metrics as dm
-
-    monkeypatch.setattr(dm, "compute_gravy", lambda sequence: 0.0)
-    monkeypatch.setattr(dm, "compute_instability_index", lambda sequence: 39.9999)
-    record = _run(tmp_path, _UBIQUITIN, kind="protein")
-    assert _sequence_of(record)["sequence_pass"] is True
-    assert "instability is below 40." in screen_page(record)
-
-
-def test_a_one_residue_chain_keeps_its_gravy_and_names_the_real_reason(tmp_path: Path) -> None:
-    """Kyte-Doolittle Met = 1.9, so GRAVY("M") = 1.9 and nothing failed.
-
-    The instability index sums over consecutive dipeptides and has none on a
-    chain of one, which ``compute_instability_index`` reports as ``nan`` by
-    contract. The whole record used to be discarded as ``metrics_failed``,
-    the word for an import that raised or a nonstandard letter, which sent the
-    reader to debug a metric that had not failed.
-    """
+def test_a_one_residue_chain_can_be_judged_on_gravy_alone(tmp_path: Path) -> None:
+    """Kyte-Doolittle Met = 1.9, so the current GRAVY-only check can report a result."""
     sequence = _sequence_of(_run(tmp_path, "M", kind="protein"))
     assert sequence["gravy"] == 1.9
     assert sequence["instability_index"] is None
-    assert sequence["sequence_pass"] == "absent"
-    assert sequence["sequence_blocker"] == "chain_shorter_than_dipeptide"
+    assert sequence["sequence_pass"] is False
+    assert sequence["sequence_pass_basis"] == "gravy_only"
+    assert "sequence_blocker" not in sequence
 
 
 def test_a_nonstandard_letter_is_still_metrics_failed(tmp_path: Path) -> None:

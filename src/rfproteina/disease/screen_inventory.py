@@ -15,6 +15,8 @@ from functools import cached_property
 from importlib import metadata, util
 from pathlib import Path
 
+from rfproteina.disease.screen_retirement import RETIRED_METHOD_IDS
+
 
 @dataclass(frozen=True)
 class Source:
@@ -274,12 +276,12 @@ def _provider(name: str) -> bool:
 def installations(keys: set[str] | None = None) -> dict[str, bool]:
     sources = [s for s in SOURCES if keys is None or s.key in keys]
     states = {}
-    for provider in dict.fromkeys(s.provider for s in sources):
+    for provider in dict.fromkeys(s.provider for s in sources if s.key not in RETIRED_METHOD_IDS):
         try:
             states[provider] = _provider(provider)
         except (OSError, ValueError, ImportError, RuntimeError, csv.Error, subprocess.SubprocessError):
             states[provider] = False
-    return {s.key: states[s.provider] for s in sources}
+    return {s.key: s.key not in RETIRED_METHOD_IDS and states[s.provider] for s in sources}
 
 
 def _json(path: Path) -> dict:

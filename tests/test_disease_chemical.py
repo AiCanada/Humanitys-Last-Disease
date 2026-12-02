@@ -19,6 +19,7 @@ from rfproteina.disease.combinations import AXES, CLASS_CONDITION_DIM, PROTEIN_A
 from rfproteina.disease.screen import format_screen_lines, screen_generation
 from tests.helpers.disease import (
     design_cif,
+    no_developer_files,  # noqa: F401
     no_developer_proteome,  # noqa: F401
     screen_page,
     screened_design_run,
@@ -308,7 +309,8 @@ def test_a_chemical_failure_keeps_the_sequence_metrics(tmp_path: Path, monkeypat
     sequence = record["sequence_developability"]
     assert isinstance(sequence, dict)
     assert isinstance(sequence["gravy"], float)
-    assert isinstance(sequence["instability_index"], float)
+    assert sequence["instability_index"] is None
+    assert sequence["sequence_pass_basis"] == "gravy_only"
     assert isinstance(sequence["sequence_pass"], bool)
     assert "chemical_liability" not in record
     samples = record["samples"]

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rfproteina.disease import mcp_api, screen_inventory, screen_panel, screen_selection
+from rfproteina.disease import mcp_api, screen_inventory, screen_panel, screen_retirement, screen_selection
 from rfproteina.disease.ui import (
     SCREENING_ACTION,
     SCREENING_FIELD,
@@ -35,14 +35,14 @@ def finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         )
     )
     available = dict.fromkeys(screen_selection.METHOD_IDS, True)
-    available["tnp_profile"] = False
+    available["foldseek_clustering"] = False
     monkeypatch.setattr(screen_selection, "installations", lambda keys=None: dict(available))
     monkeypatch.setenv("RFD4_MCP_ROOTS", str(tmp_path))
     return directory
 
 
-def test_coverage_has_a_unique_selection_for_every_reviewed_method() -> None:
-    assert len(screen_selection.METHOD_IDS) == len(set(screen_selection.METHOD_IDS)) == 86
+def test_coverage_has_a_unique_selection_for_every_active_method() -> None:
+    assert len(screen_selection.METHOD_IDS) == len(set(screen_selection.METHOD_IDS)) == 91
     assert "toxscan_fingerprint_ames" in screen_selection.METHOD_IDS
     assert "canagliflozin_pbpk" in screen_selection.NATIVE_IDS
     assert "toxscan" in screen_selection.NATIVE_IDS
@@ -52,11 +52,16 @@ def test_coverage_has_a_unique_selection_for_every_reviewed_method() -> None:
     assert "propka" in screen_selection.NATIVE_IDS
     assert "crest" in screen_selection.NATIVE_IDS
     assert "openantigens" in screen_selection.NATIVE_IDS
-    assert "metfrag" in screen_selection.NATIVE_IDS
     assert "fastsolv" in screen_selection.NATIVE_IDS
     assert "jazzy" in screen_selection.NATIVE_IDS
     assert "espsim" in screen_selection.NATIVE_IDS
-    assert set(screen_selection.METHOD_IDS) == set(screen_selection.NATIVE_IDS) | screen_inventory.BY_KEY.keys()
+    retired = screen_retirement.RETIRED_METHOD_IDS
+    assert retired == {"ablang2", "aggrescan", "boltz_affinity", "instability", "metfrag", "openmm", "tnp_profile"}
+    assert retired & screen_inventory.BY_KEY.keys() == {"aggrescan", "boltz_affinity", "instability", "openmm"}
+    assert set(screen_selection.METHOD_IDS) == (
+        set(screen_selection.NATIVE_IDS) | screen_inventory.BY_KEY.keys()
+    ) - retired
+    assert retired.isdisjoint(screen_selection.NATIVE_IDS)
 
 
 def test_canagliflozin_control_requires_run_level_nomination_and_installation(tmp_path):
@@ -175,7 +180,6 @@ def test_two_supplied_assays_for_one_compound_stay_measurable(tmp_path):
 @pytest.mark.parametrize(
     ("key", "file", "settings"),
     [
-        ("tnp_profile", "tnp_domains.json", {"samples": {"foreign": {}}}),
         ("vina_pose", "vina_poses.json", {"samples": {"foreign": {}}}),
         ("prodigy_affinity", "prodigy_partners.json", {"binder_chains": ["X"], "target_chains": ["Y"]}),
     ],
@@ -427,7 +431,8 @@ def test_default_and_all_installed_respect_compute_and_input_scope(finished: Pat
     assert "epa_httk" in available and "epa_httk" not in default
     assert "qupkake" in available and "qupkake" not in default
     assert "sygma" in available and "sygma" not in default
-    assert "tnp_profile" not in available
+    assert "foldseek_clustering" not in available
+    assert screen_retirement.RETIRED_METHOD_IDS.isdisjoint(available)
     assert "pmx" in available
     assert set(default) < set(available)
     assert all(c.installed and c.applicable for c in choices if c.recommended)
@@ -1184,10 +1189,22 @@ def test_selected_caco2_uses_both_native_heads_without_changing_verdict(finished
 
 def test_missing_weights_and_invalid_selection_are_rejected_before_running(finished: Path, monkeypatch) -> None:
     monkeypatch.setattr(screen_panel, "_measure", lambda *args: pytest.fail("unexpected dispatch"))
-    for keys in (["tnp_profile"], ["ligand_solubility", "unknown"], ["sygma", "sygma"]):
+    for keys in (["foldseek_clustering"], ["ligand_solubility", "unknown"], ["sygma", "sygma"]):
         with pytest.raises(ValueError):
             screen_panel.run(finished, None, "explicit", keys)
     assert screen_panel.run(finished, None, "explicit", []) == []
+
+
+@pytest.mark.parametrize("key", sorted(screen_retirement.RETIRED_METHOD_IDS))
+def test_retired_screen_is_absent_and_explicit_requests_fail_before_dispatch(finished, monkeypatch, key):
+    assert screen_selection.plan(finished, "ligand", available={key: True}) == ()
+    monkeypatch.setattr(screen_selection, "installations", lambda *a: pytest.fail("probed a retired screen"))
+    monkeypatch.setattr(screen_panel, "_measure", lambda *a: pytest.fail("dispatched a retired screen"))
+    monkeypatch.setattr(mcp_api, "_call_main", lambda *a, **kw: pytest.fail("started a retired screen"))
+    with pytest.raises(ValueError, match=rf"Retired screening methods.*{key}"):
+        screen_panel.run(finished, None, "explicit", [key])
+    with pytest.raises(ValueError, match=rf"Retired screening methods.*{key}"):
+        mcp_api.screen_directory({"directory": str(finished), "screen_methods": [key]})
 
 
 def test_an_explicit_solubility_request_only_plans_that_method(finished, monkeypatch):
@@ -1233,7 +1250,7 @@ def test_invalid_manifest_and_another_candidates_evidence_are_withheld(finished:
 def test_all_failed_samples_cannot_report_a_completed_measurement() -> None:
     assert screen_panel._status("vina_pose", {"attempted": 2, "scored": 0}) == "untested"
     assert screen_panel._status("prodigy_affinity", {"attempted": 3, "predicted": 1}) == "partial"
-    assert screen_panel._status("tnp_profile", {"attempted": 2, "profiled": 0, "partial": 1}) == "partial"
+    assert screen_panel._status("vina_pose", {"attempted": 2, "scored": 0, "partial": 1}) == "partial"
     assert screen_panel._status("protein_sol", {"samples": [{"blocker": "missing"}]}) == "untested"
     assert screen_panel._status("protein_sol", {"samples": [{"score": 0.0}]}) == "reported"
 
@@ -1269,7 +1286,8 @@ def test_ui_scope_switch_does_not_apply_previous_selection(finished: Path) -> No
     assert f"of {total - 1} installed screens selected" in page and f"{total} listed" in page
     assert 'value="dimorphite_dl"' in page
     assert 'value="ligand_solubility" data-recommended checked' in page
-    assert 'value="tnp_profile" disabled' in page
+    assert 'value="foldseek_clustering" disabled' in page
+    assert all(f'value="{key}"' not in page for key in screen_retirement.RETIRED_METHOD_IDS)
     candidates, _ = candidate_validation_plan((finished,), None)
     second = next(c for c in candidates if c.example_id == "binder_1")
     fields = [f"{VALIDATION_CANDIDATE_FIELD}={second.key}", f"{SCREENING_FIELD}=pmx"]

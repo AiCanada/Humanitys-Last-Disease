@@ -588,6 +588,24 @@ _UNSEEN_BY_THE_SCAN = frozenset(
 )
 
 
+# These old blockers are no longer emitted by a live provider. Keep their
+# explanations for saved reports written before the retirement.
+_HISTORICAL_SCREEN_BLOCKERS = frozenset({
+    "chain_shorter_than_dipeptide",
+    "native_tnp_failed",
+    "sequence_shorter_than_window",
+    "structure_reader_unavailable",
+    "tnp_provider_unavailable",
+    "tnp_runtime_io_error",
+    "unsupported_residue",
+})
+
+
+def test_historical_screen_blockers_remain_explained_without_live_emitters() -> None:
+    assert _HISTORICAL_SCREEN_BLOCKERS <= screen_board._BLOCKERS.keys()
+    assert _HISTORICAL_SCREEN_BLOCKERS.isdisjoint(_FOUND)
+
+
 def test_no_new_blocker_hides_in_a_shape_the_scan_cannot_see() -> None:
     """The other direction, which is what catches an uncoverable shape.
 
@@ -601,7 +619,7 @@ def test_no_new_blocker_hides_in_a_shape_the_scan_cannot_see() -> None:
     set turns the next one into a failure.
     """
     unseen = sorted(_ALL_SENTENCES - set(_FOUND))
-    added = sorted(set(unseen) - _UNSEEN_BY_THE_SCAN)
+    added = sorted(set(unseen) - _UNSEEN_BY_THE_SCAN - _HISTORICAL_SCREEN_BLOCKERS)
     assert not added, (
         f"these sentences name blockers the scan cannot find: {added}. "
         "That means they are emitted in a shape nothing checks -- a name held in "

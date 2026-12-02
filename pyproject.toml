@@ -69,6 +69,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+catalogue-screens = [
+    "chembl-structure-pipeline==1.2.4",
+    "copairs==0.6.0",
+    "thunor==0.3.3",
+    "pybmds==25.1",
+    "rdkit==2025.9.6",
+    "pandas>=2.2,<3",
+]
 httk = ["rdkit==2025.9.6"]
 cellprofiler = ["pillow>=11,<14"]
 pksim = ["rdkit==2025.9.6"]
@@ -176,19 +184,10 @@ deepviscosity = [
 prolif = [
     "prolif>=2.1,<2.2",
 ]
-# The MM-GBSA tier in rfproteina.disease.rescoring: a single-structure binding
-# free energy from OpenMM (MIT for the API, Reference and CPU platforms) under an
-# implicit Generalized Born solvent, with PDBFixer adding the hydrogens and
-# repairing the residues a generated complex arrives without. Both are imported
-# inside the functions that use them, so every other screen runs without this
-# extra and rescore_complex raises OpenMMUnavailableError until it is installed.
-# They were undeclared before: the tier was written and tested, and nothing in
-# the project said what to install to run it.
-#
-# This is not the FEP tier below it. OpenFE, pmx and alchemlyb stay out on
-# purpose -- plan_rbfe names them, scaffolds the calculation and refuses to
-# fabricate a free energy, because an explicit-solvent MD campaign is not
-# something this install budgets for.
+# Keep the optional environment for independent OpenMM/PDBFixer work. The
+# single-structure potential-difference screen is no longer runnable here.
+# Its former implementation is in Screening No Signal/openmm. This extra
+# does not install OpenFE, pmx or alchemlyb.
 rescoring = [
     "openmm>=8.6,<9",
     "pdbfixer>=1.12,<2",

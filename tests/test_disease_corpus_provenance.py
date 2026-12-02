@@ -33,6 +33,7 @@ def _slugs_the_package_names() -> set[str]:
     from rfproteina.disease import (
         badapple2,
         canagliflozin,
+        catalogue_methods,
         cellprofiler_stain,
         class_ii,
         crest,
@@ -86,6 +87,7 @@ def _slugs_the_package_names() -> set[str]:
     }
 
     return {
+        *catalogue_methods.BY_KEY,
         badapple2.METHOD,
         canagliflozin.METHOD,
         toxscan.METHOD,

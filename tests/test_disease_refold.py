@@ -152,13 +152,36 @@ class TestDevelopability:
         }
     ]
 
-    def test_it_bounds_four_metrics_not_the_two_the_screen_recomputes(self) -> None:
+    def test_it_bounds_more_than_the_two_the_screen_recomputes(self, declared: dict) -> None:
+        """The config owns the count; this test owns the gap that count implies.
+
+        This assertion used to read ``== 4``. The repository then narrowed the
+        sequence half of the criterion to GRAVY alone, and a green test went red
+        over a number that was never its business to pin -- this module's own
+        rule, stated at the top of the file, is that the criteria and their cuts
+        are "read from that config, never copied into the code".
+
+        What the test exists to protect is unchanged, and is now asserted
+        directly rather than encoded in a literal: the criterion bounds Rosetta
+        descriptors that need a structure, so the sequence measurements the
+        screen recomputes can never establish a developability pass on their
+        own. Pinning the report to the config also catches drift in both
+        directions, which the bare count did not.
+        """
         dev = next(item for item in refold_report(self._ROWS)["criteria"] if item["name"] == "developability")
-        assert len(dev["thresholds"]) == 4
-        assert {item["metric"] for item in dev["thresholds"]} >= {
+        bounded = {item["metric"] for item in dev["thresholds"]}
+        assert bounded == set(declared["developability"]), "the report must carry exactly the config's bounds"
+        assert len(dev["thresholds"]) == len(declared["developability"])
+        structural = {name for name in bounded if name.startswith("rosetta_developability.")}
+        recomputed = {name for name in bounded if name.startswith("sequence_developability.")}
+        assert structural >= {
             "rosetta_developability.sap_score",
             "rosetta_developability.hydrophobic_exposure_sasa",
         }
+        assert not bounded <= recomputed, (
+            "a criterion the screen could recompute in full would let a sequence-only "
+            "screen claim a developability pass"
+        )
 
     def test_the_rosetta_half_can_fail_on_its_own(self) -> None:
         dev = next(item for item in refold_report(self._ROWS)["criteria"] if item["name"] == "developability")

@@ -107,7 +107,7 @@ from rfproteina.disease.results_actions import RETRIEVE_AF2C as RESULTS_AF2C
 from rfproteina.disease.results_actions import RETRIEVE_AF3 as RESULTS_AF3_IMPORT
 from rfproteina.disease.results_actions import RETRIEVE_AF3C as RESULTS_AF3C
 from rfproteina.disease.screen import SCREEN_LISTING_PREFIX, _canonical_kind, screen_reports_for_directory
-from rfproteina.disease.screen_board import render_closing
+from rfproteina.disease.screen_board import catalogue_snapshot_html, render_closing
 from rfproteina.disease.screen_selection import PROTEIN
 from rfproteina.disease.screen_selection import Choice as ScreenChoice
 from rfproteina.disease.shards import GENERATION_MODELS
@@ -343,6 +343,13 @@ label.field { display: block; margin: 0 0 9px; font-weight: 600; font-size: 13px
 label.field span, .hint, .llm-saved { display: block; font-weight: 400; color: #52616e;
   font-size: 12px; line-height: 1.3; margin-top: 2px; }
 .hint { margin: 0 0 9px; }
+[data-screening-methods] p[id^="screen-performance-"] {
+  max-width: 85ch; margin-bottom: 1em; font-size: 14px; line-height: 1.5; color: #283e49; }
+.screen-validation { display: block; margin-top: .45em; color: #52616e; }
+.tox21-conditions > div { max-width: 100%; overflow-x: auto; }
+.tox21-conditions table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tox21-conditions th, .tox21-conditions td { padding: .45em .65em; text-align: left;
+  border-bottom: 1px solid #d3dce2; vertical-align: top; }
 input[type=text], input[type=number], input[type=password], select, textarea {
   width: 100%; box-sizing: border-box; margin-top: 3px; padding: 6px 9px;
   border: 1px solid #b7c3ce; border-radius: 7px; background: #fff;
@@ -2271,6 +2278,9 @@ class BrowserSession:
             return self._toxscan_handoff(action, fields, directories[0], candidate_key, scope_version)
 
         if action == SCREENING_ACTION:
+            from rfproteina.disease import catalogue_history
+            from rfproteina.disease.catalogue_methods import BY_KEY
+
             if len(directories) != 1:
                 raise ValueError("Choose one finished run for scientific screening.")
             methods = self._posted_screen_methods(fields)
@@ -2285,14 +2295,30 @@ class BrowserSession:
             results = screen_panel.run(
                 directories[0], candidate_key, "explicit", methods, on_line=progress, include_performance=True,
             )
+            if not results:
+                message = "No scientific screens selected."
+            else:
+                message = f"Returned {len(results)} screening result{'s' if len(results) != 1 else ''}."
+            catalogue_rows = [row for row in results if row["id"] in BY_KEY]
+            recorded_at = None
+            if catalogue_rows:
+                try:
+                    recorded_at = catalogue_history.save(directories[0], candidate_key, catalogue_rows)
+                    for row in catalogue_rows:
+                        row["recorded_at"] = recorded_at
+                except (OSError, ValueError):
+                    message += " The local history could not be saved. The results are available in this session."
             with self._lock:
                 if self._screen_scope_version != scope_version:
+                    if recorded_at:
+                        return ("Screening finished for the previous selection. "
+                                "Its catalogue results were saved with that run.")
+                    if catalogue_rows:
+                        return "Screening finished for the previous selection, but its local history could not be saved."
                     return "Screening finished for the previous scope. Review the current selections."
                 self._screen_method_selection = methods
                 self._screen_method_results = results
-            if not results:
-                return "No scientific screens selected."
-            return f"Returned {len(results)} screening result{'s' if len(results) != 1 else ''}."
+            return message + (" Catalogue results were saved with this run." if recorded_at else "")
 
         field_prefix = f"{VALIDATION_FIELD}="
         selected = tuple(entry.removeprefix(field_prefix) for entry in fields if entry.startswith(field_prefix))
@@ -2474,13 +2500,23 @@ class BrowserSession:
                 choices, selected, validation_report, directories, scope, candidate_options, candidate_key
             )
             if len(included) == 1 and (candidate_key is None or candidate_key in dict(candidate_options)):
+                from rfproteina.disease import catalogue_history
+
                 methods = screen_panel.choices_for(included[0], candidate_key, scoped)
                 kind, candidate = screen_panel.context(included[0], candidate_key, scoped)
+                history = catalogue_history.latest(included[0], candidate_key)
+                # A result from this session is still available if the directory was read-only.
+                current = {row["id"] for row in method_results}
+                visible_results = [row for row in history if row["id"] not in current] + method_results
                 validation += _scientific_screen_panel(
-                    methods, method_selection, method_results, kind=kind, scope_version=scope_version,
+                    methods, method_selection, visible_results, kind=kind, scope_version=scope_version,
                     directory=included[0], candidate_id=(candidate.example_id or "") if candidate else None,
                     toxscan_request=toxscan_request,
                 )
+                if validation_only:
+                    validation += _saved_catalogue_snapshot(
+                        included[0], (candidate.example_id or "") if candidate else None,
+                    )
             elif len(included) == 1:
                 for result_row in method_results:
                     if result_row["id"] == "toxscan_fingerprint_ames" and result_row["status"] == "complete":
@@ -5188,8 +5224,9 @@ def _immuscope_study_reference() -> str:
 def _screen_performance_text(performance: Mapping) -> str:
     basis = performance.get("basis") or "Unspecified in this record."
     source = performance.get("source")
+    link_label = "Method reference" if performance.get("status") == "reference_dependent" else "Validation source"
     citation = (
-        f' <a href="{_esc(source)}" target="_blank" rel="noopener noreferrer">Validation source</a>'
+        f' <a href="{_esc(source)}" target="_blank" rel="noopener noreferrer">{link_label}</a>'
         if isinstance(source, str) and source.startswith("https://") else ""
     )
     significance = performance.get("significance")
@@ -5199,13 +5236,32 @@ def _screen_performance_text(performance: Mapping) -> str:
         if isinstance(significance, str) and significance else ""
     )
     return (
-        f'<strong>Evidence basis</strong> {_esc(basis)}<br><strong>Validation performance</strong> '
-        f'{_esc(performance["summary"])}{citation}<br><strong>What this means</strong> '
-        f'{_esc(performance["interpretation"])}{why}'
+        f'<strong>What this means</strong> {_esc(performance["interpretation"])}{why}'
+        f'<span class="screen-validation"><strong>Evidence basis</strong> {_esc(basis)}'
+        f'<br><strong>Validation performance</strong> {_esc(performance["summary"])}{citation}</span>'
     )
 
 
+def _saved_catalogue_snapshot(directory: Path, candidate_id: str | None) -> str:
+    """Read only the selected run's bounded saved screen when it is reopened."""
+    from rfproteina.disease.catalogue_screen import InputError, local_file
+    from rfproteina.disease.ligand_inputs import read_regular
+    from rfproteina.disease.mcp_api import _SCREEN_JSON_MAX
+
+    try:
+        path = local_file(directory, "screen.json", _SCREEN_JSON_MAX)
+        saved = json.loads(read_regular(path, _SCREEN_JSON_MAX, "screen", InputError))
+    except (OSError, ValueError, RecursionError):
+        return ""
+    if not isinstance(saved, dict) or not isinstance(saved.get("call"), str):
+        return ""
+    return catalogue_snapshot_html(saved, candidate_id)
+
+
 def _scientific_result_detail(outcome: dict, *, previous_inputs: bool = False) -> str:
+    from rfproteina.disease.catalogue_methods import BY_KEY
+    from rfproteina.disease.screen_board import catalogue_result_lines, tox21_conditions_html
+
     body = (json.dumps(outcome["measurement"], ensure_ascii=False, indent=2)
             if "measurement" in outcome else outcome["reason"])
     evidence = outcome.get("performance")
@@ -5215,6 +5271,25 @@ def _scientific_result_detail(outcome: dict, *, previous_inputs: bool = False) -
         at_execution = '<p class="hint">Validation evidence for this result is unavailable.</p>'
     caption = outcome["status"]
     endpoint_evidence = ""
+    if outcome.get("id") in BY_KEY and ("measurement" in outcome or "recorded_at" in outcome):
+        caption = f"Result from the previous execution ({caption})"
+        if previous_inputs:
+            caption += ". The required inputs or provider are currently unavailable."
+        recorded_at = outcome.get("recorded_at")
+        time = (f'<p>Recorded <time>{_esc(recorded_at)}</time></p>'
+                if isinstance(recorded_at, str) and recorded_at else "")
+        measurement = outcome.get("measurement")
+        if not isinstance(measurement, Mapping):
+            return (f'<details><summary>{_esc(caption)}</summary>{time}'
+                    f'<p>{_esc(outcome.get("reason", ""))}</p>{at_execution}</details>')
+        lines = catalogue_result_lines(outcome["id"], measurement)
+        reading = "".join(f"<p>{_esc(line)}</p>" for line in lines)
+        if outcome["id"] == "tox21_interference":
+            reading += tox21_conditions_html(measurement)
+        return (
+            f'<details><summary>{_esc(caption)}</summary>{time}{reading}{at_execution}'
+            f'<details><summary>Technical record (JSON)</summary><pre>{_esc(body)}</pre></details></details>'
+        )
     if outcome.get("id") == "toxscan_fingerprint_ames" and outcome.get("status") == "complete":
         from rfproteina.disease.screen_board import toxscan_ames_lines
 
@@ -5258,7 +5333,7 @@ def _scientific_screen_panel(
         checked_count += checked
         attributes = (" data-recommended" if choice.recommended else "") + ("" if choice.installed else " disabled")
         outcome = outcomes.get(key, {})
-        previous_inputs = False
+        previous_inputs = not choice.applicable or not choice.installed
         if key == "toxscan" and outcome.get("status") == "complete" and directory is not None:
             from rfproteina.disease.screen_panel import matches_toxscan_nomination
 
@@ -5297,7 +5372,9 @@ def _scientific_screen_panel(
     controls_disabled = "" if installed else " disabled"
     return (
         '<section class="results-tools" data-screening-methods><h2>Post-generation screening</h2>'
-        f'{scope_stamp}<p class="hint">Recommended screens are preselected. Selected screens run one at a time. '
+        f'{scope_stamp}<p class="hint">Recommended screens are preselected. The validation figures describe '
+        'how each method performed in earlier tests. Results for your selection appear separately. '
+        'Selected screens run one at a time. '
         'Screens that do not apply to this scope are skipped.</p><p class="results-row">'
         f'<button type="button" class="nav" data-validation-select="all"{controls_disabled}>'
         'Select all installed screens</button>'

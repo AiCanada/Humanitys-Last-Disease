@@ -65,7 +65,7 @@ Protein and peptide
 • Plasma abundance, Human Protein Atlas
 • Plasma hub, STRING physical score 700
 • Plasma fold, from plasma_fold.tsv plus a named study
-• Sequence developability, GRAVY and instability index
+• GRAVY-only sequence check. See [retired screens](Screening%20No%20Signal/README.md) for the former instability index and other archived methods.
 • Chemical liability: deamidation (NG, NS), isomerization (DG), N-glycosylation (NXS, NXT), methionine, tryptophan, free cysteine, isoelectric point, and net charge at pH 7.4
 • Furin cleavage (RXKR, RXRR)
 • Asp-Pro acid-labile bond
@@ -393,7 +393,7 @@ records — including the date each licence was read and the quote it was read f
 | [DeepViscosity](https://github.com/Lailabcode/DeepViscosity) | 102-model ensemble | MIT | viscosity class at 150 mg/mL (≤ 20 cP or > 20 cP) |
 | [CrossAbSense](https://huggingface.co/SimonCrouzet/CrossAbSense) | v0.9 | Apache-2.0 | HIC, polyreactivity, AC-SINS, Tm2 and titer oracles |
 | [promb](https://github.com/MSDLLCPapers/promb) | 1.0.2 | MIT | the OASis 9-mer peptide set behind the humanness score |
-| [AbLang-2](https://github.com/oxpig/AbLang2) | 0.2.1 | BSD-3-Clause | antibody pseudo-log-likelihood — naturalness, not humanness |
+| [AbLang-2](https://github.com/oxpig/AbLang2) | 0.2.1 | BSD-3-Clause | Retired antibody pseudo-log-likelihood screen. [Archive](Screening%20No%20Signal/ablang2/) |
 | [MHCflurry](https://github.com/openvax/mhcflurry) | 2.3.30 | Apache-2.0 | MHC class I presentation; own venv at `DATA_PATH/mhcflurry` |
 | [DockQ](https://github.com/bjornwallner/DockQ) | 2.1.3 | MIT | interface quality against a reference; own venv at `DATA_PATH/dockq` |
 | [ProLIF](https://github.com/chemosim-lab/ProLIF) | 2.1.0 | Apache-2.0 | typed protein–ligand interaction fingerprints |

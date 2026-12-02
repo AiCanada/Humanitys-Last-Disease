@@ -102,7 +102,8 @@ def test_the_existing_source_slugs_do_not_move() -> None:
     assert provenance_of("instability_max").source == "expasy_protparam_guruprasad_1990"
     cuts = _applied_cuts(None, "protein")
     assert cuts["gravy_max_source"] == "program_convention"
-    assert cuts["instability_max_source"] == "expasy_protparam_guruprasad_1990"
+    assert "instability_max" not in cuts
+    assert "instability_max_source" not in cuts
 
 
 def test_the_panel_cut_source_agrees_with_the_registry() -> None:
@@ -123,7 +124,11 @@ def _screen_with(gravy: float, instability: float, passed: bool) -> dict[str, ob
             "instability_index": instability,
             "sequence_pass": passed,
         },
-        "cuts": _applied_cuts(None, "protein"),
+        "cuts": {
+            **_applied_cuts(None, "protein"),
+            "instability_max": 40.0,
+            "instability_max_source": "expasy_protparam_guruprasad_1990",
+        },
     }
 
 
@@ -146,6 +151,16 @@ def test_a_failure_against_the_published_bar_says_published() -> None:
     assert line is not None
     assert "failed instability_max 40.0, published" in line
     assert "gravy_max" not in line
+
+
+def test_a_gravy_only_verdict_does_not_apply_an_archival_instability_cut() -> None:
+    record = _screen_with(0.9, 55.0, False)
+    record["sequence_developability"]["sequence_pass_basis"] = "gravy_only"
+    line = _measured_line("X", "1", record)
+    assert line is not None
+    assert "sequence_pass false (GRAVY only)" in line
+    assert "failed gravy_max 0.1, convention" in line
+    assert "instability" not in line
 
 
 def test_both_bars_failing_names_both() -> None:

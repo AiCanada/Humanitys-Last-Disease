@@ -482,6 +482,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--screen-method", dest="screen_methods", action="append", choices=METHOD_IDS,
         help="Select an installed supplemental method. Repeat for additional methods.",
     )
+    parser.add_argument(
+        "--screen-candidate", metavar="ID",
+        help="Scope explicitly selected catalogue methods to this named candidate. The disease verdict covers the run.",
+    )
     mode.add_argument(
         "--screen",
         type=Path,
@@ -863,6 +867,16 @@ def _run(
     if selected.screen_methods and selected.screen_selection not in {None, "explicit"}:
         _fail("Choose individual screen methods or a screening preset.")
         return 2
+    if selected.screen_candidate is not None:
+        from rfproteina.disease.catalogue_methods import validate_candidate_selection
+
+        try:
+            validate_candidate_selection(
+                selected.screen_candidate, selected.screen_selection, selected.screen_methods or (),
+            )
+        except ValueError as exc:
+            _fail(str(exc))
+            return 2
     if selected.validate_output is not None:
         if any(not path.is_dir() for path in selected.validate_output):
             _fail("Each --validate-output value must name an existing run directory.")
@@ -1507,6 +1521,7 @@ def _run(
         stage_tables=bool(args.stage_tables),
         screen_selection=args.screen_selection or ("explicit" if args.screen_methods else "recommended"),
         screen_methods=args.screen_methods or (),
+        screen_candidate=args.screen_candidate,
         choose_screens=(
             panel.choose_screens
             if panel.browser_open() and not (args.screen_selection or args.screen_methods)
@@ -1875,6 +1890,7 @@ def _save_finished_generations(
     stage_tables: bool = False,
     screen_selection: str | None = None,
     screen_methods: Sequence[str] = (),
+    screen_candidate: str | None = None,
     choose_screens: Callable[[Path, str], Sequence[str]] | None = None,
     disease_query: str = "",
     focus: BiologicalFocus | None = None,
@@ -1921,6 +1937,7 @@ def _save_finished_generations(
             limits=limits,
             screen_selection="explicit" if choose_screens is not None else screen_selection,
             screen_methods=methods,
+            screen_candidate=screen_candidate,
         )
         trios.extend(structure_trios(output_dir, entry_id=option.entry_id, chain=option.chain))
         write_research_traces(
@@ -2394,6 +2411,7 @@ def _screen_one(
             limits=limits,
             screen_selection=args.screen_selection or ("explicit" if args.screen_methods else "recommended"),
             screen_methods=args.screen_methods or (),
+            screen_candidate=args.screen_candidate,
         )
     except (HTTPException, LookupMissError, OSError, ValueError) as exc:
         print(f"Screen was not written for {shown}: {exc}")
@@ -2766,6 +2784,7 @@ def _record_screen(
     lookup_targets: bool = False,
     screen_selection: str | None = None,
     screen_methods: Sequence[str] = (),
+    screen_candidate: str | None = None,
 ) -> dict[str, object] | None:
     """Write the measured screen. A read or write error skips that screen only.
 
@@ -2788,8 +2807,8 @@ def _record_screen(
     ``modality_screen`` follows the binder kind: furin, Asp-Pro, N-terminal
     glutamine, nonstandard letters, the aliphatic index, the average
     molecular weight, the Pace 1995 extinction at 280 nm, the N-end rule
-    half-life, the residue and atomic composition, a Kyte-Doolittle span, and
-    an AGGRESCAN 2007 normalized sum on a protein or peptide, CpG on a nucleic
+    half-life, the residue and atomic composition, and a Kyte-Doolittle span
+    on a protein or peptide, CpG on a nucleic
     binder, and one non-polymer
     formula weight on a ligand. A missing
     weight is calculated from the chemical formula when every element is known,
@@ -2811,6 +2830,7 @@ def _record_screen(
             read_json=reader,
             screen_selection=screen_selection,
             screen_methods=screen_methods,
+            screen_candidate=screen_candidate,
             limits=limits,
         )
     except (HTTPException, LookupMissError, OSError, ValueError) as exc:

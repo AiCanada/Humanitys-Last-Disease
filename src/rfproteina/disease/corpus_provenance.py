@@ -54,8 +54,8 @@ matching strings:
     table, which is a sharper risk than the training-corpus kind, not a milder
     one.
 ``user_supplied_measurements``
-    Observations are transcribed from a user-supplied report, not a model or a
-    public reference. The recorded source and assay scope remain authoritative.
+    The data come from the supplied study. A method can return a reported reading,
+    compute a statistic, or fit a model to those observations.
 ``corpus_undeclared``
     No entry here. A defect, not a kind.
 ``no_training_corpus``
@@ -236,6 +236,25 @@ TOXSCAN_LABELS = (
 
 
 CORPORA: dict[str, Corpus] = {
+    "Tox21-interference-deposits": Corpus(
+        name="Tox21 fluorescence and firefly luciferase counterscreens", publisher="Tox21 / NCATS",
+        locator="https://tripod.nih.gov/pubdata/ruili-chapter.pdf",
+        read_from="Original PubChem BioAssay results for thirteen conditions and deposited Substance structures.",
+        labels=("tox21_assay_interference",), unit="Deposited activity outcome and replicate potency in micromolar",
+    ),
+    "Biogen-Computational-ADME": Corpus(
+        name="Biogen public ADME measurements", publisher="Biogen",
+        locator="https://github.com/molecularinformatics/Computational-ADME",
+        read_from="Solubility column in ADME_public_set_3521.csv.",
+        labels=("biogen_solubility_ph68",), unit="log10 micrograms per millilitre at pH 6.8",
+    ),
+    "msbuddy-release-models": Corpus(
+        name="Version-specific spectral references used by the msbuddy scorer",
+        publisher="msbuddy authors", locator="https://github.com/Philipbear/msbuddy/releases",
+        read_from="The supplied manifest declares the producing version. Training spectrum identities are "
+        "unavailable from the summary and overlap with a submitted spectrum remains unknown.",
+        labels=("molecular_formula_rank",),
+    ),
     "CYPstrate-Hunt-Tian": Corpus(
         name="CYPstrate curated human CYP substrate and non-substrate data",
         publisher="Holmer et al.",
@@ -623,6 +642,19 @@ CORPORA: dict[str, Corpus] = {
         read_from="Ghiandoni and Caldeweyher (2023) describe the 292 experimental hydration observations used to fit Jazzy.",
         labels=("gas_to_water_hydration_free_energy_kj_mol",),
     ),
+    "CellGemma-public-perturbation-screens": Corpus(
+        name="Public perturbation screens named on the CellGemma model card",
+        publisher="Google DeepMind",
+        locator="https://huggingface.co/google/cellgemma-e4b",
+        read_from=(
+            "The CellGemma model card, Model Data, read 2026-12-01. Fine-tuning used Tahoe-100M, SciPlex 3, "
+            "EmeraldBay, LINCS L1000, Norman, Nadig and Replogle, the Virtual Cell Challenge, Parse 10M, Dong "
+            "and TISCH2. Pretraining used CELLxGENE, the Human Cell Atlas, scBaseCount and WikiCrow. "
+            "This file does not restate a row count."
+        ),
+        labels=("residual_differential_expression", "post_perturbation_log_fold_change"),
+        licence="Apache-2.0",
+    ),
 }
 
 
@@ -631,6 +663,51 @@ CORPORA: dict[str, Corpus] = {
 #: declaration join on a key that exists on disk rather than on a second name
 #: invented here.
 TRAINED_ON: dict[str, TrainedOn] = {
+    "tox21_interference": TrainedOn(
+        "tox21_interference", ("Tox21-interference-deposits",),
+        "Look up each tested sample's outcome and original replicate readings.",
+        "Tox21 PubChem BioAssay and Substance deposits, indexed by sample and condition.",
+        unaligned_kind=RUNTIME_LOOKUP,
+    ),
+    "cellgemma": TrainedOn(
+        "cellgemma",
+        ("CellGemma-public-perturbation-screens",),
+        "Predict residual genes and a dataset decoder's log-fold change for one described perturbation.",
+        "google/cellgemma-e4b model card, Apache-2.0, revision 6212145e0131d3744171739ea5232afc6aaa7c76.",
+        heads=("residual_differential_expression", "post_perturbation_log_fold_change"),
+        weights_installed=True,
+    ),
+    "biogen_solubility": TrainedOn(
+        "biogen_solubility", ("Biogen-Computational-ADME",), "Retrieve the matched compound's measured solubility.",
+        "Biogen Computational-ADME public measurement table.", unaligned_kind=RUNTIME_LOOKUP,
+    ),
+    "msbuddy": TrainedOn(
+        "msbuddy", ("msbuddy-release-models",), "Read the producing model's ion formula rankings.",
+        "msbuddy native summary and version supplied with the measurement.",
+        heads=("molecular_formula_rank",),
+    ),
+    "chembl_structure_check": TrainedOn(
+        "chembl_structure_check", (), "Inspect a supplied molecular drawing using structural curation rules.",
+        "ChEMBL Structure Pipeline checker.", unaligned_kind=NO_TRAINING_CORPUS,
+    ),
+    "dssp4": TrainedOn(
+        "dssp4", (), "Assign secondary structure from the supplied backbone coordinates.",
+        "DSSP 4 geometry and hydrogen-bond assignment rules.", unaligned_kind=NO_TRAINING_CORPUS,
+    ),
+    "usalign": TrainedOn(
+        "usalign", (), "Align the two nominated protein chains.",
+        "US-align length-normalized alignment of supplied coordinates.", unaligned_kind=NO_TRAINING_CORPUS,
+    ),
+    **{
+        key: TrainedOn(key, (), role, source, unaligned_kind=USER_SUPPLIED_MEASUREMENTS)
+        for key, role, source in (
+            ("tcplfit2", "Read one compound's activity in a named assay.", "EPA tcplfit2 concentration-response fit."),
+            ("copairs", "Check cross-plate replicate retrieval.", "copairs average precision on supplied profiles."),
+            ("thunor", "Estimate growth rates for treated and control wells.", "Thunor longitudinal cell counts."),
+            ("pknca", "Review observed exposure by subject and time interval.", "PKNCA concentration-time results."),
+            ("pybmds", "Fit a benchmark response to incidence counts by dose.", "EPA pybmds dichotomous model."),
+        )
+    },
     "espsim_gaussian_gasteiger_0_0_1": TrainedOn(
         model="espsim_gaussian_gasteiger_0_0_1",
         corpora=(),
@@ -1128,7 +1205,8 @@ OVERLAP_CAVEAT: dict[str, str] = {
     ),
     NO_TRAINING_CORPUS: "The method computes its result from the supplied inputs and has no training set.",
     USER_SUPPLIED_MEASUREMENTS: (
-        "The screen uses only supplied measurements. It does not authenticate the lab report or predict new results."
+        "The supplied study provides the observations. Reported values, calculated summaries and fitted estimates "
+        "depend on its design, conditions and measurement quality."
     ),
 }
 

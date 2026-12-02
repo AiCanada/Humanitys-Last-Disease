@@ -33,7 +33,7 @@ from rfproteina.disease.trace import (
 )
 
 #: Raised whenever either list below changes. See the module docstring.
-_EXPECTED_VERSION = 2
+_EXPECTED_VERSION = 3
 
 #: The verdict fields copied into ``screening``.
 _SCREEN = (
@@ -63,6 +63,7 @@ _SAMPLE = (
     "sequence_blocker",
     "sequence_identity",
     "sequence_pass",
+    "sequence_pass_basis",
 )
 
 
@@ -156,6 +157,18 @@ def test_the_copied_block_carries_the_verdict_and_the_reasons() -> None:
     assert sample["row_blocker"] == "metrics_row_ambiguous"
     assert sample["sequence_blocker"] == "designs_compressed"
     assert sample["interface_blocker"] == "designs_compressed"
+    assert sample["sequence_pass_basis"] == "not_recorded"
+
+
+def test_a_current_trace_preserves_the_gravy_only_basis() -> None:
+    screen = _screen_record()
+    screen["screen_version"] = 20
+    screen["samples"][0].update(gravy=-0.5, instability_index=None, sequence_pass=True, sequence_pass_basis="gravy_only")
+    sample = _screening(screen, "binder_0", {})["sample"]
+    assert sample["gravy"] == -0.5
+    assert sample["sequence_pass"] is True
+    assert sample["sequence_pass_basis"] == "gravy_only"
+    assert sample["instability_index"] is None
 
 
 def test_a_mapping_is_copied_as_a_mapping() -> None:

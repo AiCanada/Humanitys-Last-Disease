@@ -104,7 +104,7 @@ disco:
       max: 2.0
   required_tags_any: [disco_refolding]
 
-# Classic monomer developability triage (half-life deliberately excluded).
+# Monomer developability triage based on GRAVY and Rosetta descriptors.
 # Ideal SAP is often ~<20; 50 is a lenient triage bar.
 developability:
   _target_: rfproteina.metrics.oracles.pass_criterion_metric.PassCriterionMetric
@@ -115,8 +115,6 @@ developability:
       max: 1500.0
     sequence_developability.gravy:
       max: 0.1
-    sequence_developability.instability_index:
-      max: 40.0
   required_tags_any: [developability]
 
 # --- Reducing several metric keys into one threshold (example, commented out) ---

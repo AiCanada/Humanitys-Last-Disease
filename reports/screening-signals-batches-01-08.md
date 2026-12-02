@@ -31,6 +31,8 @@ Each row names a screen, its signal, a comparator or control, the limit of the r
 
 A **keep** recommendation can apply to a reliable reader or geometry diagnostic. **Improve** identifies a specific loss of information or a weak point in the decision. **Make optional** applies to standalone Fnat when DockQ already reports the same fraction. **Insufficient evidence** applies to the named outcome decision. For example, MetFrag merits improved ambiguity reporting even though its proposed identity rule showed no useful signal.
 
+The seven no-signal screens have since been removed from new runs. Their history is retained under [Screening No Signal](../Screening%20No%20Signal/README.md).
+
 MAE is mean absolute error and RMSE is root mean square error, both on the stated scale. Spearman’s ρ measures rank association. AUROC measures how often a positive ranks above a negative, with half credit for ties and 0.50 for chance ordering. Average precision (AP) depends on how common positives are. IC50 and Ki are different experimental endpoints.
 
 ## Screen-by-screen findings

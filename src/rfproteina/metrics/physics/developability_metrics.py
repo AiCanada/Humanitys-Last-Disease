@@ -1,9 +1,8 @@
-"""Developability filters: GRAVY, instability index, SAP, and exposed hydrophobics.
+"""Developability filters: GRAVY, SAP, and exposed hydrophobics.
 
-Sequence metrics (GRAVY, Guruprasad instability index) are computed in-process from
-the designed-chain sequence. Structure metrics (Rosetta SAP score and
-ExposedHydrophobics) run via a nested PyRosetta apptainer, following the same pattern
-as HBDesigner PyRosetta scoring.
+GRAVY is computed in-process from the designed-chain sequence. Structure metrics
+(Rosetta SAP score and ExposedHydrophobics) run via a nested PyRosetta apptainer,
+following the same pattern as HBDesigner PyRosetta scoring.
 """
 
 import json
@@ -29,9 +28,9 @@ from rfproteina.utils.sequence_properties import (
 from rfproteina.utils.sequence_properties import (
     _KYTE_DOOLITTLE as _KYTE_DOOLITTLE,
 )
+from rfproteina.utils.sequence_properties import compute_gravy
 from rfproteina.utils.sequence_properties import (
-    compute_gravy,
-    compute_instability_index,
+    compute_instability_index as compute_instability_index,
 )
 from rfproteina.utils.structure_export import write_input_structure_cif
 
@@ -85,12 +84,7 @@ def protein_one_letter_sequence(atom_array: AtomArray) -> str:
 
 
 class SequenceDevelopabilityMetric(Metric):
-    """Sequence-only developability scores for the designed chain.
-
-    Reports:
-        - ``gravy``: Kyte-Doolittle grand average of hydropathicity
-        - ``instability_index``: Guruprasad instability index (ProtParam; <40 ~ stable)
-    """
+    """Report Kyte-Doolittle GRAVY for the designed chain."""
 
     @cached_property
     def kwargs_to_compute_args(self) -> dict[str, Any]:
@@ -110,12 +104,7 @@ class SequenceDevelopabilityMetric(Metric):
     ) -> dict[str, float]:
         designed = subset_to_designed_protein(predicted_atom_array, chain_of_interest)
         sequence = protein_one_letter_sequence(designed)
-        if not sequence:
-            return {"gravy": float("nan"), "instability_index": float("nan")}
-        return {
-            "gravy": compute_gravy(sequence),
-            "instability_index": compute_instability_index(sequence),
-        }
+        return {"gravy": compute_gravy(sequence) if sequence else float("nan")}
 
 
 class RosettaDevelopabilityMetric(Metric):

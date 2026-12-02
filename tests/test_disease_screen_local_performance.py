@@ -39,6 +39,8 @@ def test_fresh_matching_bundle_reports_separate_scaffold_errors(tmp_path, monkey
     root = _bundle(tmp_path, monkeypatch, backend, scores)
     key = "bindingdb_" + backend
     info = screen_performance.for_method(key, "compute", installed=True)
+    model_name = {"forest": "ExtraTrees", "chemprop": "Chemprop"}[backend]
+    assert all(model_name in info[field] for field in ("basis", "summary", "interpretation", "significance"))
     assert info["status"] == "local_benchmark"
     assert "local model manifest" in info["summary"] and "log10(nM)" in info["summary"]
     assert "BCRP 0.63 (72 test rows, 2 scaffold splits)" in info["summary"]

@@ -168,7 +168,7 @@ keys](../how-to/advanced/custom-metrics.md#thresholding-a-reduction-over-several
 | `ame` | any: `ame_refolding`<br>not: `no_ligand` | `refolded_backbone_rmsd.rmsd` ≤ 2.0, `refolded_motif_allatom_rmsd.rmsd` ≤ 1.5, zero inter residue polymer and ligand clashes |
 | `ame_no_ligand` | any: `ame_refolding`<br>all: `no_ligand` | `refolded_backbone_rmsd.rmsd` ≤ 2.0, `refolded_motif_allatom_rmsd.rmsd` ≤ 1.5 |
 | `disco` | any: `disco_refolding` | `refolded_backbone_rmsd.rmsd` ≤ 2.0, `max_ligand_centroid_distance.ligand_centroid_distance` ≤ 2.0 |
-| `developability` | any: `developability` | `rosetta_developability.sap_score` ≤ 75, `rosetta_developability.hydrophobic_exposure_sasa` ≤ 1500, `sequence_developability.gravy` ≤ 0.1, `sequence_developability.instability_index` ≤ 40 |
+| `developability` | any: `developability` | `rosetta_developability.sap_score` ≤ 75, `rosetta_developability.hydrophobic_exposure_sasa` ≤ 1500, `sequence_developability.gravy` ≤ 0.1 |
 
 ### Pre-oracle filters
 

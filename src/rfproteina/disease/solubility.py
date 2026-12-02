@@ -3,7 +3,7 @@
 A table beside a run supplies method-labelled solubility and aggregation scores.
 Native Protein-Sol output also carries predictions for individual sequences.
 The reader checks the sequence identity before reporting the four native fields.
-Sequence AGGRESCAN is computed separately and stored on the modality report.
+Historical modality reports may still contain a saved sequence AGGRESCAN value.
 
 Each supplied score retains its method, source and reported scale. The reader
 displays those observations without applying a cross-method threshold.

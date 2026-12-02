@@ -1,5 +1,7 @@
 # Screen inputs
 
+Screens retired after the no-useful-signal review are listed in [Screening No Signal](../../Screening%20No%20Signal/README.md). New runs do not select or run them. Historical records can still be read.
+
 The disease panel (`human`) screens a finished design against a set of liability axes and
 writes the verdict to `screen.json` beside the designs. Most of those axes read a file
 **you** supply, because the measurement needs a tool or a dataset this program will not run
@@ -12,6 +14,7 @@ axis with no input stays `untested`, and a bar with an untested axis never clear
 **Contents**
 
 - [Where the files go](#where-the-files-go)
+- [Ten catalogue additions for post-generation screening](#ten-catalogue-additions-for-post-generation-screening)
 - [PRODIGY protein-pair affinity](#prodigy-protein-pair-affinity)
 - [OpenAntigens human target evidence](#openantigens-human-target-evidence)
 - [P2Rank receptor pockets](#p2rank-receptor-pockets)
@@ -126,6 +129,207 @@ object must start the file.
 | `cellprofiler.json`, RGB fields and region masks | regional DAB intensity in candidate-stained tissue or chip images and matched reagent controls |
 | `paralog_coevolution.tsv` | a co-evolution note stored on `paralog` |
 | `axis_evidence.json` | any axis, as a curated judgement |
+
+## Ten catalogue additions for post-generation screening
+
+These optional screens appear on the **Post-generation screening** page. The order below
+prioritizes errors observed in batches 1–8, then checks that use existing structures or direct measurements,
+then analyses that require a specialized experiment. The catalogue row counts the header as row 1.
+The ranking reflects usefulness for this project. It has no interpretation as a validation score.
+
+| Priority | Catalogue row | Screen | Question it answers |
+| ---: | ---: | --- | --- |
+| 1 | 480 | EPA tcplfit2 | Does the measured response rise above assay noise, or did a flat series acquire an apparent potency? [EPA method](https://github.com/USEPA/CompTox-ToxCast-tcplFit2) |
+| 2 | 1055 | ChEMBL Structure Pipeline | Does the original drawing have a representation problem that could propagate into every calculation? [Checker](https://github.com/chembl/ChEMBL_Structure_Pipeline) |
+| 3 | 1760 | Biogen measured solubility | How much of this exact compound dissolved at pH 6.8 in the published experiment? [Original data](https://github.com/molecularinformatics/Computational-ADME) |
+| 4 | 22 | US-align | How closely do two protein chains match, and how much of each chain does the match cover? [Program](https://github.com/pylelab/USalign) |
+| 5 | 1551 | msbuddy | Does a measured ion support the proposed elemental formula? Isomers can share that formula. [Native summary](https://msbuddy.readthedocs.io/en/latest/quickstart.html) |
+| 6 | 1430 | PKNCA | What peak and exposure through the last measurable sample were recorded for each subject and interval? [Reference](https://humanpred.github.io/pknca/) |
+| 7 | 186 | DSSP 4 | Which backbone shapes are present in the supplied coordinates, and how do the assignments vary by chain? [Assignment definitions](https://pdb-redo.eu/dssp/about) |
+| 8 | 1674 | copairs | Do measurements of the same treatment from different plates resemble one another? [Project](https://github.com/cytomining/copairs) |
+| 9 | 2583 | Thunor Core | How quickly did cell counts change in treated wells compared with controls? [Project](https://github.com/alubbock/thunor) |
+| 10 | 1238 | EPA pybmds | At what dose does the fitted curve reach the stated increase in risk, and how wide are its bounds? [EPA guide](https://www.epa.gov/bmds/benchmark-dose-tools-suite) |
+
+Place one JSON manifest in the finished run's directory for each screen you intend to use.
+The picker also accepts an existing prepared ligand run with a valid named `ligand_candidates.tsv` nomination.
+Each manifest takes one `candidate_id`. Selecting a particular candidate in the picker restricts
+the result to that ID. Selecting the whole run uses the one candidate named in that manifest.
+Use relative paths to regular files inside the run. Select the screen and run it to see the result.
+Each completed result records the manifest and input file hashes. These supplemental results
+can be reviewed individually without adding a pass threshold to the disease verdict.
+
+When you run these screens in the browser, the run's `screen_picker_history/` directory stores
+the results and their evidence descriptions. Reopen the run and select the same candidate
+or whole-run view to read the most recent saved result for each method. Running a different
+method or clearing the checkboxes keeps earlier readings available. Expand the technical
+details to inspect the original units, values and input hashes.
+
+For example, a ligand run with a named entry in `ligand_candidates.tsv` can supply
+`chembl_structure_check.json` alongside the original drawing.
+
+```json
+{"candidate_id": "compound_01", "mol_file": "evidence/compound_01.mol"}
+```
+
+| Manifest | Required files and settings |
+| --- | --- |
+| `tcplfit2.json` | `result_file` is a CSV or TSV from `concRespCore`. Preserve `name`, `assay`, `fit_method`, `cutoff`, `n_gt_cutoff`, `hitcall`, `ac50`, `conc`, `resp`, `rmse`, `top_over_cutoff` and `errfun`. Include `hitb` when the source analysis supplies its binary activity call. Without it the call is unknown. The native `conc` and `resp` columns hold pipe-separated observations. Supply the matching `assay_id` and original `concentration_unit`. [EPA worked examples](https://usepa.r-universe.dev/tcplfit2/doc/tcplfit2-vignette.html#consideration-continuous-hitcalls-to-activity-calls) |
+| `chembl_structure_check.json` | `mol_file` holds one original MOL block. Its structure and stereochemistry must match the named SMILES in `ligand_candidates.tsv`. The checker reports the original file's issues and highest penalty. |
+| `biogen_solubility.json` | `dataset_file` points to the original `ADME_public_set_3521.csv`. Supply `compound_id` from its `Internal ID` column and a named ligand nomination. The reader checks the release hash and chemical identity. Results retain the source scale, log10 micrograms per millilitre, and any measurement bound. |
+| `usalign.json` | Supply `structure`, `reference`, `query_chain`, `reference_chain` and `reference_id`. When a generated candidate inventory exists, the query must be a file listed for that candidate. For a standalone structure, the filename identifies the candidate. The report retains both chain-length-normalized scores, both coverage fractions and the distance error for matched residues. |
+| `msbuddy.json` | `summary_file` points to the native CLI export `msbuddy_result_summary.tsv`. Supply `msbuddy_version` and a named neutral, single-component ligand. Use the feature's native `identifier` as `candidate_id`. The reader preserves the top five formula ranks when available. The native estimated error applies to the first formula. |
+| `pknca.json` | `results` is a CSV export with `Analyte`, `Subject`, `start`, `end`, `PPTESTCD`, `PPORRES` and `PPORRESU`. Supply `analyte`, `pknca_version` and `time_unit`. Match the analyte to the candidate or include its explicit `candidate_id` column. Use study subject codes. The reader keeps exclusions and reports each subject and interval separately. |
+| `dssp4.json` | `structure` points to the nominated candidate's coordinates. Both structure tools accept PDB, mmCIF and gzip- or Zstandard-compressed mmCIF. The same generated-file or standalone filename rule used by US-align applies. DSSP reports residue counts by assignment and chain for the model it read. |
+| `copairs.json` | `profiles_file` is a CSV or TSV with one row per well, `candidate_id`, `condition_id`, `plate_id`, `well_id` and numeric features. Supply a single `condition_id` and a list of `feature_columns`. Include candidate repeats on distinct plates and observations of other treatments on a different plate from the candidate well being scored. |
+| `thunor.json` | `counts_file` is a Vanderbilt HTS CSV or TSV with `upid`, `well`, `cell.line`, `drug1`, `drug1.conc`, `drug1.units`, `time` and `cell.count`. Supply `plate_id`, `cell_line` and a positive `concentration_molar`. The treated `drug1` label must equal the candidate ID and `drug1.units` must be `M`. Select a zero-dose control and supply repeated counts in hours. Use `control_label` when selecting a named vehicle control. |
+| `pybmds.json` | `dataset` points to a JSON object with matching `candidate_id`, endpoint `name`, `dose_units`, and parallel arrays `doses`, `ns` and `incidences`. Include a zero-dose control. The reported fit uses a dichotomous logistic model with 10% extra risk and one-sided 95% confidence limits. |
+
+The `catalogue-screens` Python extra supplies the Python calculation packages and RDKit.
+US-align and DSSP use local `USalign` and `mkdssp` 4.x executables. The tcplfit2 and PKNCA
+readers use the original fitted results. The msbuddy reader takes the producer's formula
+rankings. The Biogen reader requires a local copy of the source release.
+
+## Tox21 measured assay interference
+
+This optional ligand screen answers a question about the instrument reading. A compound can
+produce fluorescent light itself or change the signal from firefly luciferase, an enzyme
+used to generate light in laboratory tests. Either effect can complicate the interpretation
+of a separate experiment using the same detection method. Tox21 measured twelve fluorescence
+conditions and one firefly luciferase condition. [NIH assay inventory](https://tripod.nih.gov/pubdata/ruili-chapter.pdf)
+
+Install the reference once from the repository root using the environment that runs
+the picker. This release requires RDKit 2025.09.6 and network access to NIH PubChem
+for the initial download. Subsequent screens read the installed reference offline.
+
+```sh
+python scripts/install_tox21_interference.py
+```
+
+The installer verifies the source release, builds a new index and activates it after
+validation. The index lives at `tox21_interference/index.sqlite3` under `DATA_PATH`
+(the checkout's `data` directory by default). Use the same data root for installation
+and screening. The installation report gives coverage and the reasons some samples
+could not be assigned to an exact chemical form.
+
+Add the ligand to `ligand_candidates.tsv` with a unique `candidate_id` and its full `smiles`.
+Open **Post-generation screening**, select that candidate, and run **Tox21 measured assay
+interference**. A run with one named ligand resolves automatically. A multi-ligand CLI run
+can select the candidate explicitly:
+
+```sh
+human --screen finished-run --binder-kind ligand --screen-method tox21_interference --screen-candidate compound_01
+```
+
+The lookup runs offline. Expand **Results by assay condition and tested sample** to review
+the deposited calls, sample IDs and replicate readings. Fluorescence results distinguish
+blue, green and red light in HEK293 or HepG2 cells and in each cell-free medium.
+PubChem substance IDs identify separate samples even when those samples share a structure.
+Each missing observation is shown for its own sample and condition. The technical record
+preserves the reference version that produced the result.
+
+For example, in the blue HEK293 cell-free assay, 4-methylumbelliferone was active with
+a fitted potency of 10 µM. Curcumin had a fluorescent response and a fitted potency of
+14.1254 µM, and the depositor called it inconclusive. The fitted number alone cannot
+settle whether an experiment detected interference. [Original assay records](https://pubchem.ncbi.nlm.nih.gov/rest/pug/assay/aid/720681/CSV?sid=144203936,144204354)
+
+The verified release `19bcb2cae5c108ec890999df999e136921e5159d32518a8e7c079a01677b5073`
+uses RDKit 2025.09.6. Of 135,499 deposited sample–assay observations, 126,918 could be
+matched to an exact chemical form. The index covers 8,299 distinct structures and 12,299 of
+13,126 sample IDs. It retained 9,816 of 10,486 samples in each fluorescence condition and
+9,126 of 9,667 in the luciferase assay. Of the 827 excluded sample IDs, 673 had conflicting
+structures, 151 lacked a usable structure in the substance deposit, and 3 lacked one in an
+assay record. These are counts of reference coverage. They do not estimate the accuracy of
+another assay or the probability that a new compound interferes.
+
+## CellGemma residual gene response
+
+This optional screen predicts the residual genes a described perturbation moves in one
+control cell, then reconstructs expression with that dataset's decoder. It reads
+the local snapshot of `google/cellgemma-e4b` and does not download at screen time.
+Install it once from the repository root:
+
+```sh
+python scripts/install_cellgemma.py
+```
+
+The snapshot is the whole repository: the language-model weights, the tokenizer, every
+bundled decoder, `controls_sample.json` and `kg_sentences.json`. The decoders are
+`tahoe`, `l1000`, `emeraldbay`, `sciplex`, `hepg2`, `jurkat`, `k562`, `rpe1`, `vcc`,
+`norman`, `parse`, `dong` and `tisch`. This revision's sample controls cover `tahoe`
+and `k562` only. Set `cell_index` for those two and omit `control_file`.
+
+A real `control_file` whose genes match that decoder's mean shift is what the other
+screens need. Those decoders are `l1000`, `emeraldbay`, `sciplex`, `hepg2`, `jurkat`,
+`rpe1`, `vcc`, `norman`, `parse`, `dong` and `tisch`. Omit `cell_index` for them.
+
+Build a control file from a bundled cell when that cell already measures every
+mean-shift gene:
+
+```sh
+python scripts/build_cellgemma_controls.py
+```
+
+The genes are written in the order of that decoder's `mean_delta_global.json`.
+Expression is copied from one bundled cell. When that cell measures the same
+HGNC gene under an older symbol, that value is copied. A gene the cell still
+does not measure is read from the DepMap 24Q4 bulk expected-count table
+(`OmicsExpressionGenesExpectedCountProfile.csv`, CC BY 4.0,
+[10.25452/figshare.plus.27993248.v1](https://doi.org/10.25452/figshare.plus.27993248.v1)),
+scaled to that cell's library-size total, then transformed with log1p.
+A gene that table does not quantify is read from GTEx Analysis V8 open-access
+gene read counts, scaled the same way. The lung sample
+`GTEX-111CU-0326-SM-5GZXO` supplies genes missing from the A549 DepMap row.
+The whole-blood sample `GTEX-111YS-0006-SM-5NQBE` supplies genes missing from
+the K562 DepMap row. The matching `.source.json` names the bundled cell, every
+renamed symbol, every DepMap gene, and every GTEx gene. A gene none of those
+sources measures is left unwritten, and no value is filled in. The DepMap rows
+used for genes missing from a Tahoe cell are A549 (`ACH-000681`, `PR-Em6pVT`).
+The rows used for genes missing from a K562 cell are K562 (`ACH-000551`,
+`PR-jYCMWD`). The DepMap rows and the GTEx samples are bulk RNA-seq, not the
+decoder's training cells.
+
+`control_file` names a run-local JSON file of at most 8 MiB. The object has `genes` and
+`expression`, and nothing else. The arrays are the same length, and each expression
+value belongs to the gene at the same index. The gene set must be exactly the keys of
+that decoder's `decoders/<dataset>/mean_delta_global.json`. Names are matched after
+uppercasing. Expression is that cell's library-size-normalized log1p value, the
+baseline preprocessing stated on the model card. The measurement records the
+SHA-256 of that file and stops if the file changes while the screen is running.
+
+Place `cellgemma.json` in the finished run. A small-molecule entry uses the candidate's
+SMILES from `ligand_candidates.tsv` when that row exists. A gene knockdown or a cytokine
+uses the gene's sentence from the snapshot. A clinical entry is the treatment name.
+More than one entry is a combinatorial perturbation, written one after another.
+
+```json
+{
+  "candidate_id": "compound_01",
+  "dataset": "tahoe",
+  "cell_index": 0,
+  "perturbations": [
+    {"kind": "small_molecule", "drug_name": "Panobinostat", "concentration": "0.5 uM"}
+  ]
+}
+```
+
+A decoder without a bundled cell uses the same perturbation entries and replaces
+`cell_index` with `control_file`:
+
+```json
+{
+  "candidate_id": "ifng",
+  "dataset": "dong",
+  "control_file": "dong_control.json",
+  "perturbations": [
+    {"kind": "cytokine", "gene": "IFNG"}
+  ]
+}
+```
+
+Sampling is the model card's evaluation setup: sampling on, temperature 0.7, and 8192
+new tokens, plus the snapshot's `top_k` and `top_p`. The result is one sample. It is
+not a pass mark. The weights are about 15.5 GB in bfloat16. An 8 GB GPU cannot hold
+them, so the runner keeps the model in system memory.
 
 ## Small-molecule aqueous solubility
 
@@ -1084,6 +1288,8 @@ no ranking. Failed nominations remain in the reported input count.
 
 ## MetFrag measured spectrum comparison
 
+**Archived reference.** MetFrag is retired from new screens. This section describes legacy inputs and saved results only. [Retirement record](../../Screening%20No%20Signal/metfrag/).
+
 Use MetFrag to compare nominated small molecules against one measured tandem
 mass spectrum, for example to prioritize tentative metabolite assignments for
 reference-standard follow-up. Supply a centroided product-ion list for a single
@@ -1964,6 +2170,8 @@ returned 142.8 nM at 25 °C. The authors measured 0.667 nM by surface plasmon re
 
 ## Therapeutic Nanobody Profiler
 
+**Archived reference.** Therapeutic Nanobody Profiler is retired from new screens. This section describes legacy inputs and saved results only. [Retirement record](../../Screening%20No%20Signal/tnp_profile/).
+
 TNP profiles an explicitly nominated therapeutic VHH domain after generation. Give each
 sample its mmCIF label chain and the SHA-256 of its preselected, complete domain sequence.
 Compute the digest over uppercase one-letter ASCII residues without spaces, a FASTA
@@ -2032,7 +2240,7 @@ protein binder that is `immunogenicity`, `proteome_offtarget`, `mhc_i`, `mhc_ii`
 One axis reading `hit` makes the call `axis_hit` regardless of the bar; every axis
 clear makes it `screened_clear`; anything else stays `untested`.
 
-New screens record `screen_version: 19`. The optional `method_selection` block records the
+New screens record `screen_version: 20`. The optional `method_selection` block records the
 preset, selected methods, attempted methods, reasons for skips and method-specific results.
 Version 11 added optional SyGMa metabolite predictions.
 Version 10 added QupKake microscopic pKa.
@@ -2060,7 +2268,7 @@ absent rather than null, so a reader can tell "this run has no ligand panel" fro
 has an empty one".
 
 Every screen also records `cuts`, every
-number the verdict was taken against: `gravy_max`, `instability_max`,
+number the verdict was taken against: `gravy_max`,
 `clash_distance_angstrom`, the four MHC rank and IC50 cuts, `ada_median_rank_max`,
 `ligand_panel_nm_max`, and the three `--plasma-*-max` values, which are `null`
 when you named none. A verdict is only reproducible against the cuts that
@@ -2237,12 +2445,11 @@ A design whose numbers are missing says which miss it was rather than leaving
 the same silence for every cause. `sequence_blocker` is one of `chain_not_named`,
 `structure_unreadable`, `structure_unparsed`, `sequence_absent`, `metrics_failed`,
 `not_a_polypeptide`, `designs_absent` or `designs_compressed`. `not_a_polypeptide` is a
-nucleic or small-molecule design: GRAVY and the instability index are defined over amino
-acids, so they are not computed and `sequence_pass` reads `absent` rather than true or
-false. The instability rule is ExPASy's, which calls a protein stable below 40, so a value
-of exactly 40 does not pass. The GRAVY bar of 0.1 beside it is this program's own triage
-convention and not a published cut; every stored verdict records both cuts and names which
-is which under `gravy_max_source` and `instability_max_source`. `structure_unparsed` is a loop whose values
+nucleic or small-molecule design. GRAVY is not computed for it and `sequence_pass` reads
+`absent`. For new protein and peptide records, `sequence_pass_basis: gravy_only` identifies the
+GRAVY-only check. The inclusive 0.1 cutoff is a program convention. Older records may include
+an instability result and its separate published below-40 cutoff under `instability_max`.
+`structure_unparsed` is a loop whose values
 do not fill its rows — most often a trailing comment or an unclosed quote on a data
 line — which is a file to fix and not a chain that held no sequence.
 `interface_blocker` is one of `chain_not_named`, `structure_unreadable`,
@@ -2299,8 +2506,7 @@ report lists furin cleavage motifs, Asp-Pro bonds, N-terminal glutamine,
 nonstandard letters, the longest hydrophobic and same-residue runs, the
 Ikai aliphatic index, the Shannon entropy of the residue composition, the
 average molecular weight, the Pace 1995 extinction at 280 nm, the N-end rule
-half-life, the residue and atomic composition, Kyte-Doolittle spans, and an
-AGGRESCAN 2007 normalized sum. A nucleic
+half-life, the residue and atomic composition, and Kyte-Doolittle spans. A nucleic
 report lists GC fraction, CpG count, and the longest G run. A ligand report lists
 a formula weight when the CIF names one non-polymer component. A missing weight
 is calculated from the chemical formula when every element is known, and left
@@ -3001,7 +3207,7 @@ hydropathy value leaves the report out. The method is `kyte_doolittle_1982`.
 A mean equal to 1.6 is not a span. This count is separate from the longest
 positive hydrophobic run, and it does not set the membrane axis.
 
-AGGRESCAN follows Conchillo-Solé et al., BMC Bioinformatics 2007, 8:65. The
+Historical AGGRESCAN records follow Conchillo-Solé et al., BMC Bioinformatics 2007, 8:65. The
 residue scale is Sánchez de Groot et al., BMC Struct. Biol. 2005, 5:18, Table 1.
 The window is 5 residues at a length of 75 or below, 7 at 175 or below, 9 at
 300 or below, and 11 above that. One virtual residue is added at each end: the
@@ -3287,7 +3493,8 @@ used for. This reads and writes files you already have.
 
 A run folder accepts supplied scores from CamSol, Aggrescan3D, Protein-Sol
 and AGGRESCAN in `solubility.tsv`, with `solubility.csv` as a fallback.
-The drug-type report includes its own sequence AGGRESCAN calculation.
+New drug-type reports do not calculate a sequence AGGRESCAN score. A stored AGGRESCAN
+observation is distinct from an active screen such as a supplied CamSol or Aggrescan3D result.
 
 For native Protein-Sol output, put the authors' `seq_prediction.txt` in the
 run folder. For an ordinary FASTA header, also supply the predictor input as
@@ -3522,8 +3729,10 @@ its named candidates. Partial or conflicting evidence leaves the affected
 recommendation manual. At run scope, the chosen batch must meet the method's
 criteria. Selecting one candidate evaluates just that nomination.
 
-Every option shows **Validation performance**. **Evidence basis** tells you how
-that performance was assessed. For example, PRODIGY's quoted error comes from
+Each card opens with **What this means**, which explains how to read the result, and
+**Why this matters**, which connects it to a practical decision. **Evidence basis** names
+the comparison behind the screen. **Validation performance** gives its results or identifies
+what still needs checking. For example, PRODIGY's quoted error comes from
 its development set, while sPyRMSD was compared with another RMSD implementation.
 Agreement between programs verifies the calculation. Predicting recovery of an experimental
 pose requires a matched redocking control. [PRODIGY method](https://wenmr.science.uu.nl/prodigy/method) ·
@@ -3533,8 +3742,7 @@ A published estimate identifies the endpoint, metric and evaluation population w
 and specificity describe two different outcomes at a given cutoff, and RMSE
 measures error in the endpoint's units. For a measurement, the row names the
 controls or reference needed to assess error. A model without a verified
-estimate for the configured release says so. **What this means** explains how
-much weight to give the result for an experimental decision. QupKake's published
+estimate for the configured release says so. QupKake's published
 RMSE of 0.5 to 0.8 pKa units matters most when the expected pKa is near the assay
 pH. The Caco-2 study's external macrocycle Spearman correlations of 0.40 for permeability
 and 0.19 for efflux support experimental follow-up, particularly for efflux.
@@ -3708,11 +3916,7 @@ or peptide chain has a value on the Kyte–Doolittle scale. The score is a resid
 average. Both high and low values are reportable. Partial cohorts and chains
 with annotated modifications can be selected manually. [Kyte and Doolittle](https://pubmed.ncbi.nlm.nih.gov/7108955/)
 
-**Instability index** is available for manual comparison when an assigned protein
-or peptide has at least two adjacent standard residues and its complete sequence
-is known. The empirical index was derived from 12 unstable and 32 stable
-proteins. Its numerical value does not select a candidate or a screening
-checkbox. [Guruprasad and colleagues](https://pubmed.ncbi.nlm.nih.gov/2075190/)
+**Instability index** is retired and remains visible only in historical records. [Retirement record](../../Screening%20No%20Signal/instability/)
 
 **Sequence diversity** is checked for a run containing two to 200 identified
 designed polypeptides when at least one pair supports positional identity or
@@ -3721,11 +3925,7 @@ candidate cannot establish diversity. Partial or modified cohorts and cohorts
 that support only distinct counts remain manual. A partial report includes
 the number of unreadable designs.
 
-**AGGRESCAN sequence score** is checked for an assigned standard protein or
-peptide sequence long enough to fill the published window. The shortest window
-is five residues. The result names the method, window size and normalized
-aggregation score. Annotated modifications and partially readable cohorts
-require manual selection. [AGGRESCAN study](https://pmc.ncbi.nlm.nih.gov/articles/PMC1828741/)
+**AGGRESCAN sequence score** is retired. This does not affect the separate Aggrescan3D method. [Retirement record](../../Screening%20No%20Signal/aggrescan/)
 
 | Screen | When the picker recommends it |
 | --- | --- |
@@ -3890,7 +4090,7 @@ rather than relying on the warning.
 | `proteome_too_small` | far fewer distinct 9-mers than a proteome holds | a UniProtKB export with the **Sequence** column unticked, or a single protein. Every 9-mer the file lacks is an off-target the axis cannot see, so a clear against it is not a clear |
 | `sequence_absent` | no designed sequence to measure | check the run produced designs |
 | `structure_unparsed` | a loop in the generated file does not divide into rows | check the data lines for a trailing comment or an unclosed quote |
-| `not_a_polypeptide` | the designed chain is not a protein or peptide, so GRAVY and the instability index do not apply | expected for a nucleic or small-molecule design; read its own triage report instead |
+| `not_a_polypeptide` | the designed chain is not a protein or peptide, so GRAVY does not apply | expected for a nucleic or small-molecule design, which has its own triage report |
 | `designs_absent` | the run holds no generated design | check the run produced designs |
 | `evaluation_structure_table_only` | The evaluator recorded inputs and the screen read their table. | Read the per-design measurements in the evaluator CSV. |
 | `designs_compressed` | every design in the run is one this screen cannot read: a binary `.bcif`, a `.cif.zst` on a machine without `zstandard`, or an archive that does not decompress — most often a plain CIF renamed rather than compressed | `.cif` and `.cif.gz` are always read and `.cif.zst` is read where `zstandard` is installed; otherwise decompress the designs beside the run and screen it again. An archive whose header is good and whose tail is truncated is a per-design `structure_unreadable` instead, because that one really is a damaged compressed design |

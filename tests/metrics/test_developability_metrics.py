@@ -12,6 +12,8 @@ from atomworks.enums import ChainType
 from atomworks.io.parser import parse
 from atomworks.io.tools.inference import sequence_to_annotated_atom_array
 from biotite.structure import AtomArray, concatenate
+from hydra import compose, initialize_config_dir
+from hydra.utils import instantiate
 
 from rfproteina.metrics.physics.developability_metrics import (
     RosettaDevelopabilityMetric,
@@ -76,16 +78,41 @@ def test_membrane_proteins_fail_gravy(sequence: str):
     assert compute_gravy(sequence) > _GRAVY_MAX
 
 
-def test_sequence_metric_reports_only_gravy_and_instability():
+def test_sequence_metric_reports_gravy_without_computing_instability(monkeypatch):
+    def forbidden(_sequence):
+        raise AssertionError("retired instability metric called")
+
+    monkeypatch.setattr("rfproteina.metrics.physics.developability_metrics.compute_instability_index", forbidden)
+    monkeypatch.setattr("rfproteina.utils.sequence_properties.compute_instability_index", forbidden)
     result = SequenceDevelopabilityMetric().compute(_atom_array_from_sequence(_UBQ))
-    assert set(result) == {"gravy", "instability_index"}
+    assert set(result) == {"gravy"}
     assert result["gravy"] == pytest.approx(compute_gravy(_UBQ))
-    assert result["instability_index"] == pytest.approx(compute_instability_index(_UBQ))
 
 
 def test_sequence_metric_empty_is_nan():
     result = SequenceDevelopabilityMetric().compute(AtomArray(0))
-    assert np.isnan(result["gravy"]) and np.isnan(result["instability_index"])
+    assert set(result) == {"gravy"}
+    assert np.isnan(result["gravy"])
+
+
+@pytest.mark.parametrize("root", ["inference", "evaluate"])
+def test_sequence_metric_composition_no_longer_requires_instability(root):
+    configs = Path(__file__).resolve().parents[2] / "configs"
+    with initialize_config_dir(config_dir=str(configs), version_base="1.3"):
+        cfg = compose(config_name=root, overrides=["inputs=unused", "metrics_tags=[developability]"])
+
+    metric = instantiate(cfg.metrics.inline_metrics.sequence_developability)
+    assert isinstance(metric, SequenceDevelopabilityMetric)
+    criterion = instantiate(cfg.metrics.pass_criteria.developability)
+    supplied = {
+        "sequence_developability.gravy": 0.1,
+        "rosetta_developability.sap_score": 0.0,
+        "rosetta_developability.hydrophobic_exposure_sasa": 0.0,
+    }
+    assert criterion.required_metric_keys == set(supplied)
+    assert criterion.compute(supplied) == {"pass": 1.0, "all_metrics_present": 1.0}
+    supplied["sequence_developability.gravy"] = 0.1001
+    assert criterion.compute(supplied) == {"pass": 0.0, "all_metrics_present": 1.0}
 
 
 def test_subset_to_designed_chain_selects_chain_of_interest():

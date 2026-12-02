@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from html import escape
+from string import Formatter
 
 from rfproteina.disease.chemical import MOTIF_NAMES
 from rfproteina.disease.coevolution import (
@@ -57,6 +58,301 @@ from rfproteina.disease.oligo import (
     TRANSCRIPTOME_MIN_BASES,
 )
 from rfproteina.disease.screen import _GRAVY_MAX, _INSTABILITY_MAX, _METRICS_FILE_LIMIT, one_token
+
+# Each sentence keeps a number with its native scale, condition and unit.
+_SNAPSHOT_SENTENCES = {
+    "tox21_interference": ("The reference has a deposited observation in {observed_conditions} of "
+                           "{total_conditions} conditions for the matched chemical form.",),
+    "cellgemma": (
+        "Using the {dataset} decoder ({control_source}), CellGemma named {up_count} upregulated and "
+        "{down_count} downregulated residual genes.",
+        "The {dataset} decoder is the published {decoder_family_label} assay decoder.",
+        "The perturbation list had {perturbation_count} entries ({perturbation_kinds}).",
+        "The first named gene was {first_gene} ({first_direction}), with a predicted log-fold change of {first_lfc}.",
+    ),
+    "tcplfit2": (
+        "Across {distinct_concentrations} concentrations, assay {assay_id} gave an activity score of {hitcall} "
+        "on a scale from 0 to 1.",
+    ),
+    "chembl_structure_check": (
+        "The issue count for the submitted drawing was {issue_count}. Its highest file-quality penalty was "
+        "{highest_penalty}.",
+    ),
+    "biogen_solubility": ("Solubility at pH {solubility_ph} was {relation} {log10_solubility} {unit}.",),
+    "usalign": (
+        "The two structures lined up over {aligned_length} building blocks. The candidate chain has {query_length} "
+        "and the reference chain has {reference_length}.",
+        "Against {reference_id}, the shape match scored {query_tm_score} using the candidate length and "
+        "{reference_tm_score} using the reference length, on a scale up to 1. The distance error across matched "
+        "positions was {rmsd_angstrom} angstroms.",
+    ),
+    "msbuddy": ("The proposed formula is {nominated_formula}. The measured ion {adduct} had a mass-to-charge "
+                "ratio of {precursor_mz}.",),
+    "dssp4": ("DSSP classified the backbone shapes of {residue_count} amino acids in the submitted structure.",),
+    "copairs": ("Repeat measurements were ranked by resemblance across plates. Their average retrieval score "
+                "was {mean_average_precision} on a scale up to 1, using {scored_candidate_profiles} of "
+                "{candidate_profiles} candidate profiles at condition {condition_id}.",
+                "The comparison included {comparison_profiles} profiles from other treatments."),
+    "thunor": ("In {cell_line} at {concentration_molar} moles per litre, median growth was "
+               "{treated_median_doublings_per_hour} doublings per hour in treated wells and "
+               "{control_median_doublings_per_hour} in zero-dose controls.",
+               "The estimate used {treated_fitted_wells} of {treated_wells} treated wells and "
+               "{control_fitted_wells} of {control_wells} control wells."),
+    "pybmds": ("For {endpoint}, the fitted benchmark dose was {bmd} {dose_unit}.",
+               "The lower and upper dose limits were {bmdl} and {bmdu} {dose_unit}."),
+    "pknca": (),
+}
+
+
+def _snapshot_text(value: object) -> str:
+    from rfproteina.disease.mcp_api import _redact
+
+    if isinstance(value, str):
+        return " ".join(str(_redact(value[:512])).split())
+    if isinstance(value, float | int) and not isinstance(value, bool):
+        if isinstance(value, int):
+            return str(value) if value.bit_length() <= 64 else ""
+        if math.isfinite(value):
+            return f"{value:.6g}"
+    return ""
+
+
+def _snapshot_sentence(template: str, record: Mapping) -> str:
+    fields = {
+        name: _snapshot_text(record.get(name))
+        for _, name, _, _ in Formatter().parse(template) if name is not None
+    }
+    return template.format_map(fields) if all(fields.values()) else ""
+
+
+def _solubility_amount(record: Mapping) -> str:
+    if record.get("unit") != "log10(ug/mL)":
+        return ""
+    relation = _snapshot_text(record.get("relation"))
+    qualifier = {"<": "less than ", "<=": "at most ", ">": "more than ", ">=": "at least ", "=": "about "}.get(relation)
+    value = record.get("log10_solubility")
+    if qualifier is None or type(value) not in (int, float) or not _snapshot_text(value):
+        return ""
+    try:
+        amount = 10.0 ** value
+    except OverflowError:
+        return ""
+    if not math.isfinite(amount) or amount == 0:
+        return ""
+    unit = "microgram" if amount == 1 else "micrograms"
+    return f"That corresponds to {qualifier}{amount:.6g} {unit} of compound per millilitre."
+
+
+def _pknca_result_lines(record: Mapping) -> list[str]:
+    descriptions = {"auclast": "exposure through the last measurable sample",
+                    "cmax": "highest sampled concentration", "tmax": "time of the highest sampled concentration"}
+    lines = []
+    rows = record.get("records")
+    if isinstance(rows, list):
+        for row in rows:
+            values = _dict(row)
+            description = descriptions.get(_snapshot_text(values.get("parameter")))
+            if not description or values.get("exclusion"):
+                continue
+            interval = ("from {start} {time_unit} onward" if values.get("end") == "Inf"
+                        else "{start} to {end} {time_unit}")
+            line = _snapshot_sentence(
+                "Subject {subject}, " + interval + ", " + description + " ({parameter} {value} {unit}).",
+                {**values, "time_unit": record.get("interval_time_unit")},
+            )
+            if line:
+                lines.append(line)
+                if len(lines) == 5:
+                    break
+        if len(rows) > 5:
+            lines.append(f"The source table contains {len(rows)} matched rows.")
+    if record.get("excluded_count") == 1:
+        lines.append("One estimate was excluded or missing.")
+    elif record.get("excluded_count"):
+        lines.append(_snapshot_sentence("{excluded_count} estimates were excluded or missing.", record))
+    return lines
+
+
+def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
+    """Explain a live or saved reading in its own units, preserving qualifiers and missing values."""
+    templates = _SNAPSHOT_SENTENCES.get(key)
+    status = record.get("status")
+    if templates is None or status not in ("reported", "partial", "untested"):
+        return []
+    if status == "untested":
+        blocker = _snapshot_text(record.get("blocker"))
+        if key == "tcplfit2" and record.get("source_activity_call") in ("active", "inactive"):
+            classification = f"The source classified this result as {record['source_activity_call']}."
+            return [line for line in (blocker, classification) if line]
+        return [blocker] if blocker else []
+    lines = [_snapshot_sentence(template, record) for template in templates]
+    if key == "cellgemma" and record.get("decoder_matches_perturbations") is False:
+        lines.append("This decoder's assay does not match every perturbation in the list.")
+    elif key == "tox21_interference":
+        lines.extend(_tox21_call_lines(record))
+    elif key == "tcplfit2":
+        call = record.get("source_activity_call")
+        lines.append(f"The source classified this result as {call}." if call in ("active", "inactive")
+                     else "The source's active or inactive classification is unavailable.")
+        context = _snapshot_text(record.get("ac50_context"))
+        if call == "inactive":
+            context = context.removeprefix("The source classified this series as inactive.").strip()
+        elif call == "unknown":
+            context = context.removesuffix("The source supplied no binary activity call.").strip()
+        lines.append(context)
+        lines.append(_snapshot_sentence("The fitted halfway-response concentration (AC50) was "
+                                        "{ac50} {concentration_unit}.", record))
+    elif key == "chembl_structure_check" and isinstance(record.get("issues"), list):
+        for issue in record["issues"][:3]:
+            lines.append(_snapshot_sentence("The checker flagged {finding} (penalty {penalty}).", _dict(issue)))
+    elif key == "biogen_solubility":
+        lines.append(_solubility_amount(record))
+    elif key == "msbuddy":
+        formulas = record.get("ranked_formulas")
+        if isinstance(formulas, list) and formulas and "nominated_formula_rank" in record:
+            rank = _snapshot_text(record["nominated_formula_rank"])
+            lines.append(f"The proposed atom counts ranked {rank} of {len(formulas)} reported formulas." if rank
+                         else "The proposed atom counts did not occur among the reported formulas.")
+    elif key == "dssp4":
+        names = {"H": "Alpha helix", "B": "Isolated strand bridge", "E": "Extended strand", "G": "3-10 helix",
+                 "I": "Pi helix", "P": "Polyproline II helix", "T": "Turn", "S": "Bend", "unassigned": "Unassigned"}
+        counts = _dict(record.get("assignment_counts"))
+        lines.extend(f"{name} ({_snapshot_text(counts[code])})." for code, name in names.items()
+                     if type(counts.get(code)) is int and _snapshot_text(counts[code]))
+    elif key == "pknca":
+        lines.extend(_pknca_result_lines(record))
+    elif key == "thunor":
+        rate = record.get("treated_median_doublings_per_hour")
+        if type(rate) in (float, int) and rate < 0 and _snapshot_text(rate):
+            lines.append("The negative median rate indicates a net loss of cells in treated wells over this period.")
+    elif key == "pybmds":
+        for field, phrase in (("benchmark_extra_risk", "The model was fitted for {:.3g}% extra risk above background."),
+                              ("one_sided_confidence", "Each one-sided confidence limit uses {:.3g}% confidence.")):
+            fraction = record.get(field)
+            if type(fraction) in (int, float) and 0 < fraction <= 1:
+                lines.append(phrase.format(100 * fraction))
+    if status == "partial":
+        lines.append(_snapshot_text(record.get("blocker")))
+    return [line for line in lines if line]
+
+
+def _tox21_call_lines(record: Mapping) -> list[str]:
+    active, differing = [], []
+    outcomes = set()
+    missing_samples = False
+    conditions = record.get("conditions")
+    if not isinstance(conditions, list):
+        return []
+    for condition in conditions:
+        fields = _dict(condition)
+        if isinstance(fields.get("missing_sample_ids"), list) and fields["missing_sample_ids"]:
+            missing_samples = True
+        observations = fields.get("observations")
+        if not isinstance(observations, list):
+            continue
+        calls = {_snapshot_text(_dict(row).get("outcome")) for row in observations} - {""}
+        label = _snapshot_text(fields.get("label"))
+        outcomes.update(calls)
+        if label and "Active" in calls:
+            active.append(label)
+        if label and len(calls) > 1:
+            differing.append(label)
+    identity_note = _snapshot_text(record.get("identity_note"))
+    lines = [identity_note] if identity_note else []
+    if active:
+        lines.append("Tox21 called at least one sample active in " + ", ".join(active) + ".")
+    if differing:
+        lines.append("Samples of this chemical form received different calls in " + ", ".join(differing) + ".")
+    if "Inconclusive" in outcomes:
+        lines.append("An inconclusive call means the experiment left the result uncertain, "
+                     "even when the fitted curve has a numerical potency.")
+    if outcomes == {"Inactive"}:
+        lines.append("All recorded samples were called inactive in the conditions with a deposited result.")
+    if missing_samples:
+        lines.append("Some sample and condition combinations have no deposited result. "
+                     "Those experiments have an unknown outcome for the selected sample.")
+    return lines
+
+
+def _tox21_replicate_text(replicate: dict) -> str:
+    number = replicate.get("replicate")
+    if type(number) is not int or number < 1:
+        return ""
+    readings = []
+    phenotype = _snapshot_text(replicate.get("phenotype"))
+    if phenotype:
+        readings.append(phenotype)
+    potency = replicate.get("potency_um")
+    potency_text = _snapshot_text(potency) if type(potency) in (int, float) else ""
+    if potency_text:
+        readings.append(f"fitted potency {potency_text} µM")
+    return f"Repeat {number} — " + ", ".join(readings) if readings else ""
+
+
+def tox21_conditions_html(record: Mapping) -> str:
+    """Show the original call and its repeat readings together, even when they disagree."""
+    if record.get("status") not in ("reported", "partial") or not isinstance(record.get("conditions"), list):
+        return ""
+    rows = []
+    for condition in record["conditions"]:
+        fields = _dict(condition)
+        aid = fields.get("aid")
+        label = _snapshot_text(fields.get("label"))
+        if type(aid) is not int or aid <= 0 or not label:
+            continue
+        assay = f'<a href="https://pubchem.ncbi.nlm.nih.gov/bioassay/{aid}">{_esc(label)}</a>'
+        observations = fields.get("observations")
+        for observation in observations if isinstance(observations, list) else ():
+            observed = _dict(observation)
+            sid = observed.get("sid")
+            outcome = _snapshot_text(observed.get("outcome"))
+            if type(sid) is not int or sid <= 0 or not outcome:
+                continue
+            replicates = observed.get("replicates")
+            readings = [_tox21_replicate_text(_dict(r)) for r in replicates] if isinstance(replicates, list) else []
+            readings_html = "<br>".join(_esc(reading) for reading in readings if reading)
+            rows.append(f"<tr><th scope=\"row\">{assay}</th><td>{sid}</td><td>{_esc(outcome)}</td>"
+                        f"<td>{readings_html or 'No replicate reading supplied'}</td></tr>")
+        missing = fields.get("missing_sample_ids")
+        for sid in missing if isinstance(missing, list) else ():
+            if type(sid) is int and sid > 0:
+                rows.append(f'<tr><th scope="row">{assay}</th><td>{sid}</td>'
+                            '<td colspan="2">No deposited observation for this sample</td></tr>')
+    if not rows:
+        return ""
+    return ('<details class="tox21-conditions"><summary>Results by assay condition and tested sample</summary>'
+            '<div tabindex="0" role="region" aria-label="Tox21 assay results"><table><thead><tr>'
+            '<th scope="col">Condition</th><th scope="col">PubChem sample ID</th><th scope="col">Deposited outcome</th>'
+            '<th scope="col">Replicate readings</th></tr></thead><tbody>' + "".join(rows) + '</tbody></table></div>'
+            '</details>')
+
+
+def catalogue_snapshot_html(screen: Mapping, candidate_id: str | None = None) -> str:
+    """Show recorded values for this candidate without rerunning the tools or reading their inputs."""
+    from rfproteina.disease.catalogue_methods import BY_KEY
+
+    selection = _dict(screen.get("method_selection"))
+    prepared = _dict(selection.get("prepared_measurements"))
+    skipped = _dict(selection.get("skipped"))
+    items = []
+    for key in _SNAPSHOT_SENTENCES:
+        record = _dict(prepared.get(key))
+        if not record and candidate_id is None and isinstance(skipped.get(key), str):
+            items.append(f"<li><strong>{_esc(BY_KEY[key].label)}</strong> (skipped). "
+                         f"{_esc(_snapshot_text(skipped[key]))}</li>")
+            continue
+        status = record.get("status")
+        if (not isinstance(status, str) or status not in {"reported", "partial", "untested"}
+                or (candidate_id is not None and record.get("candidate_id") != candidate_id)):
+            continue
+        label = BY_KEY[key].label
+        candidate = _snapshot_text(record.get("candidate_id"))
+        heading = f"{label} ({candidate})" if candidate else label
+        description = " ".join(catalogue_result_lines(key, record))
+        table = tox21_conditions_html(record) if key == "tox21_interference" else ""
+        items.append(f"<li><strong>{_esc(heading)}</strong> ({_esc(status)}). {_esc(description)}{table}</li>")
+    return ('<section data-catalogue-history><h4>Previously recorded screening results</h4><ul>'
+            + "".join(items) + "</ul></section>") if items else ""
 
 #: Every axis that can have a tab, in the order the tabs appear: the sequence
 #: axes, paralog, membrane beside its siblings, the plasma axes, then the two
@@ -116,6 +412,8 @@ _STATES = frozenset({"hit", "clear", "untested"})
 #: the tabs name a state exactly as its own tab does.
 _STATE_WORD = {"clear": "Clear", "hit": "Hit", "untested": "Not decided"}
 _BLOCKERS = {
+    "retired_no_signal": "This screen was retired after its tested use showed no useful signal.",
+    "unknown_measurement": "The requested measurement is not in the current structure screen roster.",
     "bayesherg_no_usable_result": "BayesHERG did not produce a usable prediction for any nominated compound.",
     "bayesherg_unsupported_molecule": "The nominated molecular structure is outside the BayesHERG input scope.",
     "bayesherg_worker_unavailable": "The local BayesHERG worker could not complete the hERG prediction.",
@@ -733,6 +1031,7 @@ _BLOCKERS = {
 #: docs/reference/screen-inputs.md rather than new prose, so the panel and that
 #: reference cannot drift apart.
 _ACTIONS = {
+    "unknown_measurement": "Refresh the screen picker and select a current measurement.",
     "bayesherg_worker_unavailable": "Check the documented BayesHERG Linux runtime and checkpoint.",
     "cellprofiler_record_invalid": "Regenerate the image comparison from the original fields and masks.",
     "cellprofiler_manifest_missing": "Supply cellprofiler.json with candidate and control fields and their masks.",
@@ -1352,6 +1651,7 @@ def _summary(screen: Mapping[str, object], prefix: str) -> str:
     samples = _sample_rows(screen)
     gravy = _as_float(sequence.get("gravy"))
     instability = _as_float(sequence.get("instability_index"))
+    gravy_only = sequence.get("sequence_pass_basis") == "gravy_only"
     contact = _as_float(interface.get("contact_ms"))
     clash = _as_float(interface.get("clash_fraction"))
     parts = [f"<p><strong>{_esc(_call_text(screen.get('call')))}</strong></p>"]
@@ -1368,8 +1668,11 @@ def _summary(screen: Mapping[str, object], prefix: str) -> str:
             _gauge_block(
                 "GRAVY",
                 gravy,
-                low="At or below 0.1 passes this half. Lower is the favorable side.",
-                high="Above 0.1 fails this half.",
+                low=(
+                    "At or below 0.1 passes this check." if gravy_only else
+                    "At or below 0.1 passes this half. Lower is the favorable side."
+                ),
+                high="Above 0.1 fails this check." if gravy_only else "Above 0.1 fails this half.",
                 vmin=-1.0,
                 vmax=1.0,
                 threshold=_GRAVY_MAX,
@@ -1397,10 +1700,16 @@ def _summary(screen: Mapping[str, object], prefix: str) -> str:
         parts.append('<div class="metric-row">')
         parts.extend(gauges)
         parts.append("</div>")
-    sentence = _sequence_sentence(sequence.get("sequence_pass"), gravy, instability)
+    sentence = _sequence_sentence(sequence.get("sequence_pass"), gravy, instability, gravy_only=gravy_only)
     # "Sequence check was not recorded" on its own left the reader to guess
     # among four causes. The record now names the one that applied.
-    reason = " ".join(_blocker_lines(sequence.get("sequence_blocker")))
+    blocker = sequence.get("sequence_blocker")
+    if gravy_only and blocker == "metrics_failed":
+        reason = "GRAVY did not return a finite number for this chain."
+    elif gravy_only and blocker == "not_a_polypeptide":
+        reason = "GRAVY is defined over amino acids. This design is not a polypeptide."
+    else:
+        reason = " ".join(_blocker_lines(blocker))
     if reason and sequence.get("sequence_pass") not in {True, False}:
         sentence = f"{sentence} {reason}"
     if sentence:
@@ -1435,6 +1744,7 @@ def _summary(screen: Mapping[str, object], prefix: str) -> str:
     checks.extend(_microsomal_clearance_lines(_dict(screen.get("ligand_microsomal_clearance"))))
     checks.extend(_caco2_lines(_dict(screen.get("ligand_caco2"))))
     prepared = _dict(_dict(screen.get("method_selection")).get("prepared_measurements"))
+    parts.append(catalogue_snapshot_html(screen))
     if "epa_httk" in prepared:
         checks.extend(_httk_lines(prepared["epa_httk"]))
     if "dimorphite_dl" in prepared:
@@ -3055,7 +3365,13 @@ def _call_text(call: object) -> str:
     return "Not decided. At least one check in the bar has no result."
 
 
-def _sequence_sentence(passed: object, gravy: float | None, instability: float | None) -> str:
+def _sequence_sentence(
+    passed: object, gravy: float | None, instability: float | None, *, gravy_only: bool = False,
+) -> str:
+    if gravy_only and isinstance(passed, bool):
+        result = "passed" if passed else "failed"
+        relation = "at or below" if passed else "above"
+        return f"GRAVY-only sequence check {result}. GRAVY is {relation} {_num(_GRAVY_MAX)}."
     if passed is True:
         # ExPASy ProtParam states the stability rule as "smaller than 40", and
         # ``sequence_pass`` applies it strictly, so the page says "below" and

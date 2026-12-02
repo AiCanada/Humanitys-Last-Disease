@@ -1,0 +1,285 @@
+ARCHIVE ONLY. Verbatim source excerpts from the retired disease-screen path.
+Line references identify the source before retirement. This text is not imported.
+
+--- src/rfproteina/disease/modality.py:79-112 ---
+# Sánchez de Groot et al., BMC Struct. Biol. 2005, 5:18, Table 1. Relative
+# aggregation propensities used by AGGRESCAN. Conchillo-Solé et al., BMC
+# Bioinformatics 2007, 8:65. Window 5, 7, 9, or 11 by length. The N-terminal
+# virtual residue is the mean of Lys and Arg, and the C-terminal virtual
+# residue is the mean of Asp and Glu. The hot-spot threshold is the value
+# stated in the 2007 help file.
+_AGGRESCAN_METHOD = "aggrescan_2007"
+_AGGREGATION_SCALE = "sanchez_de_groot_2005"
+_HST = Decimal("-0.02")
+_HOTSPOT_LENGTH = 5
+_A3V: dict[str, Decimal] = {
+    "I": Decimal("1.822"),
+    "F": Decimal("1.754"),
+    "V": Decimal("1.594"),
+    "L": Decimal("1.380"),
+    "Y": Decimal("1.159"),
+    "W": Decimal("1.037"),
+    "M": Decimal("0.910"),
+    "C": Decimal("0.604"),
+    "A": Decimal("-0.036"),
+    "T": Decimal("-0.159"),
+    "S": Decimal("-0.294"),
+    "P": Decimal("-0.334"),
+    "G": Decimal("-0.535"),
+    "K": Decimal("-0.931"),
+    "H": Decimal("-1.033"),
+    "Q": Decimal("-1.231"),
+    "R": Decimal("-1.240"),
+    "N": Decimal("-1.302"),
+    "E": Decimal("-1.412"),
+    "D": Decimal("-1.836"),
+}
+_VIRTUAL_BASIC = (_A3V["K"] + _A3V["R"]) / 2
+_VIRTUAL_ACIDIC = (_A3V["D"] + _A3V["E"]) / 2
+
+--- src/rfproteina/disease/modality.py:466-470 ---
+    aggregation = _aggrescan(chain)
+    if aggregation is not None:
+        record["aggrescan"] = aggregation
+    else:
+        record["aggrescan_blocker"] = "unsupported_residue" if unusual else "sequence_shorter_than_window"
+
+--- src/rfproteina/disease/modality.py:775-877 ---
+def _aggrescan(chain: str) -> dict[str, object] | None:
+    """AGGRESCAN 2007 profile. A short chain or a nonstandard letter is left out.
+
+    Off-centre residues copy the first or last window centre. A hot spot is
+    five or more residues whose window average is strictly above -0.02, and
+    proline breaks the run. The normalized sum is not a pass band.
+    """
+    if any(letter not in _A3V for letter in chain):
+        return None
+    window = _aggrescan_window(len(chain))
+    if len(chain) < window:
+        return None
+    profile = _a4v_profile(chain, window)
+    if len(profile) != len(chain):
+        return None
+    total = sum(profile, start=Decimal(0))
+    composition = sum((_A3V[letter] for letter in chain), start=Decimal(0))
+    length = Decimal(len(chain))
+    normalized = _four_places(total / length * Decimal(100))
+    sequence_sum = _four_places(total)
+    average = _four_places(composition / length)
+    threshold = _four_places(_HST)
+    if normalized is None or sequence_sum is None or average is None or threshold is None:
+        return None
+    spans = _aggregation_hotspots(chain, profile)
+    return {
+        "method": _AGGRESCAN_METHOD,
+        "scale_source": _AGGREGATION_SCALE,
+        "window": window,
+        "hot_spot_threshold": threshold,
+        "na4vss": normalized,
+        "a4vss": sequence_sum,
+        "a3vsa": average,
+        "hotspot_count": len(spans),
+        "hotspots": spans,
+    }
+
+
+def _aggrescan_window(length: int) -> int:
+    """5 at or below 75 residues, 7 at or below 175, 9 at or below 300, else 11."""
+    if length <= 75:
+        return 5
+    if length <= 175:
+        return 7
+    if length <= 300:
+        return 9
+    return 11
+
+
+def _a4v_profile(chain: str, window: int) -> list[Decimal]:
+    """Window averages, with one virtual residue on each side of the chain."""
+    radius = (window - 1) // 2
+    values = [_VIRTUAL_BASIC, *(_A3V[letter] for letter in chain), _VIRTUAL_ACIDIC]
+    width = Decimal(window)
+    profile = [Decimal(0)] * len(chain)
+    first: int | None = None
+    last = 0
+    for index in range(len(chain)):
+        center = index + 1
+        left = center - radius
+        right = center + radius
+        if left < 0 or right >= len(values):
+            continue
+        profile[index] = sum(values[left : right + 1], start=Decimal(0)) / width
+        if first is None:
+            first = index
+        last = index
+    if first is None:
+        return []
+    for index in range(first):
+        profile[index] = profile[first]
+    for index in range(last + 1, len(chain)):
+        profile[index] = profile[last]
+    return profile
+
+
+def _aggregation_hotspots(chain: str, profile: Sequence[Decimal]) -> list[dict[str, int]]:
+    """Runs of at least five residues above the threshold and free of proline."""
+    found: list[dict[str, int]] = []
+    start: int | None = None
+    for index, letter in enumerate(chain):
+        if profile[index] > _HST and letter != "P":
+            if start is None:
+                start = index
+            continue
+        if start is not None and index - start >= _HOTSPOT_LENGTH:
+            found.append({"residue_start": start + 1, "residue_end": index})
+        start = None
+    if start is not None and len(chain) - start >= _HOTSPOT_LENGTH:
+        found.append({"residue_start": start + 1, "residue_end": len(chain)})
+    return found
+
+
+def _four_places(value: Decimal) -> float | None:
+    """Four decimal places. A negative score stays, because this scale crosses zero."""
+    try:
+        rounded = value.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None
+    number = float(f"{rounded:.4f}")
+    if not math.isfinite(number):
+        return None
+    return number
+
+--- src/rfproteina/disease/screen_physical.py:18-28 ---
+SEQUENCE = {"gravy", "instability", "protein_composition", "protein_charge", "aggrescan"}
+COORDINATES = {"psea", "clashes", "bond_length"}
+METHODS = SEQUENCE | COORDINATES | {"ligand_composition", "sequence_diversity"}
+CHAIN_PLANNING_LIMIT = 16 * 1024 * 1024
+POLYPEPTIDE_WARNINGS = {
+    "protein_composition": "modified_form_requires_mass_confirmation",
+    "protein_charge": "modified_form_requires_charge_confirmation",
+    "gravy": "hydropathy_of_unmodified_residues",
+    "instability": "dipeptide_index_of_unmodified_residues",
+    "aggrescan": "aggregation_scale_of_unmodified_residues",
+}
+
+--- src/rfproteina/disease/screen_physical.py:202-214 ---
+    if key == "aggrescan":
+        result = modality._aggrescan(chain)
+        if result is None:
+            return {}
+        return {
+            "normalized_aggregation_score": result["na4vss"],
+            "aggregation_method": result["method"],
+            "window_residues": result["window"],
+        }
+    from rfproteina.utils.sequence_properties import compute_gravy, compute_instability_index
+
+    value = compute_gravy(chain) if key == "gravy" else compute_instability_index(chain)
+    return {key: float(value)} if math.isfinite(value) else {}
+
+--- tests/test_disease_modality.py:619-723 ---
+def test_aggrescan_uses_the_2007_window_and_stays_off_the_call(tmp_path: Path) -> None:
+    isoleucine = modality_record("peptide", "IIIII")
+    assert isoleucine is not None
+    score = isoleucine["aggrescan"]
+    assert score["method"] == "aggrescan_2007"
+    assert score["scale_source"] == "sanchez_de_groot_2005"
+    assert score["window"] == 5
+    assert score["hot_spot_threshold"] == -0.02
+    assert f"{score['na4vss']:.4f}" == "131.3720"
+    assert f"{score['a4vss']:.4f}" == "6.5686"
+    assert f"{score['a3vsa']:.4f}" == "1.8220"
+    assert score["hotspots"] == [{"residue_start": 1, "residue_end": 5}]
+    aspartate = modality_record("peptide", "DDDDD")
+    assert aspartate is not None
+    assert f"{aspartate['aggrescan']['na4vss']:.4f}" == "-175.9000"
+    assert aspartate["aggrescan"]["hotspot_count"] == 0
+    assert aspartate["aggrescan"]["hotspots"] == []
+    broken = modality_record("peptide", "IIIIIPIIIII")
+    assert broken is not None
+    assert f"{broken['aggrescan']['na4vss']:.4f}" == "139.4964"
+    assert broken["aggrescan"]["hotspots"] == [
+        {"residue_start": 1, "residue_end": 5},
+        {"residue_start": 7, "residue_end": 11},
+    ]
+    wild = modality_record("peptide", _ABETA42)
+    assert wild is not None
+    assert f"{wild['aggrescan']['na4vss']:.4f}" == "6.3771"
+    assert wild["aggrescan"]["hotspots"] == [
+        {"residue_start": 17, "residue_end": 22},
+        {"residue_start": 30, "residue_end": 42},
+    ]
+    phenylalanine = _ABETA42[:18] + "D" + _ABETA42[19:]
+    changed = modality_record("peptide", phenylalanine)
+    assert changed is not None
+    assert f"{changed['aggrescan']['na4vss']:.4f}" == "-2.1705"
+    doubled = phenylalanine[:33] + "P" + phenylalanine[34:]
+    both = modality_record("peptide", doubled)
+    assert both is not None
+    assert f"{both['aggrescan']['na4vss']:.4f}" == "-6.2514"
+    assert modality_record("peptide", "A" * 75)["aggrescan"]["window"] == 5
+    assert modality_record("protein", "A" * 76)["aggrescan"]["window"] == 7
+    assert modality_record("protein", "A" * 175)["aggrescan"]["window"] == 7
+    assert modality_record("protein", "A" * 176)["aggrescan"]["window"] == 9
+    assert modality_record("protein", "A" * 300)["aggrescan"]["window"] == 9
+    assert modality_record("protein", "A" * 301)["aggrescan"]["window"] == 11
+    assert f"{modality_record('peptide', 'A' * 75)['aggrescan']['na4vss']:.4f}" == "-5.0067"
+    assert f"{modality_record('protein', 'A' * 76)['aggrescan']['na4vss']:.4f}" == "-5.0873"
+    short = modality_record("peptide", "IIII")
+    assert short is not None and "aggrescan" not in short
+    assert short["aggrescan_blocker"] == "sequence_shorter_than_window"
+    foreign = modality_record("protein", "IIIIIX")
+    assert foreign is not None and "aggrescan" not in foreign
+    assert foreign["aggrescan_blocker"] == "unsupported_residue"
+    nucleic = modality_record("nucleic", "ACGTACGT")
+    assert nucleic is not None and "aggrescan" not in nucleic
+    page = screen_page({"call": "untested", "modality_screen": isoleucine})
+    assert "AGGRESCAN normalized sum 131.372. Hot spots 1. Residues 1-5." in page
+    assert page.index("Kyte-Doolittle span 0.") < page.index("AGGRESCAN normalized sum 131.372")
+    assert page.index("AGGRESCAN normalized sum 131.372") < page.index("No pass band applies")
+    quiet = screen_page({"call": "untested", "modality_screen": aspartate})
+    assert "AGGRESCAN normalized sum -175.9. Hot spots 0." in quiet
+    split = screen_page({"call": "untested", "modality_screen": broken})
+    assert "Hot spots 2. Residues 1-5. Residues 7-11." in split
+    poison = screen_page(
+        {
+            "call": "untested",
+            "modality_screen": {
+                "binder_kind": "protein",
+                "length": 5,
+                "aggrescan": {
+                    "method": "aggrescan_2007",
+                    "na4vss": "6.4 <script>",
+                    "hotspot_count": 1,
+                    "hotspots": [{"residue_start": "<script>", "residue_end": 5}],
+                },
+            },
+        }
+    )
+    assert "AGGRESCAN" not in poison
+    assert "&lt;script&gt;" not in poison
+    misnamed = screen_page(
+        {
+            "call": "untested",
+            "modality_screen": {
+                "binder_kind": "protein",
+                "aggrescan": {"method": "camsol", "na4vss": 0.72, "hotspot_count": 0},
+            },
+        }
+    )
+    assert "AGGRESCAN" not in misnamed
+    folder = tmp_path / "gene_1ABC_1"
+    folder.mkdir()
+    (folder / "solubility.tsv").write_text(
+        "score\tmethod\tsource\n0.72\tCamSol intrinsic\tSormanni 2015\n",
+        encoding="utf-8",
+    )
+    screened = screened_design_run(folder, "IIIII")
+    assert screened["call"] == "untested"
+    assert "IIIII" not in json.dumps(screened)
+    assert screened["modality_screen"]["aggrescan"]["na4vss"] == isoleucine["aggrescan"]["na4vss"]
+    assert screened["solubility"]["scores"][0]["method"] == "CamSol intrinsic"
+    measured = " ".join(format_screen_lines("1ABC", "A", screened))
+    assert "AGGRESCAN" not in measured
+    assert "CamSol intrinsic 0.72" in measured
+    assert modality_phrase(isoleucine) is None

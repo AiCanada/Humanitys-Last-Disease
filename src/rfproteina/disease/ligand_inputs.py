@@ -130,6 +130,22 @@ def valid_saved_smiles_scope(scope: object, rows: object) -> bool:
     )
 
 
+def named_rows_from_bytes(raw: bytes, *, max_rows: int) -> list[tuple[str, ...]]:
+    """Parse the stable bytes used to identify and fingerprint a named candidate table."""
+    with StringIO(raw.decode("utf-8-sig"), newline="") as decoded:
+        reader = csv.reader(decoded, delimiter="\t", strict=True)
+        if next(reader, None) != ["candidate_id", "smiles"]:
+            raise ValueError("invalid_candidate_table_header")
+        rows = []
+        for row in reader:
+            if not row:
+                continue
+            if len(rows) == max_rows:
+                raise ValueError("ligand_input_exceeds_interactive_size")
+            rows.append(tuple(cell.strip() for cell in row))
+        return rows
+
+
 def bounded_smiles_candidates(
     directory: Path, *, max_bytes: int, max_rows: int
 ) -> tuple[str, list[tuple[str, ...]], str | None]:
@@ -156,20 +172,10 @@ def bounded_smiles_candidates(
             after.st_mtime_ns, after.st_ctime_ns
         ):
             return scope, [], "ligand_input_unreadable"
-        with StringIO(raw.decode("utf-8-sig"), newline="") as decoded:
-            if scope == "run_ligand":
+        if scope == "run_ligand":
+            with StringIO(raw.decode("utf-8-sig"), newline="") as decoded:
                 return scope, [("run_ligand", _one_run_smiles(decoded))], None
-            reader = csv.reader(decoded, delimiter="\t", strict=True)
-            if next(reader, None) != ["candidate_id", "smiles"]:
-                return scope, [], "invalid_candidate_table_header"
-            rows = []
-            for row in reader:
-                if not row:
-                    continue
-                if len(rows) == max_rows:
-                    return scope, [], "ligand_input_exceeds_interactive_size"
-                rows.append(tuple(cell.strip() for cell in row))
-            return scope, rows, None
+        return scope, named_rows_from_bytes(raw, max_rows=max_rows), None
     except FileNotFoundError:
         return scope, [], "ligand_input_missing" if scope == "run_ligand" else "ligand_input_unreadable"
     except (OSError, UnicodeError, csv.Error):

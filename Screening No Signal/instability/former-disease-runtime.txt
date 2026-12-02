@@ -1,0 +1,150 @@
+ARCHIVE ONLY. Verbatim source excerpts from the retired disease-screen path.
+Line references identify the source before retirement. This text is not imported.
+
+--- src/rfproteina/disease/screen.py:271-287 ---
+#: The GRAVY a design has to be at or under to pass the sequence half. This is
+#: this program's own triage bar and NOT a published cut: Kyte and Doolittle
+#: define the scale, and nothing in that paper or in the ExPASy documentation
+#: says where a developable protein stops. A value near zero asks that the
+#: chain not be net hydrophobic overall, which is the property the bar is
+#: reaching for. It is recorded beside every verdict as ``gravy_max`` with
+#: ``gravy_max_source`` naming it a convention, so a reader never takes
+#: ``sequence_pass`` for a published criterion. Changing it is an owner's
+#: decision about how strict this program is, not a correction.
+_GRAVY_MAX = 0.1
+_GRAVY_MAX_SOURCE = "program_convention"
+#: The instability index at or above which ExPASy calls a protein unstable.
+#: This one IS published: "A protein whose instability index is smaller than 40
+#: is predicted as stable" (ExPASy ProtParam, on Guruprasad et al. 1990), which
+#: is why the comparison against it is strict.
+_INSTABILITY_MAX = 40.0
+_INSTABILITY_MAX_SOURCE = "expasy_protparam_guruprasad_1990"
+
+--- src/rfproteina/disease/screen.py:1262-1269 ---
+    cuts: dict[str, object] = {
+        "gravy_max": _GRAVY_MAX,
+        # Which of these two cuts is published and which is this program's own
+        # is not something a reader can tell from the numbers, and the pass
+        # they decide is read as though both were published.
+        "gravy_max_source": _GRAVY_MAX_SOURCE,
+        "instability_max": _INSTABILITY_MAX,
+        "instability_max_source": _INSTABILITY_MAX_SOURCE,
+
+--- src/rfproteina/disease/screen.py:3236-3333 ---
+def _sequence_block(
+    path: Path,
+    interest: str | None,
+    *,
+    text: str | None,
+    chemical: bool = False,
+    kind: str | None = None,
+    chain_reason: str | None = None,
+) -> dict[str, object]:
+    """GRAVY and instability for one CIF. A miss stays absent. The sequence is not stored.
+
+    Both metrics are defined over amino acids, so they are measured for a
+    protein or peptide binder only. Any other ``kind`` leaves them absent with
+    ``not_a_polypeptide``; ``kind`` ``None`` is a caller that named no kind and
+    is measured as before.
+
+    A chemical or drug-type read that fails leaves those sequence metrics and omits that record.
+    A nucleic chain that is not a protein sequence still keeps its oligonucleotide report.
+    """
+    absent: dict[str, object] = {
+        "gravy": None,
+        "instability_index": None,
+        "sequence_pass": _ABSENT,
+    }
+    if interest is None:
+        absent["sequence_blocker"] = chain_reason or "chain_not_named"
+        if kind == "ligand" and text is not None:
+            # The component dictionary belongs to the structure and needs no polymer chain.
+            _attach_modality(absent, kind, "", text)
+        return absent
+    if text is None:
+        return {**absent, "sequence_blocker": "structure_unreadable"}
+    ragged: list[list[str]] = []
+    sequence = _sequence_for_chain(_polymer_sequences(text, ragged=ragged), interest) or ""
+    record = dict(absent)
+    # Kept out of the record and handed back to the caller instead, so one read
+    # of this file serves the metrics, the liability axes and the spread across
+    # designs. The sequence is still never stored.
+    record[_CHAIN_KEY] = sequence
+    if not sequence:
+        # A loop this reader could not divide into rows is not a chain with no
+        # sequence in it. The remedy for the first is the file, for the second
+        # the run, and both used to read as the second.
+        record["sequence_blocker"] = "structure_unparsed" if ragged else "sequence_absent"
+    if sequence and kind is not None and kind not in _LIABILITY_KINDS:
+        # ExPASy ProtParam defines GRAVY as "the sum of hydropathy values
+        # [Kyte & Doolittle 1982] of all the amino acids, divided by the number
+        # of residues" and the instability index as (10/L) * sum of Guruprasad
+        # 1990 DIWV over the consecutive dipeptides. Both scales cover the
+        # twenty amino acids and nothing else. A DNA chain is spelled A, C, G
+        # and T, which are four standard one-letter residue codes, so both
+        # metrics returned a number for it -- GRAVY 0.8 and instability 98.3125
+        # for an ACGT oligo -- while the same molecule class carrying a U
+        # raised instead. Neither is a measurement of a nucleic acid, and the
+        # board drew a gauge for the first one.
+        record["sequence_blocker"] = "not_a_polypeptide"
+    elif sequence:
+        try:
+            from rfproteina.metrics.physics.developability_metrics import compute_gravy, compute_instability_index
+
+            gravy = compute_gravy(sequence)
+            instability = compute_instability_index(sequence)
+        except (OSError, ValueError, ImportError):
+            gravy = None
+            instability = None
+        gravy_ok = gravy is not None and math.isfinite(gravy)
+        instability_ok = instability is not None and math.isfinite(instability)
+        if gravy_ok and instability_ok:
+            record = {
+                "gravy": float(f"{gravy:.4f}"),
+                "instability_index": float(f"{instability:.4f}"),
+                # ExPASy ProtParam: "A protein whose instability index is
+                # smaller than 40 is predicted as stable, a value above 40
+                # predicts that the protein may be unstable." The published
+                # rule is strict, so exactly 40.0 is not stable and used to
+                # pass. The GRAVY half keeps ``<=``: 0.1 is this project's own
+                # triage bar and carries no published equality rule.
+                "sequence_pass": gravy <= _GRAVY_MAX and instability < _INSTABILITY_MAX,
+                _CHAIN_KEY: sequence,
+            }
+            if chemical:
+                try:
+                    found = chemical_record(sequence, partners=_disulfide_partners(text, interest))
+                except (ValueError, OverflowError, TypeError):
+                    found = None
+                if found is not None:
+                    record["chemical_liability"] = found
+        elif gravy_ok and len(sequence) < 2:
+            # The dipeptide sum has no term on a chain of one, which is not a
+            # metric that failed: ``compute_instability_index`` returns nan by
+            # contract below two residues. The mean hydropathy is still
+            # defined, and discarding it named the wrong thing to go and fix.
+            record["gravy"] = float(f"{gravy:.4f}")
+            record["sequence_blocker"] = "chain_shorter_than_dipeptide"
+        else:
+            record["sequence_blocker"] = "metrics_failed"
+    _attach_modality(record, kind, sequence, text)
+    return record
+
+--- src/rfproteina/disease/screen_physical.py:18-28 ---
+SEQUENCE = {"gravy", "instability", "protein_composition", "protein_charge", "aggrescan"}
+COORDINATES = {"psea", "clashes", "bond_length"}
+METHODS = SEQUENCE | COORDINATES | {"ligand_composition", "sequence_diversity"}
+CHAIN_PLANNING_LIMIT = 16 * 1024 * 1024
+POLYPEPTIDE_WARNINGS = {
+    "protein_composition": "modified_form_requires_mass_confirmation",
+    "protein_charge": "modified_form_requires_charge_confirmation",
+    "gravy": "hydropathy_of_unmodified_residues",
+    "instability": "dipeptide_index_of_unmodified_residues",
+    "aggrescan": "aggregation_scale_of_unmodified_residues",
+}
+
+--- src/rfproteina/disease/screen_physical.py:211-214 ---
+    from rfproteina.utils.sequence_properties import compute_gravy, compute_instability_index
+
+    value = compute_gravy(chain) if key == "gravy" else compute_instability_index(chain)
+    return {key: float(value)} if math.isfinite(value) else {}

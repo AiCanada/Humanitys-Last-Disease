@@ -16,7 +16,7 @@ from rfproteina.disease.liability import (
     measure_sequence_liability,
 )
 from rfproteina.disease.screen import format_screen_lines, screen_generation
-from tests.helpers.disease import UBIQUITIN, no_developer_proteome  # noqa: F401
+from tests.helpers.disease import UBIQUITIN, no_developer_files, no_developer_proteome  # noqa: F401
 
 
 @pytest.fixture

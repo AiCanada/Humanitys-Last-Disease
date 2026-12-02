@@ -1,0 +1,71 @@
+ARCHIVE ONLY. Verbatim source excerpts from the former opt-in instability provider.
+This file is not imported or read by configuration.
+
+--- src/rfproteina/metrics/physics/developability_metrics.py:87-118 ---
+class SequenceDevelopabilityMetric(Metric):
+    """Sequence-only developability scores for the designed chain.
+
+    Reports:
+        - ``gravy``: Kyte-Doolittle grand average of hydropathicity
+        - ``instability_index``: Guruprasad instability index (ProtParam; <40 ~ stable)
+    """
+
+    @cached_property
+    def kwargs_to_compute_args(self) -> dict[str, Any]:
+        return {
+            "predicted_atom_array": "predicted_atom_array",
+            "chain_of_interest": ("extra_info", "chain_of_interest"),
+        }
+
+    @property
+    def optional_kwargs(self) -> frozenset[str]:
+        return frozenset(["chain_of_interest"])
+
+    def compute(
+        self,
+        predicted_atom_array: AtomArray,
+        chain_of_interest: str | None = None,
+    ) -> dict[str, float]:
+        designed = subset_to_designed_protein(predicted_atom_array, chain_of_interest)
+        sequence = protein_one_letter_sequence(designed)
+        if not sequence:
+            return {"gravy": float("nan"), "instability_index": float("nan")}
+        return {
+            "gravy": compute_gravy(sequence),
+            "instability_index": compute_instability_index(sequence),
+        }
+
+--- configs/metrics/pass_criteria/all_pass_criteria.yaml:104-122 ---
+      max: 2.0
+  required_tags_any: [disco_refolding]
+
+# Classic monomer developability triage (half-life deliberately excluded).
+# Ideal SAP is often ~<20; 50 is a lenient triage bar.
+developability:
+  _target_: rfproteina.metrics.oracles.pass_criterion_metric.PassCriterionMetric
+  metric_thresholds:
+    rosetta_developability.sap_score:
+      max: 50.0
+    rosetta_developability.hydrophobic_exposure_sasa:
+      max: 1500.0
+    sequence_developability.gravy:
+      max: 0.1
+    sequence_developability.instability_index:
+      max: 40.0
+  required_tags_any: [developability]
+
+# --- Reducing several metric keys into one threshold (example, commented out) ---
+
+--- configs/metrics/inline_metrics/developability_metrics.yaml:1-12 ---
+# Developability triage metrics (opt-in via metrics_tags=['developability']).
+# Rosetta metrics require a PyRosetta apptainer set via $PYROSETTA_CONTAINER.
+
+sequence_developability:
+  _target_: rfproteina.metrics.physics.developability_metrics.SequenceDevelopabilityMetric
+  required_tags_any: ["developability"]
+  prohibited_tags: ["small_molecule_only", "structure_prediction"]
+
+rosetta_developability:
+  _target_: rfproteina.metrics.physics.developability_metrics.RosettaDevelopabilityMetric
+  required_tags_any: ["developability"]
+  prohibited_tags: ["small_molecule_only", "structure_prediction"]

@@ -30,7 +30,6 @@ from rfproteina.disease import (
     ligand_metabolites,
     ligand_microsomal_clearance,
     ligand_solubility,
-    metfrag,
     openantigens,
     p2rank,
     peptide_rbc,
@@ -513,26 +512,6 @@ def openantigens_target(directory: Path, example: str | None) -> Decision:
     )
 
 
-def metfrag_nominations(directory: Path, example: str | None) -> Decision:
-    try:
-        plan = metfrag.prepare(directory, example)
-    except metfrag.MetfragError as error:
-        return Decision(False, False, f"The MetFrag inputs cannot be used ({error}).")
-    compatible = sum(not item.blocker for item in plan.candidates)
-    if not compatible:
-        return Decision(False, False, "No supported nomination matches the measured MetFrag precursor.")
-    note = (
-        f"{compatible} of {len(plan.candidates)} nominations match the measured precursor. "
-        f"Compare their fragments against {plan.input_peak_count} supplied peaks."
-    )
-    distinct = len(plan.representatives())
-    if distinct == 1:
-        note += " Only one structure is eligible, so its score cannot distinguish alternative identities."
-    else:
-        note += f" These nominations represent {distinct} distinct structures for fragmentation."
-    return Decision(True, True, note)
-
-
 def fastsolv_conditions(directory: Path, example: str | None) -> Decision:
     try:
         plan = fastsolv.prepare(directory, example)
@@ -868,10 +847,10 @@ def supplied_panel(directory: Path) -> Decision:
 
 
 def prepared_structure(key: str, structures: screen_physical.Structures, budget: int) -> Decision:
-    from rfproteina.disease import prodigy, screen, tnp, vina_pose
+    from rfproteina.disease import prodigy, screen, vina_pose
 
     providers = {
-        "tnp_profile": tnp.RunProfiles, "vina_pose": vina_pose.RunPoses, "prodigy_affinity": prodigy.RunAffinity,
+        "vina_pose": vina_pose.RunPoses, "prodigy_affinity": prodigy.RunAffinity,
     }
     prepared = providers[key].configured(structures.directory)
     if prepared is None or prepared.blocker:
@@ -891,12 +870,7 @@ def prepared_structure(key: str, structures: screen_physical.Structures, budget:
                 reasons.add("structure_unreadable")
                 continue
             budget -= len(text.encode("utf-8"))
-            if key == "tnp_profile":
-                domain = tnp.Domain.parse(prepared.settings[name])
-                sequence, observed = tnp._extract(text, domain)
-                if observed < len(sequence):
-                    reasons.add("partial_observed_domain")
-            elif key == "vina_pose":
+            if key == "vina_pose":
                 pose = vina_pose.Pose.parse(structures.directory, prepared.settings[name])
                 budget -= pose.receptor.stat().st_size + pose.ligand.stat().st_size
                 if budget < 0:
@@ -918,8 +892,6 @@ def prepared_structure(key: str, structures: screen_physical.Structures, budget:
         return Decision(True, False, "Review partial coordinate coverage or unmatched preparation settings.")
     if ready > 1:
         return Decision(True, False, f"Each of the {ready} prepared candidates requires a separate calculation.")
-    if key == "tnp_profile":
-        return Decision(True, True, "The nominated VHH chain, sequence digest and observed domain agree.")
     if key == "prodigy_affinity":
         return Decision(True, True, "The selected model has two complete protein partners with a measurable interface.")
     return Decision(True, True, "The prepared ligand and receptor match the selected structure and scoring box.")
@@ -993,7 +965,7 @@ def coordinate_measurement(key: str, structures: screen_physical.Structures) -> 
 
 
 def polypeptide_measurement(key: str, structures: screen_physical.Structures) -> Decision:
-    from rfproteina.disease import chemical, modality
+    from rfproteina.disease import chemical
     from rfproteina.disease.screen import DesignTextBudgetError
 
     if key == "sequence_diversity" and (structures.candidate is not None or len(structures.paths) < 2):
@@ -1016,22 +988,6 @@ def polypeptide_measurement(key: str, structures: screen_physical.Structures) ->
         if max(lengths.values()) < 2 and sum(count for n, count in lengths.items() if n >= KMER_WIDTH) < 2:
             return Decision(True, False, "Only distinct counts are available. No two chains share a comparable scale.")
         return Decision(True, True, "Compare the identified designs and count exact replicates in this cohort.")
-    if key == "instability":
-        eligible = [polymer for polymer in ready if len(polymer.sequence) >= 2]
-        if not eligible:
-            return Decision(False, False, "Requires two adjacent identified amino acids on the designed chain.")
-        if len(eligible) != len(polymers):
-            return Decision(True, False, f"Only {len(eligible)} of {len(polymers)} designed chains support the index.")
-        if any(polymer.modified for polymer in eligible):
-            return Decision(True, False, "Only the unmodified sequence can supply the published dipeptide weights.")
-        return Decision(True, False, "Select for an exploratory comparison using the protein instability index.")
-    if key == "aggrescan":
-        eligible = [p for p in ready if len(p.sequence) >= modality._aggrescan_window(len(p.sequence))]
-        if not eligible:
-            return Decision(False, False, "Requires a complete standard chain long enough for an AGGRESCAN window.")
-        if len(eligible) != len(polymers) or any(p.modified for p in eligible):
-            return Decision(True, False, "Review partial cohort coverage or the canonical form of a modified chain.")
-        return Decision(True, True, "The identified polypeptide sequences support the published aggregation windows.")
     if not ready:
         return Decision(False, False, "Requires an identified designed polypeptide with a complete standard sequence.")
     if len(ready) != len(polymers):

@@ -447,6 +447,7 @@ SCREEN_FIELDS = frozenset(
         "directory",
         "screen_selection",
         "screen_methods",
+        "screen_candidate",
         "binder_kind",
         "bar",
         "proteome",
@@ -901,10 +902,14 @@ def screen_directory(arguments: Mapping[str, object], *, on_line: ProgressLine |
     """
     _reject_unknown(arguments, SCREEN_FIELDS)
     if "screen_methods" in arguments:
+        from rfproteina.disease.screen_retirement import require_active
         from rfproteina.disease.screen_selection import METHOD_IDS
 
         methods = arguments["screen_methods"]
-        if not isinstance(methods, list) or not all(isinstance(k, str) and k in METHOD_IDS for k in methods):
+        if not isinstance(methods, list) or not all(isinstance(k, str) for k in methods):
+            raise ValueError("Choose a list of known screen method IDs.")
+        require_active(methods)
+        if any(k not in METHOD_IDS for k in methods):
             raise ValueError("Choose a list of known screen method IDs.")
         if len(set(methods)) != len(methods) or arguments.get("screen_selection") not in (None, "explicit"):
             raise ValueError("Choose distinct individual screen methods or a screening preset.")
@@ -912,6 +917,14 @@ def screen_directory(arguments: Mapping[str, object], *, on_line: ProgressLine |
         "explicit", "recommended", "all_installed",
     ):
         raise ValueError("Choose a named screening preset.")
+    if "screen_candidate" in arguments:
+        from rfproteina.disease.catalogue_methods import validate_candidate_selection
+
+        if not isinstance(arguments["screen_candidate"], str):
+            raise ValueError("The screen_candidate field must contain a named candidate ID.")
+        validate_candidate_selection(
+            arguments["screen_candidate"], arguments.get("screen_selection"), arguments.get("screen_methods", ()),
+        )
     directory = arguments.get("directory")
     if not isinstance(directory, str) or not directory.strip():
         raise ValueError("Name the directory to screen.")

@@ -5,8 +5,7 @@ Asp-Pro bonds, N-terminal glutamine, nonstandard letters by position, the
 longest hydrophobic and same-residue runs, the Ikai aliphatic index, the
 Shannon entropy of the residue composition with the commonest residue's share,
 the average molecular weight, the Pace 1995 extinction at 280 nm, the N-end
-rule half-life, the residue and atomic composition, Kyte-Doolittle spans, and
-the AGGRESCAN 2007 normalized sum.
+rule half-life, the residue and atomic composition, and Kyte-Doolittle spans.
 A nucleic screen lists GC fraction, CpG sites, and the longest G run. A ligand
 screen lists a formula weight when the structure names one non-polymer
 component. A missing weight is calculated from the chemical formula when every
@@ -76,40 +75,6 @@ _ATOM_ORDER = ("C", "H", "N", "O", "S")
 _KD_WINDOW = 19
 _KD_CUT = Decimal("1.6")
 _TRANSMEMBRANE_METHOD = "kyte_doolittle_1982"
-# Sánchez de Groot et al., BMC Struct. Biol. 2005, 5:18, Table 1. Relative
-# aggregation propensities used by AGGRESCAN. Conchillo-Solé et al., BMC
-# Bioinformatics 2007, 8:65. Window 5, 7, 9, or 11 by length. The N-terminal
-# virtual residue is the mean of Lys and Arg, and the C-terminal virtual
-# residue is the mean of Asp and Glu. The hot-spot threshold is the value
-# stated in the 2007 help file.
-_AGGRESCAN_METHOD = "aggrescan_2007"
-_AGGREGATION_SCALE = "sanchez_de_groot_2005"
-_HST = Decimal("-0.02")
-_HOTSPOT_LENGTH = 5
-_A3V: dict[str, Decimal] = {
-    "I": Decimal("1.822"),
-    "F": Decimal("1.754"),
-    "V": Decimal("1.594"),
-    "L": Decimal("1.380"),
-    "Y": Decimal("1.159"),
-    "W": Decimal("1.037"),
-    "M": Decimal("0.910"),
-    "C": Decimal("0.604"),
-    "A": Decimal("-0.036"),
-    "T": Decimal("-0.159"),
-    "S": Decimal("-0.294"),
-    "P": Decimal("-0.334"),
-    "G": Decimal("-0.535"),
-    "K": Decimal("-0.931"),
-    "H": Decimal("-1.033"),
-    "Q": Decimal("-1.231"),
-    "R": Decimal("-1.240"),
-    "N": Decimal("-1.302"),
-    "E": Decimal("-1.412"),
-    "D": Decimal("-1.836"),
-}
-_VIRTUAL_BASIC = (_A3V["K"] + _A3V["R"]) / 2
-_VIRTUAL_ACIDIC = (_A3V["D"] + _A3V["E"]) / 2
 _KD: dict[str, str] = {
     "A": "1.8",
     "R": "-4.5",
@@ -463,11 +428,6 @@ def _polypeptide(kind: str, sequence: str) -> dict[str, object] | None:
     membrane = _transmembrane(chain)
     if membrane is not None:
         record.update(membrane)
-    aggregation = _aggrescan(chain)
-    if aggregation is not None:
-        record["aggrescan"] = aggregation
-    else:
-        record["aggrescan_blocker"] = "unsupported_residue" if unusual else "sequence_shorter_than_window"
     return record
 
 
@@ -772,109 +732,6 @@ def _residue_atoms(formula: str) -> dict[str, int] | None:
     return counts or None
 
 
-def _aggrescan(chain: str) -> dict[str, object] | None:
-    """AGGRESCAN 2007 profile. A short chain or a nonstandard letter is left out.
-
-    Off-centre residues copy the first or last window centre. A hot spot is
-    five or more residues whose window average is strictly above -0.02, and
-    proline breaks the run. The normalized sum is not a pass band.
-    """
-    if any(letter not in _A3V for letter in chain):
-        return None
-    window = _aggrescan_window(len(chain))
-    if len(chain) < window:
-        return None
-    profile = _a4v_profile(chain, window)
-    if len(profile) != len(chain):
-        return None
-    total = sum(profile, start=Decimal(0))
-    composition = sum((_A3V[letter] for letter in chain), start=Decimal(0))
-    length = Decimal(len(chain))
-    normalized = _four_places(total / length * Decimal(100))
-    sequence_sum = _four_places(total)
-    average = _four_places(composition / length)
-    threshold = _four_places(_HST)
-    if normalized is None or sequence_sum is None or average is None or threshold is None:
-        return None
-    spans = _aggregation_hotspots(chain, profile)
-    return {
-        "method": _AGGRESCAN_METHOD,
-        "scale_source": _AGGREGATION_SCALE,
-        "window": window,
-        "hot_spot_threshold": threshold,
-        "na4vss": normalized,
-        "a4vss": sequence_sum,
-        "a3vsa": average,
-        "hotspot_count": len(spans),
-        "hotspots": spans,
-    }
-
-
-def _aggrescan_window(length: int) -> int:
-    """5 at or below 75 residues, 7 at or below 175, 9 at or below 300, else 11."""
-    if length <= 75:
-        return 5
-    if length <= 175:
-        return 7
-    if length <= 300:
-        return 9
-    return 11
-
-
-def _a4v_profile(chain: str, window: int) -> list[Decimal]:
-    """Window averages, with one virtual residue on each side of the chain."""
-    radius = (window - 1) // 2
-    values = [_VIRTUAL_BASIC, *(_A3V[letter] for letter in chain), _VIRTUAL_ACIDIC]
-    width = Decimal(window)
-    profile = [Decimal(0)] * len(chain)
-    first: int | None = None
-    last = 0
-    for index in range(len(chain)):
-        center = index + 1
-        left = center - radius
-        right = center + radius
-        if left < 0 or right >= len(values):
-            continue
-        profile[index] = sum(values[left : right + 1], start=Decimal(0)) / width
-        if first is None:
-            first = index
-        last = index
-    if first is None:
-        return []
-    for index in range(first):
-        profile[index] = profile[first]
-    for index in range(last + 1, len(chain)):
-        profile[index] = profile[last]
-    return profile
-
-
-def _aggregation_hotspots(chain: str, profile: Sequence[Decimal]) -> list[dict[str, int]]:
-    """Runs of at least five residues above the threshold and free of proline."""
-    found: list[dict[str, int]] = []
-    start: int | None = None
-    for index, letter in enumerate(chain):
-        if profile[index] > _HST and letter != "P":
-            if start is None:
-                start = index
-            continue
-        if start is not None and index - start >= _HOTSPOT_LENGTH:
-            found.append({"residue_start": start + 1, "residue_end": index})
-        start = None
-    if start is not None and len(chain) - start >= _HOTSPOT_LENGTH:
-        found.append({"residue_start": start + 1, "residue_end": len(chain)})
-    return found
-
-
-def _four_places(value: Decimal) -> float | None:
-    """Four decimal places. A negative score stays, because this scale crosses zero."""
-    try:
-        rounded = value.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-    except InvalidOperation:
-        return None
-    number = float(f"{rounded:.4f}")
-    if not math.isfinite(number):
-        return None
-    return number
 
 
 def membrane_axis(sequence: str | None) -> dict[str, object]:

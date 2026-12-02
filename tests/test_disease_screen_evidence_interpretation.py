@@ -59,6 +59,21 @@ def test_screen_specific_evidence_survives_serialization(method, operation, basi
     assert application in record["interpretation"]
 
 
+@pytest.mark.parametrize(("method", "reference_readings", "reference"), [
+    ("gravy", ("-0.48947",), "https://web.expasy.org/protparam/protparam-doc.html"),
+    ("instability", ("36.05526",), "https://pubmed.ncbi.nlm.nih.gov/2075190/"),
+    ("protein_charge", ("-0.6897", "6.5616"), "https://web.expasy.org/compute_pi/pi_tool-doc.html"),
+    ("aggrescan", ("-13.1916",), "https://pubmed.ncbi.nlm.nih.gov/17324296/"),
+    ("aggrescan3d", ("-1.46904",), "https://pubmed.ncbi.nlm.nih.gov/25883144/"),
+])
+def test_descriptor_cards_attribute_the_ubiquitin_control_to_its_own_method(method, reference_readings, reference):
+    record = screen_performance.for_method(method, "compute")
+    assert record["status"] == "reference_dependent"
+    assert "ubiquitin" in record["summary"].lower()
+    assert all(reading in record["summary"] for reading in reference_readings)
+    assert record["source"] == reference
+
+
 def test_toxicology_guidance_describes_how_the_reader_handles_bounds(tmp_path):
     table = tmp_path / "toxicology.tsv"
     table.write_text("axis\tnm\nherg\t>5000\n", encoding="utf-8")

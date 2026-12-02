@@ -13,7 +13,6 @@ Examples::
 
     python scripts/screen_extras.py interface run/binder_0.cif --binder A
     python scripts/screen_extras.py prodigy run/complex.cif --binder H,L --target A
-    python scripts/screen_extras.py tnp run/domain.cif --chain H --sequence-sha256 DIGEST
     python scripts/screen_extras.py ligand "CCOc1ccccc1C(=O)N"
     python scripts/screen_extras.py admet-solubility "CC(=O)Oc1ccccc1C(=O)O"
     python scripts/screen_extras.py qupkake "c1ccncc1"
@@ -37,16 +36,6 @@ from rfproteina.disease.prodigy import METHOD, AffinityInputError, Partners, pre
 def _print(payload: object) -> int:
     print(json.dumps(payload, indent=2, sort_keys=False))
     return 0
-
-
-def _tnp(args: argparse.Namespace) -> int:
-    from rfproteina.disease.screen import _cif_text
-    from rfproteina.disease.tnp import profile, provenance
-
-    settings = {"label_asym_id": args.chain, "sequence_sha256": args.sequence_sha256, "domain_type": "VHH"}
-    result = profile(_cif_text(args.structure), settings)
-    _print({**result, "corpus_provenance": provenance()})
-    return 0 if result["status"] == "profiled" else 2
 
 
 def _interface(args: argparse.Namespace) -> int:
@@ -188,14 +177,6 @@ def _fastsolv(args: argparse.Namespace) -> int:
     return 0 if result["status"] == "complete" else 2
 
 
-def _metfrag(args: argparse.Namespace) -> int:
-    from rfproteina.disease.metfrag import screen_run
-
-    result = screen_run(args.directory, args.candidate)
-    _print(result)
-    return 0 if result["status"] == "complete" else 2
-
-
 def _toxscan(args: argparse.Namespace) -> int:
     if args.command == "toxscan-ames":
         from rfproteina.disease.toxscan_ames import screen_run
@@ -319,16 +300,13 @@ def _synthesis(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] in {"tnp", "metfrag"}:
+        parser.error(f"{arguments[0]} was retired after the no-useful-signal review. See Screening No Signal.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     study = sub.add_parser("immuscope-study", help="show the three published ImmuScope cohort benchmarks")
     study.set_defaults(run=_immuscope_study)
-
-    tnp = sub.add_parser("tnp", help="profile a finished, explicitly identified single-domain VHH with local TNP")
-    tnp.add_argument("structure", type=Path, help="finished mmCIF, optionally gzip or zstd compressed")
-    tnp.add_argument("--chain", required=True, help="exact mmCIF label_asym_id of the isolated VHH domain")
-    tnp.add_argument("--sequence-sha256", required=True, help="SHA-256 of the nominated canonical domain sequence")
-    tnp.set_defaults(run=_tnp)
 
     one = sub.add_parser("interface", help="buried area, interface residues and polar satisfaction")
     one.add_argument("structure", help="a CIF or PDB file holding the complex")
@@ -390,10 +368,6 @@ def main(argv: list[str] | None = None) -> int:
     antigens = sub.add_parser("openantigens", help="review public evidence for a known human run target")
     antigens.add_argument("directory", type=Path, help="run directory containing a target or openantigens.json")
     antigens.set_defaults(run=_openantigens)
-    spectra = sub.add_parser("metfrag", help="score nominated ligands against a measured MS/MS spectrum")
-    spectra.add_argument("directory", type=Path, help="run directory with metfrag.json, measured peaks and candidates")
-    spectra.add_argument("--candidate", help="evaluate only this named candidate from ligand_candidates.tsv")
-    spectra.set_defaults(run=_metfrag)
     organic = sub.add_parser("fastsolv", help="estimate solubility in nominated pure organic solvents")
     organic.add_argument("directory", type=Path, help="run directory with fastsolv.json and nominated solutes")
     organic.add_argument("--candidate", help="evaluate only this named candidate from ligand_candidates.tsv")

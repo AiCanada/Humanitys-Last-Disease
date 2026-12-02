@@ -9,7 +9,6 @@ from rfproteina.disease import (
     fastsolv,
     jazzy,
     mcp_api,
-    metfrag,
     screen,
     screen_inventory,
     screen_panel,
@@ -20,7 +19,6 @@ from rfproteina.disease.validation_checks import candidate_validation_plan
 
 @pytest.mark.parametrize(("provider", "scope", "rows"), [
     (badapple2, "input_scope", "molecules"),
-    (metfrag, "scope", "candidates"),
     (fastsolv, "scope", "candidates"),
     (jazzy, "scope", "candidates"),
 ])
@@ -30,12 +28,6 @@ def test_saved_chemical_results_preserve_the_identity_of_a_plain_smiles_file(tmp
         (tmp_path / fastsolv.MANIFEST).write_text(json.dumps({
             "version": 1, "conditions": [{"solvent": "ethanol", "temperature_k": 298}],
         }))
-    elif provider is metfrag:
-        (tmp_path / metfrag.MANIFEST).write_text(json.dumps({
-            "version": 1, "peaks": "peaks.tsv", "adduct": "[M+H]+", "precursor_mz": 100,
-            "precursor_ppm": 5, "fragment_ppm": 5, "fragment_da": 0.001,
-        }))
-        (tmp_path / "peaks.tsv").write_text("mz\tintensity\n30\t10\n40\t20\n50\t30\n")
     (tmp_path / "ligand_smiles.txt").write_text("[Na+]\n")
     original = provider.screen_run(tmp_path)
     assert original[scope] == "run_ligand" and original[rows][0]["candidate_id"] == "run_ligand"

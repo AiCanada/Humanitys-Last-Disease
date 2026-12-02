@@ -1,16 +1,12 @@
-"""Score a supplied positive-ion MS/MS spectrum against nominated local ligands."""
+"""Validate historical MetFrag records without preparing or running a new screen."""
 
 from __future__ import annotations
 
-import csv
-import io
-import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
-from hashlib import sha256
 from math import isfinite
 from pathlib import Path
+from typing import NoReturn
 
 from rfproteina.disease import corpus_provenance, ligand_admet, ligand_inputs, metfrag_runtime
 
@@ -22,10 +18,7 @@ ADDUCT = "[M+H]+"
 _PROTON_MASS = 1.007276466621
 _MAX_CANDIDATES = 32
 _MAX_PEAKS = 500
-_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.tsv", re.IGNORECASE)
-_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)", re.IGNORECASE)
 _HASH = re.compile(r"[a-f0-9]{64}")
-_ELEMENTS = {"H", "C", "N", "O", "F", "P", "S", "Cl", "Br", "I"}
 _SETTINGS = {
     "precursor_mz": (20.0, 1500.0),
     "precursor_ppm": (0.5, 50.0),
@@ -55,235 +48,21 @@ BLOCKERS = frozenset(
 
 
 class MetfragError(ValueError):
-    """A named input, attribution or output failure."""
-
-
-@dataclass(frozen=True)
-class Candidate:
-    name: str
-    smiles: str = ""
-    formula: str = ""
-    inchi: str = ""
-    inchi_key: str = ""
-    neutral_mass: float | None = None
-    mass_error_ppm: float | None = None
-    blocker: str = ""
-
-    def record(self) -> dict:
-        row = {"candidate_id": self.name}
-        if self.smiles:
-            row.update(
-                candidate_sha256=sha256(self.smiles.encode("ascii")).hexdigest(),
-                neutral_monoisotopic_mass_da=self.neutral_mass,
-                precursor_mass_error_ppm=self.mass_error_ppm,
-            )
-        if self.blocker:
-            row.update(status="untested", blocker=self.blocker)
-        return row
-
-
-@dataclass(frozen=True)
-class Plan:
-    settings: dict[str, float]
-    scope: str
-    candidates: tuple[Candidate, ...]
-    peaks: bytes
-    input_peak_count: int
-    spectrum_sha256: str
-
-    def representatives(self) -> dict[str, Candidate]:
-        """Keep the first native identifier for each eligible canonical isomeric SMILES."""
-        seen = set()
-        representatives = {}
-        for index, candidate in enumerate(self.candidates, 1):
-            if not candidate.blocker and candidate.smiles not in seen:
-                representatives[f"m{index:03d}"] = candidate
-                seen.add(candidate.smiles)
-        return representatives
-
-
-def _unique(pairs: list[tuple[str, object]]) -> dict:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("Duplicate field.")
-    return fields
+    """A named validation error or retirement refusal."""
 
 
 def _number(value: object, lower: float, upper: float) -> bool:
     return type(value) in (int, float) and lower <= value <= upper
 
 
-def _settings(directory: Path) -> tuple[str, dict[str, float]]:
-    try:
-        raw = ligand_inputs.read_regular(directory / MANIFEST, 4096, "metfrag_manifest", MetfragError)
-        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
-        if not (
-            isinstance(data, dict)
-            and data.keys() == {"version", "peaks", "adduct", *_SETTINGS}
-            and type(data["version"]) is int
-            and data["version"] == 1
-            and data["adduct"] == ADDUCT
-        ):
-            raise ValueError("Invalid measured spectrum settings.")
-        peaks = data["peaks"]
-        if not isinstance(peaks, str) or not _FILE.fullmatch(peaks) or _DEVICE.match(peaks):
-            raise ValueError("Invalid peak filename.")
-        if not all(_number(data[key], *bounds) for key, bounds in _SETTINGS.items()):
-            raise ValueError("Invalid instrument settings.")
-        if not (data["fragment_ppm"] or data["fragment_da"]):
-            raise ValueError("Missing fragment mass tolerance.")
-        return peaks, {key: float(data[key]) for key in _SETTINGS}
-    except (ValueError, RecursionError) as error:
-        if isinstance(error, MetfragError) and str(error) == "metfrag_manifest_missing":
-            raise
-        raise MetfragError("invalid_metfrag_manifest") from error
+def prepare(directory: Path, candidate: str | None = None) -> NoReturn:
+    """Refuse a new MetFrag nomination without reading inputs."""
 
-
-def _peaks(directory: Path, filename: str, precursor_mz: float) -> tuple[bytes, int, str]:
-    try:
-        raw = ligand_inputs.read_regular(directory / filename, 64 * 1024, "metfrag_peaks", MetfragError)
-    except MetfragError as error:
-        raise MetfragError("metfrag_peaks_unreadable") from error
-    try:
-        rows = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), delimiter="\t", strict=True)
-        if next(rows, None) != ["mz", "intensity"]:
-            raise ValueError("Invalid peak header.")
-        values = {}
-        for mz_text, intensity_text in rows:
-            mz, intensity = float(mz_text), float(intensity_text)
-            if not (1 <= mz < precursor_mz and 0 < intensity <= 1e15 and mz not in values and len(values) < _MAX_PEAKS):
-                raise ValueError("Invalid, duplicate or excess measured peak.")
-            values[mz] = intensity
-        if len(values) < 3:
-            raise ValueError("Insufficient measured peaks.")
-    except (ValueError, csv.Error) as error:
-        raise MetfragError("metfrag_invalid_peaks") from error
-    text = "".join(f"{mz:.17g} {values[mz]:.17g}\n" for mz in sorted(values))
-    return text.encode("ascii"), len(values), sha256(raw).hexdigest()
-
-
-def _candidate(name: str, smiles: str, settings: dict[str, float]) -> Candidate:
-    from rdkit import Chem
-    from rdkit.Chem import rdMolDescriptors
-
-    try:
-        molecule = ligand_inputs.parse_nominated_smiles(smiles, Chem, remove_hs=True) if len(smiles) <= 512 else None
-        if molecule is None or not (
-            4 <= molecule.GetNumHeavyAtoms() <= 40
-            and Chem.GetFormalCharge(molecule) == 0
-            and len(Chem.GetMolFrags(molecule)) == 1
-            and all(
-                atom.GetSymbol() in _ELEMENTS
-                and not (atom.GetIsotope() or atom.GetNumRadicalElectrons() or atom.GetAtomMapNum())
-                for atom in molecule.GetAtoms()
-            )
-        ):
-            raise ValueError("Unsupported chemistry.")
-        inchi = Chem.MolToInchi(molecule)
-        inchi_key = Chem.InchiToInchiKey(inchi)
-        if not inchi.startswith("InChI=1S/") or not inchi_key:
-            raise ValueError("No reproducible structure identifier.")
-        neutral = rdMolDescriptors.CalcExactMolWt(molecule)
-        measured = settings["precursor_mz"]
-        predicted = neutral + _PROTON_MASS
-        error_ppm = (predicted - measured) / measured * 1e6
-        blocker = "metfrag_precursor_mismatch" if abs(error_ppm) > settings["precursor_ppm"] else ""
-        return Candidate(
-            name,
-            Chem.MolToSmiles(molecule, canonical=True, isomericSmiles=True),
-            rdMolDescriptors.CalcMolFormula(molecule),
-            inchi,
-            inchi_key,
-            neutral,
-            error_ppm,
-            blocker,
-        )
-    except (ValueError, RuntimeError):
-        return Candidate(name, blocker="metfrag_unsupported_candidate")
-
-
-def prepare(directory: Path, candidate: str | None = None) -> Plan:
-    peaks_file, settings = _settings(directory)
-    peaks, peak_count, digest = _peaks(directory, peaks_file, settings["precursor_mz"])
-    scope, rows, blocker = ligand_inputs.bounded_smiles_candidates(
-        directory,
-        max_bytes=ligand_admet.MAX_INPUT_BYTES,
-        max_rows=ligand_admet.MAX_CANDIDATES,
-    )
-    if blocker:
-        raise MetfragError("metfrag_candidates_unreadable")
-    if candidate is not None and (scope != "candidate_table" or not ligand_admet.valid_candidate_id(candidate)):
-        raise MetfragError("metfrag_candidate_scope_missing")
-    selected = list(ligand_inputs.nominated_rows(rows, candidate))
-    if not selected:
-        raise MetfragError("metfrag_no_candidates")
-    if len(selected) > _MAX_CANDIDATES:
-        raise MetfragError("metfrag_candidates_over_limit")
-    if any(len(row) != 2 or not ligand_admet.valid_candidate_id(row[0]) for row in selected):
-        raise MetfragError("metfrag_candidates_unreadable")
-    if len({row[0] for row in selected}) != len(selected):
-        raise MetfragError("metfrag_duplicate_candidate")
-    try:
-        from rdkit import rdBase
-    except (ImportError, OSError) as error:
-        raise MetfragError("metfrag_rdkit_unavailable") from error
-    with rdBase.BlockLogs():
-        candidates = tuple(_candidate(name, smiles, settings) for name, smiles in selected)
-    return Plan(settings, scope, candidates, peaks, peak_count, digest)
+    raise MetfragError(metfrag_runtime.RETIRED)
 
 
 def installed() -> bool:
-    try:
-        from rdkit import Chem
-    except (ImportError, OSError):
-        return False
-    return callable(Chem.MolToInchi) and metfrag_runtime.installed()
-
-
-def _database(candidates: dict[str, Candidate]) -> bytes:
-    buffer = io.StringIO(newline="")
-    writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(["Identifier", "SMILES", "InChI", "InChIKey", "MolecularFormula", "MonoisotopicMass"])
-    for key, row in candidates.items():
-        writer.writerow([key, row.smiles, row.inchi, row.inchi_key, row.formula, f"{row.neutral_mass:.10f}"])
-    return buffer.getvalue().encode("ascii")
-
-
-def _result_rows(raw: bytes, candidates: dict[str, Candidate], peak_count: int) -> dict[str, dict]:
-    try:
-        rows = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
-        required = {"Identifier", "InChIKey", "FragmenterScore", "NoExplPeaks", "NumberPeaksUsed"}
-        if (
-            not rows.fieldnames
-            or len(rows.fieldnames) != len(set(rows.fieldnames))
-            or not required <= set(rows.fieldnames)
-        ):
-            raise ValueError("Unexpected MetFrag header.")
-        results = {}
-        for row in rows:
-            key = row["Identifier"]
-            if key not in candidates or None in row:
-                raise ValueError("Unattributed result.")
-            candidate = candidates[key]
-            if candidate.smiles in results or row["InChIKey"] != candidate.inchi_key:
-                raise ValueError("Duplicate or mismatched structure.")
-            used, explained = int(row["NumberPeaksUsed"]), int(row["NoExplPeaks"])
-            score = float(row["FragmenterScore"])
-            if not (
-                used == peak_count and 0 <= explained <= used and 0 <= score < 1e25 and bool(score) == bool(explained)
-            ):
-                raise ValueError("Invalid matched peak count or score.")
-            results[candidate.smiles] = {
-                "status": "scored" if explained else "no_matches",
-                "fragmenter_score": score,
-                "explained_peaks": explained,
-                "used_peaks": used,
-            }
-        if len(results) != len(candidates):
-            raise ValueError("Incomplete candidate coverage.")
-        return results
-    except (ValueError, TypeError, csv.Error) as error:
-        raise MetfragError("metfrag_invalid_report") from error
+    return False
 
 
 def _base() -> dict:
@@ -320,29 +99,9 @@ def _comparison(candidates: list[dict]) -> dict:
 
 
 def screen_run(directory: Path, candidate: str | None = None) -> dict:
-    report = _base()
-    try:
-        plan = prepare(directory, candidate)
-        report.update(
-            spectrum_sha256=plan.spectrum_sha256,
-            input_peak_count=plan.input_peak_count,
-            scope=plan.scope,
-            **plan.settings,
-        )
-        eligible = plan.representatives()
-        skipped = [item.record() for item in plan.candidates if item.blocker]
-        if not eligible:
-            return {**report, "blocker": "metfrag_no_precursor_matches", "candidates": skipped}
-        raw = metfrag_runtime.predict(plan.peaks, _database(eligible), **plan.settings)
-        found = _result_rows(raw, eligible, plan.input_peak_count)
-        rows = [{**item.record(), **found[item.smiles]} for item in plan.candidates if not item.blocker]
-        rows.sort(key=lambda result: (-result["fragmenter_score"], result["candidate_id"]))
-        return {
-            **report, "status": "partial" if skipped else "complete", "candidates": [*rows, *skipped],
-            "comparison": _comparison(rows),
-        }
-    except (MetfragError, metfrag_runtime.MetfragRuntimeError) as error:
-        return {**report, "blocker": str(error)}
+    """Return an untested record without reading inputs or invoking a provider."""
+
+    return {**_base(), "blocker": metfrag_runtime.RETIRED}
 
 
 def report_view(raw: object) -> dict:

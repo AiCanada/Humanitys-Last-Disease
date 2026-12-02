@@ -28,6 +28,7 @@ from rfproteina.disease.ui import wants_option_ui
 from tests.helpers.disease import (
     finished_run,
     job_file,
+    no_developer_files,  # noqa: F401
     no_developer_proteome,  # noqa: F401
 )
 

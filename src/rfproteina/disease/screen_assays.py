@@ -21,11 +21,11 @@ from rfproteina.disease import (
     httk,
     jazzy,
     ligand_inputs,
-    metfrag,
     openantigens,
     p2rank,
     pksim,
     propka,
+    screen_retirement,
     scscore,
     spyrmsd_pose,
     toxscan,
@@ -50,7 +50,6 @@ FILES = {
     propka.METHOD_ID: (propka.MANIFEST,),
     crest.METHOD_ID: (crest.MANIFEST,),
     openantigens.METHOD_ID: (openantigens.MANIFEST, "generation.json"),
-    metfrag.METHOD_ID: (metfrag.MANIFEST, "ligand_candidates.tsv", "ligand_smiles.txt"),
     fastsolv.METHOD_ID: (fastsolv.MANIFEST, "ligand_candidates.tsv", "ligand_smiles.txt"),
     jazzy.METHOD_ID: jazzy.SOURCES,
     espsim.METHOD_ID: (espsim.MANIFEST,),
@@ -365,6 +364,7 @@ def supplied_panel(directory: Path) -> dict:
 
 
 def measure(directory: Path, key: str, example: str | None, *, expected_target: str | None = None) -> dict:
+    screen_retirement.require_active((key,))
     if key == badapple2.METHOD_ID:
         return badapple2.screen_run(directory, example)
     if key == "bayesherg":
@@ -393,8 +393,6 @@ def measure(directory: Path, key: str, example: str | None, *, expected_target: 
         return crest.screen_run(directory, example)
     if key == openantigens.METHOD_ID:
         return openantigens.screen_run(directory, example, expected_target=expected_target)
-    if key == metfrag.METHOD_ID:
-        return metfrag.screen_run(directory, example)
     if key == fastsolv.METHOD_ID:
         return fastsolv.screen_run(directory, example)
     if key == jazzy.METHOD_ID:
@@ -424,6 +422,8 @@ def measure(directory: Path, key: str, example: str | None, *, expected_target: 
 
 
 def safe_measure(directory: Path, key: str, example: str | None, *, expected_target: str | None = None) -> dict:
+    if key in screen_retirement.RETIRED_METHOD_IDS:
+        return {"method": key, "status": "untested", "blocker": screen_retirement.RETIRED_NO_SIGNAL}
     try:
         if expected_target is not None:
             return measure(directory, key, example, expected_target=expected_target)

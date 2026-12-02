@@ -33,8 +33,8 @@ from tests.helpers.disease import (
     no_developer_files,  # noqa: F401
 )
 
-#: Raised whenever either set below changes. See the module docstring.
-_EXPECTED_VERSION = 19
+#: Raised whenever the screen shape or a stored field's meaning changes.
+_EXPECTED_VERSION = 20
 
 _REQUIRED = (
     "bar",

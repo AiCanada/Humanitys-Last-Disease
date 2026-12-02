@@ -53,7 +53,7 @@ def test_picker_shows_performance_and_sources_without_changing_selection(monkeyp
     evidence = {
         first: {"status": "published_benchmark", "basis": "Comparison with <control> & reference",
                 "summary": "Sensitivity < 0.80 on the held-out set.",
-                "interpretation": "Compare <result> & controls.",
+                "interpretation": "Compare <result> & controls.", "significance": "These controls explain the reading.",
                 "source": "https://example.org/paper?a=1&b=2"},
         second: {"status": "unknown", "summary": "No estimate for this endpoint.",
                  "interpretation": "Measure against a matched control."},
@@ -65,10 +65,15 @@ def test_picker_shows_performance_and_sources_without_changing_selection(monkeyp
     for before_first_run in (False, True):
         html = ui._scientific_screen_panel(choices, None, [], submit_button=not before_first_run)
         assert html.count("<strong>Evidence basis</strong>") == 2
-        assert (f'id="screen-performance-{first}"><strong>Evidence basis</strong> '
-                'Comparison with &lt;control&gt; &amp; reference<br>') in html
-        assert (f'id="screen-performance-{second}"><strong>Evidence basis</strong> '
-                'Unspecified in this record.<br>') in html
+        def card(key):
+            return re.search(rf'<p class="hint" id="screen-performance-{key}">(.*?)</p>', html, re.DOTALL).group(1)
+
+        with_stake, legacy = card(first), card(second)
+        assert with_stake.startswith('<strong>What this means</strong> Compare &lt;result&gt; &amp; controls.')
+        assert with_stake.index('<strong>Why this matters</strong>') < with_stake.index('<strong>Evidence basis</strong>')
+        assert '<strong>Evidence basis</strong> Comparison with &lt;control&gt; &amp; reference<br>' in with_stake
+        assert legacy.startswith('<strong>What this means</strong> Measure against a matched control.')
+        assert 'Why this matters' not in legacy and '<strong>Evidence basis</strong> Unspecified in this record.<br>' in legacy
         assert html.count("<strong>Validation performance</strong>") == 2
         assert html.count("<strong>What this means</strong>") == 2
         assert "Compare &lt;result&gt; &amp; controls." in html and "Measure against a matched control." in html
@@ -101,14 +106,21 @@ def test_reference_is_scoped_and_separate_from_both_selection_forms(tmp_path, mo
     session.note_validation_runs((tmp_path,))
     pages.append(session.done_page())
     study = immuscope_study.published_study()
+    topics = {"qupkake": "near the assay pH", "ligand_caco2": "a bidirectional cell assay"}
     for page in pages:
         assert page.count(f'type="checkbox" name="{ui.SCREENING_FIELD}"') == 2
         assert '<span data-screening-count>1</span> of 2 installed screens selected' in page
         assert 'value="qupkake" data-recommended checked' in page and 'value="ligand_caco2" checked' not in page
         for choice in choices:
-            assert escape(choice.performance["interpretation"]) in page
-            assert escape(choice.performance["basis"]) in page
-        assert "Near the assay pH" in page and "A bidirectional cell assay" in page
+            key = choice.method.key
+            blocks = re.findall(rf'<p class="hint" id="screen-performance-{key}">(.*?)</p>', page, re.DOTALL)
+            assert len(blocks) == 1
+            evidence = choice.performance
+            for field, label in (("basis", "Evidence basis"), ("summary", "Validation performance"),
+                                 ("interpretation", "What this means"), ("significance", "Why this matters")):
+                assert evidence[field].strip()
+                assert f"<strong>{label}</strong> {escape(evidence[field])}" in blocks[0]
+            assert topics[key].casefold() in blocks[0].casefold()
         reference = re.search(r'<details class="results-tools" data-study-reference>(.*?)</details>', page, re.DOTALL)
         assert bool(reference) == show_study
         if reference:
@@ -149,10 +161,12 @@ def test_result_shows_the_evidence_requested_at_execution_after_a_model_change(t
     method = screen_selection.METHODS[0]
     choice = screen_selection.Choice(method, True, True, False, "Optional follow-up.")
     monkeypatch.setattr(screen_panel, "choices_for", lambda *_: (choice,))
-    live = {"basis": "Newer local evaluation", "summary": "Updated score", "interpretation": "Updated application"}
+    live = {"basis": "Newer local evaluation", "summary": "Updated score", "interpretation": "Updated application",
+            "significance": "Updated reason to follow up"}
     monkeypatch.setattr(screen_selection.Choice, "performance", property(lambda _: live))
     original = {"basis": "Original <evaluation>", "summary": "Earlier error < 0.5",
-                "interpretation": "Original conditions & controls", "source": "https://example.org/older?a=1&b=2"}
+                "interpretation": "Original conditions & controls", "significance": "Original assay & stakes",
+                "source": "https://example.org/older?a=1&b=2"}
 
     def run(directory, candidate, mode, methods, *, on_line, include_performance):
         assert directory == tmp_path and candidate is None and mode == "explicit" and methods == (method.key,)
@@ -169,7 +183,7 @@ def test_result_shows_the_evidence_requested_at_execution_after_a_model_change(t
     assert live["summary"] in page
     previous = re.search(r'<details><summary>reported</summary>(.*?)</details>', page, re.DOTALL).group(1)
     assert "Validation evidence at execution" in previous and "&quot;reading&quot;: 10" in previous
-    assert all(escape(original[key]) in previous for key in ("basis", "summary", "interpretation", "source"))
+    assert all(escape(text) in previous for text in original.values())
     assert all(text not in previous for text in live.values())
 
 

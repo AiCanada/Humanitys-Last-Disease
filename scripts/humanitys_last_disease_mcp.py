@@ -393,9 +393,27 @@ _AXIS_SCHEMA: dict[str, object] = {
                     "so the two were compared on the assumption that one method produced both."
                 ),
             },
-            "design_method": {"type": "string", "description": "Method recorded for the design results."},
-            "reference_method": {"type": "string", "description": "Method recorded for the reference results."},
-            "restricting_method": {"type": "string", "description": "Method recorded for the restricting evidence."},
+            # Each of these is written as ``sorted(<set of method names>)``, so the value is a
+            # list and never a bare string: see ``liability.py`` at the class I and immunogenicity
+            # sites. Declaring them as strings made every protein verdict carrying a measured
+            # method fail output validation, which took ``screen_directory`` and ``read_verdict``
+            # down together on any machine with a class I predictor installed. The plurality is
+            # the point -- a hit from one predictor and a hit from another are not the same record.
+            "design_method": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Methods recorded for the design results.",
+            },
+            "reference_method": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Methods recorded for the reference results.",
+            },
+            "restricting_method": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Methods recorded for the restricting evidence.",
+            },
             "proteome_kmers": {
                 "type": "integer",
                 "description": (
@@ -1961,6 +1979,10 @@ _TOOLS: tuple[dict[str, object], ...] = (
                 "directory": {"type": "string", "description": "A run directory, or a parent of run directories."},
                 "screen_selection": {"type": "string", "enum": ["recommended", "all_installed", "explicit"]},
                 "screen_methods": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
+                "screen_candidate": {
+                    "type": "string", "minLength": 1, "maxLength": 256,
+                    "description": "Named candidate ID for explicitly selected catalogue methods.",
+                },
                 "binder_kind": {
                     "type": "string",
                     "enum": ["protein", "ligand", "peptide", "nucleic"],

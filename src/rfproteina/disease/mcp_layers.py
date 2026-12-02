@@ -197,6 +197,7 @@ _SAMPLE_FIELDS = (
     "gravy",
     "instability_index",
     "sequence_pass",
+    "sequence_pass_basis",
     "sequence_identity",
     "ca_rmsd",
     "row_blocker",
@@ -207,9 +208,9 @@ _SAMPLE_FIELDS = (
 #: numbers are null when they are, and :func:`read_sequence_measures` reports
 #: the status over the measurements alone, so a block carrying nothing but a
 #: reason is not announced as a recorded measurement.
-_DEVELOPABILITY_FIELDS = ("gravy", "instability_index", "sequence_pass", "sequence_blocker")
+_DEVELOPABILITY_FIELDS = ("gravy", "instability_index", "sequence_pass", "sequence_blocker", "sequence_pass_basis")
 #: The names in that tuple that are reasons rather than measurements.
-_DEVELOPABILITY_REASONS = frozenset({"sequence_blocker"})
+_DEVELOPABILITY_REASONS = frozenset({"sequence_blocker", "sequence_pass_basis"})
 _STRUCTURE_TEXT = ("entry_id", "chain", "accession", "group", "source", "kind")
 #: The spellings a stored field uses to say it holds no value: the two this
 #: view substitutes for a key it did not find, and the ``absent`` the screen

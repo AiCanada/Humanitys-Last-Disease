@@ -10,6 +10,7 @@ from pathlib import Path
 
 from rfproteina.disease import (
     canagliflozin,
+    catalogue_methods,
     delphi_psr,
     httk,
     ligand_ames,
@@ -33,7 +34,6 @@ from rfproteina.disease import (
 )
 from rfproteina.disease.prodigy import RunAffinity
 from rfproteina.disease.solubility import read_protein_sol, read_solubility
-from rfproteina.disease.tnp import RunProfiles
 from rfproteina.disease.validation_checks import ValidationCandidate, _candidates, _inventory
 from rfproteina.disease.vina_pose import RunPoses
 
@@ -183,7 +183,7 @@ def _measure(
         return read_solubility(directory, candidate=example)
     if key == "protein_sol":
         return read_protein_sol(directory, structures.chains)
-    providers = {"prodigy_affinity": RunAffinity, "tnp_profile": RunProfiles, "vina_pose": RunPoses}
+    providers = {"prodigy_affinity": RunAffinity, "vina_pose": RunPoses}
     provider = providers[key].configured(directory)
     if provider is None:
         return None
@@ -378,6 +378,20 @@ def run(
             on_line(f"Running {choice.method.label}.")
         if choice.method.operation == "recorded_evidence":
             report = evidence.coverage(screen_inventory.BY_KEY[key], include_values=True)
+            measurement = _redact(report)
+        elif key in catalogue_methods.BY_KEY:
+            from rfproteina.disease.mcp_api import _AttestationDigest
+
+            report = catalogue_methods.BY_KEY[key].run(directory, example)
+            for name in ("manifest_sha256", "reference_version", "reference_content_sha256",
+                         "candidate_structure_sha256"):
+                if name in report:
+                    report[name] = _AttestationDigest(report[name])
+            if key == "tox21_interference":
+                for condition in report.get("conditions", ()):
+                    condition["source_sha256"] = _AttestationDigest(condition["source_sha256"])
+            if "input_sha256" in report:
+                report["input_sha256"] = {k: _AttestationDigest(v) for k, v in report["input_sha256"].items()}
             measurement = _redact(report)
         elif key in screen_assays.FILES:
             report = screen_assays.safe_measure(directory, key, example)

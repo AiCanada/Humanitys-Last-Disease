@@ -1,9 +1,4 @@
-﻿"""OASis identity, AbLang-2 antibody-likeness, and the line between them.
-
-Both backends are real and installed, but both are slow to load: the OASis
-peptide set is a 40 MB gzip and AbLang-2 loads torch weights. Neither is
-loaded here. The arithmetic and the labelling are what these tests pin.
-"""
+﻿"""OASis still reports identity, while the retired AbLang-2 route is blocked."""
 
 from __future__ import annotations
 
@@ -20,6 +15,7 @@ from rfproteina.disease.humanness import (
     oasis_identity,
     peptide_windows,
 )
+from rfproteina.disease.screen_retirement import RETIRED_NO_SIGNAL
 
 
 class _FakeDb:
@@ -65,21 +61,30 @@ def test_an_identity_of_zero_is_reported_when_peptides_were_actually_looked_up(m
     assert chain["peptides_scored"] == 1
 
 
-def test_ablang2_is_reported_as_antibody_likeness_and_never_as_humanness(monkeypatch) -> None:
-    monkeypatch.setattr(humanness, "_ablang2_model", lambda device="cpu", ncpu=1: lambda seqs, mode: [-0.5])
-    record = ablang2_naturalness([("design", "EVQ", "DIQ")])
-    assert record["measures"] == "antibody_likeness"
-    assert "humanness" not in str(record["scale"]).lower()
-    assert "88 per cent human" in record["not_humanness_reason"]
-    assert record["chains"][0]["score"] == -0.5
-    assert record["chains"][0]["input"] == "paired"
-    assert record["pass_cut"] is None
+@pytest.mark.parametrize("light", ["DIQ", ""])
+def test_direct_ablang2_request_is_refused_without_probing_a_model(monkeypatch, light) -> None:
+    def unexpected_probe(_name):
+        pytest.fail("A retired model must not even be probed.")
+
+    monkeypatch.setattr(humanness, "find_spec", unexpected_probe)
+    assert humanness.ablang2_available() == (False, RETIRED_NO_SIGNAL)
+    with pytest.raises(HumannessUnavailableError, match=RETIRED_NO_SIGNAL):
+        ablang2_naturalness([("design", "EVQ", light)])
 
 
-def test_a_single_chain_input_is_labelled_so_scores_are_not_compared_across_shapes(monkeypatch) -> None:
-    monkeypatch.setattr(humanness, "_ablang2_model", lambda device="cpu", ncpu=1: lambda seqs, mode: [-1.0])
-    record = ablang2_naturalness([("design", "EVQ", "")])
-    assert record["chains"][0]["input"] == "single_chain"
+def test_paired_report_does_not_call_ablang2_and_still_reports_oasis(monkeypatch) -> None:
+    def unexpected_scoring(*_args, **_kwargs):
+        pytest.fail("A report must not invoke the retired screen.")
+
+    monkeypatch.setattr(humanness, "ablang2_naturalness", unexpected_scoring)
+    monkeypatch.setattr(humanness, "_oasis_db", lambda: _FakeDb({"ACDEFGHIK"}))
+    report = humanness_report(
+        {"H": "ACDEFGHIK"},
+        pairs=[("design", "EVQ", "DIQ")],
+    )
+    assert report["humanness"]["chains"][0]["identity"] == 1.0
+    assert report["humanness"]["pass_cut"] is None
+    assert report["antibody_likeness"] == {"blocker": RETIRED_NO_SIGNAL, "method": ABLANG2_METHOD}
 
 
 def test_no_pairs_is_an_error_rather_than_an_empty_record() -> None:
@@ -107,3 +112,7 @@ def test_every_option_states_a_licence_and_how_it_was_verified() -> None:
     igfold = [option for option in options if option.name == "IgFold"]
     assert igfold and igfold[0].installed_here is False
     assert "academic" in igfold[0].licence
+    retired = next(option for option in options if option.name.startswith("AbLang-2"))
+    assert retired.licence == "BSD-3-Clause"
+    assert retired.installed_here is False
+    assert "Retired" in retired.note

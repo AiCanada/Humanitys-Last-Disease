@@ -60,19 +60,20 @@ def _bindingdb_benchmark(backend: str) -> Evidence | None:
         missing.append(label)
     if not estimates:
         return None
-    summary = "The local model manifest reports held-out RMSE in log10(nM). " + ", ".join(estimates) + "."
+    model = "ExtraTrees" if backend == "forest" else "Chemprop"
+    summary = f"The {model} local model manifest reports held-out RMSE in log10(nM). " + ", ".join(estimates) + "."
     if missing:
         summary += " No verified estimate for " + ", ".join(missing) + "."
     return Evidence(
         "local_benchmark", summary,
-        "The error above is counted in powers of ten, so being wrong by one unit means being wrong tenfold in "
-        "concentration. The same compound can appear in more than one test split, which flatters the score a "
-        "little. Two compounds predicted within about one unit of each other are not reliably ranked against each "
-        "other; measure both in the same assay on the same target before preferring one.",
-        basis="Held-out scaffolds from local model evaluation",
+        f"Read the {model} error for each protein separately. One unit on this scale is a tenfold difference in concentration. "
+        "For example, a prediction of 10 and a measurement of 100 are one unit apart. The reported error "
+        "summarizes the test set. It gives no individual compound a guaranteed error range, and the same compound "
+        "can appear in more than one test split.",
+        basis=f"{model} predictions compared with held-out measurements grouped by chemical scaffold",
         significance=(
-            "NaV1.5, BCRP and BSEP are proteins a compound is meant to miss rather than hit. A strong binder that "
-            "goes unnoticed here is the kind of problem that surfaces late, in animal work or in a clinic."
+            f"If two compounds are close compared with the {model} error for a protein, their predicted order "
+            "is a weak reason to prefer one. Measuring both under the same conditions can settle that choice."
         ),
     )
 
@@ -91,15 +92,15 @@ def for_method(key: str, operation: str, *, installed: bool = True) -> dict[str,
                 f"{metrics['accuracy']:.1%} accuracy at 0.5 on {metrics['n_test']:,} held-out Ames structures "
                 f"({metrics['test_positives']:,} positive and {metrics['test_negatives']:,} negative). "
                 f"{metrics['test_fingerprint_seen_in_train']:,} test structures shared a training fingerprint.",
-                f"At the halfway cut it caught {metrics['tp'] / metrics['test_positives']:.1%} of the structures "
-                f"that really do test positive and {metrics['tn'] / metrics['test_negatives']:.1%} of those that "
-                f"really test negative. Answering positive every time would have scored "
-                f"{metrics['test_positives'] / metrics['n_test']:.1%}, so read the model against that floor and "
-                "not against perfection. Use the score to decide which compounds reach the bench test first.",
+                f"At a score of 0.5 or higher the model predicts a positive bacterial mutation test. At that "
+                f"cutoff it flagged {metrics['tp']:,} of {metrics['test_positives']:,} known positives and "
+                f"identified {metrics['tn']:,} of {metrics['test_negatives']:,} known negatives as negative. "
+                f"Calling every sample positive would have been right {metrics['test_positives'] / metrics['n_test']:.1%} "
+                "of the time on this same set.",
                 basis="Held-out Ames structures from the released ToxScan test partition",
                 significance=(
-                    "The Ames test asks whether a compound damages DNA in bacteria. One that does usually cannot "
-                    "be developed at all, so learning it early saves the months a late failure costs."
+                    "A missed positive could leave a potential mutation risk unexplored. A false alarm could set "
+                    "aside a useful compound. A laboratory Ames test can check the prediction before that decision."
                 ),
             )
     if operation == "compute" and installed and key in {"bindingdb_forest", "bindingdb_chemprop"}:
@@ -107,13 +108,12 @@ def for_method(key: str, operation: str, *, installed: bool = True) -> dict[str,
     if evidence is None:
         evidence = Evidence(
             "not_verified", "A validation estimate for this method and endpoint has not been verified.",
-            "Nobody has measured how often this screen is right, so its number can place candidates in an order "
-            "but cannot tell you the chance that order is wrong. Run it on samples with known results before "
-            "letting it decide anything.",
+            "The catalogue has no verified comparison between this output and known results for the same question. "
+            "The result may be worth investigating, but its reliability for a new sample is unknown.",
             basis="Validation estimate unavailable",
             significance=(
-                "An unchecked screen looks exactly like a checked one on the page. Treating the two alike is how a "
-                "design gets promoted on a number that was never tested against a known answer."
+                "If this result would change which candidate you keep, check it against a reference sample "
+                "or an independent measurement first."
             ),
         )
     if operation == "recorded_evidence" and evidence.status == "published_benchmark":
@@ -122,18 +122,159 @@ def for_method(key: str, operation: str, *, installed: bool = True) -> dict[str,
 
 
 _METHODS = {
+    "cellgemma": Evidence(
+        "published_benchmark",
+        "On the model card, Pearson delta for Tahoe unseen perturbations is 0.56 ± 0.02, "
+        "against a mean-shift baseline of 0.26 ± 0.02. The card reports 32 held-out splits. "
+        "This screen does not turn those correlations into a pass or a fail.",
+        "The output is one sampled list of residual genes and that dataset decoder's log-fold changes "
+        "for the genes the sample named. Another sample can name different genes. A decoder belongs to "
+        "one public assay and its normalization.",
+        "https://huggingface.co/google/cellgemma-e4b",
+        basis="Published Pearson delta on held-out perturbation splits in the CellGemma model card",
+        significance=(
+            "A gene near the start of the list is a hypothesis about a larger residual change, not a "
+            "measured response. A laboratory measurement in the same cell context can check it before "
+            "that gene is treated as a result."
+        ),
+    ),
+    "tox21_interference": Evidence(
+        "source_evidence",
+        "In the blue, cell-free HEK293 assay, Tox21 called 4-methylumbelliferone active at 10 µM. "
+        "Curcumin had a fitted concentration of 14.1254 µM and an inconclusive call. "
+        "These examples check whether the reader preserves the original results.",
+        "Some tests read light as a sign that a treatment had an effect. These experiments checked whether "
+        "the compound itself fluoresced or changed the signal from firefly luciferase, the enzyme that produces "
+        "light in many laboratory tests. Each result belongs to the named sample and test conditions.",
+        "https://pubchem.ncbi.nlm.nih.gov/bioassay/720681",
+        basis="Recorded Tox21 activity calls for exact chemical forms in thirteen light-based assay conditions",
+        significance="If a compound lights up in the same color used by another test, some of that test's signal "
+        "could come from the compound. A result from a different color, medium or detection method can help "
+        "determine whether the original finding holds.",
+    ),
+    "tcplfit2": Evidence(
+        "source_evidence",
+        "In the EPA example TP0001366A04, the source classified the series as inactive even though the fitted "
+        "AC50 of 16.65 fell within the tested range. The reader preserves both fields when supplied.",
+        "Read the study's activity call first. A curve can have a calculated halfway concentration even when "
+        "none of the measured responses crosses the study's cutoff. Some exports omit the activity call.",
+        "https://usepa.r-universe.dev/tcplfit2/doc/tcplfit2-vignette.html#consideration-continuous-hitcalls-to-activity-calls",
+        basis="EPA tcplfit2 fit to a supplied concentration series",
+        significance="An inactive sample can look potent when a number is copied without its activity call. Keeping "
+        "the curve and assay together lets you spot that mistake before comparing two compounds.",
+    ),
+    "chembl_structure_check": Evidence(
+        "reference_dependent",
+        "ChEMBL 1.2.4 returned no issues on a clean drawing and flagged overlapping coordinates in the control. "
+        "Its penalties grade file problems. Their size has no calibration against biological activity.",
+        "A warning points to something worth checking in the drawing, such as an ambiguous bond. A clean drawing "
+        "can still describe a different substance from the one in the vial.",
+        "https://github.com/chembl/ChEMBL_Structure_Pipeline",
+        basis="ChEMBL structure-file checks and rule-specific penalties",
+        significance="Several screens can appear to agree because they all read the same mistaken drawing. Checking "
+        "the original file can catch a shared error before its predictions are compared.",
+    ),
+    "biogen_solubility": Evidence(
+        "source_evidence",
+        "The reader recovered 0.0899 for Mol1 and 0.5502 for Mol2 in the original Biogen table and withheld "
+        "Mol3's missing value. These measurements use log10 micrograms per millilitre at pH 6.8.",
+        "This is a published measurement for the matched compound in a liquid of a specified acidity. One unit "
+        "higher on the reported scale means ten times as much material dissolved per millilitre.",
+        "https://github.com/molecularinformatics/Computational-ADME",
+        basis="Exact chemical structure matched to Biogen's pH 6.8 solubility release",
+        significance="If little material dissolved, a weak response in another experiment could reflect how much "
+        "compound reached the sample. The acidity and preparation of that experiment affect the comparison.",
+    ),
+    "msbuddy": Evidence(
+        "source_evidence",
+        "For the bisphenol S reference spectrum, msbuddy 1.4.1 ranked its formula first among five in the native "
+        "export. This verifies one spectrum and ion form. Its estimated error applies to the top-ranked formula.",
+        "A formula lists how many atoms of each element are present. Different substances can have exactly the "
+        "same list. A high rank supports the proposed atom counts while leaving their arrangement open.",
+        "https://msbuddy.readthedocs.io/en/latest/quickstart.html",
+        basis="msbuddy formula rankings from a named mass-spectrometry feature",
+        significance="A disagreement can uncover an incorrect sample assignment or a mistaken assumption about the "
+        "ion measured. A match leaves the choice between same-formula compounds for another measurement.",
+    ),
+    "copairs": Evidence(
+        "reference_dependent",
+        "In a four-profile control, average precision was 1.0 for matching cross-plate repeats and 0.5 after "
+        "the comparison changed. The number of eligible matches and unrelated profiles affects this scale.",
+        "Imagine hiding the treatment labels and sorting the cell measurements by resemblance. A higher score "
+        "means repeats of this treatment tend to appear nearer the front of the list.",
+        "https://github.com/cytomining/copairs",
+        basis="Cross-plate retrieval of repeated treatment profiles with copairs",
+        significance="When repeated samples resemble each other on different plates, a change in cell appearance "
+        "is easier to follow up. The score alone cannot identify what caused the change.",
+    ),
+    "thunor": Evidence(
+        "reference_dependent",
+        "On five constructed time points per well, Thunor recovered one doubling per 48 hours for treated cells "
+        "and one per 24 hours for controls. Real estimates depend on sampling and whether growth stabilizes.",
+        "Compare the treated wells with controls from the same plate. Positive growth means the counted cells "
+        "increased over the fitted period. A negative rate means their number fell.",
+        "https://github.com/alubbock/thunor",
+        basis="Thunor growth-rate fits to repeated cell counts in treated and control wells",
+        significance="Two wells can end with similar cell counts even if one culture slowed much earlier. The "
+        "time series helps distinguish a sustained change in growth from the timing of the last reading.",
+    ),
+    "dssp4": Evidence(
+        "reference_dependent",
+        "DSSP 4.2.2 returned assignments for all 46 residues in the deposited crambin structure (1CRN). "
+        "Incomplete backbone coordinates or a different structural model can change the assignments.",
+        "The counts tell you how much of the submitted backbone forms recognizable shapes such as helices, "
+        "strands or turns. They describe the shape captured in this file.",
+        "https://pdb-redo.eu/dssp/about",
+        basis="DSSP 4 backbone hydrogen-bond and geometry assignments",
+        significance="An unexpectedly short helix can point you to a part of the model worth inspecting. Whether "
+        "that helix stays formed in solution is a separate experimental question.",
+    ),
+    "usalign": Evidence(
+        "reference_dependent",
+        "Aligning crambin chain A (1CRN) to itself matched 46 of 46 residues, scored 1.0 on both chain lengths "
+        "and gave zero distance error. A short shared segment can cover much less of a different reference.",
+        "The program overlays two chains. Read how much of each chain lined up alongside how closely those "
+        "positions matched. The two scores can differ when the chains have different lengths.",
+        "https://github.com/pylelab/USalign",
+        basis="US-align comparison of nominated chains against a supplied reference structure",
+        significance="A close match over a small part of a protein can hide a missing domain. Seeing the coverage "
+        "helps you decide whether the comparison answers your question about the whole structure.",
+    ),
+    "pknca": Evidence(
+        "source_evidence",
+        "PKNCA summaries retain their subject, analyte, interval and units. Peak concentration and time reflect "
+        "the sampling schedule. An area under the curve depends on the integration interval and method.",
+        "The peak is the highest concentration seen in the samples. The area describes exposure over time. "
+        "A brief high peak and a lower concentration lasting longer can yield similar total exposure.",
+        "https://humanpred.github.io/pknca/",
+        basis="Subject-level PKNCA results from a measured concentration-time series",
+        significance="A simulation can get total exposure close while missing the size or timing of the peak. "
+        "Use the matching person or animal, interval and unit when checking those predictions.",
+    ),
+    "pybmds": Evidence(
+        "reference_dependent",
+        "On the five-dose reference example, the EPA logistic fit gave 44.88 ppm at 10% extra risk and a "
+        "one-sided 95% lower bound of 32.59 ppm. A different endpoint, model or study changes both values.",
+        "The estimate locates the dose where the fitted curve reaches the specified increase in risk above "
+        "background. The lower bound shows how far down that dose could plausibly lie under the model.",
+        "https://www.epa.gov/bmds/benchmark-dose-tools-suite",
+        basis="EPA dichotomous benchmark-dose model fitted to observed incidence counts",
+        significance="A wide gap between the fitted dose and its lower bound shows how uncertain the estimate is. "
+        "A dose suitable for people would require additional evidence beyond these study groups.",
+    ),
     "toxscan_fingerprint_ames": Evidence(
         "not_verified",
-        "A 1024-bit Morgan radius-2 fingerprint over explicit hydrogens, chirality off, feeds a 1024-1024-512-512-1 "
-        "network (Adam, learning rate 0.0003, batch 64, dropout 0.1, seed 42). Scores run 0 to 1, YES at or above 0.5. "
-        "The reference CPU fit trained on 6,245 structures and on 731 held out reports AUROC 0.806 and 85.1% accuracy, "
-        "against 84.0% for calling everything positive; on the 664 whose fingerprints were absent from training AUROC "
-        "was 0.796. At 0.5 it found 587 of 614 positives but 35 of 117 negatives.",
+        "The reference fit classified 85.1% of 731 held-out compounds correctly. Calling every compound "
+        "positive would have scored 84.0%. At the 0.5 cutoff it found 587 of 614 positives and correctly "
+        "cleared 35 of 117 negatives. Its ranking score (AUROC) was 0.806 overall and 0.796 for the 664 "
+        "test compounds whose fingerprints were absent from training. This fit learned from 6,245 "
+        "structures using a 1,024-bit radius-2 Morgan fingerprint. A benchmark for a different installed "
+        "fit requires a record tied to its own weights.",
         "A higher score predicts a positive result in the bacterial mutation test. At the chosen cutoff, "
-        "the reference fit detected 587 of 614 test positives and correctly cleared only 35 of 117 "
+        "the reference fit detected 587 of 614 test positives and correctly identified only 35 of 117 "
         "negatives. Its 85.1% accuracy looks different once you know that 84.0% of the test set was "
         "positive. The installed model can have a different track record.",
-        basis="Local Morgan-fingerprint refit on the ToxScan Ames labels, with a held-out receipt bound to its weights",
+        basis="Held-out Ames test results for a reference fit of the local molecular fingerprint model",
         significance=(
             "A flag can help prioritize a bacterial mutation test. The many false alarms and the missed "
             "positives both matter when deciding how much weight to give a single call."
@@ -141,18 +282,17 @@ _METHODS = {
     ),
     "badapple2": Evidence(
         "source_evidence",
-        "Local HierS enumeration (RDKit 2024.3.3, ScaffoldGraph 1.1.1; at most 5 ring systems, 128 scaffold keys, 32 "
-        "candidates, 80 heavy atoms) matches each scaffold exactly in the publisher's digest-pinned 2025-08-08 dump, "
-        "data cutoff 2024-11-26. A match returns the pScore, accepted only in 0 to 100,000 and with positive assay, "
-        "substance and sample tested counts, plus active and tested counters and in_drug. Its source page describes "
-        "906 NIH assays, scoring scaffolds from compounds tested in at least 50. No pScore band or candidate-level "
-        "accuracy exists.",
+        "The publisher reports coverage of 906 NIH assays. Its scaffold scores draw on compounds tested in "
+        "at least 50 assays. The underlying counts tell you how much testing supports a score. They provide "
+        "no accuracy estimate for a new compound. The screen looks for exact ring-structure matches in the "
+        "August 2025 release, with assay data through November 26, 2024. It accepts reported scores from 0 "
+        "to 100,000 with positive tested counts and applies no pass threshold.",
         "The score summarizes past tests of molecules that share a ring structure. A high value raises "
         "the question of whether that feature helped disturb the test. Read the number of assays and the "
         "number of active results together. A reported zero and a missing database entry have different "
         "meanings.",
         "https://chiltepin.health.unm.edu/badapple2/about.html",
-        basis="Publisher's historical per-scaffold PubChem pScore and assay counters, matched on an exact HierS key",
+        basis="Historical NIH screening results for compounds that share a ring structure",
         significance=(
             "If a candidate looks active in an assay, a second test that reads activity a different way "
             "can help distinguish a genuine effect from interference."
@@ -160,19 +300,18 @@ _METHODS = {
     ),
     "metfrag": Evidence(
         "published_benchmark",
-        "MetFrag 2.6.11, pinned by jar digest, scores one positive-ion [M+H]+ spectrum, giving a raw FragmenterScore "
-        "and explained-peak count for up to 32 structures over 3 to 500 peaks. A candidate whose neutral mass plus a "
-        "proton misses the precursor by more than the declared 0.5 to 50 ppm tolerance is refused, not scored; "
-        "fragment windows reach 100 ppm and 0.05 Da. On fragmentation alone against all of PubChem, release 2.2 ranked "
-        "the right structure first for 30 of 473 merged spectra; the local screen scores only a supplied shortlist, a "
-        "different task.",
+        "MetFrag 2.2 ranked the correct structure first for 30 of 473 merged reference spectra when it used "
+        "fragmentation alone to search PubChem. The local 2.6.11 screen ranks a supplied shortlist of up to "
+        "32 structures, so that study cannot give its success rate. It reports a fragment score and the "
+        "number of matching peaks for one protonated molecule, using 3 to 500 measured peaks. A candidate "
+        "outside the declared precursor-mass tolerance of 0.5 to 50 ppm receives no score.",
         "Each peak represents a fragment detected in the sample. MetFrag ranks the proposed structures "
         "by how well their fragments explain those peaks. Two structures with the same atoms arranged "
         "differently can explain similar patterns. A reference sample measured under comparable "
         "conditions can help distinguish them.",
         "https://doi.org/10.1186/s13321-016-0115-9",
         basis=(
-            "MetFrag 2.6.11 fragment scoring of one supplied spectrum, benchmarked as release 2.2 on reference spectra"
+            "Reference spectra searched against PubChem with MetFrag 2.2, an earlier release"
         ),
         significance=(
             "The shortlist helps a laboratory decide which reference samples to compare before assigning "
@@ -181,18 +320,17 @@ _METHODS = {
     ),
     "fastsolv": Evidence(
         "published_benchmark",
-        "For each nominated solid the four pinned 1.0.1 checkpoints (Zenodo 13943074, each checked by MD5, SHA-256 and "
-        "exact byte length) return log10 molar solubility plus a four-model standard deviation, in one of ten pure "
-        "organic solvents at 295 to 323 K, for neutral single-fragment solutes of 4 to 50 heavy atoms; a value outside "
-        "-20 to 3 is refused. The authors report held-out-solute RMSE 0.83 on SolProp and 0.95 on Leeds, with 78.1 and "
-        "73.8 per cent within tenfold, measured before forming the four-model ensemble. The spread carries no "
-        "calibrated interval.",
+        "The authors evaluated new solutes before forming the four-model ensemble. Predictions were within "
+        "tenfold of measured solubility for 78.1% on SolProp and 73.8% on Leeds. The corresponding errors "
+        "(RMSE) were 0.83 and 0.95 in log10 mol/L. The local 1.0.1 ensemble reports a mean and spread for a "
+        "neutral, single-fragment solid in one of ten pure organic solvents at 295 to 323 K. Its spread has "
+        "no verified coverage as an error interval.",
         "A higher value predicts that more of the solid will dissolve in the named solvent at the stated "
         "temperature. One step on the scale means ten times the concentration. The published tests "
         "concerned the underlying single model. To check the ensemble estimate, measure the same solid "
         "form in that solvent.",
         "https://pmc.ncbi.nlm.nih.gov/articles/PMC12365040/",
-        basis="fastsolv organic-solvent ensemble: held-out-solute errors published for the single model beneath it",
+        basis="Measurements on previously unseen solutes for the single model underlying fastsolv",
         significance=(
             "A solvent comparison helps choose which sample preparations to try. If some material stays "
             "solid, the concentration available in the experiment can be lower than the amount added "
@@ -201,18 +339,18 @@ _METHODS = {
     ),
     "jazzy": Evidence(
         "published_benchmark",
-        "For one neutral form Jazzy 0.1.4 returns a gas-to-water hydration free energy in kJ/mol, split into apolar, "
-        "polar and interaction parts that must sum to the total within 0.00021, plus three dimensionless sums on a "
-        "separate scale: carbon-hydrogen donor strength, donor strength for hydrogens on other heteroatoms, and "
-        "acceptor strength. Geometry: one seed-11 ETDG and MMFF94 conformer, kallisto 1.0.10 charges. On 3,313 "
-        "external Guthrie compounds the authors reported MAE 5.89 and RMSE 9.19 kJ/mol; the fit used 292 measured "
-        "values. Charged forms are refused.",
+        "Across 3,313 external Guthrie compounds, the average absolute difference from measured hydration "
+        "energy was 5.89 kJ/mol. The error measure that gives larger misses more weight (RMSE) was 9.19 "
+        "kJ/mol. The fit used 292 measured values. These figures apply to total hydration energy. Jazzy "
+        "0.1.4 also reports three contributions to that total and three unitless hydrogen-bond strength "
+        "scores. The energy benchmark does not establish the accuracy of those separate scores or of a "
+        "solubility estimate.",
         "The gas-to-water energy describes how favorable it is for a molecule to move from the gas phase "
         "into water. More negative values favor water. The three other numbers describe hydrogen bonding "
         "on separate scales. For a solid to dissolve, molecules must also leave the solid, a step this "
         "calculation leaves out.",
         "https://pmc.ncbi.nlm.nih.gov/articles/PMC10011384/",
-        basis="Jazzy 0.1.4 hydrogen-bond hydration model, tested on the external Guthrie hydration energies",
+        basis="Jazzy hydration-energy estimates compared with independent measurements on neutral molecules",
         significance=(
             "Two solids can dissolve to different extents even if their individual molecules interact "
             "with water equally well. This estimate helps interpret the water-interaction part of that "
@@ -221,17 +359,17 @@ _METHODS = {
     ),
     "crest": Evidence(
         "reference_dependent",
-        "crest.screen_run checks the pinned CREST 3.0.2 binary by size and SHA-256, runs it as --quick --gfn2 --imtdgc "
-        "on two threads under a 240 second cap, keeps only frames whose connectivity and 3D stereochemistry still "
-        "match the molecule, counting the rest rejected, sorts the keepers by total electronic energy in Hartree and "
-        "reports up to 32, each with its gap from the lowest kept conformer, Hartree times 627.509474 for kcal/mol. "
-        "Input is one neutral closed-shell organic molecule, 4 to 32 heavy atoms, at most 96 atoms. No measured "
-        "recovery rate, no cutoff.",
+        "No measured recovery rate is available for how often this quick search finds an observed molecular "
+        "shape. CREST ranks up to 32 shapes of one neutral, closed-shell organic molecule by their "
+        "calculated gas-phase energy. Each reported gap is relative to the lowest retained shape, in "
+        "kcal/mol. Shapes whose atom connections or three-dimensional chemical identity change count as "
+        "rejected. The search accepts 4 to 32 heavy atoms and at most 96 atoms in total and has a "
+        "240-second limit.",
         "The search compares shapes of this one molecule in the gas phase. A gap near zero means a shape "
         "has nearly the same calculated energy as the lowest one found in this run. Other shapes may "
         "have been missed, and the surrounding solvent or a protein can change their order.",
         "https://crest-lab.github.io/crest-docs/page/documentation/keywords.html",
-        basis="Pinned CREST 3.0.2 gas-phase GFN2-xTB quick conformer search with no measured recovery rate",
+        basis="CREST 3.0.2 gas-phase quick conformer search with no measured recovery rate",
         significance=(
             "Several low-energy shapes give a reason to check whether a later result depends on the "
             "single shape chosen as its starting point."
@@ -239,18 +377,17 @@ _METHODS = {
     ),
     "espsim": Evidence(
         "published_benchmark",
-        "For one prealigned pair in a shared frame whose every axis span is at most 48 A, the screen reports two "
-        "separate numbers: an RDKit heavy-atom shape Tanimoto bounded 0 to 1, and an analytic Gaussian electrostatic "
-        "Carbo index bounded -1 to 1 on Gasteiger charges at 12 iterations, from pinned ESP-Sim 0.0.1 sources. No "
-        "cutoff is applied. The cited study compared each molecule's own Gasteiger and quantum RESP potentials across "
-        "about 3,000 neutral molecules for a mean Carbo similarity of 0.78: charge-model agreement, not error against "
-        "a measured pair.",
+        "Across about 3,000 neutral molecules, the study found mean similarity of 0.78 between two "
+        "calculated charge patterns for the same molecule. That figure measures agreement between Gasteiger "
+        "and quantum RESP estimates. It gives no measured accuracy for comparing two different molecules. "
+        "Locally, ESP-Sim 0.0.1 reports shape overlap from 0 to 1 and electrical overlap from -1 to 1 for a "
+        "pair aligned in the same coordinate frame. Neither has a pass threshold.",
         "The calculation compares two prealigned molecules in the positions supplied. A shape score near "
         "1 means they occupy similar space. For the electrical score, values near 1 mean similar "
         "positive and negative regions, while values near -1 mean opposite patterns. Changing the "
         "alignment can change both scores.",
         "https://doi.org/10.1021/acs.jcim.1c01535",
-        basis="ESP-Sim 0.0.1 shape and Gasteiger-charge electrostatic overlap for one prealigned ligand pair",
+        basis="ESP-Sim shape and charge-pattern overlap, with a published comparison between two charge models",
         significance=(
             "Two molecules can have much the same outline and still present different electrical "
             "surfaces to a binding partner. Seeing both scores helps explain why a resemblance may "
@@ -259,18 +396,17 @@ _METHODS = {
     ),
     "propka": Evidence(
         "published_benchmark",
-        "PROPKA 3.5.1 reports, per titratable group in the input, a predicted pKa and its separate reference model "
-        "pKa, with parameter and bond files pinned by SHA-256. Scale: the parameterization of Olsson, Sondergaard, "
-        "Rostkowski and Jensen (DOI 10.1021/ct100578z), whose published RMS deviations from measured protein residue "
-        "pKa are 0.79 (Asp, Glu), 0.75 (Tyr), 0.65 (Lys) and 1.00 (His). No error is recorded here for the 3.5.1 "
-        "release or bound-ligand groups. No pKa cutoff is applied; disulfide, covalently coupled and untitratable "
-        "groups get no value.",
+        "The published errors depended on the protein group. Root-mean-square deviations were 0.79 pKa "
+        "units for Asp and Glu, 0.75 for Tyr, 0.65 for Lys and 1.00 for His. These figures describe the "
+        "published parameter set. A separate test of release 3.5.1 or of groups on bound ligands has not "
+        "been verified here. The screen reports each eligible group's predicted and reference pKa "
+        "separately and applies no pass threshold.",
         "Each value estimates the pH at which a chemical group tends to switch between holding and "
         "releasing a proton. If the test pH is close to that value, the group's charge may be "
         "particularly sensitive to the conditions. Titrating that group can check the estimate for the "
         "structure of interest.",
         "https://pubmed.ncbi.nlm.nih.gov/26596171/",
-        basis="PROPKA 3.5.1 empirical group pKa on supplied coordinates, benchmarked on measured protein residue pKa",
+        basis="Published comparison of PROPKA estimates with measured protein residue pKa",
         significance=(
             "A binding or stability result can change with pH. Knowing which groups may change charge "
             "helps interpret differences between experiments performed in different solutions."
@@ -278,18 +414,17 @@ _METHODS = {
     ),
     "p2rank": Evidence(
         "published_benchmark",
-        "P2Rank 2.5.1 ranks candidate pockets on the nominated receptor, taking the B-factor model for a declared "
-        "X-ray structure and the AlphaFold profile, which excludes that feature, for a predicted, cryo-EM or NMR "
-        "source. Published top-n recovery on ligand-bound experimental structures was 71.6 per cent on COACH420 and "
-        "72.7 per cent on HOLO4K with the default model, and 71.2 per cent and 72.1 per cent without B-factors, taking "
-        "n as the ligand count and a centre within 4 A of a ligand atom as a hit. No cutoff is applied to either "
-        "reported pocket number.",
+        "The published default model recovered 71.6% of sites on COACH420 and 72.7% on HOLO4K. Without "
+        "B-factors the rates were 71.2% and 72.1%. A hit required a predicted center within 4 A of a ligand "
+        "atom, allowing as many top predictions as there were known ligands. The local P2Rank 2.5.1 screen "
+        "uses B-factors for X-ray structures and omits them for predicted, cryo-EM and NMR structures. The "
+        "study does not establish recovery rates for those other input types.",
         "The program ranks dents on a protein surface that could accommodate a small molecule. In the "
         "published tests on structures with known ligands, roughly seven in ten known sites were "
         "recovered among the top choices under the study's scoring rule. That rate does not give the "
         "chance that a particular candidate binds there.",
         "https://pmc.ncbi.nlm.nih.gov/articles/PMC10353840/",
-        basis="P2Rank 2.5.1 pocket ranking on one nominated receptor, benchmarked on ligand-bound structures",
+        basis="Recovery of known binding pockets on ligand-bound experimental structures",
         significance=(
             "A possible pocket gives structural evidence a location to check. Confirming where a "
             "molecule binds requires evidence for the actual protein and molecule."
@@ -297,18 +432,17 @@ _METHODS = {
     ),
     "openantigens": Evidence(
         "source_evidence",
-        "The pinned snapshot holds 5,328 human cell-surface and secreted targets; it is refused unless the metadata "
-        "declares 5,328 targets all ok and its three files match sizes 1,275,884, 4,168,724 and 1,844 bytes and pinned "
-        "SHA-256 digests, re-checked at each lookup and re-hashed on change. A lookup is an exact unsuffixed UniProt "
-        "accession match giving one of four topology buckets (GPI, Multipass, Secreted, Single-pass) and five "
-        "booleans: AlphaFold model, PDB, InterPro, family context, assembly needs. Binding and staining are not "
-        "scored, so no accuracy applies.",
+        "The snapshot catalogues 5,328 human targets. An exact UniProt identifier match retrieves the "
+        "protein's membrane or secreted class and flags for a predicted structure, deposited structure, "
+        "domain annotation, family context and assembly information. The November 1, 2026 snapshot is "
+        "checked against the publisher's file identities. These checks establish which records are present. "
+        "The index gives no accuracy estimate for candidate binding or tissue staining.",
         "The entry describes how the human protein is situated, such as whether it sits in a membrane or "
         "is secreted. Flags point to available structural or family information. An empty flag leaves a "
         "gap in this database release. Does the lookup show binding to the candidate? Only a binding "
         "experiment does.",
         "https://openantigens.org/portal_metadata.json",
-        basis="Pinned 2026-11-01 OpenAntigens human index coverage, held to pinned file sizes and SHA-256 digests",
+        basis="Coverage of human cell-surface and secreted proteins in the November 2026 OpenAntigens index",
         significance=(
             "A protein displayed on a cell can present a different surface from an isolated piece in "
             "solution. Its location helps explain why two experiments on the same named target might "
@@ -317,17 +451,19 @@ _METHODS = {
     ),
     "dimorphite_dl": Evidence(
         "published_benchmark",
-        "The screen enumerates the charge forms the pinned rule table allows for a nominated ligand in a declared pH "
-        "window, rule file fixed by SHA-256, precision factor 1.0, a 32-state budget that refuses rather than "
-        "truncates; each state carries its formal charge and no score. At pH 6.4 to 8.4 and the same precision, "
-        "Dimorphite-DL v1.0 returned exactly the expected states for 58.8% of its reference compounds, excess for "
-        "40.2% and incorrect for 0.9%. That study did not test the configured v2.1.0 release, and the code accepts any "
-        "window in 0 to 14.",
+        "Dimorphite-DL v1.0 returned exactly the expected charge forms for 58.8% of reference compounds, "
+        "extra forms for 40.2% and incorrect forms for 0.9%. The study used pH 6.4 to 8.4 and a precision "
+        "factor of 1.0. Those results do not directly validate the configured v2.1.0 release or every pH "
+        "window it accepts from 0 to 14. The local screen lists formal charges without probabilities and "
+        "withholds a result if the 32-state limit is exceeded.",
         "The output lists the charge forms allowed by the rules over the selected pH range. It gives no "
         "population fractions, so the first form listed need not be the most abundant. The earlier study "
         "often returned extra possibilities, and its figures describe a different software release.",
         "https://doi.org/10.1186/s13321-019-0336-9",
-        basis="Dimorphite-DL 2.1.0 SMARTS protonation rules, scored as v1.0 on its own development compounds",
+        basis=(
+            "Dimorphite-DL charge-form rules compared with expected states on the earlier release's "
+            "development set"
+        ),
         significance=(
             "Charge can influence how a molecule behaves in solution. Knowing that several forms are "
             "plausible helps a reader recognize when an interpretation depends on a single assumed form."
@@ -335,19 +471,19 @@ _METHODS = {
     ),
     "qupkake": Evidence(
         "published_benchmark",
-        "QupKake returns one microscopic pKa in pKa units per nominated site, at pinned revision f7a294e with xtb "
-        "6.4.1 on CPU and embedding seed 42. Two graph classifiers nominate acidic and basic sites at the released "
-        "strict zero-logit cut; a pair model regresses the value, under no band or pass cut. On five external "
-        "experimental sets the authors reported RMSE of 0.5 to 0.8 pKa units, varying by site and series. Declared "
-        "fit: 1,551,870 ChEMBL rows with ChemAxon estimates, then 5,637 experimental records split 80:20, with "
-        "Literature, Novartis and SAMPL separate.",
+        "The authors reported RMSE of 0.5 to 0.8 pKa units across five external experimental datasets. "
+        "Error varied with the site and chemical series. Training drew on 1,551,870 ChEMBL rows with "
+        "calculated estimates followed by 5,637 experimental records split 80:20. The Literature, Novartis "
+        "and SAMPL sets were kept separate. The local screen uses QupKake revision f7a294e with xtb 6.4.1 "
+        "to estimate acidity at each nominated site and applies no pass threshold.",
         "This value estimates how readily one particular site gains or loses a proton. A value near the "
         "assay pH means that uncertainty in the estimate could affect which charged form you expect. "
         "With several interacting sites, a single site's value cannot tell you the share of every form "
         "in the mixture.",
         "https://doi.org/10.1021/acs.jctc.4c00328",
         basis=(
-            "QupKake GFN2-xTB micro-pKa models at pinned revision f7a294e, read against the authors' external pKa sets"
+            "QupKake estimates of acidity at individual sites compared with five external experimental "
+            "datasets"
         ),
         significance=(
             "The same molecule can carry a different charge under different test conditions. That can "
@@ -357,18 +493,17 @@ _METHODS = {
     ),
     "sygma": Evidence(
         "published_benchmark",
-        "Each parent is expanded with pinned SyGMa 1.1.0 tables, 148 phase I and 27 phase II rules under fixed SHA-256 "
-        "digests, over 1 to 4 total cycles, one of each by default. A product's score multiplies the empirical rule "
-        "weights along its best permitted route, each above 0 and at most 1; ranks run within one parent, and a route "
-        "retaining 15 per cent or less of the parent's heavy atoms is dropped. The authors recovered 68 per cent of "
-        "observed metabolites on an independent set, 30 per cent inside the top three, recovery depending on the "
-        "enumeration settings.",
+        "The authors recovered 68% of observed metabolites somewhere in the predicted lists and 30% among "
+        "the top three. Recovery depends on which transformations the search allows. SyGMa 1.1.0 ranks "
+        "products within each starting molecule using 148 phase I and 27 phase II rules. It allows one to "
+        "four total cycles, with one of each phase by default. A route that retains 15% or less of the "
+        "parent's heavy atoms is dropped.",
         "The list shows possible products of chemical changes to the starting molecule. A higher rank "
         "gives a reason to look for a product in a sample. The published rules missed some products that "
         "were actually observed. Neither a high rank nor an omission establishes what the sample "
         "contains.",
         "https://doi.org/10.1002/cmdc.200700312",
-        basis="SyGMa 1.1.0 rule enumeration: the authors' independent recovery test of the published rule weights",
+        basis="SyGMa's published comparison of predicted products with independently observed metabolites",
         significance=(
             "The list can help interpret a new signal in a measurement by suggesting a possible "
             "identity. Keeping the search open to other products also matters when the signal has no "
@@ -377,18 +512,17 @@ _METHODS = {
     ),
     "prodigy_affinity": Evidence(
         "published_benchmark",
-        "prodigy._calculate builds the two named chain groups from complete standard protein residues, excluding "
-        "nonpolymer ones, and runs prodigy_prot with a 5.5 A interpartner heavy-atom contact radius at 25 C by "
-        "default, recording predicted_delta_g_kcal_mol and a derived dissociation constant in mol/L. Vangone and "
-        "Bonvin's 81-complex development set gave Pearson r 0.73 and RMSE 1.89 kcal/mol. Locally the reader reproduced "
-        "the authors' -13.069 kcal/mol on 1TIM, but on durvalumab fragment 5XJ4 it returned 142.8 nM at 25 C where "
-        "surface plasmon resonance measured 0.667 nM, about 214-fold weaker. No pass threshold.",
+        "On the 81 complexes used to develop the method, predicted and measured binding energies had a "
+        "Pearson correlation of 0.73 and RMSE of 1.89 kcal/mol. The local implementation reproduced the "
+        "published -13.069 kcal/mol for 1TIM. In a separate comparison for durvalumab fragment 5XJ4, it "
+        "predicted 142.8 nM at 25 C against a measured 0.667 nM, about 214-fold weaker. Calculations use "
+        "contacts within 5.5 A between the two named protein partners. No pass threshold is set.",
         "The calculation estimates how tightly two proteins bind from contacts in their modeled "
         "arrangement. A smaller predicted dissociation constant means tighter binding. In one local "
         "comparison the prediction was about 214 times weaker than the measurement. That example "
         "illustrates uncertainty without defining an error range for every pair.",
         "https://wenmr.science.uu.nl/prodigy/method",
-        basis="PRODIGY contact and non-interacting-surface fit, beside this repository's own antibody-fragment control",
+        basis="PRODIGY's fit on 81 measured complexes and a separate antibody-fragment comparison",
         significance=(
             "When two protein pairs have close predictions, a direct measurement on each under the same "
             "conditions can resolve which binds more tightly."
@@ -396,19 +530,18 @@ _METHODS = {
     ),
     "toxscan": Evidence(
         "published_benchmark",
-        "Reads a saved author CSV export: 26 yes/no classification labels and 5 numeric displays on the exporter's own "
-        "scale. Performance is the authors' mean test-set AUROC (Table S1) and fraction correct (Table S2), with "
-        "standard deviations over ten random-seed runs: Ames 0.879 (SD 0.016) and 87.6% (SD 1.2%); carcinogenicity "
-        "0.775 and 72.0%; hERG at the 10 micromolar IC50 cutoff 0.671 and 65.5%, and at 30 micromolar 0.670 AUROC yet "
-        "78.3% accuracy. No cut is applied to any label, and no local re-test exists.",
+        "Across ten runs, the authors reported ranking score (AUROC) and accuracy separately. Ames scored "
+        "0.879 and 87.6% (standard deviations 0.016 and 1.2%). Carcinogenicity scored 0.775 and 72.0%. For "
+        "hERG channel blocking, the 10 micromolar cutoff scored 0.671 and 65.5%, while the 30 micromolar "
+        "cutoff scored 0.670 and 78.3%. These figures come from Tables S1 and S2. The local reader imports "
+        "26 yes/no labels and five numeric outputs from a saved export without repeating that evaluation.",
         "Each yes or no is the published model's prediction for one specific test. The performance "
         "numbers describe how the model did across its test compounds. For example, overall accuracy "
         "rose when the heart-channel cutoff changed, while the model's ability to rank blockers above "
         "nonblockers barely changed. Neither number gives the chance of harm for this compound.",
         "https://doi.org/10.1021/acs.est.5c04614.s001",
         basis=(
-            "Per-endpoint AUROC and fraction correct from the ToxScan authors' own test partitions, keyed to export "
-            "columns"
+            "The ToxScan authors' test-set results for each exported safety endpoint"
         ),
         significance=(
             "Different safety questions require different tests. Knowing which label is backed by "
@@ -417,17 +550,16 @@ _METHODS = {
     ),
     "cypstrate": Evidence(
         "published_benchmark",
-        "The pinned CYPstrate v0.0.25 image, run offline on CPU, returns Substrate or Non-substrate for each nominated "
-        "molecule and each requested isoform, one to all nine supported human CYP isoforms, plus the MACCS Tanimoto "
-        "similarity to its nearest training compound, 0 to 1, with no cutoff. The authors report Matthews correlation "
-        "from 0.37 to 0.81 in best-performance mode, which may abstain, and from 0.32 to 0.70 in full-coverage mode, "
-        "which may not, on a stratified 20 per cent holdout of their 1,831-compound development set. Neither range is "
-        "retested here.",
+        "On a stratified 20% holdout from 1,831 compounds, agreement with observed substrate labels varied "
+        "by enzyme. Matthews correlation ranged from 0.37 to 0.81 when the model could leave uncertain "
+        "calls unanswered and from 0.32 to 0.70 when it answered every case. Those ranges are from the "
+        "authors' study. The local v0.0.25 screen reports a call for each of up to nine enzymes and a "
+        "separate 0-to-1 similarity to the closest training compound.",
         "Each label predicts whether one named liver enzyme can act on the compound. The similarity "
         "score shows how much the molecule resembles the nearest training example. The study reported "
         "different results across enzymes and across modes that allow or suppress an uncertain answer.",
         "https://doi.org/10.3390/molecules26154678",
-        basis="CYPstrate per-isoform substrate classifiers: the authors' own holdout from their 1,831-compound set",
+        basis="CYPstrate predictions tested on compounds held out from the authors' enzyme dataset",
         significance=(
             "Knowing which enzyme may process a compound helps interpret a metabolism experiment. The "
             "rate of breakdown and whether the compound blocks that enzyme are separate questions."
@@ -435,19 +567,18 @@ _METHODS = {
     ),
     "bayesherg": Evidence(
         "published_benchmark",
-        "Mean hERG-blocker probability, 0 to 1, over 30 Monte Carlo dropout draws of the digest-pinned GIST-CSBL "
-        "checkpoint on CPU, unseeded upstream; its two variance terms must reconcile with mean(p)(1-mean(p)) to a "
-        "relative tolerance of 1e-5. On the authors' external set 1 (44 compounds, blocker set by an IC50 cutoff of 10 "
-        "micromolar) it identified 25 of 30 blockers, 83.3% sensitivity, and 12 of 14 nonblockers, 85.7% specificity. "
-        "Local controls returned 0.9593 for dofetilide and 0.000003 for ethanol on two runs. No probability cut is "
-        "applied.",
+        "On the authors' external panel at a 10 micromolar cutoff, BayeshERG identified 25 of 30 blockers "
+        "and correctly cleared 12 of 14 nonblockers (83.3% sensitivity and 85.7% specificity). Two local "
+        "control runs gave scores of 0.9593 for dofetilide and 0.000003 for ethanol. Those controls check "
+        "the installation on two examples. For a new input the screen averages 30 model draws into a 0-to-1 "
+        "score and applies no pass threshold.",
         "A value nearer 1 means the model favors a positive call for blocking a heart potassium channel. "
         "On the authors' 44-compound test it detected 25 of 30 blockers and correctly cleared 12 of 14 "
         "nonblockers. Variation between model runs reflects how the model behaves on this input. A "
         "channel measurement checks the compound itself.",
         "https://doi.org/10.1093/bib/bbac211",
         basis=(
-            "One published external hERG panel for the pinned BayeshERG checkpoint, read as a 30-draw Monte Carlo mean"
+            "BayeshERG predictions compared with channel-block measurements for 44 external compounds"
         ),
         significance=(
             "This channel helps heart cells reset electrically between beats. A predicted block can "
@@ -457,19 +588,18 @@ _METHODS = {
     ),
     "delphi_psr": Evidence(
         "published_benchmark",
-        "The pinned checkpoint, Zenodo 21823887, 7,204,447 verified bytes, is a four-layer eight-head transformer over "
-        "one-hot VH and VL windows of 135 residues each plus the IMGT 105-117 HCDR3 of up to 25, returning the softmax "
-        "probability of the assay pass class, bounded to 0-1. The Institute for Protein Innovation's registry reports "
-        "mean ROC AUC 0.8821, SD 0.0312, in 10-fold internal validation on private paired antibodies; nothing here "
-        "checks it. At most 64 pairs are scored on CPU. No cutoff is applied and no held-out error against a measured "
-        "PSR exists here.",
+        "The provider reports mean ROC AUC 0.8821, with standard deviation 0.0312, across ten internal "
+        "validation folds on private paired antibodies. This measures how well the model ranked pass and "
+        "fail labels for the provider's assay. Independent performance against measured results has not "
+        "been verified here. The local screen returns a 0-to-1 score per paired antibody from the pinned "
+        "DELPHI v4 checkpoint, for up to 64 pairs, without applying a cutoff.",
         "The model scores whether an antibody sequence resembles ones that passed a laboratory test for "
         "sticking to unrelated proteins. Higher means cleaner on this test. A lower score suggests "
         "stickier behavior. This is not the viscosity model's 0 to 1 range, and the provider's ranking "
         "result does not establish a pass probability for this particular antibody.",
         "https://github.com/proteininnovation/delphi/blob/f3ce7ff9f87c673dd7ad4677d142edf9166d5e81/"
         "config/model_registry.yaml#L209-L223",
-        basis="Provider-reported cross-validated discrimination of the pinned DELPHI v4 paired one-hot PSR checkpoint",
+        basis="The provider's cross-validated antibody assay results for the DELPHI v4 checkpoint",
         significance=(
             "Binding to unrelated material can contribute to a signal attributed to the intended target. "
             "A separate measurement of this kind of stickiness helps interpret that signal."
@@ -477,19 +607,18 @@ _METHODS = {
     ),
     "ligand_caco2": Evidence(
         "published_benchmark",
-        "Two signed native model scores per compound, efflux ratio from Caco2ER and apparent permeability from "
-        "Caco2Papp, come from the pinned AstraZeneca GNN-MTL checkpoint (Zenodo 16948542, SHA-256 and length fixed) "
-        "under a runtime pinned to Chemprop 2.3.1, qualified against the published Chemprop 2.1.0 artifact; the two "
-        "MDCK heads stay hidden. On external NMMPDB macrocycles the published baseline reached Spearman 0.40 for "
-        "permeability and 0.19 for efflux, before that checkpoint was retrained on proprietary rows. Any finite value "
-        "is taken; no units, no cutoff.",
+        "On external NMMPDB macrocycles, the published model's rank correlation with measured permeability "
+        "was 0.40 and with measured efflux was 0.19. The checkpoint used here was subsequently retrained on "
+        "proprietary data, so those figures describe the earlier model. The local screen returns the two "
+        "Caco-2 scores separately on their native scales, with no supplied physical units or pass "
+        "threshold.",
         "The two scores rank how a compound may move across a layer of cells and how strongly transport "
         "may favor the return direction. The external study of an earlier model tracked permeability "
         "rankings modestly and efflux rankings weakly. A bidirectional cell assay measures transport in "
         "both directions for the actual compound.",
         "https://doi.org/10.1021/acsomega.5c04861.s001",
         basis=(
-            "AstraZeneca Caco-2 GNN-MTL: external macrocycle test of an earlier model, not of the retrained checkpoint"
+            "Caco-2 permeability and efflux rankings from an external macrocycle test of an earlier model"
         ),
         significance=(
             "A compound can act strongly in a test tube yet cross a cell barrier poorly. The two scores "
@@ -498,18 +627,17 @@ _METHODS = {
     ),
     "spyrmsd": Evidence(
         "published_benchmark",
-        "spyrmsd 0.9.0 symmrmsd runs with center and minimize both off, so the value is the smallest heavy-atom "
-        "root-mean-square deviation in A between the redocked pose and its experimental reference in their declared "
-        "common frame, minimized only over element- and heavy-isotope-labelled graph mappings, for 1 to 256 heavy "
-        "atoms in one connected fragment and at most 4,096 mappings. The record's published comparison on 40,439 "
-        "redocked poses agreed with Open Babel to within 0.00005 A, checking the arithmetic, not pose recovery. No "
-        "pass threshold applies anywhere.",
+        "On 40,439 redocked poses, the published distance calculation agreed with Open Babel to within "
+        "0.00005 A. That checks the calculation. How often a docking program recovers an experimental pose "
+        "is a separate comparison. The local spyrmsd 0.9.0 screen compares heavy atoms in the supplied "
+        "common frame, allowing equivalent atom assignments without moving the pose. It accepts a connected "
+        "fragment of 1 to 256 heavy atoms and up to 4,096 mappings. It sets no pass distance.",
         "This distance summarizes how far the heavy atoms of a docked molecule lie from their positions "
         "in the experimental reference. Smaller means a closer match in the supplied coordinate frame. "
         "Equivalent atoms can swap labels without increasing the distance. The published comparison "
         "checked the distance calculation itself.",
         "https://doi.org/10.1186/s13321-020-00455-2",
-        basis="Symmetry-corrected heavy-atom pose RMSD checked against an independent RMSD implementation",
+        basis="Pose-distance calculation checked against an independent RMSD implementation",
         significance=(
             "Comparing a prediction with a known position shows whether the docking poses reproduce that "
             "example. It helps judge how much interpretation to place on proposed contacts in similar "
@@ -518,18 +646,17 @@ _METHODS = {
     ),
     "protein_sol": Evidence(
         "published_benchmark",
-        "Nothing is computed here. The reader parses the native seq_prediction.txt, requires exactly the columns ID, "
-        "percent-sol, scaled-sol, population-sol and pI, and accepts a row within 0 to 1 for scaled-sol and "
-        "population-sol, 0 to 100 for per cent and pH 0 to 14; all four values are kept, scaled-sol is the stored "
-        "unit, and matching needs at least 21 standard residues. The record cites Hebditch et al. 2017 correlation "
-        "0.621 with measured E. coli cell-free solubility on the data used to fit the model; no held-out error is "
-        "verified and no threshold applies.",
+        "Hebditch and colleagues reported a correlation of 0.621 with measured solubility in a bacterial "
+        "cell-free system. These measurements helped fit the model. An independent error estimate is "
+        "unavailable here. The local screen reads a saved Protein-Sol report for a sequence with at least "
+        "21 standard residues, preserving its percent solubility, scaled score, population reference and "
+        "estimated isoelectric point. No pass threshold is applied.",
         "A higher score means the protein sequence resembles sequences that stayed more soluble in the "
         "study's bacterial cell-free system. The score is scaled from 0 to 1. A value of 0.8 does not "
         "mean that 80 percent of a prepared sample will dissolve. The intended solution and expression "
         "conditions need their own measurement.",
         "https://doi.org/10.1093/bioinformatics/btx345",
-        basis="Protein-Sol's own native report, read back after its fit to Niwa cell-free solubility data",
+        basis="Protein-Sol predictions compared with measurements from the dataset used to fit the model",
         significance=(
             "Only the dissolved portion of a sample is available for many measurements. Knowing the "
             "amount that stays in solution helps distinguish a preparation problem from a weak "
@@ -538,20 +665,18 @@ _METHODS = {
     ),
     "cellprofiler": Evidence(
         "reference_dependent",
-        "The digest-pinned CPU-only CellProfiler 4.2.8 image runs UnmixColors with its hematoxylin and DAB presets, "
-        "then MeasureImageIntensity inside the supplied mask; mean and median DAB are kept only within 0 to 1 on "
-        "CellProfiler's normalized scale (arbitrary units) with a matching masked-pixel count. The reported figure is "
-        "the signed test-minus-negative mean DAB. The negative field must be an isotype or no-primary control matching "
-        "on material, specimen, tissue, region, batch and acquisition, with a different reagent. No cut or diagnostic "
-        "accuracy exists.",
+        "The test and control are two observed image fields. The reported difference is test mean DAB "
+        "staining minus control mean DAB staining inside the supplied tissue masks. The negative field must "
+        "be an isotype or no-primary control matched for specimen, tissue, region, batch, material and "
+        "acquisition. CellProfiler 4.2.8 reports the individual means and medians on a normalized 0-to-1 "
+        "scale. No diagnostic threshold or accuracy estimate is established for the difference.",
         "The screen subtracts the control's average brown staining from the test region's average on the "
         "same arbitrary brightness scale. A positive difference means stronger staining in the test "
         "region, while a negative value means stronger staining in the control. Repeated fields show how "
         "consistent the difference is. Binding specificity needs separate evidence.",
         "https://cellprofiler-manual.s3.amazonaws.com/CPmanual/UnmixColors.html",
         basis=(
-            "Masked-region DAB stain intensity from CellProfiler 4.2.8 unmixing, against a matched reagent control "
-            "field"
+            "Average staining in the test image compared with a matched reagent control field"
         ),
         significance=(
             "A brown region can appear in a control too. Comparing the same tissue and acquisition "
@@ -561,18 +686,18 @@ _METHODS = {
     ),
     "epa_httk": Evidence(
         "published_benchmark",
-        "httk 2.7.4 draws 1,000 adults aged 18 to 79 by direct NHANES resampling and reports 5th, 50th and 95th "
-        "percentile plasma steady-state concentration in mg/L from the 3compartmentss model at a fixed 1 mg/kg/day "
-        "oral intake, in vitro uncertainty off. It runs only on measured human clearance with p at most 0.05 and "
-        "unbound plasma fraction 1e-4 to 1. An earlier httk study of 74 drugs and 11 environmental chemicals reported "
-        "R-squared about 0.34 against human steady-state concentrations inferred at that intake; this configuration's "
-        "coverage is unverified.",
+        "An earlier study of 74 drugs and 11 environmental chemicals reported R-squared about 0.34 against "
+        "human steady-state plasma concentrations inferred at an intake of 1 mg/kg/day. Coverage of the "
+        "current configuration's predicted range remains unverified. The local httk 2.7.4 simulation uses "
+        "1,000 modeled adults aged 18 to 79, measured human clearance and plasma binding, and the same "
+        "fixed intake. It reports the 5th, 50th and 95th percentiles in mg/L without propagating "
+        "laboratory-input uncertainty.",
         "The three values mark the low, middle and high parts of the predicted steady-state plasma "
         "concentrations for simulated adults at one daily intake. They describe variation among those "
         "simulations. They do not give the probability that an actual person's concentration lies in "
         "this range, and the current configuration has no verified coverage estimate.",
         "https://pmc.ncbi.nlm.nih.gov/articles/PMC4560038/",
-        basis="EPA httk 2.7.4 adult-population oral simulation on measured human clearance and plasma binding inputs",
+        basis="Earlier comparison of EPA httk exposure estimates with concentrations inferred from human data",
         significance=(
             "Different people can reach different circulating concentrations at the same intake. Showing "
             "that spread makes clear what a single average would hide when comparing exposure estimates."
@@ -580,18 +705,17 @@ _METHODS = {
     ),
     "canagliflozin_pbpk": Evidence(
         "reference_dependent",
-        "The control simulates a 188 mg oral dose over 170 hours with canagliflozin SBML model 0.8.0 under "
-        "libroadrunner 2.11.0, reporting six first-day peaks in umol/L for gut lumen, liver tissue, kidney plasma and "
-        "venous plasma plus venous M5 and M7, and excreta in umol. Seven-day recovery is converted to per cent of "
-        "molar dose beside FDA review means of 32.5% in urine and 60.4% in feces from 6 participants; the recorded "
-        "0.8.0 run gave 30.37% and 57.58%, low by 2.13 and 2.82 points. The authors used 22 clinical studies for "
-        "calibration and evaluation.",
+        "The recorded simulation recovered 30.37% of the dose in urine and 57.58% in feces. The study means "
+        "were 32.5% and 60.4%, differences of 2.13 and 2.82 percentage points. This is a check on a "
+        "familiar drug in a model developed and evaluated using 22 clinical studies. The control runs model "
+        "0.8.0 at a fixed 188 mg oral dose over 170 hours and also reports six first-day concentration "
+        "peaks. It gives no estimate for a new candidate.",
         "This reference run always simulates the same drug. Its predicted recovery in urine and feces "
         "came within about two to three percentage points of the study averages. The study also "
         "contributed to model development, so agreement here checks expected behavior on a familiar "
         "case.",
         "https://doi.org/10.20944/preprints202601.2095.v1",
-        basis="Fixed 188 mg oral canagliflozin control on the pinned 0.8.0 SBML model against its own recovery study",
+        basis="Canagliflozin model check against seven-day recovery measured in six study participants",
         significance=(
             "A reference run makes changes in the installed simulation easier to notice. Confidence in a "
             "different compound still depends on evidence for that compound."
@@ -599,17 +723,16 @@ _METHODS = {
     ),
     "pksim": Evidence(
         "reference_dependent",
-        "For one nominated compound the screen runs a prepared individual human PK-Sim 12.3.173 model, refusing "
-        "population runs, reading each selected output path from the exported CSV: peak concentration is the largest "
-        "value on that grid, peak time is the grid point where it occurs, with no fitted maximum or extrapolation, and "
-        "the trapezoidal AUC covers only the sampled interval, in the export's own concentration and time units. No "
-        "cutoff, dose target or exposure band is applied, and this repository records no comparison with measured "
-        "concentrations.",
+        "No comparison with measured concentrations is recorded for the selected model. For one simulated "
+        "individual, PK-Sim 12.3.173 reports the highest exported concentration and its sampled time. The "
+        "area under the curve covers only the sampled interval, using the export's concentration and time "
+        "units. The screen fits no peak between time points and applies no exposure cutoff. Population runs "
+        "are excluded.",
         "The curve predicts concentrations over time for the selected person, dose, and blood or tissue "
         "location. The displayed peak is the largest value in the exported file. A coarse grid can step "
         "straight over the true peak. The area under the curve covers only the times shown.",
         "https://docs.open-systems-pharmacology.org/working-with-pk-sim/pk-sim-documentation/pk-sim-simulations",
-        basis="One configured individual human PK-Sim 12.3.173 simulation read off its own exported time grid",
+        basis="Concentration estimates taken at the exported times of one configured PK-Sim simulation",
         significance=(
             "Peak concentration and the length of exposure answer different questions. The time points "
             "and sampling location determine which measured concentration curve makes a fair comparison."
@@ -617,17 +740,17 @@ _METHODS = {
     ),
     "scscore": Evidence(
         "published_benchmark",
-        "Each molecule scores 1 to 5 as 1 plus 4 times the sigmoid of the released full-Reaxys 1024-bit Boolean "
-        "network output, on a 1024-bit radius-2 chiral Morgan fingerprint, weights pinned by SHA-256. In one "
-        "comparison of 2 to 256 candidates it adds dense ranks, lowest complexity first, ties sharing a rank, only if "
-        "all scored. Training signal: product-over-reactant ordering over roughly 12 million Reaxys reactions; the "
-        "release scored products above their reactants on 90.8% of held-out pairs. No cutoff exists and no error "
-        "against measured cost is recorded.",
+        "SCScore ranked the product above its reactant in 90.8% of held-out pairs. Training used roughly 12 "
+        "million Reaxys reactions, so this comparison tests reaction ordering rather than agreement with "
+        "measured cost or yield. The released full-Reaxys network uses a 1024-bit radius-2 chiral Morgan "
+        "fingerprint and verified weights. Scores run from 1 to 5. For 2 to 256 candidates, the screen ranks all "
+        "successful results from lowest complexity up, with ties sharing a rank. It withholds the ranking if any "
+        "score is missing and sets no cutoff.",
         "A score closer to 5 means the molecule looks more complex under patterns learned from published "
         "reactions. The model learned how starting materials and products compare. It supplies no "
         "recipe, number of steps, yield or cost for the proposed molecule.",
         "https://doi.org/10.1021/acs.jcim.7b00622.s001",
-        basis="SCScore full-Reaxys 1024-bit Boolean network, ordered on held-out Reaxys product and reactant pairs",
+        basis="SCScore's complexity ranking tested on held-out Reaxys reaction pairs",
         significance=(
             "Molecules with similar scores can differ considerably in the effort needed to make them. "
             "Reviewing an actual route can change which candidate is practical to obtain."
@@ -635,17 +758,17 @@ _METHODS = {
     ),
     "molprobity_geometry": Evidence(
         "reference_dependent",
-        "CCTBX 2025.11 Ramalyze and Rotalyze give favored, allowed and outlier counts for backbone and side-chain "
-        "torsions on their own denominators, as outlier per cent; Probe2 gives serious clashes per 1,000 eligible "
-        "atoms after Reduce2 rebuilds hydrogens with flips off, cross-checked against CCTBX's own clashscore. Rotalyze "
-        "reads the 8000 rotamer tables; the torsion references are the quality-filtered MolProbity Top8000 "
-        "distributions, while Probe2 reads the submitted positions. No percentile, combined score or cutoff is "
-        "computed; no held-out error exists.",
+        "The backbone and side-chain angle checks use quality-filtered MolProbity Top8000 reference "
+        "distributions. CCTBX 2025.11 reports favored, allowed and outlier counts, with each outlier percentage "
+        "calculated over the sites eligible for that check. Rotalyze uses the 8000 rotamer tables. Separately, "
+        "Probe2 counts serious clashes per 1,000 eligible atoms after Reduce2 rebuilds hydrogens with flips off. "
+        "That result was cross-checked against CCTBX's own clashscore. The panel reports no combined score, "
+        "percentile, pass cutoff or predictive error rate.",
         "The three results highlight unusual backbone angles, side-chain angles and close contacts "
         "between atoms. Each uses its own count and scale. An outlier indicates a place to inspect in "
         "the model. On its own it cannot establish that the protein adopts a different shape.",
         "https://pmc.ncbi.nlm.nih.gov/articles/PMC5734394/",
-        basis="Three CCTBX 2025.11 whole-model readouts: two MolProbity torsion references and a Probe2 clashscore",
+        basis="MolProbity geometry references and a CCTBX cross-check of the Probe2 clashscore",
         significance=(
             "A questionable local arrangement can affect a proposed contact even when the rest of a "
             "structure looks plausible. The location of an outlier helps decide which structural claims "
@@ -654,18 +777,19 @@ _METHODS = {
     ),
     "tnp_profile": Evidence(
         "reference_dependent",
-        "Six descriptors on TNP's NanoBodyBuilder2 model of the VHH: total CDR length and CDR3 length in residues; "
-        "CDR3 compactness in residues per A; and the PSH, PPC and PNC patch scores on TNP's scale, Kyte-Doolittle "
-        "hydrophobicity, pH 7.4. Each carries the release's flag, calibrated on 36 clinical-stage VHHs that also sat "
-        "in its 108-domain Fc-fusion panel. On the archived caplacizumab VHH1 model TNP reproduced both loop lengths, "
-        "but its published positive-charge score, 0.5694 amber, recalculated to 0.0000 green. No developability-assay "
-        "accuracy is recorded.",
+        "On the archived caplacizumab VHH1 model, TNP 0.1.0 reproduced both reported loop lengths. The "
+        "positive-charge score changed from the published 0.5694 (amber) to 0.0000 (green) on recalculation. The "
+        "release's flags were calibrated on 36 clinical-stage VHHs included in its 108-domain Fc-fusion panel. "
+        "The six descriptors cover total CDR and CDR3 lengths in residues, CDR3 compactness in residues per "
+        "angstrom, and the PSH, PPC and PNC patch scores on TNP's own scale. These use the NanoBodyBuilder2 "
+        "model, Kyte-Doolittle hydrophobicity and pH 7.4. Accuracy against a developability assay remains "
+        "unverified.",
         "This single-domain antibody profile compares loop lengths, packing and surface patches with a "
         "set of antibodies that reached clinical studies. A flag means a feature is unusual for that "
         "group. The sequence fixes the loop lengths, while the estimated patches can change when a "
         "different structure is used.",
         "https://doi.org/10.1038/s42003-026-09594-y",
-        basis="TNP 0.1.0 descriptor flag ranges calibrated on 36 clinical-stage VHH domains",
+        basis="TNP descriptor ranges derived from 36 clinical-stage VHH antibody domains",
         significance=(
             "A comparison with familiar antibodies can highlight an unusual feature worth examining. An "
             "independent measurement can show whether that feature actually affects the behavior of the "
@@ -674,17 +798,17 @@ _METHODS = {
     ),
     "vina_pose": Evidence(
         "reference_dependent",
-        "RunPoses.score matches every mmCIF heavy atom uniquely to both prepared PDBQT files within 0.000501 A per "
-        "axis, checks the ligand is in the box, then runs the located Vina binary as --score_only --scoring vina --cpu "
-        "1 --seed 1 --spacing 0.375 under a 120 second cap, records its SHA-256, refuses any version but 1.2.7 and "
-        "reads the Estimated Free Energy of Binding in kcal/mol. Trott and Olson fitted the function on PDBbind "
-        "affinities. Locally 1IEP imatinib scored -12.513; a 3 A shift raised it to +72.033. No pass threshold, no "
-        "held-out affinity error.",
+        "In a local control, imatinib in its 1IEP pose scored -12.513 kcal/mol. Moving it by 3 angstroms changed "
+        "the score to +72.033. This shows sensitivity to the supplied coordinates. Trott and Olson fitted the "
+        "scoring function to PDBbind affinities, but this local comparison establishes no held-out affinity "
+        "error or pass threshold. Only Vina 1.2.7 is accepted. The reader checks the ligand is inside the box "
+        "and uniquely matches each mmCIF heavy atom to both prepared PDBQT files within 0.000501 angstroms per "
+        "axis before rescoring.",
         "This calculation scores the supplied position of the molecule. More negative values mean the "
         "scoring rules favor that arrangement. An unfavorable value can reflect atoms placed too close "
         "together. Small differences between scores do not establish which compound binds more tightly.",
         "https://doi.org/10.1002/jcc.21334",
-        basis="AutoDock Vina 1.2.7 score-only rescoring of a pose checked atom by atom against its structure",
+        basis="AutoDock Vina 1.2.7 score for a supplied pose, checked before and after a known displacement",
         significance=(
             "Two placements of the same molecule can receive very different scores. Inspecting the pose "
             "can reveal when a ranking depends on the placement rather than a real difference between "
@@ -693,18 +817,19 @@ _METHODS = {
     ),
     "ligand_alerts": Evidence(
         "reference_dependent",
-        "Runs PAINS A, B, C (Baell and Holloway 2010), BRENK (Brenk et al. 2008) and the NIH set from RDKit's local "
-        "FilterCatalogParams; any match is a hit at threshold 0, a module convention. Windows: MolWt at most 500 Da; "
-        "Wildman-Crippen MolLogP at most 5, Lipinski 1997's ClogP cut read on another estimator whose MLogP cut is "
-        "4.15; NHOHCount at most 5, NOCount at most 10, the counts that rule used; QED at least 0.5 and synthetic "
-        "accessibility at most 6.0 on Ertl and Schuffenhauer's 1-to-10 scale, defaults with no pass mark. No "
-        "interference rate is measured.",
+        "A hit means the supplied structure matches a listed pattern. The screen has no measured rate for "
+        "predicting assay interference. It uses the PAINS A, B and C lists (2010), BRENK (2008) and the NIH list "
+        "from RDKit. Any match counts under a program threshold of 0. The separate property windows use mass up "
+        "to 500 Da, MolLogP up to 5, NHOHCount up to 5 and NOCount up to 10. The 1997 Lipinski lipophilicity "
+        "limits depend on the estimator: ClogP 5 and MLogP 4.15. This implementation uses Wildman-Crippen "
+        "MolLogP. QED at least 0.5 and synthetic accessibility up to 6.0 on a 1-to-10 scale are program "
+        "defaults. They supply no experimental pass mark.",
         "A flag identifies a chemical pattern associated with interference in some tests. The same "
         "pattern can occur in a compound with real activity. The size and other property limits are "
         "screening conventions. A molecule outside a window needs interpretation in the context of the "
         "intended experiment.",
         "https://www.rdkit.org/docs/GettingStartedInPython.html#filtering-unwanted-substructures",
-        basis="RDKit FilterCatalog substructure hits plus Lipinski-style descriptor windows on the parsed SMILES",
+        basis="Published substructure alert lists and property rules applied to the supplied molecule",
         significance=(
             "A second assay with a different way of detecting activity can help distinguish a real "
             "result from interference. This avoids discarding or advancing a molecule on its structure "
@@ -713,17 +838,17 @@ _METHODS = {
     ),
     "peptide_rbc_evidence": Evidence(
         "source_evidence",
-        "One measured hemolysis percentage per row, 0 to 100 per cent, with its concentration in uM, ug/mL or mg/mL "
-        "and exposure time in minutes, both positive. A row is admitted only where controls_qc reads accepted; failed, "
-        "not_reported and blank each refuse it with a named blocker. Species must be one of nine and matrix either "
-        "washed_rbc or whole_blood. Replicates stay separate rows and are never averaged; the record counts qualified "
-        "observations and the human subset. Nothing is fitted or unit-converted and no cutoff is applied, so no model "
-        "error applies.",
-        "The percentage records how many red blood cells broke open in the source test at its stated "
+        "Each admitted row contains a measured hemolysis percentage from 0 to 100. The source must mark its "
+        "controls as accepted. Failed, unreported or blank control status leaves the row blocked. Each "
+        "measurement retains its positive concentration (uM, ug/mL or mg/mL), positive exposure time in minutes, "
+        "species (one of nine) and sample type (washed red cells or whole blood). The reader counts qualifying "
+        "observations and the human subset. Replicates remain separate. No units are converted, no model is "
+        "fitted and no cutoff is applied.",
+        "The percentage describes the extent of red blood cell breakage reported by the source test at its stated "
         "concentration and exposure time. Read each repeat alongside its controls. A low value in one "
         "setting leaves the result in another buffer or another species open.",
         basis=(
-            "User-supplied red-cell hemolysis readings admitted only where the source reported accepted assay controls"
+            "Supplied red-cell hemolysis readings with accepted controls for the reported assay"
         ),
         significance=(
             "This is direct evidence about the particular preparation tested. Matching those conditions "
@@ -732,16 +857,15 @@ _METHODS = {
     ),
     "solubility": Evidence(
         "source_evidence",
-        "This reads a solubility.tsv or solubility.csv beside a run; a file past 1,048,576 bytes or past 32 rows is "
-        "withheld whole, not trimmed, and a row is stored only with a finite numeric score plus both a method and a "
-        "source, since a bare number has no scale and an unsourced one cannot be traced. Two differing score columns "
-        "in one row, or two differing method or unit cells, are refused rather than reconciled, and a native "
-        "Aggrescan3D per-residue CSV is refused outright. No cross-method threshold is applied, so this reader has no "
-        "accuracy figure of its own.",
+        "The reader checks whether each reported score can be traced to a method and source. It supplies no "
+        "independent accuracy estimate or shared pass threshold across methods. It accepts a finite numeric "
+        "score from the run's solubility.tsv or solubility.csv. Conflicting scores, method names or units block "
+        "a row. An entire file is withheld when it exceeds 1,048,576 bytes or 32 rows. A native per-residue "
+        "Aggrescan3D export uses a different format and is rejected.",
         "Each row carries a result from the named source. Check what the method measured or predicted "
         "and which way its scale runs. Scores from different methods may describe different properties, "
         "such as clumping or the amount that remains dissolved.",
-        basis="Run-supplied solubility or aggregation rows kept with each producer's own method, study and scale",
+        basis="Supplied solubility or aggregation results traced to each study's method and scale",
         significance=(
             "Comparing like measurements avoids ranking two candidates simply because their studies used "
             "different scales. A measurement in the intended formulation can settle a disagreement that "
@@ -750,17 +874,17 @@ _METHODS = {
     ),
     "toxicology_table": Evidence(
         "source_evidence",
-        "Reads toxicology.tsv ahead of toxicology.csv. Cells must be nanomolar; a micromolar cell is never rescaled, "
-        "and a column named only for the protein or the analyte needs an explicit nM unit cell first. Ten axes: hERG, "
-        "NaV1.5, five CYPs, P-gp, BCRP and BSEP. A reading at or below 10,000 nM is a hit, the same cut on every axis, "
-        "stored as program_convention_10uM and marked NOT A PUBLISHED THRESHOLD. The lowest finite non-negative cell "
-        "is the reading, n_readings counts that axis's cells, and a bound decides only when every value it admits "
-        "falls on one side.",
+        "The panel compares each reading with a program convention of 10,000 nM. A value at or below the line is "
+        "flagged, and a bound decides only when every value it admits falls on one side. The threshold is shared "
+        "across all ten axes and has no published calibration here. They comprise hERG, NaV1.5, five CYPs, P-gp, "
+        "BCRP and BSEP. Each axis reports its lowest finite, non-negative reading and its count. The reader "
+        "prefers toxicology.tsv over toxicology.csv and requires nanomolar units. A column labelled only with a "
+        "protein or analyte name needs an explicit nM unit. Micromolar entries are rejected.",
         "Each entry is a reported concentration for an assay on a named protein. A smaller concentration "
         "means the reported effect occurred at a lower concentration in that assay. The project's 10 "
         "micromolar line flags results for review. A bound that straddles the line decides nothing about "
         "which side contains the true value.",
-        basis="Operator-supplied nanomolar panel readings and inequality bounds for ten named off-target proteins",
+        basis="Supplied nanomolar measurements and upper or lower bounds for ten off-target proteins",
         significance=(
             "The assay name, units and any greater-than or less-than sign affect how the result can "
             "guide follow-up. A flagged laboratory measurement alone cannot establish harm at a "
@@ -838,45 +962,51 @@ for _key, (_basis, _summary, _interpretation, _significance) in {
 
 # These are computations with an observable reference, or readings from the original
 # assay. Their error is defined by that reference, measurement or experimental setting.
-def _group(keys: str, status: str, basis: str, summary: str, interpretation: str, significance: str = "") -> None:
-    evidence = Evidence(status, summary, interpretation, basis=basis, significance=significance)
+def _group(
+    keys: str, status: str, basis: str, summary: str, interpretation: str, significance: str = "",
+    *, source: str = "",
+) -> None:
+    evidence = Evidence(status, summary, interpretation, source=source, basis=basis, significance=significance)
     for key in keys.split():
         _METHODS[key] = evidence
 
 
 _group(
     "octant", "source_evidence",
-    "Published Octant measurements of CYP3A4 inhibition for the same compound",
-    "The lookup reports the middle IC50 value in nanomolar for an exact chemical identifier match, together with "
-    "the number of readings. The converted release contains 1,084 rows and reports no spread for that median. "
-    "Reads the converted CYP3A4 subset built from the OpenADMET Octant inhibition release under CC BY 4.0, whose "
-    "potency column is a negative log10 molar pIC50 turned into nanomolar before storage; the unconverted table "
-    "is refused at lookup, so a 6 cannot be read as 6 nanomolar when it means 1,000. The 10,000 nanomolar cut "
-    "stored beside the reading is this program's convention. The release measures CYP3A4 only.",
+    "Octant CYP3A4 measurements of inhibition for the same compound",
+    "For an exact chemical identifier match, the lookup reports the median of that compound's nanomolar IC50 "
+    "readings and how many were available. The converted release contains 1,084 rows and reports no spread for "
+    "that median. Reads the converted CYP3A4 subset built from the OpenADMET Octant inhibition release under CC "
+    "BY 4.0, whose potency column is a negative log10 molar pIC50 turned into nanomolar before storage; the "
+    "unconverted table is refused at lookup, so a 6 cannot be read as 6 nanomolar when it means 1,000. The "
+    "10,000 nanomolar cut stored beside the reading is this program's convention. The release measures CYP3A4 "
+    "only.",
     "The database reports how much of this exact compound was needed to halve the activity of CYP3A4, an enzyme "
-    "involved in breaking down many medicines. A smaller concentration means stronger inhibition in that test. If "
-    "there are several readings, the middle value and the count are shown. Their spread is unknown.",
+    "involved in breaking down many medicines. A smaller concentration means stronger inhibition in that test. "
+    "If there are several readings, the middle value and the count are shown. The spread is unknown, and the "
+    "other nine safety proteins are outside this lookup.",
     "The result helps flag a potential interaction with medicines that use the same enzyme. Whether it matters in "
     "practice depends partly on the concentration the compound reaches.",
 )
 _group(
     "chembl_panel", "source_evidence",
-    "Published ChEMBL measurements for the compound, grouped by assay and by what was measured",
-    "For exact nanomolar IC50, Ki or Kd measurements, each assay and endpoint keeps its own median. Bounded "
-    "readings are counted separately. Several groups can therefore have results without one overall value. Reads "
-    "measured ChEMBL activity for the nominated compound, matched by InChIKey against ten named targets, "
-    "CHEMBL240 for the hERG channel through CHEMBL6020 for the bile salt export pump, over the public EBI "
-    "interface with no release pinned. The 10,000 nanomolar cut stored beside each axis is this program's "
-    "convention.",
+    "Published ChEMBL measurements for the compound, grouped by assay and endpoint",
+    "IC50, Ki and Kd measurements contribute to a median only when the unit is nanomolar and the reported "
+    "relation is exactly equals. Bounded readings are counted separately. Several groups can therefore have "
+    "results without one overall value. Reads measured ChEMBL activity for the nominated compound, matched by "
+    "InChIKey against ten named targets, CHEMBL240 for the hERG channel through CHEMBL6020 for the bile salt "
+    "export pump, over the public EBI interface with no release pinned. The 10,000 nanomolar cut stored beside "
+    "each axis is this program's convention.",
     "Each row summarizes published measurements for this compound in one assay. Two concentrations can describe "
-    "different things, such as binding strength and the amount needed to halve activity. Compare like with like. "
-    "A result reported only as above or below a limit is counted separately.",
+    "different things, such as binding strength and the amount needed to halve activity. To keep those "
+    "differences visible, each assay keeps its own number. A result reported only as above or below a limit is "
+    "counted separately.",
     "Looking at the original assays can show whether an apparent safety concern rests on several consistent "
     "measurements or on one result obtained under different conditions.",
 )
 _group(
     "bindingdb_exact", "source_evidence",
-    "BindingDB measurements for the exact chemical identifier recomputed from each structure",
+    "BindingDB measurements matched by the full InChIKey recomputed from the submitted structure",
     "This lookup returns published measurements with their sources. Prediction error is inapplicable to the "
     "retrieval step, and matching the identifier does not verify the original assay. Reads the local BindingDB "
     "panel subset, matching on a full InChIKey recomputed from the SMILES by RDKit because BindingDB's own ligand "
@@ -886,7 +1016,8 @@ _group(
     "cut is this program's convention, not a published rule.",
     "The compound identifier matches a published measurement. Within the same test, a smaller concentration "
     "generally means less compound was needed for the reported effect or binding. Read the endpoint and study "
-    "beside the value. A missing target entry leaves that target untested in this lookup.",
+    "beside the value. A missing target entry leaves that target untested in this lookup. Repeating the assay on "
+    "your own material checks whether the published result holds under your conditions.",
     "Published measurements can reveal a concern worth checking on the intended material. Keeping the study and "
     "target attached prevents a result for one protein preparation from being applied to another.",
 )
@@ -1129,7 +1260,7 @@ _group(
 )
 _group(
     "geometric_fingerprint", "reference_dependent",
-    "Distance-based counts of nearby atoms and ring centres in one ligand pose",
+    "Native heavy-atom proximity counts and ring-centre distances in one ligand pose",
     "One test pose gave 65 hydrophobic proximities. Separating the partners reduced all classes to zero. This "
     "checks distance counting for a known movement. Method native_geometric_ifp_v2 counts heavy-atom pairs inside "
     "project cutoffs in A: hydrophobic 4.5 (ligand carbon with no N/O/F neighbour vs protein carbon), hbond 3.5 "
@@ -1137,15 +1268,16 @@ _group(
     "to Asp/Glu or Arg/Lys/His, halogen 3.5 from ligand Cl, Br, I to protein N/O/F. Counts are neighbour tallies, "
     "not contacts. Every entry is no_cut: no published pass mark for these counts. No independent error estimate "
     "is reported for this method.",
-    "The counts describe nearby atoms or ring centres in the supplied pose. For example, two suitable atoms close "
-    "together can count as a possible hydrogen bond even when their hydrogens are missing from the file. A larger "
-    "tally means more qualifying neighbours. It gives no direct measure of binding strength.",
+    "The counts describe nearby atoms or ring centres in the supplied pose. For example, two suitable atoms "
+    "close together can count as a possible hydrogen bond even when their hydrogens are missing from the file. A "
+    "larger tally means more qualifying neighbours. These tallies are not on the per-residue scale of the typed "
+    "ProLIF contact counts. Neither count directly measures binding strength.",
     "A single total can conceal very different arrangements. The breakdown helps explain why two drawings score "
     "differently without treating a close approach as an experimentally observed interaction.",
 )
 _group(
     "contact_surface", "reference_dependent",
-    "Distance-weighted area on the surfaces facing the selected chain",
+    "Distance-weighted contact surface on the partners facing the selected chain",
     "The 1TIM dimer measured 995.78 A^2 on the facing side. Separated partners gave zero. These checks show the "
     "calculation responds to separation. contact_ms is a distance-weighted interfacial area in A^2, each buried "
     "dot counted as area times exp(-weight x squared nearest distance), after Lawrence and Colman 1993; TorchCMS "
@@ -1154,14 +1286,15 @@ _group(
     "the binder-side figure. Above 0 is an interface, 0 none, null not measured. No pass threshold or independent "
     "binding error estimate is established.",
     "The number describes how much surface on the facing partners lies close to the chain you selected. Closer "
-    "surface points carry more weight. Switching the selected chain changes which side is measured. Zero means no "
-    "contact under this definition, while a missing value means there was no measurement.",
+    "surface points carry more weight. Switching chains changes which side is measured. This is not the "
+    "buried-area number, which uses a different surface calculation. Zero means no contact under this "
+    "definition, while a missing value means there was no measurement.",
     "This makes comparisons of how two models fit together interpretable. Choosing a different side or using a "
     "different surface calculation can change the number even for the same pair of structures.",
 )
 _group(
     "dockq", "reference_dependent",
-    "DockQ v2 comparison with a reference complex, checked on matching and displaced partners",
+    "DockQ v2 reference-complex score checked on matching and displaced partners",
     "The 1TIM complex scored 1.0000 against itself and 0.0111 after a partner was displaced. These controls show "
     "how relative position affects the agreement score. global_dockq is the 0-to-1 figure the DockQ v2 executable "
     "prints as Total DockQ, read through --json, with v2's automatic chain mapping; it is run as a subprocess "
@@ -1171,13 +1304,14 @@ _group(
     "estimate is reported for this method.",
     "A score near one means the partners lie together much as they do in the supplied reference complex. Near "
     "zero means their relative placement differs. The published bands describe agreement with a known "
-    "arrangement. They do not measure binding strength or establish which arrangement occurs in a new experiment.",
+    "arrangement. This is not the same scale as the Fnat fraction, which counts recovered contacts alone. "
+    "Binding strength requires a separate measurement.",
     "When a reference exists, this score helps judge whether a model reproduces the way its partners meet. Each "
     "partner can have a plausible shape even when the two are placed incorrectly.",
 )
 _group(
     "lddt", "reference_dependent",
-    "Local distances between atoms compared with a reference structure using Biotite",
+    "All-atom lDDT from Biotite comparing local distances with a reference structure",
     "Identical and translated coordinates both scored 1.0. A local displacement scored 0.8738, and averaging two "
     "predictions against one reference gave 0.9369. These check distinct properties of the implementation. "
     "all_atom_lddt is a 0-to-1 local distance difference score from biotite's lddt (biotite>=1.6.0) in "
@@ -1186,14 +1320,15 @@ _group(
     "or shared, or it returns NaN; several predictions average into one figure. No pass threshold or independent "
     "error estimate is established.",
     "This compares distances between nearby atoms in the model with those in a reference. A score near one means "
-    "most assessed distances are similar. Rotating or moving the whole structure leaves those internal distances "
-    "unchanged. An average can conceal a local region that fits poorly.",
+    "most assessed distances are similar. The result is a score, not a distance in A like the C-alpha screen "
+    "reports. Turning the whole structure leaves these local distances unchanged. An average can conceal a local "
+    "region that fits poorly.",
     "A structure may have the right overall outline while placing neighbouring atoms differently. This score "
     "helps distinguish local packing disagreement from a harmless change in the drawing's orientation.",
 )
 _group(
     "fnat", "reference_dependent",
-    "Fraction of reference interface contacts recovered under the CAPRI distance rule",
+    "Reference interface contacts recovered at the CAPRI 5.0 A heavy-atom cut",
     "Self-comparison recovered all 124 reference contacts. After the chains were separated, none were recovered. "
     "This tests known arrangements. fnat is on 0-1: reference interface residue pairs the model reproduces, over "
     "the reference count, a contact being a residue pair with heavy atoms within 5.0 A, the CAPRI convention. Two "
@@ -1202,29 +1337,31 @@ _group(
     "computed, so this is not DockQ. fnat_min has no default. No independent error estimate is reported for this "
     "method.",
     "The fraction tells you how many residue contacts in the reference complex also appear in the model. One "
-    "means all reference contacts were recovered. Extra contacts in the model are counted separately. Different "
-    "chain labels or residue numbering can make equivalent contacts appear missing.",
+    "means all reference contacts were recovered. Extra contacts are counted separately. A contact fraction uses "
+    "a different scale from the banded DockQ score. Different chain labels or residue numbering can make "
+    "equivalent contacts appear missing.",
     "This helps determine whether two structures show the partners meeting in the same place. Checking the "
     "correspondence first avoids treating a numbering difference as a change in the interface.",
 )
 _group(
     "ca_rmsd", "reference_dependent",
-    "Aligned backbone distances from the starting structure used in partial diffusion",
+    "Aligned backbone distances between the partial-diffusion output and its starting structure",
     "For the same ubiquitin pair, reversed atom order once produced 12.637 A. Matching all 76 backbone positions "
     "one to one gave 0.000003 A. Correct atom correspondence is essential to this comparison. "
     "ca_rmsd_to_input.rmsd is a distance in A from StructureComparisonMetric: metric_type rmsd, protein C-alpha "
     "align and subset masks, match_selected_positions true, partial_diffusion batches, biotite superposition. The "
     "stored value is a plain RMSD; the median reduces across designs. No pass cut is configured. Eight displaced "
     "atoms gave 1.628457 A against an independent double-precision fit.",
-    "The number summarizes how far matched backbone points moved from the starting structure after the two shapes "
-    "were aligned. A value near zero means the starting shape was retained. Large movements count more heavily in "
-    "the average, and an incorrect pairing of points can inflate it. The value measures departure from the input.",
+    "The number summarizes how far matched backbone points moved from the starting structure after the two "
+    "shapes were aligned. A value near zero means the starting shape was retained. Large movements count more "
+    "heavily in the average, and an incorrect pairing of points can inflate it. This distance is not on the "
+    "0-to-1 scale used to describe agreement between local atom neighbourhoods.",
     "A small change may be desirable when preserving a region and uninformative when exploring alternatives. The "
     "design goal determines how to interpret the distance.",
 )
 _group(
     "openfe", "reference_dependent",
-    "Repeated OpenFE calculations in the bound and solvent settings for the same molecule pair",
+    "OpenFE hybrid-topology repeats, both legs of each molecule-pair comparison",
     "The reader matched the OpenFE 1.13.0 command-line output to printed precision on nine published TYK2 "
     "comparisons, including all 54 per-repeat estimates and MBAR errors. This checks the reader against the "
     "original software. read_openfe_rbfe reads RelativeHybridTopologyProtocolResult JSON for one directed ligand "
@@ -1232,10 +1369,11 @@ _group(
     "complex mean minus solvent mean. Uncertainty is the quadrature of each leg's sample SD across repeats, as in "
     "OpenFE 1.12+, so one repeat leaves it null; per-repeat MBAR errors are kept apart. Agreement with "
     "experimental affinity and a pass threshold have not been established.",
-    "The calculation predicts a change in binding when going from the first named molecule to the second. In this "
-    "direction a negative value favors the second molecule. Check the spread across repeated runs as well as the "
-    "sampling error within each run. A small predicted difference relative to those uncertainties gives weak "
-    "evidence for an ordering.",
+    "The calculation predicts a change in binding when going from the first named molecule to the second. In "
+    "this direction a negative value favors the second molecule. Check the spread across repeated runs as well "
+    "as the sampling error within each run. A small predicted difference relative to those uncertainties gives "
+    "weak evidence for an ordering. Measured binding for both molecules provides an experimental check on the "
+    "predicted difference.",
     "A ranking is useful only if its direction and precision are clear. Reporting these alongside the comparison "
     "lets readers see when the calculations leave two compounds effectively unresolved.",
 )
@@ -1257,7 +1395,7 @@ _group(
 )
 _group(
     "pmx", "reference_dependent",
-    "Independent check of a pmx energy-change report against the original work records",
+    "PyMBAR recalculation of a pmx energy-change report from the original work records",
     "Three water-phase tutorial runs gave -8.85, -8.86 and -9.15 kJ/mol, with errors of 0.33, 0.32 and 0.34 "
     "kJ/mol respectively. The comparison checks whether the recorded work reproduces the reported estimate. "
     "read_pmx_bar takes a pmx analyze_dhdl.py report's BAR dG and analytical error in kJ/mol, re-fits BAR with "
@@ -1267,29 +1405,31 @@ _group(
     "reproducible. Agreement with experimental affinity and a pass threshold have not been established.",
     "This independently recalculates the reported energy change for one transformation using the recorded "
     "temperature and work in both directions. Agreement within printing precision verifies that arithmetic for "
-    "the supplied files. The error describes sampling uncertainty. Agreement alone does not establish agreement "
-    "with a binding experiment.",
+    "the supplied files. The error describes sampling uncertainty. A one-stage result in kilojoules does not "
+    "compare with the kilocalorie figures for a whole binding calculation without matching the physical quantity "
+    "and converting units.",
     "A reversed transformation or inconsistent inputs can lead to opposite conclusions about the same comparison. "
     "Rechecking the original work records can expose that discrepancy.",
 )
 _group(
     "openmm", "reference_dependent",
-    "OpenMM energies for the complex and two partners, each prepared independently",
-    "Six preparations of the same 1TIM input gave differences from -79.28 to +26.21 kcal/mol. Even the sign "
-    "depended on preparation. rescore_complex cuts the input into complex, receptor and ligand subsets via "
+    "OpenMM single-structure implicit-solvent energies for the complex and its independently prepared partners",
+    "Six preparations of the same 1TIM input gave differences from -79.28 to +26.21 kcal/mol. That is a sign "
+    "change with preparation alone. rescore_complex cuts the input into complex, receptor and ligand subsets via "
     "biotite, prepares each alone through PDBFixer when present, hydrogens at pH 7.0, minimised by default, then "
     "returns three OpenMM energies in kcal/mol under GBn2 and amber14-all.xml; dg_bind is E(complex) - "
     "E(receptor) - E(ligand). The -5.0 kcal/mol bar is labelled a suggested default for an external energy "
     "function; the built-in path returns untested behind independently_prepared_subsystems.",
     "The screen evaluates energies for the complex and its two partners after preparing each separately. "
-    "Repeating the preparation of one reference structure even changed the sign of the difference. The component "
-    "values can help inspect the setup, but the difference supplies no reliable ranking of binders here.",
+    "Repeating the preparation of one reference structure even changed the sign of the difference. The three "
+    "component energies can help inspect the setup, but the difference supplies no reliable ranking of binders "
+    "here.",
     "A change in preparation can look like a change in binding energy. Keeping those effects apart prevents an "
     "unstable calculation from deciding which design appears stronger.",
 )
 _group(
     "dynamics", "reference_dependent",
-    "Variation across the supplied three-dimensional shapes of one protein chain",
+    "Per-residue fluctuation and overall spread across the supplied shapes of one protein chain",
     "For a ten-frame local example containing 212 residues, the mean fluctuation was 0.995 A (0.99487 before "
     "rounding). This checks the reported units and precision on one ensemble. dynamics.measure superposes every "
     "frame onto the first by Kabsch, then reports per-residue fluctuation about the ensemble mean, that mean's "
@@ -1298,8 +1438,9 @@ _group(
     "null, so an unconfigured call returns untested behind rmsf_threshold_not_set. No experimental error estimate "
     "or pass threshold is established.",
     "The supplied shapes are aligned, then the screen measures how much each part of the chain varies across "
-    "them. A large value marks a region that moves more in this collection. A small value says it stayed similar "
-    "in the supplied frames. The recorded collection may cover only some of the molecule's possible movements.",
+    "them. The readings are distances in angstroms. A larger fluctuation marks a region that moves more in this "
+    "collection. A small value says it stayed similar in the supplied frames. The recorded collection may cover "
+    "only some of the molecule's possible movements.",
     "A single picture cannot show which regions varied across the available shapes. The spread helps readers "
     "decide how much confidence to place in the position of a particular loop or chain end.",
 )
@@ -1353,40 +1494,40 @@ _group(
 # threshold calibrated for one of them says nothing about the others.
 _group(
     "gravy", "reference_dependent",
-    "Kyte-Doolittle 1982 mean per-residue hydropathy of the designed chain against this program's own 0.1 bar",
-    "The arithmetic mean uses the Kyte-Doolittle 1982 scale carried by ExPASy ProtParam and BioPython, from "
-    "Arg -4.5 to Ile 4.5. The separate sequence verdict accepts GRAVY at or below 0.1 as a program "
-    "convention. This repository records no held-out error against measured solubility or aggregation for "
-    "designed chains.",
+    "Sequence average using the Kyte-Doolittle scale for how strongly each amino acid tends to avoid water",
+    "For the reference protein ubiquitin, this screen and Biopython both gave -0.48947 using the published "
+    "amino-acid values from Arg -4.5 to Ile 4.5. This checks the arithmetic. The separate sequence verdict "
+    "uses 0.1 as its upper limit. Its success rate for predicting whether a designed protein stays dissolved "
+    "has not been measured here.",
     "Each amino acid has a score for how strongly it prefers oil to water. GRAVY averages those scores "
     "across the chain. Higher values indicate a greater tendency to avoid water. Two chains can share this "
     "average even when one exposes an oily patch and the other buries it inside its folded shape.",
     "If little protein stays dissolved, the amount available for testing can be much smaller than the "
     "amount added. The average can flag a reason to measure how much stays in solution in the intended "
     "buffer.",
+    source="https://web.expasy.org/protparam/protparam-doc.html",
 )
 _group(
     "instability", "reference_dependent",
-    "Guruprasad 1990 dipeptide instability index read against the published ExPASy stability cut of 40",
-    "The index sums weights for adjacent amino-acid pairs and scales the total by ten divided by chain "
-    "length. The Guruprasad study related the index to how long proteins persisted in cells. The separate "
-    "sequence verdict uses the published threshold strictly below 40. No validation for storage lifetime, "
-    "melting temperature or degradation of the designed chain is recorded here. Chains shorter than two "
-    "residues produce no value.",
+    "Guruprasad’s dipeptide instability index, developed by comparing amino-acid pairs in proteins with different lifetimes in cells",
+    "The original study compared sequences of proteins with known lifetimes in cells. The separate sequence "
+    "verdict uses the published threshold strictly below 40. This screen and Biopython both gave 36.05526 "
+    "for ubiquitin. That agreement checks the calculation. Predicting melting temperature or storage "
+    "lifetime would require comparison with those measurements.",
     "The index weights pairs of neighbouring amino acids. A value below 40 falls on the side associated "
     "with longer-lived proteins in the original study. The cutoff cannot be read against the hydropathy "
     "number. A melting experiment answers a separate question about how a protein responds to heat.",
     "A protein can break down in cells yet keep its shape during storage, or behave the other way around. "
     "Identify which kind of stability matters before using this flag to choose a follow-up measurement.",
+    source="https://pubmed.ncbi.nlm.nih.gov/2075190/",
 )
 _group(
     "protein_charge", "reference_dependent",
-    "Bjellqvist 1994 pKa set bisected for this chain's isoelectric point and its net charge at pH 7.4",
-    "Net charge at pH 7.4 sums Henderson-Hasselbalch terms over the Bjellqvist et al. 1994 set used by ExPASy Compute "
-    "pI/Mw: Lys 10.0, Arg 12.0, His 5.98, Asp 4.05, Glu 4.45, Cys 9.0 and Tyr 10.0, with termini at 7.50 and 3.55 "
-    "unless the end residue has its own value. The isoelectric point is bisected over pH 0 to 14 to a bracket of 1e-9 "
-    "and stored to four decimals; a chain whose charge never crosses zero records a named blocker instead. Both carry "
-    "charge_basis unmodified_linear_chain. No pass band and no measured-charge error apply here.",
+    "Sequence-based charge calculation using the Bjellqvist values for an unmodified protein chain",
+    "For ubiquitin, this screen and Biopython agreed to four decimal places on net charge (-0.6897 at pH 7.4) "
+    "and on the balance point (pH 6.5616). Both use the same underlying rules. The calculation searches pH 0 "
+    "to 14 and reports a reason if it cannot locate the balance point. Agreement with a laboratory charge "
+    "measurement remains unverified.",
     "The first value estimates whether the chain carries more positive or negative charge at pH 7.4. The "
     "second gives its theoretical balance point, the pH where those charges cancel. Charge and pH use "
     "different scales. Both calculations assume an unmodified chain, so the balance point of a real sample "
@@ -1394,15 +1535,15 @@ _group(
     "Charge influences how a protein moves during separation. If the sample moves differently from the "
     "prediction, measuring its balance point helps distinguish a difference in the material from a problem "
     "with the separation.",
+    source="https://web.expasy.org/compute_pi/pi_tool-doc.html",
 )
 _group(
     "aggrescan", "reference_dependent",
-    "AGGRESCAN 2007 sequence window profile on the Sanchez de Groot 2005 aggregation-propensity scale",
-    "Per-residue values come from the Sanchez de Groot et al. 2005 scale, Asp -1.836 to Ile 1.822, averaged over a "
-    "window of 5 residues at or below length 75, 7 to 175, 9 to 300 and 11 above, with a virtual basic residue (mean "
-    "of Lys and Arg) before the chain and a virtual acidic one (mean of Asp and Glu) after. The stored na4vss is the "
-    "profile sum over length times 100. Hot spots are runs of five or more residues strictly above -0.02, broken by "
-    "proline. A chain shorter than its window is blocked. No pass band and no validation figure exist here.",
+    "AGGRESCAN sequence window profile using the Sánchez de Groot amino-acid scale for clumping tendency",
+    "AGGRESCAN averages scores over stretches of 5, 7, 9 or 11 amino acids according to chain length. Its "
+    "published -0.02 cutoff applies to stretches within the profile. The picker reports a length-adjusted "
+    "total for the whole chain and the window length. Ubiquitin scored -13.1916 on that whole-chain scale. "
+    "This reference calculation supplies no whole-chain cutoff or error against measured clumping.",
     "The screen scores short, overlapping stretches and combines them into one number for the chain. A "
     "higher total suggests a greater tendency to clump on this sequence scale. The -0.02 threshold belongs "
     "to the window-average scale. The picker reports the total and window length, so a result here does not "
@@ -1410,46 +1551,47 @@ _group(
     "Clumps can change how much protein is available in an assay. A short stretch might be tucked inside "
     "the folded protein, so measuring clumping in the intended liquid helps determine whether the sequence "
     "signal matters.",
+    source="https://pubmed.ncbi.nlm.nih.gov/17324296/",
 )
 _group(
     "aggrescan3d", "reference_dependent",
-    "Aggrescan3D structure-based surface aggregation score, declared as an external executable only",
-    "No code here runs it or parses its native residue-profile CSV. The catalogue checks for the "
-    "executable, and its generic evidence reader can display a supplied numeric observation for the named "
-    "candidate and method. The producer's endpoint and unit identify that observation. The catalogue "
-    "supplies no validated threshold or accuracy estimate for a whole-structure score.",
+    "Surface-based aggregation score from Aggrescan3D, listed as an external executable only",
+    "In a separate check, the authors’ program gave a mean of -1.46904 for ubiquitin. Moving the whole "
+    "structure without changing its shape left all 76 residue scores unchanged. No code here runs it or "
+    "reads its native output. The picker displays a supplied observation in its original units. Conversion "
+    "to an amount of clumping in a sample remains unverified.",
     "This method asks whether a folded protein exposes patches associated with clumping. The external tool "
     "is never run and never read in its native format by this picker. A separately supplied observation can "
     "appear with its endpoint and units. Without an observation, the result is untested.",
     "Folding can hide a water-avoiding stretch or bring several stretches together on the surface. A "
     "documented surface score can help explain why proteins with similar sequence averages behave "
     "differently in solution.",
+    source="https://pubmed.ncbi.nlm.nih.gov/25883144/",
 )
 _group(
     "bindingdb_chemprop", "not_verified",
-    "Chemprop message-passing network fit in this repository on BindingDB nanomolar for Nav1.5, BCRP and BSEP",
-    "A Chemprop directed message-passing network, bond messages at depth 3, width 300, mean aggregation, early-stopped "
-    "on validation loss at patience 20 and reloaded from its best checkpoint. The recorded CPU fit on 3,087 "
-    "axis-compound pairs, one scaffold split per endpoint, gives RMSE in log10 nanomolar of 0.626 for Nav1.5 with "
-    "R-squared 0.439 over 157 held-out compounds, 0.736 for BCRP with 0.314 over 107, and 0.619 for BSEP over 43, "
-    "whose R-squared of -0.020 is worse than predicting the held-out mean. The catalogue entry states no verified "
-    "error.",
+    "Historical test of a BindingDB message-passing network on held-out chemical families",
+    "A local fit used 3,087 compound-target pairs. Each target had one test split by molecular scaffold. For "
+    "Nav1.5, BCRP and BSEP respectively, errors in log10 nanomolar (RMSE) were 0.626, 0.736 and 0.619 on 157, "
+    "107 and 43 held-out compounds. R-squared was 0.439, 0.314 and -0.020. For BSEP, predicting the test "
+    "average gave a smaller squared error. These figures apply to that fit. The configured model has no "
+    "verified error in this record.",
     "The model learns patterns of atoms and chemical bonds. For each named protein, a lower predicted "
     "concentration suggests a stronger interaction in the underlying assay. In the recorded test the "
-    "bile-salt pump estimate did worse than using the test average. The comparison with the forest uses "
-    "different test molecules and is not a head-to-head score.",
+    "bile-salt pump estimate did worse than using the test average. The two model studies used different "
+    "test splits, so comparison with the forest is not a head-to-head score.",
     "If the two models disagree about the same target, measuring that interaction can resolve a decision "
     "that their predictions alone leave open. Agreement still needs a check because the two fits draw on "
     "related data.",
 )
 _group(
     "bindingdb_forest", "not_verified",
-    "ExtraTrees fit in this repository on BindingDB log10 nanomolar for Nav1.5, BCRP and BSEP",
-    "An ExtraTrees ensemble of 1,000 trees over Morgan count fingerprints, radius 2 on 2,048 bits, predicting log10 "
-    "nanomolar for three axes no installed predictor covers, under scaffold-balanced 80/10/10 splits. The repository "
-    "holds two answers: historical three-split figures on an earlier pooled corpus give RMSE 0.592 log10, a 3.9-fold "
-    "error, Spearman 0.777 over 639 test rows for Nav1.5, 0.631, 4.3-fold, 0.715 over 321 for BCRP and 0.535, "
-    "3.4-fold, 0.587 over 132 for BSEP, while the catalogue entry states no verified error for the configured fit.",
+    "Historical held-out comparisons for an ExtraTrees fit in this repository using BindingDB measurements",
+    "An earlier fit used scaffold-balanced 80/10/10 splits. Across three splits, errors in log10 nanomolar "
+    "(RMSE) were 0.592 for Nav1.5, 0.631 for BCRP and 0.535 for BSEP. Those correspond to 3.9-, 4.3- and "
+    "3.4-fold differences in concentration. Rank correlations were 0.777, 0.715 and 0.587 over 639, 321 and "
+    "132 test rows, respectively. That earlier dataset pooled assay types. This record contains no verified "
+    "error for the configured forest.",
     "This model compares patterns of chemical features to estimate activity on each named protein. A lower "
     "predicted concentration suggests a stronger interaction. Historical errors were on the scale of three "
     "to four times the concentration. The accuracy of the current fit and its coverage of similar compounds "
@@ -1460,12 +1602,12 @@ _group(
 )
 _group(
     "anarcii", "reference_dependent",
-    "ANARCII 2.0.8 IMGT position labelling, checked by deposited-Fab controls and not by an accuracy figure",
-    "ANARCII 2.0.8 assigns each residue an IMGT unique-numbering position and names the chain type; its per-chain "
-    "score is stored verbatim, with no scale, calibration or minimum, none published. Regions are fixed lookups: CDR1 "
-    "at IMGT 27-38, CDR2 56-65, CDR3 105-117, frameworks 1-26, 39-55, 66-104 and 118-128, conserved cysteines 23 and "
-    "104, after Lefranc et al., Dev Comp Immunol 27:55-77 (2003). Any other scheme is refused. No numbering accuracy "
-    "is recorded; a control run gave 120 heavy and 107 light positions on a deposited Fab and declined ubiquitin.",
+    "ANARCII 2.0.8 position labels checked on a deposited antibody fragment and a non-antibody control",
+    "For the deposited antibody fragment 1N8Z, the program assigned 120 positions on the heavy chain and 107 "
+    "on the light chain. Reversing the input order preserved those assignments to the correct chains. It "
+    "declined ubiquitin, the non-antibody control. The labels use IMGT numbering and the region boundaries of "
+    "Lefranc et al. (2003). These examples supply neither an accuracy rate across antibodies nor a calibrated "
+    "cutoff for the per-chain score.",
     "The tool assigns standard position labels to the building blocks in an antibody chain. This lets you "
     "line up corresponding loops even when the chains differ in length. It also proposes a chain type. The "
     "accompanying score has no established cutoff here. A curated reference numbering can help resolve a "
@@ -1475,12 +1617,12 @@ _group(
 )
 _group(
     "antibody_chemistry", "reference_dependent",
-    "Published antibody liability motif lists with the modification rates seen in 131 clinical-stage antibodies",
-    "Motif counts over the IMGT-numbered domain: Asn deamidation dipeptides NG, NS, NN, NT, NH and Asp isomerisation "
-    "dipeptides DG, DS, DD, DT, DH from Lu et al., mAbs 11(1):45-57 (2019); every Met and Trp as an oxidation site; "
-    "each cysteine outside the IMGT 23/104 pair; and N-X-S or N-X-T sequons with X not Pro, from Xu et al., mAbs "
-    "11(2):239-264 (2019). pass_cut is null: no published motif-count threshold. Lu et al. saw modification in 47 per "
-    "cent of CDRH2 NG and 19 per cent of CDRH2 DG. No solvent exposure is computed and no accuracy is recorded.",
+    "Sequence flags compared with observed chemical changes in 131 clinical-stage antibodies",
+    "Lu et al. (2019) observed modification at 47% of NG sites and 19% of DG sites in the second heavy-chain "
+    "binding loop. Those rates describe specific sites and study conditions. This screen counts matches to "
+    "the published patterns of Lu and Xu et al. A deposited antibody pair yielded 17 flags, six in loops. The "
+    "count verifies pattern detection. It does not measure which sites changed in the sample or establish a "
+    "pass threshold.",
     "Each flag marks a short pattern of amino acids that can undergo a chemical change. The count tells you "
     "how many matching sites were found. A site buried inside the folded protein can behave differently "
     "from an exposed one. A zero count covers only the patterns this method checked.",
@@ -1489,12 +1631,12 @@ _group(
 )
 _group(
     "bindingdb_fingerprint", "reference_dependent",
-    "Morgan fingerprint neighbours in BindingDB reported with their own measured potency",
-    "Retrieves up to five measured BindingDB compounds per panel axis by Morgan fingerprint, radius 2 over 2,048 bits, "
-    "keeping those at or above the default Tanimoto similarity of 0.35 and reporting it to four decimals on a unitless "
-    "0 to 1 scale. Each neighbour carries its own most potent determinate reading in nanomolar, not a median, and a "
-    "neighbour sharing the query InChIKey is flagged rather than merged. No held-out error for carrying a neighbour's "
-    "potency to the nominated compound exists, and the code forbids writing these values into a measured column.",
+    "BindingDB chemical-similarity matches checked against compound identity",
+    "A release compound retrieved its own chemical identifier, and helium had no match at exact similarity. "
+    "The routine search returns up to five neighbours per target with fingerprint similarity at least 0.35 on "
+    "a 0-to-1 scale. Each neighbour carries its own lowest qualifying concentration in nanomolar. Those "
+    "controls check attribution. No accuracy has been established for transferring a neighbour’s measurement "
+    "to the candidate.",
     "The likeness score compares patterns of atoms in two molecules on a scale from zero to one. The "
     "concentration beside it was measured for the named database compound. Check the exact-match flag and "
     "the original assay before assigning the value to your compound.",
@@ -1503,13 +1645,13 @@ _group(
 )
 _group(
     "gtopdb", "source_evidence",
-    "Curated GtoPdb secondary pharmacology of the release compounds nearest the nominated structure",
-    "Reads the local GtoPdb off-target subset, which at release 2026.3.1 holds 9,365 curated interactions over 1,477 "
-    "targets and 4,891 compounds spanning 95 channel and GPCR families in ten family classes. Up to five analogues at "
-    "Morgan Tanimoto 0.4 or above contribute up to six hits per family class, each in nanomolar and ordered most "
-    "potent first, with approved and withdrawn analogues named. Every concentration belongs to the named release "
-    "compound, flagged when it shares the query InChIKey; no error for carrying one to the nominated compound is "
-    "recorded.",
+    "GtoPdb reference measurements for the named compound, with separate identity and status checks",
+    "A control search retrieved two analogues across two target families. Separate controls distinguished "
+    "exact identity and reported, negated or unknown withdrawal status. Release 2026.3.1 covers 9,365 "
+    "interactions, 1,477 targets and 4,891 compounds across 95 channel and receptor families in ten classes. "
+    "The search considers up to five analogues at fingerprint similarity 0.4 or above, with up to six hits "
+    "per family class. These limits describe coverage. They give no accuracy for predicting the candidate’s "
+    "activity.",
     "The lookup lists proteins that the database compound interacted with and gives the concentration "
     "reported for that interaction. Check which compound each row names. A similar structure can have a "
     "different effect. A market withdrawal by itself gives no reason for the withdrawal.",
@@ -1519,12 +1661,11 @@ _group(
 )
 _group(
     "foldseek_clustering", "reference_dependent",
-    "Foldseek easy-cluster grouping of one run's chain-of-interest structures into structural clusters",
-    "Foldseek easy-cluster groups this run's single-chain structures using a TM-score threshold of 0.5 and "
-    "the configured alignment and coverage rules. Each design receives a cluster identifier. The record "
-    "contains no pairwise distances, and cluster membership does not guarantee that every pair in the group "
-    "meets the threshold. A local control grouped two copies of 1UBQ together and put chain A of 1TIM in "
-    "its own cluster.",
+    "Foldseek grouping checked with duplicate structures and a different protein",
+    "Two copies of ubiquitin (1UBQ) grouped together. Chain A of 1TIM formed a separate group in the same "
+    "run. That control checks a known repeat and a different structure. New groups depend on the batch, the "
+    "TM-score threshold of 0.5 and the alignment and coverage settings. Only group membership is recorded. "
+    "Two members of the same group need not meet the threshold when compared directly.",
     "A cluster label groups modelled chains that the program judged structurally similar in this batch. "
     "Different sequences can belong to the same cluster. The number of clusters depends on the structures "
     "and settings, and the label gives no measure of how well any one protein works.",
@@ -1534,13 +1675,12 @@ _group(
 )
 _group(
     "psea", "reference_dependent",
-    "Helix, sheet and loop fractions from the C-alpha-only P-SEA rules in biotite 1.6.0",
-    "biotite 1.6.0 annotate_sse labels each residue helix, sheet or coil from C-alpha atoms alone, on P-SEA windows "
-    "from Labesse 1997: helix at C-alpha separations of 5.3 +/- 0.5 and 6.4 +/- 0.6 A and an angle of 89 +/- 12 "
-    "degrees, strand at 6.7, 9.9 and 12.4 A and an angle of 124 +/- 14 degrees. The screen keeps the three fractions, "
-    "over scored residues only, and the longest C-alpha run. No value cut exists; a span of five or fewer, where "
-    "biotite returns all coil, prompts review. Biotite warns it can deviate from official P-SEA; no held-out error "
-    "exists.",
+    "P-SEA structure assignments checked on complete and incomplete backbone coordinates",
+    "In a control structure, removing one backbone alpha-carbon left 75 residues scored. Removing all "
+    "alpha-carbons yielded no fractions. Biotite 1.6.0 assigns helix, sheet or loop from the available trace "
+    "using rules adapted from P-SEA (Labesse et al., 1997). The fractions cover only scored residues. A "
+    "longest continuous span of five or fewer flags a result for review. These input checks supply no "
+    "estimate of agreement with experimentally assigned structures.",
     "The screen follows one backbone atom per amino acid and estimates the share of the readable chain in "
     "helices (spirals), sheets or loops. A high loop fraction can also come from missing coordinates or a "
     "very short trace. Check the longest continuous stretch alongside the fractions.",
@@ -1550,12 +1690,12 @@ _group(
 )
 _group(
     "deepsp", "local_benchmark",
-    "DeepSP's thirty aggregation and charge descriptors, checked only against DeepSP's own published CSV",
-    "Thirty columns in DeepSP's own order: three families, SAP_pos, SCM_neg and SCM_pos, over ten regions from CDRH1 "
-    "to Fv, a sequence-only surrogate for the structure-derived spatial aggregation propensity and spatial charge map, "
-    "MIT-licensed, by Lai et al. The torch port reproduces all 480 published values; the module records a worst "
-    "relative error of 2.1e-05, while the test holding it asserts only below 1e-4. That is agreement with DeepSP, not "
-    "a measurement: the labels are simulation-derived, so no published pass mark exists and no threshold applies.",
+    "DeepSP port compared with 480 reference values published by the original developers",
+    "The local port reproduced all 480 published DeepSP values for 16 antibodies. The largest relative "
+    "difference was 2.1e-05, within the regression-test tolerance of 1e-4. The 30 values for each antibody "
+    "describe hydrophobic surface patches and positive and negative charge across ten regions. A missing "
+    "light chain withheld a result in a local control. Matching these reference values checks the "
+    "implementation. It establishes no experimental aggregation rate or pass threshold.",
     "Each reported column pairs an antibody region with one estimated property. It describes a "
     "water-avoiding surface patch or the distribution of positive or negative charge. The model learned "
     "from simulations, so reproducing its published numbers checks the calculation only.",
@@ -1564,16 +1704,17 @@ _group(
 )
 _METHODS["deepviscosity"] = Evidence(
     "published_benchmark",
-    "102 networks read DeepSP's 30 descriptors and return the mean probability viscosity tops 20 cP at 150 mg/mL in 20 "
-    "mM histidine/histidine-HCl, pH 6.0; at or above 0.5 is high. Kalejaye et al., mAbs 17(1) (2025) report 87.5 per "
-    "cent accuracy on a 16-antibody test set and 89.5 per cent on a 38-antibody set called high viscosity throughout, "
-    "against 80.7 per cent training and 88.2 per cent leave-one-group-out accuracy over 229 antibodies, 162 low, 67 "
-    "high. No accuracy is computed here; the port matches upstream to 4.6e-07. No centipoise; pass_cut is null.",
+    "Kalejaye et al. (2025) reported 87.5% accuracy on 16 test antibodies. On a second set of 38 in a "
+    "different buffer, the model called every sample high and scored 89.5% accuracy. It therefore identified "
+    "none of the low-viscosity samples in that set. The training set had 229 antibodies (162 low, 67 high), "
+    "with 80.7% training and 88.2% grouped-validation accuracy. The 102-model ensemble uses 0.5 to call "
+    "viscosity above 20 cP at 150 mg/mL in 20 mM histidine buffer, pH 6.0. The local port matched the "
+    "original probabilities within 4.6e-07.",
     "The model scores whether an antibody solution would exceed the study's thickness threshold at the "
     "stated concentration and in the stated buffer. A higher score favours the high-viscosity class. The "
     "score cannot tell you the actual thickness. Changing the formulation calls for a new measurement.",
     "https://doi.org/10.1080/19420862.2025.2483944",
-    basis="DeepViscosity 102-network ensemble accuracy on two independent antibody viscosity test sets",
+    basis="Predicted viscosity classes compared with measurements in two antibody test sets",
     significance=(
         "A thicker solution can take more force to move through a needle. Measuring viscosity at the "
         "intended concentration helps assess a delivery device under the conditions in which it would be "
@@ -1582,12 +1723,12 @@ _METHODS["deepviscosity"] = Evidence(
 )
 _group(
     "boltz_affinity", "not_verified",
-    "Stored Boltz-2 affinity-head output read back on its own log10 micromolar scale",
-    "parse_affinity reads affinity_<stem>.json beside a Boltz-2 prediction, returning affinity_log10_ic50_um, a "
-    "predicted log10 of IC50 in micromolar, so 6 minus it is dimensionless pIC50, plus affinity_binder_probability "
-    "from affinity_probability_binary, refused outside 0 to 1 or absent; no file returns nothing. The refold oracle "
-    "keeps this head out of its structural confidences. The reader reproduced the Boltz 2.2.1 writer's 1.06079 and "
-    "0.26298 for the study's first human tankyrase-2 compound. No checkpoint benchmark, no cutoff.",
+    "Saved Boltz-2 predictions compared with the producing program’s output file",
+    "For the first human tankyrase-2 compound in the control, the reader recovered both values written by "
+    "Boltz 2.2.1: 1.06079 for predicted log10(IC50 in micromolar) and 0.26298 for the binder score. A missing "
+    "result file yields no reading. A missing binder probability or a value outside 0 to 1 is rejected. "
+    "Reproducing the file checks the reader. Agreement with measured potency or binding has not been "
+    "established here.",
     "The first value predicts the concentration associated with half inhibition. One step down on its "
     "logarithmic scale means a tenfold lower concentration. The other value rates how likely the model "
     "considers the pair to bind. Read the two values separately and check a concentration estimate against "
@@ -1598,13 +1739,12 @@ _group(
 )
 _group(
     "gearnet", "not_verified",
-    "NVIDIA Proteina GearNet alpha-carbon checkpoint predicting CATH class, architecture and topology labels",
-    "Predicts CATH class, architecture and topology from alpha-carbon coordinates with three independent heads, "
-    "loading gearnet_ca.pth and cath_label_mapping.pt from NVIDIA's proteina_additional_files 1.0; the declared corpus "
-    "is 214,564 CATH-labelled PDB structures before splitting. A head whose label map misses its output count is "
-    "withheld: the released 1.0 topology map holds 1,472 labels for 1,336 outputs. No held-out accuracy for this "
-    "checkpoint exists here; a control gave class 3 for both 1UBQ and 1TIM, architecture 3.10 for 1UBQ and 3.20 for "
-    "1TIM.",
+    "GearNet alpha-carbon checkpoint labels checked against CATH reference assignments for two structures",
+    "For both 1UBQ and 1TIM the checkpoint reported class 3. It assigned architecture 3.10 to 1UBQ and 3.20 "
+    "to 1TIM, matching CATH S95 in the controls after rotation and translation. Release 1.0 contains 1,472 "
+    "labels for 1,336 outputs in its topology map, so that level is withheld. The declared training corpus "
+    "contains 214,564 structures before splitting. The two controls check those particular assignments and "
+    "supply no held-out accuracy for the checkpoint.",
     "The model assigns labels for the overall shape and arrangement of a protein backbone. With the "
     "released files the most detailed label is withheld because the label list and model output have "
     "different sizes. When comparing this call with the reference search, remember that both rest on the "

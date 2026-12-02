@@ -1,7 +1,6 @@
-﻿"""Humanness and antibody-likeness, from the two genuinely open routes that exist.
+﻿"""OASis humanness and the historical AbLang-2 report contract.
 
-Two different quantities are reported here, and the distinction is the whole
-point of the module:
+Two different quantities are represented here, but only OASis is run:
 
 1. **OASis identity** -- the fraction of a variable domain's overlapping 9-mers
    that are seen in human repertoires. This is a humanness measurement: the
@@ -19,9 +18,10 @@ point of the module:
 2. **AbLang-2 pseudo-log-likelihood** -- how expected the sequence is under an
    antibody language model. This is **not** humanness. AbLang-2 was trained on
    the Observed Antibody Space, which is roughly 88 per cent human and 11 per
-   cent mouse (Olsen et al. 2022), so a murine sequence can score well. It is
-   reported as ``antibody_likeness`` and never as a humanness score, and the
-   record says so in ``not_humanness_reason``.
+   cent mouse (Olsen et al. 2022), so a murine sequence can score well. It was
+   formerly reported as ``antibody_likeness`` and never as a humanness score.
+   New paired requests return a retirement blocker rather than a number.
+   See ``Screening No Signal/ablang2/`` for the archived wrapper.
 
 Neither number carries a pass cut here. BioPhi reports an OASis identity
 alongside a percentile against clinical-stage therapeutics rather than a pass
@@ -37,8 +37,7 @@ Licences, each read from the distributing project on 2026-11-16:
 * BioPhi -- MIT (Merck Sharp & Dohme). Not installed here; it is conda-only and
   needs HMMER.
 * AbLang-2 (``ablang2`` 0.2.1) -- BSD-3-Clause (PyPI metadata),
-  https://github.com/oxpig/AbLang2. Weights are fetched by the package itself
-  on first use; nothing is vendored here.
+  https://github.com/oxpig/AbLang2. Historical provenance only.
 
 IgFold is deliberately absent: its licence is academic-use only, which fails
 this program's free-and-open rule.
@@ -50,6 +49,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.util import find_spec
+
+from rfproteina.disease.screen_retirement import RETIRED_NO_SIGNAL
 
 #: The packaged OASis subset is thresholded at "seen in more than 10 per cent
 #: of human subjects". BioPhi names four conventional settings -- loose 1,
@@ -77,7 +78,7 @@ _STANDARD_RESIDUES = frozenset("ACDEFGHIKLMNPQRSTVWY")
 
 
 class HumannessUnavailableError(Exception):
-    """A humanness backend is not installed. No score is estimated in its place."""
+    """A scoring route is unavailable. No score is estimated in its place."""
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,6 @@ class HumannessOption:
 def humanness_options() -> list[HumannessOption]:
     """Every route considered, including the ones not wired in, and why."""
     oasis_ok, _ = oasis_available()
-    ablang_ok, _ = ablang2_available()
     return [
         HumannessOption(
             name="OASis identity (promb packaged 10% subject peptide set)",
@@ -117,9 +117,9 @@ def humanness_options() -> list[HumannessOption]:
             name="AbLang-2 pseudo-log-likelihood",
             licence="BSD-3-Clause",
             licence_verified="PyPI metadata for ablang2 0.2.1, read 2026-11-16",
-            weights="fetched by the package on first use, tens of MB",
-            installed_here=ablang_ok,
-            note="Antibody-likeness, not humanness. See ABLANG2_NOT_HUMANNESS.",
+            weights="not requested by this project",
+            installed_here=False,
+            note="Retired. Historical antibody-likeness only, not humanness.",
         ),
         HumannessOption(
             name="IgFold",
@@ -212,64 +212,20 @@ def oasis_identity(sequences: Mapping[str, str]) -> dict[str, object]:
 
 
 # --------------------------------------------------------------------------
-# AbLang-2 antibody-likeness
+# Historical AbLang-2 interface
 # --------------------------------------------------------------------------
 
 
 def ablang2_available() -> tuple[bool, str | None]:
-    """Whether AbLang-2 is installed. The weights download is separate.
-
-    ``find_spec`` rather than an import: importing ``ablang2`` imports torch,
-    which costs about twenty seconds and is not what the question asked.
-    """
-    if find_spec("ablang2") is None:
-        return False, "ablang2_not_installed"
-    return True, None
-
-
-@lru_cache(maxsize=1)
-def _ablang2_model(device: str = "cpu", ncpu: int = 1) -> object:  # pragma: no cover - loads weights
-    available, reason = ablang2_available()
-    if not available:
-        raise HumannessUnavailableError(reason or "ablang2_unavailable")
-    import ablang2
-
-    model = ablang2.pretrained(model_to_use="ablang2-paired", random_init=False, ncpu=ncpu, device=device)
-    model.freeze()
-    return model
+    """The retired wrapper is unavailable regardless of package installation."""
+    return False, RETIRED_NO_SIGNAL
 
 
 def ablang2_naturalness(pairs: Sequence[tuple[str, str, str]], *, device: str = "cpu") -> dict[str, object]:
-    """Pseudo-log-likelihood per paired VH/VL, under AbLang-2.
-
-    ``pairs`` is ``(name, heavy, light)``. AbLang-2's paired model takes the two
-    chains together, which is what it was fine-tuned on; a single chain can be
-    passed with the other left empty, and the record says which was done so a
-    reader does not compare a paired score against an unpaired one.
-    """
+    """Refuse the retired operation without loading or probing a model."""
     if not pairs:
         raise ValueError("no_pairs")
-    model = _ablang2_model(device=device)
-    scores = model([[heavy or "", light or ""] for _name, heavy, light in pairs], mode="pseudo_log_likelihood")
-    chains: list[dict[str, object]] = []
-    for (name, heavy, light), score in zip(pairs, list(scores), strict=True):
-        chains.append(
-            {
-                "chain": name,
-                "score": round(float(score), 5),
-                "input": "paired" if (heavy and light) else "single_chain",
-            }
-        )
-    return {
-        "method": ABLANG2_METHOD,
-        "source": ABLANG2_SOURCE,
-        "scale": "mean natural-log likelihood per residue, at most 0, higher is more expected",
-        "measures": "antibody_likeness",
-        "not_humanness_reason": ABLANG2_NOT_HUMANNESS,
-        "chains": chains,
-        "pass_cut": None,
-        "pass_cut_reason": "no_published_pseudo_log_likelihood_cutoff",
-    }
+    raise HumannessUnavailableError(RETIRED_NO_SIGNAL)
 
 
 def humanness_report(
@@ -277,7 +233,7 @@ def humanness_report(
     *,
     pairs: Sequence[tuple[str, str, str]] | None = None,
 ) -> dict[str, object]:
-    """Both routes over the same design, each with its own blocker when absent.
+    """Run OASis and retain the retired antibody-likeness report section.
 
     A backend that is missing produces a blocker inside its own section. The
     report never falls back from one to the other: an OASis identity and a
@@ -289,11 +245,8 @@ def humanness_report(
         record["humanness"] = oasis_identity(sequences)
     except HumannessUnavailableError as error:
         record["humanness"] = {"blocker": str(error), "method": OASIS_METHOD}
-    if pairs:
-        try:
-            record["antibody_likeness"] = ablang2_naturalness(pairs)
-        except HumannessUnavailableError as error:
-            record["antibody_likeness"] = {"blocker": str(error), "method": ABLANG2_METHOD}
-    else:
-        record["antibody_likeness"] = {"blocker": "no_paired_chains_supplied", "method": ABLANG2_METHOD}
+    record["antibody_likeness"] = {
+        "blocker": RETIRED_NO_SIGNAL if pairs else "no_paired_chains_supplied",
+        "method": ABLANG2_METHOD,
+    }
     return record

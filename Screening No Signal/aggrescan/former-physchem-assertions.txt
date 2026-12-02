@@ -1,0 +1,64 @@
+ARCHIVE ONLY. Former active assertions. These tests are not discovered or run.
+--- tests/test_disease_sequence_physchem.py:56-63 ---
+# Sanchez de Groot et al., BMC Struct. Biol. 2005, 5:18, as tabulated by
+# AGGRESCAN (Conchillo-Sole et al., BMC Bioinformatics 2007, 8:65).
+A3V_2007 = {
+    "I": "1.822", "F": "1.754", "V": "1.594", "L": "1.380", "Y": "1.159",
+    "W": "1.037", "M": "0.910", "C": "0.604", "A": "-0.036", "T": "-0.159",
+    "S": "-0.294", "P": "-0.334", "G": "-0.535", "K": "-0.931", "H": "-1.033",
+    "Q": "-1.231", "R": "-1.240", "N": "-1.302", "E": "-1.412", "D": "-1.836",
+}  # fmt: skip
+
+--- tests/test_disease_sequence_physchem.py:252-303 ---
+def test_the_a3v_scale_and_window_rule_are_aggrescan_2007():
+    assert {letter: str(value) for letter, value in _A3V.items()} == A3V_2007
+    assert float(_HST) == -0.02
+    # "a window size of 5 for <= 75 residues, 7 for <= 175, 9 for <= 300 and
+    # 11 for > 300" -- Conchillo-Sole et al. 2007.
+    assert [_aggrescan_window(n) for n in (1, 75, 76, 175, 176, 300, 301, 5000)] == [
+        5, 5, 7, 7, 9, 9, 11, 11,
+    ]  # fmt: skip
+
+
+def test_the_virtual_residues_are_basic_at_the_n_terminus_and_acidic_at_the_c_terminus():
+    """Residue 0 is the mean a3v of Lys and Arg, residue n+1 the mean of Asp and Glu.
+
+    The published order is the chemically sensible one: a free alpha-amino
+    group reads as basic and a free alpha-carboxyl as acidic. The AGGRESCAN
+    web server behaves as though the two were swapped, and at least one
+    reimplementation copies the server, so this pins the paper's order. The
+    only residues that can tell them apart are the first and last windows.
+    """
+    basic = (float(_A3V["K"]) + float(_A3V["R"])) / 2
+    acidic = (float(_A3V["D"]) + float(_A3V["E"])) / 2
+    chain = "A" * 9
+    found = _aggrescan(chain)
+    assert found is not None
+    window = found["window"]
+    assert window == 5
+    plain = float(_A3V["A"])
+    # a4vSS over nine alanines: seven interior windows of pure Ala, plus the
+    # two end windows that each carry one virtual residue, and the two
+    # off-centre residues that copy them.
+    head = (basic + 4 * plain) / 5
+    tail = (acidic + 4 * plain) / 5
+    expected = 2 * head + 2 * tail + 5 * plain
+    assert found["a4vss"] == pytest.approx(expected, abs=5e-5)
+    assert head > tail  # fails if the two virtual residues are swapped
+
+
+def test_the_stored_aggrescan_numbers_are_the_quantities_they_are_named_for():
+    """Na4vSS is a4vSS normalised to 100 residues; a3vSA is the raw a3v mean."""
+    found = _aggrescan(UBIQUITIN)
+    assert found is not None
+    assert found["method"] == "aggrescan_2007"
+    assert found["na4vss"] == pytest.approx(found["a4vss"] / len(UBIQUITIN) * 100, abs=5e-4)
+    raw = sum(float(_A3V[letter]) for letter in UBIQUITIN) / len(UBIQUITIN)
+    assert found["a3vsa"] == pytest.approx(raw, abs=5e-5)
+    assert found["hot_spot_threshold"] == pytest.approx(-0.02, abs=1e-12)
+    # A hot spot is five or more consecutive residues over the threshold with
+    # no proline among them.
+    for span in found["hotspots"]:
+        start, end = span["residue_start"], span["residue_end"]
+        assert end - start + 1 >= 5
+        assert "P" not in UBIQUITIN[start - 1 : end]

@@ -18,10 +18,9 @@ panel cut is 10_000 nM. A missing table stays untested, and a supplied state
 wins on that axis too. Protein and peptide binders do not read that table.
 A protein or peptide binder reads ``paralog_coevolution.tsv`` onto the paralog
 record. The paralog state stays the UniRef50 result.
-Sequence developability is computed for a protein or peptide binder only,
-because GRAVY and the instability index are defined over amino acids; the
-designed interface is computed from the designed chain whatever the kind, when
-a generated CIF is present. A protein or peptide binder
+Sequence triage uses GRAVY for a protein or peptide binder only, because GRAVY
+is defined over amino acids. The designed interface is computed from the
+designed chain whatever the kind, when a generated CIF is present. A protein or peptide binder
 also stores ``chemical_liability`` for that chain: motif counts, free cysteine
 when the CIF names disulfide partners, and the Bjellqvist 1994 isoelectric
 point and net charge at pH 7.4. Those numbers do not clear an axis. Each
@@ -50,7 +49,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -96,7 +95,6 @@ from rfproteina.disease.threshold_provenance import (
     describe_interface_thresholds,
     provenance_of,
 )
-from rfproteina.disease.tnp import RunProfiles
 from rfproteina.disease.toxicology import measure_toxicology
 from rfproteina.disease.vina_pose import RunPoses
 from rfproteina.utils.metric_thresholds import MetricThreshold
@@ -204,7 +202,8 @@ _STRAND = "_entity_poly.pdbx_strand_id"
 # Version 17 adds optional DELPHI paired-antibody polyreactivity predictions.
 # Version 18 adds optional measured peptide red-cell compatibility evidence.
 # Version 19 adds optional whole-model MolProbity geometry measurements.
-SCREEN_VERSION = 19
+# Version 20 records the GRAVY-only sequence triage basis and retires live instability, AGGRESCAN and TNP.
+SCREEN_VERSION = 20
 #: Keys every screen carries, whatever the kind and whatever was supplied.
 SCREEN_REQUIRED_KEYS = frozenset(
     {
@@ -268,7 +267,7 @@ SCREEN_OPTIONAL_KEYS = frozenset(
         "toxicology",
     }
 )
-#: The GRAVY a design has to be at or under to pass the sequence half. This is
+#: The GRAVY a design has to be at or under to pass current sequence triage. This is
 #: this program's own triage bar and NOT a published cut: Kyte and Doolittle
 #: define the scale, and nothing in that paper or in the ExPASy documentation
 #: says where a developable protein stops. A value near zero asks that the
@@ -279,12 +278,9 @@ SCREEN_OPTIONAL_KEYS = frozenset(
 #: decision about how strict this program is, not a correction.
 _GRAVY_MAX = 0.1
 _GRAVY_MAX_SOURCE = "program_convention"
-#: The instability index at or above which ExPASy calls a protein unstable.
-#: This one IS published: "A protein whose instability index is smaller than 40
-#: is predicted as stable" (ExPASy ProtParam, on Guruprasad et al. 1990), which
-#: is why the comparison against it is strict.
+_SEQUENCE_PASS_BASIS = "gravy_only"
+#: Render-only threshold on historical records. No current screen applies it.
 _INSTABILITY_MAX = 40.0
-_INSTABILITY_MAX_SOURCE = "expasy_protparam_guruprasad_1990"
 #: Non-bonded clash distance used by ``compute_clash_stats``. There is no pass cut.
 _CLASH_THRESHOLD = 1.5
 _CLASH_FRACTION = "frac_atoms_clashing_1p5A"
@@ -458,6 +454,7 @@ def screen_generation(
     limits: TargetLimits | None = None,
     screen_selection: str | None = None,
     screen_methods: Sequence[str] = (),
+    screen_candidate: str | None = None,
 ) -> dict[str, object]:
     """Judge one finished run and write ``screen.json`` beside its designs.
 
@@ -508,9 +505,8 @@ def screen_generation(
     ``modality_screen`` is the drug-type report: furin, Asp-Pro, N-terminal
     glutamine, nonstandard letters, the aliphatic index, the average
     molecular weight, the Pace 1995 extinction at 280 nm, the N-end rule
-    half-life, the residue and atomic composition, a Kyte-Doolittle span, and
-    an AGGRESCAN 2007 normalized sum for a protein or peptide, CpG for a
-    nucleic binder, and one non-polymer
+    half-life, the residue and atomic composition, and a Kyte-Doolittle span
+    for a protein or peptide, CpG for a nucleic binder, and one non-polymer
     formula weight for a ligand. A missing
     weight is calculated from the chemical formula when every element is known.
     Otherwise the weight is left out. A quoted chem_comp value keeps its
@@ -532,7 +528,9 @@ def screen_generation(
         molprobity_geometry,
     )
     from rfproteina.disease import screen_selection as selection
+    from rfproteina.disease.catalogue_methods import validate_candidate_selection
 
+    validate_candidate_selection(screen_candidate, screen_selection, screen_methods)
     kind = _canonical_kind(binder_kind)
     active = set(selection.NATIVE_IDS)
     selection_record = None
@@ -540,9 +538,9 @@ def screen_generation(
         from rfproteina.disease import screen_inventory
 
         mode = screen_selection or "explicit"
-        selection_evidence = screen_inventory.Evidence(output_dir, None, kind=kind)
+        selection_evidence = screen_inventory.Evidence(output_dir, screen_candidate, kind=kind)
         choices, selected = selection.execution_plan(
-            output_dir, kind, mode, screen_methods, evidence=selection_evidence,
+            output_dir, kind, mode, screen_methods, example=screen_candidate, evidence=selection_evidence,
         )
         active = {c.method.key for c in choices if c.applicable and c.method.key in selected}
         selection_record = {
@@ -552,14 +550,14 @@ def screen_generation(
             "attempted": [key for key in selected if key in active],
             "skipped": {c.method.key: c.reason for c in choices if c.method.key in selected and not c.applicable},
         }
+        if screen_candidate is not None:
+            selection_record["candidate_id"] = screen_candidate
     metrics_path = _metrics_path(output_dir)
     rows, metrics_blocker = _metrics_table(output_dir, metrics_path)
+    rows = _with_refold_columns(output_dir, metrics_path, rows)
     evidence = _read_evidence(output_dir)
     affinity = RunAffinity.configured(output_dir) if "prodigy_affinity" in active else None
     vina = RunPoses.configured(output_dir) if "vina_pose" in active else None
-    tnp = RunProfiles.configured(output_dir) if "tnp_profile" in active else None
-    if tnp is not None and kind != "protein" and tnp.blocker is None:
-        tnp.blocker = "protein_binder_kind_required"
     if vina is not None and kind != "ligand" and vina.blocker is None:
         vina.blocker = "ligand_binder_kind_required"
     if affinity is not None and kind not in _LIABILITY_KINDS and affinity.blocker is None:
@@ -571,7 +569,6 @@ def screen_generation(
         kind=kind,
         affinity=affinity,
         vina=vina,
-        tnp=tnp,
     )
     liability, class_i_scan = _apply_sequence_liability(
         output_dir,
@@ -623,7 +620,9 @@ def screen_generation(
     ppi_pass = (
         {"pass": True, "fail": False}.get(ppi_state, _ABSENT) if ppi else _flag_column(coverage_rows, _PPI_COLUMN)
     )
-    ppi_blocker = "metrics_incomplete" if ppi_state == "incomplete" else _ppi_blocker(ppi_pass)
+    ppi_blocker = (
+        "metrics_incomplete" if ppi_state == "incomplete" else _ppi_blocker(ppi_pass, output_dir)
+    )
     if metrics_blocker in _REFUSED_METRICS:
         ppi_blocker = metrics_blocker
         if refold.get("refold_blocker") == "not_evaluated":
@@ -691,8 +690,6 @@ def screen_generation(
         record["prodigy_affinity"] = affinity.as_record()
     if vina is not None:
         record["vina_pose"] = vina.as_record()
-    if tnp is not None:
-        record["tnp_profile"] = tnp.as_record()
     if metrics_blocker is not None:
         # Why the per-design table yielded nothing. An empty read used to be
         # the same record as a run that was never scored, so a table refused
@@ -718,7 +715,6 @@ def screen_generation(
     # A supplied table is reported with its method and its study, and judges
     # nothing: the scales are not comparable and no published threshold spans
     # them. Native Protein-Sol reports carry per-sequence predictions separately.
-    # The sequence AGGRESCAN is on the modality report.
     record["solubility"] = read_solubility(output_dir) if "solubility" in active else {
         "solubility_blocker": "not_selected_or_inapplicable"
     }
@@ -788,7 +784,7 @@ def screen_generation(
     if mismatch is not None:
         record["job_mismatch"] = mismatch
     if selection_record is not None:
-        from rfproteina.disease import openantigens, screen_assays, screen_inventory, screen_physical
+        from rfproteina.disease import catalogue_methods, openantigens, screen_assays, screen_inventory, screen_physical
 
         selection_record["recorded_evidence"] = {
             c.method.key: selection_evidence.coverage(screen_inventory.BY_KEY[c.method.key], include_values=True)
@@ -797,11 +793,16 @@ def screen_generation(
         selection_record["prepared_measurements"] = {
             c.method.key: (
                 screen_assays.safe_measure(output_dir, c.method.key, None, expected_target=target_id or None)
-                if c.method.key == openantigens.METHOD_ID else screen_assays.safe_measure(output_dir, c.method.key, None)
+                if c.method.key == openantigens.METHOD_ID
+                else screen_assays.safe_measure(output_dir, c.method.key, None)
             )
             for c in choices if c.method.key in active and c.method.key in screen_assays.FILES
             and c.method.operation != "recorded_evidence"
         }
+        selection_record["prepared_measurements"].update({
+            key: catalogue_methods.BY_KEY[key].run(output_dir, screen_candidate)
+            for key in selected if key in active and key in catalogue_methods.BY_KEY
+        })
         structures = screen_physical.Structures(output_dir)
         selection_record["structure_measurements"] = {
             key: structures.measure(key) for key in selected if key in active and key in screen_physical.METHODS
@@ -1261,12 +1262,7 @@ def _applied_cuts(limits: TargetLimits | None, kind: str | None = None) -> dict[
     bar = limits if limits is not None else TargetLimits()
     cuts: dict[str, object] = {
         "gravy_max": _GRAVY_MAX,
-        # Which of these two cuts is published and which is this program's own
-        # is not something a reader can tell from the numbers, and the pass
-        # they decide is read as though both were published.
         "gravy_max_source": _GRAVY_MAX_SOURCE,
-        "instability_max": _INSTABILITY_MAX,
-        "instability_max_source": _INSTABILITY_MAX_SOURCE,
         "clash_distance_angstrom": _CLASH_THRESHOLD,
         "mhc_i_rank_max": _MHC_I_RANK,
         "mhc_i_ic50_nm_max": _MHC_I_IC50,
@@ -2611,6 +2607,77 @@ def _metrics_path(output_dir: Path) -> Path | None:
     return None
 
 
+def _design_join_key(row: dict[str, str]) -> str | None:
+    """A design's identity, comparable between the two metrics tables.
+
+    ``example_id`` cannot do this job: generation writes ``binder_0`` and the
+    evaluator writes ``binder_0_generated_aaaaaaaa``, so joining on it silently
+    matches nothing. ``designed_structure_path`` is in both tables and names the
+    same file -- generation absolute, evaluation repository-relative -- so the
+    trailing ``<sample dir>/<file>`` is the part that is common to both and
+    still unique inside one run.
+    """
+    raw = row.get("designed_structure_path")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    parts = PurePosixPath(raw.strip().replace("\\", "/")).parts
+    return "/".join(parts[-2:]).casefold() if len(parts) >= 2 else None
+
+
+def _with_refold_columns(
+    output_dir: Path, metrics_path: Path | None, rows: list[dict[str, str]]
+) -> list[dict[str, str]]:
+    """Overlay the evaluator's refold columns onto the generation rows.
+
+    ``_metrics_path`` returns the FIRST table that exists, and the generation
+    table almost always exists -- so on a generate-then-evaluate run the screen
+    read a table that cannot contain ``ppi.pass`` and reported the interface
+    unmeasured no matter how good the refold was. Preferring the evaluation
+    table instead would only move the hole: the two tables carry different
+    things (here 36 columns only generation has, including the checkpoint and
+    the generation arguments, against 21 only the evaluator has, including every
+    ``oracle_*`` and ``refolded_*`` column). Neither alone is the run.
+
+    So this merges rather than chooses, and it is deliberately conservative:
+
+    * the evaluation table is read through the same guarded reader, and any
+      blocker or empty result leaves ``rows`` exactly as they were -- a run
+      whose evaluation table is unreadable is not improved by a partial one;
+    * only keys ABSENT or empty in the generation row are filled, so the
+      generation table stays authoritative for everything it measured;
+    * a key claimed by two evaluation rows is skipped rather than resolved
+      arbitrarily -- picking one would attach another design's refold;
+    * a generation row with no match keeps its columns absent. Absent stays
+      absent: it must not read as a measured failure.
+    """
+    evaluation = output_dir / _EVALUATION_METRICS
+    if not rows or metrics_path is None or metrics_path == evaluation or not evaluation.exists():
+        return rows
+    extra, blocker = _metrics_table(output_dir, evaluation)
+    if blocker is not None or not extra:
+        return rows
+    by_key: dict[str, dict[str, str] | None] = {}
+    for row in extra:
+        key = _design_join_key(row)
+        if key is None:
+            continue
+        by_key[key] = None if key in by_key else row  # None marks an ambiguous key
+    if not any(value is not None for value in by_key.values()):
+        return rows
+    merged: list[dict[str, str]] = []
+    for row in rows:
+        source = by_key.get(_design_join_key(row) or "")
+        if source is None:
+            merged.append(row)
+            continue
+        filled = dict(row)
+        for key, value in source.items():
+            if not str(filled.get(key, "")).strip():
+                filled[key] = value
+        merged.append(filled)
+    return merged
+
+
 def _metric_rows(output_dir: Path) -> list[dict[str, str]]:
     """Rows of the chosen metrics file. A missing or refused file is empty."""
     return _metrics_table(output_dir, _metrics_path(output_dir))[0]
@@ -2734,7 +2801,6 @@ def _sample_measurements(
     kind: str | None = None,
     affinity: RunAffinity | None = None,
     vina: RunPoses | None = None,
-    tnp: RunProfiles | None = None,
 ) -> tuple[list[dict[str, object]], list[tuple[str, str | None]], list[dict[str, str]]]:
     """One record per generated CIF, in filename order, and each design's chain.
 
@@ -2765,8 +2831,6 @@ def _sample_measurements(
             affinity.observe(ids[index], text)
         if vina is not None:
             vina.observe(ids[index], text)
-        if tnp is not None:
-            tnp.observe(ids[index], text)
         sequence = _sequence_block(
             path,
             interest,
@@ -2786,6 +2850,7 @@ def _sample_measurements(
             "gravy": sequence["gravy"],
             "instability_index": sequence["instability_index"],
             "sequence_pass": sequence["sequence_pass"],
+            "sequence_pass_basis": sequence["sequence_pass_basis"],
             "sequence_identity": _optional_metric(row, _IDENTITY_COLUMN),
             "ca_rmsd": _optional_metric(row, _CA_RMSD_COLUMN),
         }
@@ -2814,9 +2879,6 @@ def _sample_measurements(
     if vina is not None:
         for example_id in refused:
             vina.observe(example_id, None)
-    if tnp is not None:
-        for example_id in refused:
-            tnp.observe(example_id, None)
     if paths:
         for example_id in refused:
             # A design in the folder that this screen could not decode. It
@@ -2847,6 +2909,7 @@ def _first_sample_fields(samples: list[dict[str, object]]) -> tuple[dict[str, ob
         "gravy": None,
         "instability_index": None,
         "sequence_pass": _ABSENT,
+        "sequence_pass_basis": _SEQUENCE_PASS_BASIS,
     }
     interface: dict[str, object] = {"contact_ms": None, "clash_fraction": None}
     if not samples:
@@ -2860,6 +2923,7 @@ def _first_sample_fields(samples: list[dict[str, object]]) -> tuple[dict[str, ob
             "gravy": first["gravy"],
             "instability_index": first["instability_index"],
             "sequence_pass": first["sequence_pass"],
+            "sequence_pass_basis": first["sequence_pass_basis"],
         },
         first.get("sequence_blocker"),
         "sequence_blocker",
@@ -3242,20 +3306,21 @@ def _sequence_block(
     kind: str | None = None,
     chain_reason: str | None = None,
 ) -> dict[str, object]:
-    """GRAVY and instability for one CIF. A miss stays absent. The sequence is not stored.
+    """GRAVY and its triage result for one CIF. The sequence is not stored.
 
-    Both metrics are defined over amino acids, so they are measured for a
-    protein or peptide binder only. Any other ``kind`` leaves them absent with
+    GRAVY is defined over amino acids, so it is measured for a protein or
+    peptide binder only. Any other ``kind`` leaves it absent with
     ``not_a_polypeptide``; ``kind`` ``None`` is a caller that named no kind and
     is measured as before.
 
-    A chemical or drug-type read that fails leaves those sequence metrics and omits that record.
+    A chemical or drug-type read that fails leaves GRAVY and omits that record.
     A nucleic chain that is not a protein sequence still keeps its oligonucleotide report.
     """
     absent: dict[str, object] = {
         "gravy": None,
         "instability_index": None,
         "sequence_pass": _ABSENT,
+        "sequence_pass_basis": _SEQUENCE_PASS_BASIS,
     }
     if interest is None:
         absent["sequence_blocker"] = chain_reason or "chain_not_named"
@@ -3278,55 +3343,27 @@ def _sequence_block(
         # the run, and both used to read as the second.
         record["sequence_blocker"] = "structure_unparsed" if ragged else "sequence_absent"
     if sequence and kind is not None and kind not in _LIABILITY_KINDS:
-        # ExPASy ProtParam defines GRAVY as "the sum of hydropathy values
-        # [Kyte & Doolittle 1982] of all the amino acids, divided by the number
-        # of residues" and the instability index as (10/L) * sum of Guruprasad
-        # 1990 DIWV over the consecutive dipeptides. Both scales cover the
-        # twenty amino acids and nothing else. A DNA chain is spelled A, C, G
-        # and T, which are four standard one-letter residue codes, so both
-        # metrics returned a number for it -- GRAVY 0.8 and instability 98.3125
-        # for an ACGT oligo -- while the same molecule class carrying a U
-        # raised instead. Neither is a measurement of a nucleic acid, and the
-        # board drew a gauge for the first one.
+        # A, C, G and T also happen to spell amino acid residue codes, which
+        # would return a GRAVY value for DNA if the kind were ignored.
         record["sequence_blocker"] = "not_a_polypeptide"
     elif sequence:
         try:
-            from rfproteina.metrics.physics.developability_metrics import compute_gravy, compute_instability_index
+            from rfproteina.utils.sequence_properties import compute_gravy
 
             gravy = compute_gravy(sequence)
-            instability = compute_instability_index(sequence)
         except (OSError, ValueError, ImportError):
             gravy = None
-            instability = None
-        gravy_ok = gravy is not None and math.isfinite(gravy)
-        instability_ok = instability is not None and math.isfinite(instability)
-        if gravy_ok and instability_ok:
-            record = {
-                "gravy": float(f"{gravy:.4f}"),
-                "instability_index": float(f"{instability:.4f}"),
-                # ExPASy ProtParam: "A protein whose instability index is
-                # smaller than 40 is predicted as stable, a value above 40
-                # predicts that the protein may be unstable." The published
-                # rule is strict, so exactly 40.0 is not stable and used to
-                # pass. The GRAVY half keeps ``<=``: 0.1 is this project's own
-                # triage bar and carries no published equality rule.
-                "sequence_pass": gravy <= _GRAVY_MAX and instability < _INSTABILITY_MAX,
-                _CHAIN_KEY: sequence,
-            }
-            if chemical:
+        if gravy is not None and math.isfinite(gravy):
+            record["gravy"] = float(f"{gravy:.4f}")
+            record["sequence_pass"] = gravy <= _GRAVY_MAX
+            # Retain the former scope of the separate chemical report.
+            if chemical and len(sequence) >= 2:
                 try:
                     found = chemical_record(sequence, partners=_disulfide_partners(text, interest))
                 except (ValueError, OverflowError, TypeError):
                     found = None
                 if found is not None:
                     record["chemical_liability"] = found
-        elif gravy_ok and len(sequence) < 2:
-            # The dipeptide sum has no term on a chain of one, which is not a
-            # metric that failed: ``compute_instability_index`` returns nan by
-            # contract below two residues. The mean hydropathy is still
-            # defined, and discarding it named the wrong thing to go and fix.
-            record["gravy"] = float(f"{gravy:.4f}")
-            record["sequence_blocker"] = "chain_shorter_than_dipeptide"
         else:
             record["sequence_blocker"] = "metrics_failed"
     _attach_modality(record, kind, sequence, text)
@@ -3654,10 +3691,34 @@ def _named_chains(rows: list[dict[str, str]]) -> list[str]:
     return found
 
 
-def _ppi_blocker(ppi_pass: bool | str) -> str:
-    """Why ``ppi.pass`` is present or missing. This does not start the oracle."""
+def _refold_present(output_dir: Path) -> bool:
+    """Did some refolding oracle already write a refold for this run?
+
+    Run-local evidence, and the only evidence that answers the question
+    actually being asked. An oracle that produced a file for THIS run was
+    configured for this run, whichever oracle it was and whatever the
+    environment looks like now.
+    """
+    for directory in ("evaluation_samples", "inference_samples"):
+        root = output_dir / directory
+        if not root.is_dir():
+            continue
+        if next(root.rglob("*_refolded.cif"), None) is not None:
+            return True
+        if next(root.rglob("*_refolded.cif.zst"), None) is not None:
+            return True
+    return False
+
+
+def _ppi_blocker(ppi_pass: bool | str, output_dir: Path | None = None) -> str:
+    """Explain a missing interface verdict using the run-local refold evidence."""
     if ppi_pass is True or ppi_pass is False:
         return "recorded"
+    if output_dir is not None and _refold_present(output_dir):
+        # An oracle ran and wrote a refold, so the criterion was not blocked on
+        # configuration. The number it needs is simply not in the table the
+        # screen read -- which is what the merge in _with_refold_columns is for.
+        return "metrics_incomplete"
     if any(not os.environ.get(name, "").strip() for name in _AF3_ENV):
         return "oracle_not_configured"
     return "not_requested"
@@ -4233,7 +4294,7 @@ def _interface_bar(name: str) -> object:
     return None
 
 
-#: The two sequence bars, each with the measurement it judges.
+#: The current GRAVY bar and the instability bar on historical records.
 _SEQUENCE_BARS = (("gravy", "gravy_max"), ("instability_index", "instability_max"))
 
 
@@ -4257,6 +4318,8 @@ def _failed_sequence_bars(sequence: Mapping[str, object], cuts: object) -> str:
         return ""
     failed: list[str] = []
     for measured_key, cut_key in _SEQUENCE_BARS:
+        if cut_key == "instability_max" and sequence.get("sequence_pass_basis") == _SEQUENCE_PASS_BASIS:
+            continue
         measured = sequence.get(measured_key)
         bar = cuts.get(cut_key)
         if not _is_number(measured) or not _is_number(bar):
@@ -4376,10 +4439,11 @@ def _measured_line(entry_id: str, chain: str, screen: Mapping[str, object]) -> s
         return None
     parts: list[str] = []
     if isinstance(sequence, dict) and sequence_pass != _ABSENT:
-        clause = (
-            f"gravy {sequence['gravy']}, instability {sequence['instability_index']}, "
-            f"sequence_pass {_word(sequence_pass)}"
-        )
+        clause = f"gravy {sequence.get('gravy')}"
+        if sequence.get("sequence_pass_basis") == _SEQUENCE_PASS_BASIS:
+            clause += f", sequence_pass {_word(sequence_pass)} (GRAVY only)"
+        else:
+            clause += f", instability {sequence.get('instability_index')}, sequence_pass {_word(sequence_pass)}"
         failed = _failed_sequence_bars(sequence, screen.get("cuts"))
         if failed:
             clause = f"{clause} ({failed})"

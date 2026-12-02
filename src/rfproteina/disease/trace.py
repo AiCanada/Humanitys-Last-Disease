@@ -76,7 +76,8 @@ FETCH_KEYS = frozenset({OPEN_TARGETS_FOCUS, REACTOME_PATHWAY_LIST})
 #: :func:`restamp_screening` stamp this number on a record it only partly
 #: rewrites. ``tests/test_disease_trace_shape.py`` pins the key sets beside the
 #: number, so the next addition cannot leave it behind.
-TRACE_VERSION = 2
+#: 3 copies the sequence verdict basis. A historical screen may not declare one.
+TRACE_VERSION = 3
 TRACE_DIR = "research_traces"
 #: The screen a trace's screening block is taken from, and the file its digest
 #: is over. One spelling, because the two have to name the same file.
@@ -139,6 +140,7 @@ _SAMPLE_FIELDS = (
     "gravy",
     "instability_index",
     "sequence_pass",
+    "sequence_pass_basis",
     "sequence_identity",
     "ca_rmsd",
     "row_blocker",

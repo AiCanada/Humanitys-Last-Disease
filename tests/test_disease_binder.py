@@ -1929,39 +1929,31 @@ def _two_chain_cif(designed: str, other: str) -> str:
     )
 
 
-def test_instability_alone_can_fail_the_sequence(tmp_path):
-    """The second half of ``sequence_pass``, which nothing exercised.
-
-    Every fixture failed on GRAVY, so the instability limb was never the
-    deciding factor and a broken threshold on it would not have shown. This
-    sequence passes GRAVY at -1.97 and fails instability at 348, so only the
-    second limb can be deciding it.
-    """
-    from rfproteina.metrics.physics.developability_metrics import compute_gravy, compute_instability_index
-
-    unstable = "PQS" * 8
-    assert compute_gravy(unstable) <= 0.1, "GRAVY passes"
-    assert compute_instability_index(unstable) > 40.0, "instability does not"
+def test_old_instability_only_failure_now_reports_gravy_only(tmp_path):
+    """A previously instability-only failure is no longer rejected for that reason."""
+    example_sequence = "PQS" * 8
 
     output = tmp_path / "unstable"
     sample = output / "inference_samples" / "binder_0"
     sample.mkdir(parents=True)
-    (sample / "binder_0_generated.cif").write_text(_two_chain_cif(unstable, "AAAAAAAAAA"), encoding="utf-8")
+    (sample / "binder_0_generated.cif").write_text(_two_chain_cif(example_sequence, "AAAAAAAAAA"), encoding="utf-8")
     _write_metrics_text(
         output / "inference_metrics" / "per_example_metrics.csv",
         "example_id,chain_of_interest\nbinder_0,A_1\n",
     )
     record = screen_generation(output, binder_kind="protein", target_id="IL5")
     measured = record["sequence_developability"]
-    assert measured["sequence_pass"] is False
+    assert measured["sequence_pass"] is True
+    assert measured["sequence_pass_basis"] == "gravy_only"
     assert measured["gravy"] <= 0.1
-    assert measured["instability_index"] > 40.0
+    assert measured["instability_index"] is None
+    assert "GRAVY only" in format_screen_lines("8TLD", "2", record)[1]
 
 
 def test_sequence_developability_does_not_clear_the_liability_bar(tmp_path, monkeypatch):
-    """GRAVY and instability are recorded. They do not clear a liability axis."""
+    """Passing a GRAVY-only sequence check does not clear a liability axis."""
     monkeypatch.delenv("HUMAN_PROTEOME", raising=False)
-    from rfproteina.metrics.physics.developability_metrics import compute_gravy, compute_instability_index
+    from rfproteina.metrics.physics.developability_metrics import compute_gravy
 
     output = tmp_path / "measured"
     output.mkdir()
@@ -1988,8 +1980,9 @@ def test_sequence_developability_does_not_clear_the_liability_bar(tmp_path, monk
     measured = record["sequence_developability"]
     assert isinstance(measured, dict)
     assert measured["sequence_pass"] is True
+    assert measured["sequence_pass_basis"] == "gravy_only"
     assert measured["gravy"] == float(f"{compute_gravy(_UBIQUITIN):.4f}")
-    assert measured["instability_index"] == float(f"{compute_instability_index(_UBIQUITIN):.4f}")
+    assert measured["instability_index"] is None
     text = (output / "screen.json").read_text(encoding="utf-8")
     assert _UBIQUITIN not in text
     assert "AAAAAAAAAA" not in text

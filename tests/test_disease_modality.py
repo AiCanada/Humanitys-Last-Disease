@@ -13,6 +13,7 @@ from rfproteina.disease.modality import HYDROPHOBIC, component_label, modality_p
 from rfproteina.disease.screen import format_screen_lines, screen_generation
 from tests.helpers.disease import (
     design_cif,
+    no_developer_files,  # noqa: F401
     no_developer_proteome,  # noqa: F401
     screen_page,
     screened_design_run,
@@ -613,99 +614,57 @@ def test_extinction_half_life_composition_and_spans_stay_off_the_call(tmp_path: 
 
 # Aβ42, the peptide whose central cluster supplied the 2005 scale. Published
 # Na4vSS values, to one decimal, are 6.4, -2.2, and -6.3 (Data Brief 2016, 7:143).
-_ABETA42 = "DAEFRHDSGYEVHHQKLVFFAEDVGSNKGAIIGLMVGGVVIA"
-
-
-def test_aggrescan_uses_the_2007_window_and_stays_off_the_call(tmp_path: Path) -> None:
-    isoleucine = modality_record("peptide", "IIIII")
-    assert isoleucine is not None
-    score = isoleucine["aggrescan"]
-    assert score["method"] == "aggrescan_2007"
-    assert score["scale_source"] == "sanchez_de_groot_2005"
-    assert score["window"] == 5
-    assert score["hot_spot_threshold"] == -0.02
-    assert f"{score['na4vss']:.4f}" == "131.3720"
-    assert f"{score['a4vss']:.4f}" == "6.5686"
-    assert f"{score['a3vsa']:.4f}" == "1.8220"
-    assert score["hotspots"] == [{"residue_start": 1, "residue_end": 5}]
-    aspartate = modality_record("peptide", "DDDDD")
-    assert aspartate is not None
-    assert f"{aspartate['aggrescan']['na4vss']:.4f}" == "-175.9000"
-    assert aspartate["aggrescan"]["hotspot_count"] == 0
-    assert aspartate["aggrescan"]["hotspots"] == []
-    broken = modality_record("peptide", "IIIIIPIIIII")
-    assert broken is not None
-    assert f"{broken['aggrescan']['na4vss']:.4f}" == "139.4964"
-    assert broken["aggrescan"]["hotspots"] == [
-        {"residue_start": 1, "residue_end": 5},
-        {"residue_start": 7, "residue_end": 11},
-    ]
-    wild = modality_record("peptide", _ABETA42)
-    assert wild is not None
-    assert f"{wild['aggrescan']['na4vss']:.4f}" == "6.3771"
-    assert wild["aggrescan"]["hotspots"] == [
-        {"residue_start": 17, "residue_end": 22},
-        {"residue_start": 30, "residue_end": 42},
-    ]
-    phenylalanine = _ABETA42[:18] + "D" + _ABETA42[19:]
-    changed = modality_record("peptide", phenylalanine)
-    assert changed is not None
-    assert f"{changed['aggrescan']['na4vss']:.4f}" == "-2.1705"
-    doubled = phenylalanine[:33] + "P" + phenylalanine[34:]
-    both = modality_record("peptide", doubled)
-    assert both is not None
-    assert f"{both['aggrescan']['na4vss']:.4f}" == "-6.2514"
-    assert modality_record("peptide", "A" * 75)["aggrescan"]["window"] == 5
-    assert modality_record("protein", "A" * 76)["aggrescan"]["window"] == 7
-    assert modality_record("protein", "A" * 175)["aggrescan"]["window"] == 7
-    assert modality_record("protein", "A" * 176)["aggrescan"]["window"] == 9
-    assert modality_record("protein", "A" * 300)["aggrescan"]["window"] == 9
-    assert modality_record("protein", "A" * 301)["aggrescan"]["window"] == 11
-    assert f"{modality_record('peptide', 'A' * 75)['aggrescan']['na4vss']:.4f}" == "-5.0067"
-    assert f"{modality_record('protein', 'A' * 76)['aggrescan']['na4vss']:.4f}" == "-5.0873"
-    short = modality_record("peptide", "IIII")
-    assert short is not None and "aggrescan" not in short
-    assert short["aggrescan_blocker"] == "sequence_shorter_than_window"
-    foreign = modality_record("protein", "IIIIIX")
-    assert foreign is not None and "aggrescan" not in foreign
-    assert foreign["aggrescan_blocker"] == "unsupported_residue"
-    nucleic = modality_record("nucleic", "ACGTACGT")
-    assert nucleic is not None and "aggrescan" not in nucleic
-    page = screen_page({"call": "untested", "modality_screen": isoleucine})
+def test_saved_aggrescan_records_remain_descriptive() -> None:
+    base = modality_record("peptide", "IIIII")
+    assert base is not None
+    one = {
+        "method": "aggrescan_2007",
+        "na4vss": 131.372,
+        "hotspot_count": 1,
+        "hotspots": [{"residue_start": 1, "residue_end": 5}],
+    }
+    page = screen_page({"call": "untested", "modality_screen": {**base, "aggrescan": one}})
     assert "AGGRESCAN normalized sum 131.372. Hot spots 1. Residues 1-5." in page
     assert page.index("Kyte-Doolittle span 0.") < page.index("AGGRESCAN normalized sum 131.372")
     assert page.index("AGGRESCAN normalized sum 131.372") < page.index("No pass band applies")
-    quiet = screen_page({"call": "untested", "modality_screen": aspartate})
-    assert "AGGRESCAN normalized sum -175.9. Hot spots 0." in quiet
-    split = screen_page({"call": "untested", "modality_screen": broken})
-    assert "Hot spots 2. Residues 1-5. Residues 7-11." in split
-    poison = screen_page(
-        {
-            "call": "untested",
-            "modality_screen": {
-                "binder_kind": "protein",
-                "length": 5,
-                "aggrescan": {
-                    "method": "aggrescan_2007",
-                    "na4vss": "6.4 <script>",
-                    "hotspot_count": 1,
-                    "hotspots": [{"residue_start": "<script>", "residue_end": 5}],
-                },
-            },
-        }
-    )
-    assert "AGGRESCAN" not in poison
-    assert "&lt;script&gt;" not in poison
-    misnamed = screen_page(
-        {
-            "call": "untested",
-            "modality_screen": {
-                "binder_kind": "protein",
-                "aggrescan": {"method": "camsol", "na4vss": 0.72, "hotspot_count": 0},
-            },
-        }
-    )
-    assert "AGGRESCAN" not in misnamed
+
+    quiet = {**one, "na4vss": -175.9, "hotspot_count": 0, "hotspots": []}
+    page = screen_page({"call": "untested", "modality_screen": {**base, "aggrescan": quiet}})
+    assert "AGGRESCAN normalized sum -175.9. Hot spots 0." in page
+
+    split = {**one, "hotspot_count": 2, "hotspots": [*one["hotspots"], {"residue_start": 7, "residue_end": 11}]}
+    page = screen_page({"call": "untested", "modality_screen": {**base, "length": 11, "aggrescan": split}})
+    assert "Hot spots 2. Residues 1-5. Residues 7-11." in page
+
+    poison = {**one, "na4vss": "6.4 <script>", "hotspots": [{"residue_start": "<script>", "residue_end": 5}]}
+    page = screen_page({"call": "untested", "modality_screen": {**base, "aggrescan": poison}})
+    assert "AGGRESCAN" not in page
+    assert "&lt;script&gt;" not in page
+
+    misnamed = {**one, "method": "camsol"}
+    page = screen_page({"call": "untested", "modality_screen": {**base, "aggrescan": misnamed}})
+    assert "AGGRESCAN" not in page
+    assert modality_phrase({**base, "aggrescan": one}) is None
+
+
+@pytest.mark.parametrize(("kind", "seq"), [("peptide", "IIIII"), ("protein", "IIIIIX"), ("nucleic", "ACGTACGT")])
+def test_shared_modality_does_not_compute_retired_aggrescan(kind, seq, monkeypatch) -> None:
+    def forbidden(_sequence):
+        raise AssertionError("retired AGGRESCAN called")
+
+    monkeypatch.setattr("rfproteina.disease.modality._aggrescan", forbidden, raising=False)
+    record = modality_record(kind, seq)
+    assert record is not None
+    assert "aggrescan" not in record
+    assert "aggrescan_blocker" not in record
+    assert record["length"] == len(seq)
+
+
+def test_screen_keeps_imported_solubility_without_aggrescan(tmp_path: Path, monkeypatch) -> None:
+    def forbidden(_sequence):
+        raise AssertionError("retired AGGRESCAN called")
+
+    monkeypatch.setattr("rfproteina.disease.modality._aggrescan", forbidden, raising=False)
     folder = tmp_path / "gene_1ABC_1"
     folder.mkdir()
     (folder / "solubility.tsv").write_text(
@@ -715,12 +674,14 @@ def test_aggrescan_uses_the_2007_window_and_stays_off_the_call(tmp_path: Path) -
     screened = screened_design_run(folder, "IIIII")
     assert screened["call"] == "untested"
     assert "IIIII" not in json.dumps(screened)
-    assert screened["modality_screen"]["aggrescan"]["na4vss"] == isoleucine["aggrescan"]["na4vss"]
+    for block in (screened["modality_screen"], screened["samples"][0]["modality_screen"]):
+        assert "aggrescan" not in block
+        assert "aggrescan_blocker" not in block
+        assert block["length"] == 5
     assert screened["solubility"]["scores"][0]["method"] == "CamSol intrinsic"
     measured = " ".join(format_screen_lines("1ABC", "A", screened))
     assert "AGGRESCAN" not in measured
     assert "CamSol intrinsic 0.72" in measured
-    assert modality_phrase(isoleucine) is None
 
 
 def test_a_formula_supplies_the_weight_when_the_cell_is_blank():
@@ -884,7 +845,8 @@ def test_a_modality_failure_keeps_the_sequence_metrics(tmp_path: Path, monkeypat
     record = screened_design_run(tmp_path, _FURIN)
     sequence = record["sequence_developability"]
     assert isinstance(sequence["gravy"], float)
-    assert isinstance(sequence["instability_index"], float)
+    assert sequence["instability_index"] is None
+    assert sequence["sequence_pass_basis"] == "gravy_only"
     assert "modality_screen" not in record
     assert "furin" not in format_screen_lines("1ABC", "A", record)[1]
 

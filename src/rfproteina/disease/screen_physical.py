@@ -10,12 +10,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rfproteina.disease import chemical, modality, screen
+from rfproteina.disease.screen_retirement import RETIRED_METHOD_IDS, RETIRED_NO_SIGNAL
 from rfproteina.disease.validation_checks import ValidationCandidate, _candidates, _inventory
 
 if TYPE_CHECKING:
     from biotite.structure import AtomArray
 
-SEQUENCE = {"gravy", "instability", "protein_composition", "protein_charge", "aggrescan"}
+SEQUENCE = {"gravy", "protein_composition", "protein_charge"}
 COORDINATES = {"psea", "clashes", "bond_length"}
 METHODS = SEQUENCE | COORDINATES | {"ligand_composition", "sequence_diversity"}
 CHAIN_PLANNING_LIMIT = 16 * 1024 * 1024
@@ -23,8 +24,6 @@ POLYPEPTIDE_WARNINGS = {
     "protein_composition": "modified_form_requires_mass_confirmation",
     "protein_charge": "modified_form_requires_charge_confirmation",
     "gravy": "hydropathy_of_unmodified_residues",
-    "instability": "dipeptide_index_of_unmodified_residues",
-    "aggrescan": "aggregation_scale_of_unmodified_residues",
 }
 
 
@@ -139,6 +138,10 @@ class Structures:
             return {"method": key, "status": "untested", "blocker": "required_structure_or_measurement_unavailable"}
 
     def _measure(self, key: str) -> dict:
+        if key in RETIRED_METHOD_IDS:
+            return {"method": key, "status": "untested", "blocker": RETIRED_NO_SIGNAL}
+        if key not in METHODS:
+            return {"method": key, "status": "untested", "blocker": "unknown_measurement"}
         if key == "sequence_diversity":
             from rfproteina.disease.diversity import design_diversity
 
@@ -199,18 +202,11 @@ def _sequence(key: str, chain: str | None) -> dict:
             "charge_basis": "unmodified_linear_chain",
             **chemical._isoelectric_block(chain),
         }
-    if key == "aggrescan":
-        result = modality._aggrescan(chain)
-        if result is None:
-            return {}
-        return {
-            "normalized_aggregation_score": result["na4vss"],
-            "aggregation_method": result["method"],
-            "window_residues": result["window"],
-        }
-    from rfproteina.utils.sequence_properties import compute_gravy, compute_instability_index
+    if key != "gravy":
+        return {}
+    from rfproteina.utils.sequence_properties import compute_gravy
 
-    value = compute_gravy(chain) if key == "gravy" else compute_instability_index(chain)
+    value = compute_gravy(chain)
     return {key: float(value)} if math.isfinite(value) else {}
 
 

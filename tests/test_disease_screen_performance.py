@@ -7,12 +7,12 @@ from urllib.parse import urlsplit
 import jsonschema
 import pytest
 
-from rfproteina.disease import screen_performance, screen_selection
+from rfproteina.disease import screen_performance, screen_retirement, screen_selection
 from tests.helpers.disease import load_mcp_server
 
 
 def test_every_registered_method_explains_its_evidence_and_experimental_use():
-    assert set(screen_selection.METHOD_IDS) == set(screen_performance._METHODS)
+    assert set(screen_selection.METHOD_IDS) == set(screen_performance._METHODS) - screen_retirement.RETIRED_METHOD_IDS
     for method in screen_selection.METHODS:
         choice = screen_selection.Choice(method, True, True, False, "Manual selection")
         evidence = choice.as_record()["performance"]
@@ -152,7 +152,6 @@ def test_admet_display_matches_the_installed_release_when_available():
 
 @pytest.mark.parametrize(("key", "status", "scope", "application"), [
     ("badapple2", "source_evidence", "906", "disturb the test"),
-    ("metfrag", "published_benchmark", "30 of 473", "reference sample"),
     ("fastsolv", "published_benchmark", "before forming the four-model ensemble", "solid form"),
     ("jazzy", "published_benchmark", "9.19 kJ/mol", "gas-to-water"),
     ("crest", "reference_dependent", "quick conformer search", "shapes of this one molecule"),
@@ -169,4 +168,14 @@ def test_new_screens_keep_benchmark_scope_and_experimental_application(key, stat
         assert evidence["status"] == status
         assert scope in f"{evidence['summary']} {evidence['basis']}"
         assert application in evidence["interpretation"]
+        assert urlsplit(evidence["source"]).scheme == "https"
+
+
+def test_retired_metfrag_benchmark_remains_available_for_historical_reports():
+    assert "metfrag" not in screen_selection.METHOD_IDS
+    for installed in (False, True):
+        evidence = screen_performance.for_method("metfrag", "compute", installed=installed)
+        assert evidence["status"] == "published_benchmark"
+        assert "30 of 473" in f"{evidence['summary']} {evidence['basis']}"
+        assert "reference sample" in evidence["interpretation"]
         assert urlsplit(evidence["source"]).scheme == "https"
