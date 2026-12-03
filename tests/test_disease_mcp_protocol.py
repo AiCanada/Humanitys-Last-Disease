@@ -366,20 +366,27 @@ def test_the_windows_relay_passes_on_a_short_message_without_waiting_for_more():
     assert not copier.is_alive(), "the copy did not end when the stream closed"
 
 
-def test_every_tool_says_whether_it_only_reads():
-    """Clients can distinguish a local additive write from network-capable tools."""
+def test_tool_annotations_describe_network_access_and_file_changes():
     server = _server()
     hints = {tool["name"]: tool["annotations"] for tool in server._TOOLS}
     assert set(hints) == {tool["name"] for tool in server._TOOLS}
-    writers = {"run", "screen_directory", "save_validation_report"}
-    open_world = {"run", "screen_directory"}
+    writers = {"run", "screen_directory", "save_validation_report", "run_selected_screens", "preview_hotspots"}
+    open_world = {"run", "screen_directory", "preview_hotspots"}
     for name, annotation in hints.items():
         assert isinstance(annotation["title"], str) and annotation["title"]
-        assert annotation["readOnlyHint"] is (name not in writers), name
+        fields = {"title", "openWorldHint"}
+        if name in writers:
+            fields.update({"destructiveHint", "idempotentHint"})
+        assert set(annotation) == fields, name
         assert annotation["openWorldHint"] is (name in open_world), name
     assert hints["run"]["destructiveHint"] is True
     assert hints["run"]["idempotentHint"] is False
+    # Preview fetches external evidence, updates download records, and appends to the run log.
+    assert hints["preview_hotspots"]["destructiveHint"] is True
+    assert hints["preview_hotspots"]["idempotentHint"] is False
     assert hints["screen_directory"]["idempotentHint"] is False
+    assert hints["run_selected_screens"]["destructiveHint"] is True
+    assert hints["run_selected_screens"]["idempotentHint"] is False
     assert hints["save_validation_report"]["destructiveHint"] is False
     assert hints["save_validation_report"]["idempotentHint"] is False
     listed = server._reply_to({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, None)

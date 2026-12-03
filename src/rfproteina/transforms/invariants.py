@@ -386,7 +386,21 @@ def check_centroid_conditioning_all_or_nothing_violations(
 def _segment_has_one_value(segment: np.ndarray) -> bool:
     """Whether every entry of one segment of a StandardAnnotation carries the same value."""
     if segment.ndim == 1:
-        return np.unique(segment).size <= 1
+        try:
+            return np.unique(segment).size <= 1
+        except ValueError as exc:
+            if str(exc) != "input operand has more dimensions than allowed by the axis remapping":
+                raise
+        # NumPy's uniqueness path can fail in a worker despite a valid 1D
+        # annotation. Keep the same equality check without boolean indexing.
+        if segment.size < 2:
+            return True
+        first = segment[0]
+        if segment.dtype.kind in "fc" and np.isnan(first):
+            return all(np.isnan(value) for value in segment[1:])
+        if segment.dtype.kind in "mM" and np.isnat(first):
+            return all(np.isnat(value) for value in segment[1:])
+        return all(value == first for value in segment[1:])
     first = segment[:1]
     equal = segment == first
     if np.issubdtype(segment.dtype, np.floating):

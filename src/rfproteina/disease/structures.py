@@ -323,6 +323,8 @@ def download_selected(
     directory: Path,
     fetch: Callable[[StructureOption], bytes],
     progress: Callable[[int, int, str], None] | None = None,
+    *,
+    reuse: dict[str, Path] | None = None,
 ) -> list[Path]:
     """Write one CIF per selected structure. ``fetch`` is called only for those rows.
 
@@ -337,6 +339,10 @@ def download_selected(
         label = f"{record.entry_id} chain {record.chain}"
         if progress is not None:
             progress(index, total, label)
+        kept = (reuse or {}).get(structure_selector(record))
+        if kept is not None:
+            written.append(kept)
+            continue
         dest = directory / f"{record.group}_{record.entry_id}_{record.chain}.cif"
         payload = fetch(record)
         dest.write_bytes(payload)

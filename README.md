@@ -26,6 +26,22 @@ Not Medically Verified. No warranties, No liability, Use at own Risk
 
 For aging research, click **Life Extensions/Longevity Search** on the first page. It finds experimental structures for six human proteins and opens the usual structure picker. [Longevity search guide](docs/disease-longevity-search.md)
 
+After downloading structures, open **Hotspots** on **Confirm inference** to review evidence per chain. On a reviewed file, selecting a file mark retains the exact atoms the author marked. Study-backed suggestions additionally require accessible primary-source text and an exact map to the downloaded chain. The initial reviewed, non-pathogenic reference is the human p53–MDM2 structure 1YCR. Other public entries can show citations for review without offering hotspot choices. You can continue while the search runs. Nothing is applied unless you select it. **Generate without hotspots** also turns off a previously entered manual choice for that structure.
+
+Open **View 3D atoms and pick hotspots** on a Hotspots card to rotate and zoom the downloaded CIF. For a verified target, choose **Atom**, **Residue**, or **Area**. In Area mode, set a radius and hover to preview which nearby atoms a click would add or remove. **Focus picks** zooms in on your selection, and **Undo** reverses the last edit. Check **Use picked atoms for this structure** before continuing. The job records these picks separately from study suggestions. Files outside the reviewed scope remain view-only.
+
+Switching between structures keeps your picks and camera view while the viewed file stays unchanged. If a confirmation needs correction, valid picks return with their previous opt-in setting, including drafts you were still editing. If an input changes, reopen its 3D view and pick again. Jobs with accepted hotspots read a saved copy of the verified input, so later edits to the download do not change what the job reads.
+
+The app checks both the saved CIF and its YAML condition spec before launching a verified hotspot job. If either was edited or removed, prepare the job again. Prepare older hotspot jobs again if they lack a verified input copy or YAML digest. Verified remote jobs use separate input folders, even when they run on the same host and share the same source CIF.
+
+Run the browser regressions with `node --test tests/ui/test_hotspot_view.mjs tests/ui/test_hotspot_poll.mjs`. To exercise picking, graphics recovery, and evidence refresh together in a real browser, run `node tests/ui/smoke_hotspot_webgl.mjs <chromium executable>` with Node 22 or newer and an existing Chromium browser. The smoke uses the saved 1YCR fixture and an isolated profile.
+
+For the same preview from the terminal, add `--preview-hotspots` to your usual disease and structure selection flags. The JSON response includes each structure's `selector` and any available `choice_id`. To apply a choice, rerun the selection without `--preview-hotspots` and add `--hotspot-choice SELECTOR=CHOICE_ID`. Repeat the flag for additional choices. In MCP, call `preview_hotspots` with the structure selection options, then pass `run.options.hotspot_choices` as an object mapping each structure selector to a list of choice IDs. Both previews keep the input files but write no generation jobs. An edit to the input invalidates its previously issued choices.
+
+When you replace an uploaded CIF under the same filename, run the preview again to get choices for the replacement. If the previous preview has local edits or a prepared job, use a fresh output directory and, if configured separately, a fresh download directory.
+
+For a single chain of the verified human 1YCR structure, enter **Target hotspots (optional)** under **Binder and model**, pass `human --hotspots`, or set MCP `run.options.hotspots`. Use comma-separated `label_seq_id` numbers or exact `residue:atom` pairs. A prepared job records the resolved atoms and writes them as `C_HOT` in the generation YAML. Hotspots guide site choice and do not constrain independent refolds.
+
 INPUT=Disease
 
 Then Confirm selection of Disease, and select pathway to investigate.
@@ -99,7 +115,7 @@ Ligand
 • BSEP
 • Formula weight, from the cell or from the chemical formula
 
-**Choosing screens for a finished candidate.** The picker recommends installed methods using the candidate’s inputs, the available model assets and the expected workload. Choose individual methods or select all installed screens. The results give a reason for each skipped method. MCP clients can inspect the same recommendations with `plan_screening` and execute them with `run_selected_screens`. [Screen selection guide](docs/reference/screen-inputs.md#choose-scientific-screens-for-a-finished-candidate).
+**Choosing screens for a finished candidate.** The picker recommends installed methods using the candidate’s inputs, the available model assets and the expected workload. Choose individual methods or select all installed screens. The results give a reason for each skipped method. MCP clients can inspect recommendations and catalogue citations with `plan_screening`, then use `run_selected_screens` with `save_history` to keep a receipt. `read_screening_history` reopens the latest saved result for each catalogue method, including CellGemma’s control and checkpoint provenance. [Screen selection guide](docs/reference/screen-inputs.md#choose-scientific-screens-for-a-finished-candidate) · [MCP tools](reports/01-mcp-integration-layer.md#mcp-tools)
 
 Version 5 and later screen records distinguish incomplete refolds, interface measurements without calibrated cuts, and ligand readings by assay. The [screening reference](docs/reference/screen-inputs.md) describes the current record. The [local verification notes](docs/screening-implementation-handoff.md) give the tested scope and program sizes.
 

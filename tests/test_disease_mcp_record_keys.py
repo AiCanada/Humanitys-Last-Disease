@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 import jsonschema
+import pytest
 
 from tests.helpers.disease import load_mcp_server as _server
 
@@ -900,6 +901,93 @@ def _caco2_report() -> dict:
         "inputs": [{"candidate_id": "lead_1", "compound_id": compound}],
         "compounds": [{"method": caco2.METHOD, "compound_id": compound, "status": "predicted", "heads": heads}],
     }
+
+
+def test_picker_explains_saved_predictions_before_their_technical_record():
+    from rfproteina.disease import mcp_api, ui
+
+    for key, report, expected in (
+        ("ligand_caco2", _caco2_report(), "Efflux ratio native model score -1.25."),
+        ("ligand_dili", _dili_report(), "Predicted DILI-positive model probability 0."),
+    ):
+        measurement = mcp_api._verdict({key: report}, include_record=False)[key]
+        outcome = {"id": key, "status": "predicted", "measurement": measurement}
+        detail = ui._scientific_result_detail(outcome)
+        reading, technical = detail.split("<summary>Technical record (JSON)</summary>")
+        assert expected in reading and "<pre>" in technical
+        assert "Validation evidence for this result is unavailable." in reading
+
+    # The stored status said predicted, but the score is missing its compound attribution.
+    report = _dili_report(0.8)
+    report["inputs"] = []
+    outcome = {"id": "ligand_dili", "status": "predicted", "measurement": report}
+    reading = ui._scientific_result_detail(outcome).split("<summary>Technical record (JSON)</summary>")[0]
+    assert "prediction untested" in reading
+    assert "0.8" not in reading and "<summary>predicted</summary>" not in reading
+
+
+@pytest.mark.parametrize(("key", "score_label", "unit"), [
+    ("ligand_ames", "Predicted Ames-positive probability", ""),
+    ("ligand_dili", "Predicted DILI-positive model probability", ""),
+    ("ligand_microsomal_clearance", "Predicted microsomal intrinsic clearance", " uL/min/mg microsomal protein"),
+])
+def test_picker_shows_scores_once_per_attributed_compound(key, score_label, unit):
+    from rfproteina.disease import ligand_ames, ligand_dili, ligand_microsomal_clearance, mcp_api, ui
+
+    spec = {module.METHOD_ID: module.SPEC for module in (ligand_ames, ligand_dili, ligand_microsomal_clearance)}[key]
+    first, second, absent, rejected = ("smiles_sha256_" + pair * 32 for pair in ("a1", "b2", "c3", "d4"))
+    report = {
+        **spec.identity, "scope": "candidate_table", "status": "partial",
+        "inputs": [{"candidate_id": name, "compound_id": compound} for name, compound in (
+            ("lead-B", first), ("second-name", first), ("lead-A", second), ("no-result", absent),
+            ("<script>spoof()</script>", rejected),
+        )],
+        "compounds": [
+            {**spec.identity, "status": "predicted", "compound_id": compound, spec.value_field: score,
+             "smiles": "CC(=O)Oc1ccccc1C(=O)O"}
+            for compound, score in ((second, 0.25), (first, 0.0), (rejected, 0.75))
+        ],
+    }
+    projected = mcp_api._verdict({key: report}, include_record=False)[key]
+    detail = ui._scientific_result_detail({"id": key, "status": "partial", "measurement": projected})
+    reading = detail.split("<summary>Technical record (JSON)</summary>")[0]
+    assert f"Compound 1 (submitted as lead-B, second-name). {score_label} 0{unit}." in reading
+    assert f"Compound 2 (submitted as lead-A). {score_label} 0.25{unit}." in reading
+    assert "Compound 3 (submitted as no-result). No score was available." in reading
+    assert "Compound 4" not in reading and "spoof" not in reading and "0.75" not in reading
+    assert "smiles_sha256_" not in reading and "CC(=O)" not in reading
+
+
+def test_picker_keeps_partial_caco2_heads_on_their_own_compound_and_bounds_the_list():
+    from rfproteina.disease import mcp_api, ui
+
+    report = _caco2_report()
+    template = report["compounds"][0]
+    report.update(inputs=[], compounds=[], status="partial")
+    for i in range(10):
+        compound_id = f"smiles_sha256_{i:064x}"
+        report["inputs"].append({"candidate_id": f"sample-{i}", "compound_id": compound_id})
+        heads = {key: dict(head) for key, head in template["heads"].items()}
+        if i == 1:
+            heads["efflux_ratio"].update(status="untested", blocker="invalid_provider_result", model_score=999)
+            heads["apparent_permeability"]["model_score"] = 3.5
+        report["compounds"].append({**template, "compound_id": compound_id, "heads": heads})
+    record = mcp_api._verdict({"ligand_caco2": report}, include_record=False)["ligand_caco2"]
+    detail = ui._scientific_result_detail({"id": "ligand_caco2", "status": "partial", "measurement": record})
+    reading = detail.split("<summary>Technical record (JSON)</summary>")[0]
+    assert "Compound 1 (submitted as sample-0). Efflux ratio native model score -1.25." in reading
+    assert "Apparent permeability native model score 0." in reading
+    assert ("Compound 2 (submitted as sample-1). Efflux ratio score unavailable. "
+            "Apparent permeability native model score 3.5.") in reading
+    assert "999" not in reading
+    assert "Showing the first 8 of 10 distinct compounds" in reading
+    assert "submitted as sample-7" in reading and "sample-8" not in reading
+
+    # A raw report can have a valid identifier that would reveal a sequence. Use its row number.
+    report["inputs"][2]["candidate_id"] = "ACDEFGHIKLMNPQRSTVWY"
+    raw_detail = ui._scientific_result_detail({"id": "ligand_caco2", "status": "partial", "measurement": report})
+    raw_reading = raw_detail.split("<summary>Technical record (JSON)</summary>")[0]
+    assert "Compound 3. Efflux ratio native model score" in raw_reading and "ACDEFGHIKL" not in raw_reading
 
 
 def test_caco2_keeps_two_native_scores_without_graphs_or_units(tmp_path: Path) -> None:

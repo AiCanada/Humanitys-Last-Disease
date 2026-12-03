@@ -318,6 +318,11 @@ def describe_architecture() -> dict[str, object]:
                     {"name": "Protein structure retrieval", "tool": "retrieve_structures"},
                     {"name": "Sequence processing", "tool": "read_sequence_measures"},
                     {
+                        "name": "Target hotspot evidence",
+                        "tool": "preview_hotspots",
+                        "note": "Returns evidence per chain and file-bound choice IDs for run.options.hotspot_choices.",
+                    },
+                    {
                         "name": "Generative design execution",
                         "tool": "run",
                         "note": (
@@ -365,11 +370,12 @@ def describe_architecture() -> dict[str, object]:
                     {"name": "Output artifact inventory", "tool": "list_output_files"},
                     {"name": "Output artifact reading", "tool": "read_output_file"},
                     {"name": "Candidate validation recommendations", "tool": "plan_validation"},
-                    {"name": "Read-only output validation", "tool": "validate_output_files"},
+                    {"name": "Output file validation", "tool": "validate_output_files"},
                     {"name": "Save output validation report", "tool": "save_validation_report"},
                     {"name": "List saved validation reports", "tool": "list_validation_reports"},
                     {"name": "Installed scientific screen recommendations", "tool": "plan_screening"},
                     {"name": "Selected scientific screens", "tool": "run_selected_screens"},
+                    {"name": "Saved catalogue screening receipts", "tool": "read_screening_history"},
                     {
                         "name": "Training-corpus declaration",
                         "tool": "declare_corpora",

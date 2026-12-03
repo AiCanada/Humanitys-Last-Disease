@@ -501,7 +501,7 @@ TOOL_NAMES = (
     "list_options", "run", "screen_directory", "read_verdict", *_LAYER_TOOLS[:5],
     "list_output_files", "read_output_file", *_LAYER_TOOLS[5:],
     "plan_validation", "validate_output_files", "save_validation_report", "list_validation_reports",
-    "plan_screening", "run_selected_screens",
+    "plan_screening", "run_selected_screens", "read_screening_history", "preview_hotspots",
 )
 #: Called with each finished line the program prints, as it is printed rather
 #: than when the run ends. Raising from it abandons the run, which is how a
@@ -537,10 +537,16 @@ def call_tool(
         return list_options()
     if name == "run":
         return run_program(supplied, on_line=on_line)
+    if name == "preview_hotspots":
+        return preview_hotspots(supplied, on_line=on_line)
     if name == "screen_directory":
         return screen_directory(supplied, on_line=on_line)
     if name in {"plan_screening", "run_selected_screens"}:
         return _screening_panel(name, supplied, on_line=on_line)
+    if name == "read_screening_history":
+        from rfproteina.disease.mcp_screen_history import read_screening_history
+
+        return read_screening_history(supplied)
     if name == "read_verdict":
         return read_verdict(supplied)
     if name == "list_output_files":
@@ -616,10 +622,16 @@ def list_options() -> dict[str, object]:
                 "and returns that record as refold. refold_dir, refold_import and refold_oracle need it."
             ),
             "run starts generation only when run is true. confirm_inference writes jobs.",
+            (
+                "For one chain of verified human 1YCR, pass hotspots as comma-separated mmCIF "
+                "label_seq_id numbers or residue:atom pairs. Omit hotspots for no site guidance."
+            ),
+            "Use preview_hotspots to see evidence. Pass hotspot_choices keyed by selector with your chosen choice IDs.",
             "This server does not prompt. Pass accept_only, or choice when several names match.",
             "Without confirm_inference, a finished download does not start generation.",
             "Screen a directory with screen_directory. Read a stored screen with read_verdict.",
             "Use plan_screening to inspect recommendations and run_selected_screens to execute a selection.",
+            "Use read_screening_history to reopen saved catalogue results for the same run or candidate.",
             "Use plan_validation and validate_output_files for the output validation panel's local checks.",
             "Use save_validation_report to run selected checks and save a JSON report inside the run.",
             "Use list_validation_reports to find saved report paths for the run.",
@@ -672,6 +684,13 @@ def _option_schema(action: argparse.Action) -> dict[str, object]:
     entry: dict[str, object] = {"type": kind}
     if kind == "array":
         entry["items"] = {"type": "string"}
+    elif action.dest == "hotspot_choices":
+        entry.update({
+            "propertyNames": {"pattern": "^[0-9a-f]{64}$"},
+            "additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {
+                "type": "string", "pattern": r"^[0-9a-f]{64}\.[0-9a-f]{64}$",
+            }},
+        })
     elif action.type is Path:
         entry["pattern"] = r".*\S.*"
     if action.choices is not None:
@@ -717,6 +736,10 @@ def run_program(arguments: Mapping[str, object], *, on_line: ProgressLine | None
     if len(selected_modes) > 1:
         raise ValueError(f"Choose one program mode, rather than: {', '.join(selected_modes)}.")
     mode = _run_mode(supplied)
+    if isinstance(options.get("hotspots"), str) and options["hotspots"].strip() and mode != "disease_pipeline":
+        raise ValueError("hotspots applies only to the disease generation pipeline, not to existing results.")
+    if {"hotspot_choices", "preview_hotspots"} & supplied and mode != "disease_pipeline":
+        raise ValueError("Hotspot preview and choices apply only to the disease generation pipeline.")
     for owner, companions in _MODE_OPTIONS.items():
         stray = sorted(companions & supplied) if owner not in supplied else []
         if stray:
@@ -740,7 +763,10 @@ def run_program(arguments: Mapping[str, object], *, on_line: ProgressLine | None
     structured: dict[str, object] = {}
 
     def record(name: str, value: object) -> None:
-        if name in {"structure_options", "dynamics", "human_protocol"}:
+        if name in {
+            "structure_options", "dynamics", "human_protocol", "hotspot_conditioning",
+            "hotspot_preview", "hotspot_selections",
+        }:
             structured[name] = _redact(value)
 
     code, messages = _call_main(argv, on_line=on_line, on_record=record)
@@ -765,6 +791,25 @@ def run_program(arguments: Mapping[str, object], *, on_line: ProgressLine | None
         against = options.get("corpora_against")
         payload["corpora"] = declare_corpora({"against": against} if isinstance(against, str) else {})
     return payload
+
+
+def preview_hotspots(arguments: Mapping[str, object], *, on_line: ProgressLine | None = None) -> dict[str, object]:
+    """Use the CLI's exact target resolution and preview, with no job writes."""
+    _reject_unknown(arguments, {"options"})
+    options = arguments.get("options")
+    if not isinstance(options, Mapping):
+        raise ValueError("Pass the disease, structure selection, and download options as options.")
+    _reject_unknown(options, {
+        "disease", "catalog", "accept_only", "choice", "structures_json", "all", "pick", "select_structure",
+        "target_structure", "binder_kind", "out_dir", "download_dir", "log_file",
+    })
+    result = run_program({"options": {**options, "preview_hotspots": True}}, on_line=on_line)
+    return {
+        "program": result["program"],
+        "exit_code": result["exit_code"],
+        "messages": result["messages"],
+        "hotspot_preview": result.get("hotspot_preview", []),
+    }
 
 
 def _run_mode(supplied: set[str]) -> str:
@@ -1290,10 +1335,13 @@ def plan_validation(arguments: Mapping[str, object]) -> dict[str, object]:
 
 
 def _screening_panel(name: str, arguments: Mapping[str, object], *, on_line: ProgressLine | None) -> dict:
-    from rfproteina.disease import screen_panel
+    from rfproteina.disease import catalogue_history, screen_panel
+    from rfproteina.disease.catalogue_attribution import get_catalogue_attribution
 
     scope = {"directory", "candidate_id"}
-    options = {"candidate_offset"} if name == "plan_screening" else {"selection", "methods", "include_performance"}
+    options = {"candidate_offset"} if name == "plan_screening" else {
+        "selection", "methods", "include_performance", "save_history",
+    }
     _reject_unknown(arguments, scope | options)
     path, candidate = _validation_scope(arguments, screening=True)
     result = {"program": PROGRAM, "candidate_id": candidate, "directory": _shown(path)}
@@ -1302,9 +1350,16 @@ def _screening_panel(name: str, arguments: Mapping[str, object], *, on_line: Pro
         candidates = screen_panel.candidates_for(path)
         choices = screen_panel.choices_for(path, candidate, candidates=candidates)
         end = offset + _VALIDATION_PAGE_SIZE
+        methods = []
+        for choice in choices:
+            record = choice.as_record()
+            attribution = get_catalogue_attribution(record["id"])
+            if attribution is not None:
+                record["attribution"] = attribution
+            methods.append(record)
         return {
             **result,
-            "methods": [item.as_record() for item in choices],
+            "methods": methods,
             "candidates": [{"id": item.key, "label": item.label} for item in candidates[offset:end]],
             "next_candidate_offset": end if end < len(candidates) else None,
         }
@@ -1319,7 +1374,22 @@ def _screening_panel(name: str, arguments: Mapping[str, object], *, on_line: Pro
     include_performance = arguments.get("include_performance", False)
     if not isinstance(include_performance, bool):
         raise ValueError("include_performance must be a boolean.")
+    save_history = arguments.get("save_history", False)
+    if not isinstance(save_history, bool):
+        raise ValueError("save_history must be a boolean.")
     rows = screen_panel.run(path, candidate, mode, methods, on_line=on_line, include_performance=include_performance)
+    if save_history:
+        try:
+            result["history_recorded_at"] = catalogue_history.save(path, candidate, rows)
+        except (OSError, ValueError):
+            result["history_error"] = "The receipt could not be saved. The results are available in this response."
+    for row in rows:
+        if row["id"] == "cellgemma" and "measurement" in row:
+            from rfproteina.disease.mcp_cellgemma import project_cellgemma
+
+            measurement = project_cellgemma(row["measurement"])
+            row["measurement"] = _redact(measurement)
+            row["status"] = measurement["status"]
     return {**result, "results": rows}
 
 
@@ -1370,7 +1440,7 @@ def _validation_results(path: Path, candidate: str | None, checks: list[str]) ->
 
 
 def validate_output_files(arguments: Mapping[str, object]) -> dict[str, object]:
-    """Run an explicit selection of read-only checks against a finished run."""
+    """Check the requested files and evidence in a finished run."""
     return _validation_results(*_validation_request(arguments))
 
 
@@ -2073,8 +2143,11 @@ def _method_selection_view(value: object) -> object:
     selection = dict(value)
     prepared = selection.pop("prepared_measurements")
     if isinstance(prepared, Mapping):
+        from rfproteina.disease.mcp_cellgemma import project_cellgemma
+
         selected = dict(prepared)
         for method, project in (
+            ("cellgemma", project_cellgemma),
             ("epa_httk", _httk_view), ("cellprofiler", _cellprofiler_view),
             ("dimorphite_dl", _dimorphite_view),
             ("badapple2", _badapple2_view),
@@ -3415,6 +3488,12 @@ class _AttestationDigest(str):
     __slots__ = ()
 
 
+class _AttestationRevision(str):
+    """A Git object ID recorded in a model revision field."""
+
+    __slots__ = ()
+
+
 def _redact(value: object) -> object:
     """Drop sequences, secrets, and personal paths from a returned value.
 
@@ -3427,6 +3506,8 @@ def _redact(value: object) -> object:
     from rfproteina.disease.publish import scrub_for_upload
 
     if isinstance(value, str):
+        if isinstance(value, _AttestationRevision) and re.fullmatch(r"[0-9a-f]{40}", value):
+            return value
         if isinstance(value, _AttestationDigest) and (
             _ADMET_DIGEST.fullmatch(value) or _ADMET_COMPOUND_ID.fullmatch(value)
         ):
@@ -3441,14 +3522,10 @@ def _redact(value: object) -> object:
         redacted: dict[str, object] = {}
         for key, item in value.items():
             name = str(key)
-            # Structure selectors are SHA-256 hex, not biological sequence.
-            # Keeping only this fixed alphabet and length exception preserves
-            # the opaque selection handle without weakening sequence removal.
-            if (
-                name == "selector"
-                and isinstance(item, str)
-                and len(item) == 64
-                and all(character in "0123456789abcdef" for character in item)
+            # Clients need the exact issued digests and choices for the next request.
+            if isinstance(item, str) and (
+                (name in {"selector", "input_sha256"} and re.fullmatch(r"[0-9a-f]{64}", item))
+                or (name == "choice_id" and re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f]{64}", item))
             ):
                 redacted[name] = item
             else:
@@ -3688,6 +3765,8 @@ def _flag(action: argparse.Action) -> str:
 
 
 def _kind(action: argparse.Action) -> str:
+    if action.dest == "hotspot_choices":
+        return "object"
     if isinstance(action, argparse._StoreTrueAction):
         return "boolean"
     if isinstance(action, argparse._AppendAction):
@@ -3714,6 +3793,21 @@ def _default(action: argparse.Action) -> object:
 def _encode(action: argparse.Action, value: object) -> list[str]:
     """One flag, or nothing when a boolean is false. The value is never a shell string."""
     flag = _flag(action)
+    if action.dest == "hotspot_choices":
+        from rfproteina.disease.hotspot_preview import parse_choices
+
+        if not isinstance(value, Mapping):
+            raise ValueError("hotspot_choices is an object keyed by structure selector.")
+        values = []
+        for selector, ids in value.items():
+            if (
+                not isinstance(selector, str) or not isinstance(ids, list) or not ids
+                or any(not isinstance(key, str) for key in ids)
+            ):
+                raise ValueError("Each structure selector needs a nonempty list of hotspot choice IDs.")
+            values.extend(f"{selector}={key}" for key in ids)
+        parse_choices(values)
+        return [arg for selection in values for arg in (flag, selection)]
     if isinstance(action, argparse._StoreTrueAction):
         if value is True:
             return [flag]

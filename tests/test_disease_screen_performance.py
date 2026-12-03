@@ -101,6 +101,7 @@ def test_measurement_repeatability_and_model_error_have_distinct_meanings():
     assert "specificity needs separate evidence" in cellprofiler["interpretation"]
     caco = screen_performance.for_method("ligand_caco2", "compute")
     assert all(x in caco["summary"] for x in ("0.40", "0.19", "retrained"))
+    assert "0.19 for the ratio of reverse to forward passage" in caco["summary"]
     assert "bidirectional" in caco["interpretation"] and "efflux rankings weakly" in caco["interpretation"]
     pka = screen_performance.for_method("qupkake", "compute")
     assert "RMSE" in pka["summary"] and "assay pH" in pka["interpretation"]
@@ -127,6 +128,16 @@ def test_benchmarks_distinguish_study_design_and_classifier_direction():
     assert "not the viscosity model's 0 to 1 range" in psr["interpretation"]
     for key in ("ligand_ames", "ligand_dili"):
         assert "holdout" in info(key)["basis"] and "average precision" in info(key)["summary"]
+
+
+@pytest.mark.parametrize(("method", "collection_size"), [
+    ("ligand_solubility", "9,980"), ("ligand_ames", "7,255"),
+    ("ligand_microsomal_clearance", "1,102"), ("ligand_dili", "475"),
+])
+def test_admet_labels_the_benchmark_version_and_scope_even_without_the_package(method, collection_size):
+    summary = screen_performance.for_method(method, "compute")["summary"]
+    assert f"ADMET-AI 2.0.1 lists {collection_size}" in summary and "full" in summary
+    assert "across test runs" in summary.lower() and "averag" in summary
 
 
 def test_admet_display_matches_the_installed_release_when_available():

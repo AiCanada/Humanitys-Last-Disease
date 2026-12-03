@@ -6,7 +6,50 @@ from html import escape
 
 import pytest
 
-from rfproteina.disease import immuscope_study, screen_panel, screen_selection, ui
+from rfproteina.disease import immuscope_study, screen_board, screen_panel, screen_selection, ui
+
+
+def test_imported_observations_display_literal_values_with_their_own_labels_and_units():
+    def row(endpoint, value, **kwargs):
+        return {"candidate_id": "sample <A>", "endpoint": endpoint, "value": value, **kwargs}
+
+    rows = [
+        row("first <quantity>", 0.0, unit="per <mL>"),
+        row("fold & change", -1.23456789123, unit="log2"),
+        row("small signal", 2.3e-17),
+    ]
+    html = screen_board.recorded_observations_html({"status": "recorded", "observations": rows})
+    assert "Showing 3 of 3 recorded readings" in html
+    first, second, third = re.findall(r"<li>(.*?)</li>", html)
+    assert all("sample &lt;A&gt;" in item for item in (first, second, third))
+    assert "first &lt;quantity&gt;" in first and "0.0 per &lt;mL&gt;" in first
+    assert "fold &amp; change" in second and "-1.23456789123 log2" in second
+    assert "small signal" in third and "2.3e-17 (unit not supplied)" in third
+
+
+def test_imported_observations_explain_the_visible_limit_and_unverified_candidate_names():
+    rows = [
+        {"candidate_id": "one", "endpoint": f"endpoint-{i}", "value": i, "unit": "counts"}
+        for i in range(10)
+    ]
+    record = {"status": "recorded", "observations": rows, "attached_observations": 13,
+              "omitted_observations": 3, "unmatched_observations": 2, "candidate_scope_unverified": True}
+    html = screen_board.recorded_observations_html(record)
+    assert "Showing 8 of 13 recorded readings" in html and html.count("<li>") == 8
+    assert "endpoint-7" in html and "endpoint-8" not in html
+    assert "stored list leaves out 3 readings" in html
+    assert "left out 2 other rows" in html and "could not be checked" in html
+
+    empty = screen_board.recorded_observations_html(
+        {"status": "untested", "observations": rows[:1], "unmatched_observations": 1}
+    )
+    assert "No numeric reading" in empty and "left out 1 other row" in empty and "<li>" not in empty
+    old = screen_board.recorded_observations_html({"status": "recorded", "attached_observations": 2})
+    assert "counted 2 readings" in old and "No individual numeric value" in old
+
+    malformed = [dict(rows[0], value=value) for value in (True, None, float("inf"), "0")]
+    invalid = screen_board.recorded_observations_html({"status": "recorded", "observations": malformed})
+    assert "No individual numeric value" in invalid and "<li>" not in invalid
 
 
 def test_the_panel_adds_the_stake_line_only_where_the_record_carries_one():
@@ -19,6 +62,22 @@ def test_the_panel_adds_the_stake_line_only_where_the_record_carries_one():
                    {"basis": "B", "summary": "S", "interpretation": "I", "significance": ""},
                    {"basis": "B", "summary": "S", "interpretation": "I", "significance": None}):
         assert "Why this matters" not in ui._screen_performance_text(absent)
+
+
+@pytest.mark.parametrize(("method", "label"), [
+    ("cellgemma", "Validation source"),
+    ("biogen_solubility", "Evidence source"),
+    ("gravy", "Method reference"),
+])
+def test_source_link_tells_readers_what_they_will_find(method, label):
+    selected = next(item for item in screen_selection.METHODS if item.key == method)
+    choice = screen_selection.Choice(selected, False, False, False, "Unavailable in this run.")
+    evidence = choice.performance
+    title = 'Example "A" & comparison'
+    card = ui._screen_performance_text(evidence, method_label=title)
+    assert f'href="{escape(evidence["source"])}"' in card
+    assert f">{label}</a>" in card
+    assert f'aria-label="{label} for {escape(title)}"' in card
 
 
 def test_screen_picker_explains_each_recommendation_and_cost():
@@ -45,6 +104,23 @@ def test_screen_picker_explains_each_recommendation_and_cost():
     assert 'id="screen-reason-ready">Prioritize an assay. Scope &lt;reason&gt;.' in html
     assert "CPU ensemble" in html
     assert "<span data-screening-count>1</span> of 3 installed screens selected" in html
+    assert "The checkboxes show your current selection." in html
+
+
+def test_preselection_note_matches_the_actual_starting_state():
+    method = screen_selection.METHODS[0]
+    optional = screen_selection.Choice(method, True, True, False, "Optional.")
+    recommended = screen_selection.Choice(method, True, True, True, "Recommended.")
+    for choice, selected, checked, note in (
+        (recommended, None, True, "Recommended screens are preselected."),
+        (optional, None, False, "No screens were preselected for these inputs."),
+        (recommended, (), False, "The checkboxes show your current selection."),
+    ):
+        panel = ui._scientific_screen_panel([choice], selected, [])
+        checkbox = re.search(r'<input type="checkbox"[^>]+>', panel).group()
+        assert (" checked" in checkbox) == checked
+        assert note in panel
+        assert (f"<span data-screening-initial-note>{note}</span>" in panel) == (selected is None)
 
 
 def test_picker_shows_performance_and_sources_without_changing_selection(monkeypatch):
@@ -65,10 +141,10 @@ def test_picker_shows_performance_and_sources_without_changing_selection(monkeyp
     for before_first_run in (False, True):
         html = ui._scientific_screen_panel(choices, None, [], submit_button=not before_first_run)
         assert html.count("<strong>Evidence basis</strong>") == 2
-        def card(key):
-            return re.search(rf'<p class="hint" id="screen-performance-{key}">(.*?)</p>', html, re.DOTALL).group(1)
+        def card(page, key):
+            return re.search(rf'<p class="hint" id="screen-performance-{key}">(.*?)</p>', page, re.DOTALL).group(1)
 
-        with_stake, legacy = card(first), card(second)
+        with_stake, legacy = card(html, first), card(html, second)
         assert with_stake.startswith('<strong>What this means</strong> Compare &lt;result&gt; &amp; controls.')
         assert with_stake.index('<strong>Why this matters</strong>') < with_stake.index('<strong>Evidence basis</strong>')
         assert '<strong>Evidence basis</strong> Comparison with &lt;control&gt; &amp; reference<br>' in with_stake
@@ -79,6 +155,7 @@ def test_picker_shows_performance_and_sources_without_changing_selection(monkeyp
         assert "Compare &lt;result&gt; &amp; controls." in html and "Measure against a matched control." in html
         assert html.count("Validation source</a>") == 1
         assert 'href="https://example.org/paper?a=1&amp;b=2"' in html
+        assert f'aria-label="Validation source for {escape(methods[0].label)}"' in html
         assert "Sensitivity &lt; 0.80 on the held-out set." in html and "No estimate for this endpoint." in html
         assert f'value="{first}" data-recommended checked' in html and f'value="{second}" checked' not in html
 
@@ -126,6 +203,8 @@ def test_reference_is_scoped_and_separate_from_both_selection_forms(tmp_path, mo
         if reference:
             body = reference.group(1)
             assert "<input" not in body and f'href="{study["source"]}"' in body
+            assert "ten known positives" in body and "ten highest" in body
+            assert "ranking score" in body and "individual sample" in body
             for endpoint in study["endpoints"].values():
                 assert escape(endpoint["endpoint"]) in body
                 for value in endpoint["metrics"].values():
@@ -183,6 +262,7 @@ def test_result_shows_the_evidence_requested_at_execution_after_a_model_change(t
     assert live["summary"] in page
     previous = re.search(r'<details><summary>reported</summary>(.*?)</details>', page, re.DOTALL).group(1)
     assert "Validation evidence at execution" in previous and "&quot;reading&quot;: 10" in previous
+    assert f'aria-label="Method reference for {escape(method.label)} (saved result)"' in previous
     assert all(escape(text) in previous for text in original.values())
     assert all(text not in previous for text in live.values())
 

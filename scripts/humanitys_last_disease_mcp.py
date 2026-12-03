@@ -126,9 +126,12 @@ _INSTRUCTIONS = (
     "screen, refold, or corpus declaration. "
     "Do not shell out to the program or parse its printed lines. "
     "Use plan_screening to inspect recommendations and run_selected_screens to run the chosen methods. "
+    "Use read_screening_history to reopen saved catalogue results for a run or candidate. "
     "Run returns structured structure_options, dynamics, and human_protocol records when those stages produce them. "
     "To select a returned structure reliably, pass its selector back through options.select_structure; repeat it "
     "for multiple rows. A stale selector is refused before download or generation. "
+    "For one verified human 1YCR chain, options.hotspots accepts manually selected target atoms. "
+    "The resolved hotspot_conditioning record is returned after job preparation. "
     "Use list_output_files and read_output_file for bounded access to regular artifacts in an approved finished run. "
     "Use plan_validation for the candidate-specific output validation checklist; pass explicit check IDs or select "
     "recommended or all_installed checks in one validation call. "
@@ -1272,7 +1275,60 @@ def _toxscan_ames_measurement_schema() -> dict:
     ]}
 
 
+def _cellgemma_measurement_schema() -> dict:
+    """Saved expression evidence. Older records may lack decoder, stop-token and control attestations."""
+    count = {"type": "integer", "minimum": 0, "maximum": 2**63 - 1}
+    digest = {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64}
+    rev = {"type": "string", "pattern": "^[0-9a-f]{40}$", "minLength": 40, "maxLength": 40}
+    symbol = {"type": "string", "pattern": "^[A-Z0-9][A-Z0-9-]{0,31}$", "maxLength": 32}
+    gene = {
+        "type": "object", "properties": {
+            "symbol": symbol, "direction": {"enum": ["up", "down"]}, "model_rank": count,
+            "predicted_expression": {"type": "number"}, "predicted_lfc": {"type": "number"},
+        }, "required": ["symbol", "direction", "model_rank"], "additionalProperties": False,
+    }
+    properties = {
+        "method": {"const": "cellgemma"}, "status": {"enum": ["reported", "partial", "untested"]},
+        "interpretation": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+        "blocker": {"type": "string", "maxLength": 2048}, "candidate_id": {"type": "string", "maxLength": 256},
+        "operation": {"const": "compute"}, "repo_id": {"const": "google/cellgemma-e4b"},
+        "dataset": {"type": "string"}, "decoder_family": {"type": "string"}, "decoder_family_label": {"type": "string"},
+        "revision": {"anyOf": [rev, {"type": "null"}]}, "expected_revision": rev,
+        "revision_source": {"enum": ["unverified", "local Hugging Face download records"]},
+        "control_source": {"type": "string"}, "control_source_dataset": {"type": ["string", "null"], "maxLength": 200},
+        "control_cell_id": {"type": ["string", "null"], "maxLength": 256},
+        "control_assay_matched": {"type": ["boolean", "null"]}, "cell_index": {**count, "type": ["integer", "null"]},
+        "ligand_structure_source": {"type": "string"}, "perturbation_kinds": {"type": "string", "maxLength": 160},
+        **{field: {"type": "boolean"} for field in (
+            "do_sample", "combinatorial", "ended_with_stop_token", "decoder_matches_perturbations",
+        )},
+        **{field: {"type": "number"} for field in ("temperature", "top_p")},
+        **dict.fromkeys(("manifest_sha256", "mean_delta_global_sha256", "decoder_weights_sha256", "prompt_sha256"),
+                        digest),
+        **{field: {"anyOf": [digest, {"type": "null"}]} for field in (
+            "control_sha256", "control_source_sha256", "ligand_candidates_sha256",
+        )},
+        "input_sha256": {"type": "object", "properties": dict.fromkeys(("control_file", "control_source_file"), digest),
+                         "additionalProperties": False},
+        **dict.fromkeys(("up_count", "down_count", "distinct_gene_count", "repeated_gene_count",
+                         "conflicting_gene_count", "discarded_token_count", "prompt_token_count",
+                         "generated_token_count",
+                         "seed", "perturbation_count", "max_new_tokens", "top_k", "gene_rows_omitted"), count),
+        "genes": {"type": "array", "items": gene, "maxItems": 64},
+        "first_gene": symbol, "first_direction": {"enum": ["upregulated", "downregulated"]},
+        "first_lfc": {"type": ["number", "null"]}, "corpus_provenance": {"type": "object"},
+    }
+    return {
+        "type": "object", "properties": properties, "required": ["method", "status", "interpretation"],
+        "additionalProperties": False,
+    }
+
+
+_CELLGEMMA_MEASUREMENT_SCHEMA = _cellgemma_measurement_schema()
+
+
 _PREPARED_MEASUREMENT_SCHEMAS = {
+    "cellgemma": _CELLGEMMA_MEASUREMENT_SCHEMA,
     "epa_httk": _HTTK_MEASUREMENT_SCHEMA,
     "canagliflozin_pbpk": _canagliflozin_measurement_schema(),
     "toxscan": _toxscan_measurement_schema(),
@@ -1807,6 +1863,56 @@ _SCREEN_PERFORMANCE_SCHEMA = {
     },
     "required": ["status", "basis", "summary", "interpretation"],
 }
+_CATALOGUE_ATTRIBUTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "licence": {"type": "string"},
+        "scope": {"type": "string", "description": "Which software, weights or data the terms cover."},
+        "source": {"type": "string", "format": "uri"},
+        "citations": {"type": "array", "minItems": 1, "items": {
+            "type": "object",
+            "properties": {"label": {"type": "string"}, "url": {"type": "string", "format": "uri"}},
+            "required": ["label", "url"], "additionalProperties": False,
+        }},
+    },
+    "required": ["licence", "scope", "source", "citations"], "additionalProperties": False,
+}
+
+_HOTSPOT_OPTIONS = {
+    "type": "object",
+    "propertyNames": {"pattern": "^[0-9a-f]{64}$"},
+    "additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {
+        "type": "string", "pattern": r"^[0-9a-f]{64}\.[0-9a-f]{64}$",
+    }},
+    "description": "Use structure selectors from preview_hotspots as keys and lists of chosen choice IDs as values.",
+}
+_HOTSPOT_PREVIEW_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "selector": {"type": "string"},
+            "structure_id": {"type": "string"},
+            "requested_chain": {"type": "string"},
+            "label_asym_id": {"type": ["string", "null"]},
+            "input_sha256": {"type": ["string", "null"]},
+            "status": {"type": "string"},
+            "explanation": {"type": "string"},
+            "evidence": {"type": "array", "items": {"type": "object", "properties": {
+                "source": {"type": "string"}, "explanation": {"type": "string"}, "site": {"type": "string"},
+                "citation": {"type": ["object", "null"], "properties": {
+                    "title": {"type": "string"}, "url": {"type": "string"}, "locator": {"type": "string"},
+                }},
+                "positions": {"type": "array", "items": {"type": "object"}},
+                "choice_id": {"type": ["string", "null"]},
+            }, "required": ["source", "explanation", "citation", "positions", "choice_id"]}},
+        },
+        "required": [
+            "selector", "structure_id", "requested_chain", "label_asym_id", "input_sha256",
+            "status", "explanation", "evidence",
+        ],
+    },
+}
 _VALIDATION_CHECKS_INPUT = {
     "type": "object",
     "properties": {
@@ -1886,6 +1992,8 @@ _TOOLS: tuple[dict[str, object], ...] = (
             "Only the pipeline would ask a question, so only it needs accept_only, or choice when several "
             "disease names match. "
             "Generation starts only when options.run is true. "
+            "options.hotspots applies manual atom selections to one verified human 1YCR chain. "
+            "options.hotspot_choices applies only the choice IDs from preview_hotspots that you select. "
             "Returns the exit code and the program's own lines, with the refold mode's own record as refold. "
             "Screen a directory and read its verdict with screen_directory instead of parsing those lines."
         ),
@@ -1898,6 +2006,16 @@ _TOOLS: tuple[dict[str, object], ...] = (
                         "Option names from list_options, which also returns them as a schema. "
                         "false omits a flag. Do not pass API keys."
                     ),
+                    "properties": {
+                        "hotspot_choices": _HOTSPOT_OPTIONS,
+                        "hotspots": {
+                            "type": "string",
+                            "description": (
+                                "Optional comma-separated mmCIF label_seq_id numbers or residue:atom pairs "
+                                "for one chain of the verified human 1YCR structure."
+                            ),
+                        },
+                    },
                 }
             },
             "required": ["options"],
@@ -1949,6 +2067,28 @@ _TOOLS: tuple[dict[str, object], ...] = (
                         "be passed through options.select_structure without depending on live-list ordering."
                     ),
                 },
+                "hotspot_conditioning": {
+                    "type": "object",
+                    "description": "The target atoms actually written as C_HOT in the prepared generation spec.",
+                    "properties": {
+                        "entry_id": {"type": "string"},
+                        "condition": {"const": "C_HOT"},
+                        "label_asym_id": {"type": "string"},
+                        "residue_numbering": {"const": "label_seq_id"},
+                        "residues": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label_seq_id": {"type": "integer"},
+                                    "label_atom_ids": {"type": "array", "items": {"type": "string"}},
+                                },
+                                "required": ["label_seq_id", "label_atom_ids"],
+                            },
+                        },
+                    },
+                    "required": ["entry_id", "condition", "label_asym_id", "residue_numbering", "residues"],
+                },
                 "dynamics": {
                     "type": "object",
                     "description": "The structured conformational-dynamics record produced by dynamics mode.",
@@ -1957,6 +2097,8 @@ _TOOLS: tuple[dict[str, object], ...] = (
                     "type": "object",
                     "description": "The structured H.U.M.A.N. protocol record or anti-target proposal.",
                 },
+                "hotspot_preview": _HOTSPOT_PREVIEW_SCHEMA,
+                "hotspot_selections": {"type": "array", "items": {"type": "object"}},
             },
             "required": ["program", "mode", "exit_code", "messages"],
         },
@@ -2212,7 +2354,7 @@ _TOOLS: tuple[dict[str, object], ...] = (
     {
         "name": "plan_validation",
         "description": (
-            "List candidate IDs and installed or recommended read-only output checks for one finished run. "
+            "List candidate IDs and installed or recommended output checks for one finished run. "
             "Use candidate_id to focus recommendations on one candidate's files and bench record."
         ),
         "inputSchema": {
@@ -2308,7 +2450,7 @@ _TOOLS: tuple[dict[str, object], ...] = (
     },
     {
         "name": "plan_screening",
-        "description": "List installed methods, input requirements, compute, recommendations and validation evidence. "
+        "description": "List methods, input requirements, workload, validation evidence and catalogue citations. "
         "Returns generated candidates and uniquely named small-molecule nominations for candidate-specific planning.",
         "inputSchema": {"type": "object",
                         "properties": {**_SCREENING_SCOPE, "candidate_offset": {"type": "integer", "minimum": 0}},
@@ -2331,7 +2473,7 @@ _TOOLS: tuple[dict[str, object], ...] = (
                     "producer_installed": {
                         "type": "boolean", "description": "Original producer availability for saved evidence.",
                     },
-                    "performance": _SCREEN_PERFORMANCE_SCHEMA},
+                    "performance": _SCREEN_PERFORMANCE_SCHEMA, "attribution": _CATALOGUE_ATTRIBUTION_SCHEMA},
                     "required": ["id", "label", "purpose", "reason", "workload", "performance",
                                  "installed", "applicable", "recommended", "operation"]}},
             }, "required": ["program", "directory", "candidate_id", "methods"],
@@ -2340,12 +2482,17 @@ _TOOLS: tuple[dict[str, object], ...] = (
     {
         "name": "run_selected_screens",
         "description": "Run selected supplemental screening methods serially on existing candidate inputs. "
-        "Returns individual results and reasons for skipped methods.",
+        "Returns individual results and reasons for skipped methods. CellGemma can attach control files "
+        "and update its run manifest. Set save_history to keep a catalogue receipt for this scope.",
         "inputSchema": {"type": "object", "properties": {
             **_SCREENING_SCOPE, "selection": {"type": "string", "enum": ["recommended", "all_installed"]},
             "include_performance": {
                 "type": "boolean", "default": False,
                 "description": "Include each selected method's validation evidence at the start of the run.",
+            },
+            "save_history": {
+                "type": "boolean", "default": False,
+                "description": "Save results for catalogue methods in this run's screening history.",
             },
             "methods": {"type": "array", "items": {"type": "string"}, "uniqueItems": True}},
             "oneOf": [{"required": ["selection"]}, {"required": ["methods"]}],
@@ -2353,6 +2500,11 @@ _TOOLS: tuple[dict[str, object], ...] = (
         "outputSchema": {"type": "object", "properties": {
             "program": {"type": "string"}, "directory": {"type": "string"},
             "candidate_id": {"type": ["string", "null"]},
+            "history_recorded_at": {
+                "type": ["string", "null"], "format": "date-time",
+                "description": "UTC receipt timestamp. Null if the selection had no catalogue results.",
+            },
+            "history_error": {"type": "string", "description": "The receipt could not be saved."},
             "results": {"type": "array", "items": {"type": "object", "properties": {
                 "id": {"type": "string"}, "status": {"type": "string"}, "reason": {"type": "string"},
                 "measurement": {"type": "object"}, "performance": _SCREEN_PERFORMANCE_SCHEMA},
@@ -2367,6 +2519,61 @@ _TOOLS: tuple[dict[str, object], ...] = (
                 ]}}},
             "required": ["program", "directory", "candidate_id", "results"]},
     },
+    {
+        "name": "read_screening_history",
+        "description": "Return the latest saved catalogue result per method for one run or candidate, "
+                       "with its original timestamp. An empty list means no readable receipt was found.",
+        "inputSchema": {"type": "object", "properties": _SCREENING_SCOPE,
+                        "required": ["directory"], "additionalProperties": False},
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "program": {"type": "string"}, "directory": {"type": "string"},
+                "candidate_id": {"type": ["string", "null"]},
+                "results": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "status": {"enum": ["reported", "partial", "untested", "inapplicable"]},
+                        "recorded_at": {"type": "string", "format": "date-time"},
+                        "reason": {"type": "string"},
+                        "measurement": {"type": "object"},
+                        "performance": _SCREEN_PERFORMANCE_SCHEMA,
+                    },
+                    "required": ["id", "status", "recorded_at"],
+                    "if": {"properties": {"id": {"const": "cellgemma"}}},
+                    "then": {"properties": {"measurement": _CELLGEMMA_MEASUREMENT_SCHEMA}},
+                    "additionalProperties": False,
+                }},
+            },
+            "required": ["program", "directory", "candidate_id", "results"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "preview_hotspots",
+        "description": (
+            "Download selected structure inputs and return file-matched hotspot evidence per chain. "
+            "No jobs are created or started. Use only returned choice IDs to opt in during run."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"options": {"type": "object", "description": (
+                "The disease, structure selectors, and input paths accepted by run. "
+                "Do not include generation, hotspot choices, or screening options."
+            )}},
+            "required": ["options"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "program": {"type": "string"}, "exit_code": {"type": "integer"},
+                "messages": {"type": "array", "items": {"type": "string"}}, "hotspot_preview": _HOTSPOT_PREVIEW_SCHEMA,
+            },
+            "required": ["program", "exit_code", "messages", "hotspot_preview"],
+        },
+    },
 )
 
 #: What each tool does to the world, in the terms a client shows a person
@@ -2375,45 +2582,53 @@ _TOOLS: tuple[dict[str, object], ...] = (
 #: ``screen_directory`` replaces a stored
 #: verdict and can ask public databases; screening twice writes the same
 #: bytes. ``run`` can start hours of generation here and on other machines.
-_READS_ONLY = {"readOnlyHint": True, "openWorldHint": False}
 _ANNOTATIONS: dict[str, dict[str, object]] = {
-    "list_options": {"title": "List the program's options", **_READS_ONLY},
+    "list_options": {"title": "List the program's options", "openWorldHint": False},
     "run": {
         "title": "Run Humanitys-Last-Disease",
-        "readOnlyHint": False,
         "destructiveHint": True,
         "idempotentHint": False,
         "openWorldHint": True,
     },
     "screen_directory": {
         "title": "Screen finished runs",
-        "readOnlyHint": False,
         "destructiveHint": True,
         "idempotentHint": False,
         "openWorldHint": True,
     },
-    "read_verdict": {"title": "Read stored screen verdicts", **_READS_ONLY},
-    "describe_architecture": {"title": "Describe the three layers", **_READS_ONLY},
-    "retrieve_databases": {"title": "Read stored database lookups", **_READS_ONLY},
-    "retrieve_structures": {"title": "Read stored structure rows", **_READS_ONLY},
-    "read_sequence_measures": {"title": "Read stored sequence measurements", **_READS_ONLY},
-    "read_results": {"title": "Read stored results", **_READS_ONLY},
-    "list_output_files": {"title": "List finished-run output files", **_READS_ONLY},
-    "read_output_file": {"title": "Read a finished-run output file", **_READS_ONLY},
-    "backend_status": {"title": "Report the computational backend", **_READS_ONLY},
-    "declare_corpora": {"title": "Declare what the models were trained on", **_READS_ONLY},
-    "plan_validation": {"title": "Plan candidate output validation", **_READS_ONLY},
-    "validate_output_files": {"title": "Check selected output files", **_READS_ONLY},
+    "read_verdict": {"title": "Read stored screen verdicts", "openWorldHint": False},
+    "describe_architecture": {"title": "Describe the three layers", "openWorldHint": False},
+    "retrieve_databases": {"title": "Read stored database lookups", "openWorldHint": False},
+    "retrieve_structures": {"title": "Read stored structure rows", "openWorldHint": False},
+    "read_sequence_measures": {"title": "Read stored sequence measurements", "openWorldHint": False},
+    "read_results": {"title": "Read stored results", "openWorldHint": False},
+    "list_output_files": {"title": "List finished-run output files", "openWorldHint": False},
+    "read_output_file": {"title": "Read a finished-run output file", "openWorldHint": False},
+    "backend_status": {"title": "Report the computational backend", "openWorldHint": False},
+    "declare_corpora": {"title": "Declare what the models were trained on", "openWorldHint": False},
+    "plan_validation": {"title": "Plan candidate output validation", "openWorldHint": False},
+    "validate_output_files": {"title": "Check selected output files", "openWorldHint": False},
     "save_validation_report": {
         "title": "Save an output validation report",
-        "readOnlyHint": False,
         "destructiveHint": False,
         "idempotentHint": False,
         "openWorldHint": False,
     },
-    "list_validation_reports": {"title": "List saved validation reports", **_READS_ONLY},
-    "plan_screening": {"title": "Plan post-generation screens", **_READS_ONLY},
-    "run_selected_screens": {"title": "Run selected post-generation screens", **_READS_ONLY},
+    "list_validation_reports": {"title": "List saved validation reports", "openWorldHint": False},
+    "plan_screening": {"title": "Plan post-generation screens", "openWorldHint": False},
+    "run_selected_screens": {
+        "title": "Run selected post-generation screens",
+        "destructiveHint": True,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    },
+    "read_screening_history": {"title": "Read saved screening receipts", "openWorldHint": False},
+    "preview_hotspots": {
+        "title": "Preview target hotspot evidence",
+        "destructiveHint": True,
+        "idempotentHint": False,
+        "openWorldHint": True,
+    },
 }
 for _tool in _TOOLS:
     _tool["annotations"] = dict(_ANNOTATIONS[str(_tool["name"])])

@@ -64,18 +64,21 @@ Descriptions are the tools' own, as declared in `scripts/humanitys_last_disease_
 | `backend_status` | Reports the computational backend for one directory. Does not start GPU work, docking, or a prediction. |
 | `declare_corpora` | Returns declared training corpora, benchmark coverage and available overlap information. |
 | `plan_validation` | Lists candidate IDs and recommended local checks for a finished run. |
-| `validate_output_files` | Runs the requested read-only file and evidence checks. |
+| `validate_output_files` | Checks the selected output files and their evidence. |
 | `save_validation_report` | Runs the requested validation checks and saves a new JSON report inside the run. |
 | `list_validation_reports` | Lists saved validation report filenames for a finished run. |
-| `plan_screening` | Lists scientific screening choices for this run or candidate with installation, applicability, workload, operation and recommendation. |
-| `run_selected_screens` | Runs the selected calculations or readers in order and returns a result for each selected method. |
+| `plan_screening` | Lists screening choices, input requirements, workload and validation evidence. Each catalogue method includes the licence scope, publisher link and citations. |
+| `run_selected_screens` | Returns the result of each selected method. Set `save_history` to keep a receipt of the catalogue results. |
+| `read_screening_history` | Returns the latest saved catalogue result for each method in the specified run or candidate, with its original timestamp. |
+| `preview_hotspots` | Downloads the selected structure inputs and returns evidence and optional choice IDs per chain. Writes no generation jobs. |
 
-The local write tool `save_validation_report` advertises `readOnlyHint: false` and
-`openWorldHint: false`. `run` and `screen_directory` advertise writes and potential network
-access. Inspection tools advertise read-only access.
+Pass the disease and structure selection in `preview_hotspots.options`. To opt in, use the returned `selector` as a key in `run.options.hotspot_choices` and put the selected `choice_id` values in its list. A choice is valid only for the resolved chain and downloaded file digest it was issued against. Leave that structure out of the mapping to generate without hotspots. Use `run.options.hotspots` for manual entry on one chain of the verified human 1YCR structure.
+
+`save_validation_report` creates a local report. `run_selected_screens` can attach CellGemma
+control files and update the run manifest. `run` and `screen_directory` can also use the network.
 
 `list_options` is generated from the CLI parser and returns the JSON Schema accepted by `run`.
-Every CLI option is available there except the browser launcher and browser-only validation option.
+The browser launcher, its validation shortcut and the interactive longevity shortcut are omitted.
 The validation workflow is exposed through `plan_validation`, `validate_output_files`,
 `save_validation_report`, and `list_validation_reports`.
 
@@ -110,6 +113,20 @@ method can calculate a measurement, read a native result or return previously re
 observations. The plan identifies that operation before execution. Use `screen_directory`
 with `screen_selection` or `screen_methods` to save a run-level verdict with the selections.
 
+To keep catalogue results across sessions, pass `"save_history": true` on the screening call.
+The response gives the UTC receipt timestamp in `history_recorded_at`. A null timestamp means
+the selection contained no catalogue methods. If the write fails, `history_error` explains
+that the results are available in the response. Use `include_performance` to save the
+evidence explanation as it was reported during that run.
+
+Pass the same `directory` and optional `candidate_id` to `read_screening_history` to reopen
+receipts from MCP or the browser. Omitting the candidate selects run-wide receipts. Each
+method retains its own status, timestamp and available provenance. CellGemma receipts distinguish
+the expected checkpoint from the revision recorded on disk, identify the decoder and control
+by their recorded digests, and report when a sample was partial or its control came from a
+different assay. The summaries are bounded. Use `list_output_files` and `read_output_file`
+for the full saved receipt under `screen_picker_history/`.
+
 The browser and MCP share this screening planner. A method can be installed and manually
 selectable even when the candidate lacks the inputs needed for a measurement; execution records
 that outcome and its reason. [Screen selection guide](../docs/reference/screen-inputs.md#choose-scientific-screens-for-a-finished-candidate).
@@ -139,7 +156,9 @@ The `tools/list` response also includes input schemas, output schemas and annota
 | Database retrieval | `retrieve_databases` | **Reads stored JSON. Contacts no database.** |
 | Protein structure retrieval | `retrieve_structures` | **Reads stored rows. Downloads nothing.** |
 | Sequence processing | `read_sequence_measures` | **Reads stored measurements.** Returns no sequence text. |
+| Target hotspot evidence | `preview_hotspots` | Checks the selected structure and looks up public evidence per chain. Returns eligible choice IDs. |
 | Generative design execution | `run` | Live, and only when `options.run` is true. |
+| Target hotspot conditioning | `run` | Applies `options.hotspot_choices` per structure. Manual `options.hotspots` accepts one chain of verified human 1YCR. |
 | Benchmark answers | `run` | Runs `options.benchmark_answer` and returns `benchmark_answers` as structured records. |
 | Conformational dynamics | `run` | Runs the installed headless dynamics workflow without requiring a disease selection. |
 | H.U.M.A.N. protocol | `run` | Runs the installed headless protocol workflow without requiring a disease selection. |
@@ -149,15 +168,22 @@ The `tools/list` response also includes input schemas, output schemas and annota
 | Output artifact inventory | `list_output_files` | Lists bounded regular-file metadata under one approved finished run. |
 | Output artifact reading | `read_output_file` | Reads bounded chunks without following symbolic links. |
 | Candidate validation recommendations | `plan_validation` | Lists installed checks, applicability and workload for a finished run or candidate. |
-| Read-only output validation | `validate_output_files` | Runs only the requested file and evidence checks. |
+| Output file validation | `validate_output_files` | Checks the requested files and evidence. |
 | Save output validation report | `save_validation_report` | Creates a local report for the requested checks. |
 | List saved validation reports | `list_validation_reports` | Lists the filenames of saved reports in one finished run. |
 | Training-corpus declaration | `declare_corpora` | Returns the corpus and benchmark coverage the project declares. |
 | Computational backend status | `backend_status` | Reports installed backend components for a directory. |
 
-The retrieval tools read stored files. Live database lookups happen inside `run` or
-`screen_directory` with `lookup_targets` enabled. A directory with no stored lookup reports
+The retrieval tools read stored files. Live database lookups happen during the disease pipeline,
+during a public evidence search with `preview_hotspots`, or when `screen_directory` runs
+with `lookup_targets` enabled. A directory with no stored lookup reports
 `not_recorded`.
+
+For a manual hotspot list, select one chain of verified human 1YCR with `options.select_structure` or `options.pick`.
+Give `options.hotspots` as a comma-separated string of mmCIF `label_seq_id` numbers or
+`residue:atom` pairs. With `options.confirm_inference` true and `options.run` omitted or false,
+the server prepares the job and returns the effective `hotspot_conditioning` record without
+starting generation. Invalid atoms are refused rather than silently leaving the job unconditioned.
 
 ## Safety properties
 

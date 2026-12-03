@@ -2,16 +2,21 @@
 
 The spec is the design problem ``rfd4-generate`` already reads. A protein binder
 is 60-110 residues and a peptide binder is 8-20. The target chain keeps its
-backbone internal coordinates and its sequence. A deposit that does not name an
-interface does not get a hotspot. Ligand and nucleic binders do not get a
+backbone internal coordinates and its sequence. Explicit target hotspots add
+an atom-level condition. Ligand and nucleic binders do not get a
 protein contig. The class label stays on the annotated CIF, not on extra atoms.
 """
 
 from __future__ import annotations
 
 import gzip
+import hashlib
 import zlib
+from dataclasses import dataclass
 from pathlib import Path
+
+from rfproteina.disease.hotspot_input import PinnedHotspotInput
+from rfproteina.disease.hotspots import HotspotPatch, HotspotRequest, resolve_hotspots
 
 _BACKBONE = frozenset({"N", "CA", "C", "O"})
 _LENGTHS = {"protein": "60-110", "peptide": "8-20"}
@@ -86,32 +91,102 @@ def write_design_spec(
     *,
     chain: str,
     binder_kind: str,
+    hotspots: HotspotRequest = (),
 ) -> Path | None:
     """Write ``{stem}.yaml`` beside ``source_cif``, or return None when no spec applies.
 
     ``chain`` is the RCSB entity id, or a label or author chain id. The contig
     uses the label chain id, which is what a preserved segment addresses.
     """
+    spec = prepare_design_spec(source_cif, work_dir, chain=chain, binder_kind=binder_kind, hotspots=hotspots)
+    return None if spec is None else spec.write()
+
+
+@dataclass(frozen=True)
+class PreparedDesignSpec:
+    """A validated design spec and its resolved hotspot patch, if one was requested."""
+
+    path: Path
+    text: str
+    hotspot_patch: HotspotPatch | None
+    hotspot_input: PinnedHotspotInput | None = None
+
+    def write(self) -> Path:
+        """Save the rendered condition spec."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.hotspot_input is not None:
+            self.hotspot_input.write()
+        self.path.write_text(self.text, encoding="utf-8", newline="\n")
+        return self.path
+
+
+def prepare_design_spec(
+    source_cif: Path,
+    work_dir: Path,
+    *,
+    chain: str,
+    binder_kind: str,
+    hotspots: HotspotRequest = (),
+    hotspot_patch: HotspotPatch | None = None,
+    hotspot_decision: bool = False,
+    source_text: str | None = None,
+) -> PreparedDesignSpec | None:
+    """Validate the design request before any job artifacts are written.
+
+    Conditioned jobs resolve atoms on a copy of the verified input and name a
+    content-addressed sibling. Preparation validates every output before the
+    job writer saves the sibling beside its spec.
+    """
+    if hotspots and hotspot_patch is not None:
+        raise ValueError("Choose manual or preview hotspots, not both.")
+    conditioned = bool(hotspots or hotspot_patch)
     length = _LENGTHS.get(binder_kind.casefold())
-    if length is None or not chain.strip():
+    if length is None:
+        if conditioned:
+            raise ValueError("Target hotspots apply only to protein and peptide binder generation.")
         return None
-    quoted = _yaml_quote(source_cif.name)
+    if not chain.strip():
+        if conditioned:
+            raise ValueError("Target hotspots need a selected protein chain.")
+        return None
+    text = cif_text(source_cif) if source_text is None else source_text
+    if text is None:
+        if conditioned:
+            raise ValueError(f"The hotspot input {source_cif.name} could not be read.")
+        return None
+    snapshot = None
+    if conditioned:
+        raw = text.encode("utf-8")
+        digest = hashlib.sha256(raw).hexdigest()
+        snapshot = PinnedHotspotInput(work_dir / f"hotspot-input-{digest}.cif", digest, raw)
+    quoted = _yaml_quote(snapshot.path.name if snapshot else source_cif.name)
     if quoted is None:
         return None
-    text = cif_text(source_cif)
-    if text is None:
-        return None
-    span = _polymer_span(text, chain.strip())
+    span = _polymer_span(text, chain.strip(), strict=conditioned)
     if span is None:
+        if conditioned:
+            raise ValueError(f"Target hotspots need a protein chain in mmCIF. Could not resolve chain {chain}.")
         return None
     asym, start, end = span
-    work_dir.mkdir(parents=True, exist_ok=True)
-    dest = work_dir / f"{structure_stem(source_cif)}.yaml"
-    dest.write_text(_render(quoted, length, asym, start, end), encoding="utf-8", newline="\n")
-    return dest
+    patch = None
+    if snapshot is not None:
+        if hotspot_patch is not None:
+            if hotspot_patch.chain != asym:
+                raise ValueError(f"Hotspot choice is for chain {hotspot_patch.chain}, not resolved chain {asym}.")
+            hotspots = tuple((number, atom) for number, atoms in hotspot_patch.residues for atom in atoms)
+        patch = resolve_hotspots(source_cif, asym, start, end, hotspots, source_text=text)
+        if not patch.residues or (hotspot_patch is not None and patch != hotspot_patch):
+            raise ValueError("The hotspot patch does not match the resolved atoms on the reviewed structure.")
+        snapshot.check_destination()
+    return PreparedDesignSpec(
+        work_dir / f"{structure_stem(source_cif)}.yaml",
+        _render(quoted, length, asym, start, end, patch=patch, hotspot_decision=hotspot_decision),
+        patch,
+        snapshot,
+    )
 
 
-def _polymer_span(text: str, chain: str) -> tuple[str, int, int] | None:
+def _polymer_span(text: str, chain: str, *, strict: bool = False) -> tuple[str, int, int] | None:
     residues = _backbone_residues(text)
     chosen = [row for row in residues if row[1] == chain]
     if not chosen:
@@ -125,6 +200,8 @@ def _polymer_span(text: str, chain: str) -> tuple[str, int, int] | None:
             order.append(asym)
             by_asym[asym] = set()
         by_asym[asym].add(seq)
+    if strict and len(order) != 1:
+        raise ValueError(f"Chain {chain} is ambiguous in this file (label chains {', '.join(order)}).")
     asym = max(order, key=lambda name: (len(by_asym[name]), -order.index(name)))
     if not asym.isascii() or not asym.isalpha():
         return None
@@ -358,12 +435,20 @@ def _render_inverse(
     return "\n".join(lines)
 
 
-def _render(quoted_name: str, length: str, asym: str, start: int, end: int) -> str:
+def _render(
+    quoted_name: str, length: str, asym: str, start: int, end: int, *, patch: HotspotPatch | None = None,
+    hotspot_decision: bool = False,
+) -> str:
     span = f"{asym}{start}" if start == end else f"{asym}{start}-{end}"
     backbone = f"sel('{asym}/*/*/[N,CA,C,O]') and not has_nan_coord()"
     sequence = f"sel('{asym}')"
-    return (
-        "# No hotspot is set because the deposit does not name an interface.\n"
+    if patch is not None:
+        comment = "# Target hotspots use the source mmCIF label_seq_id numbering.\n"
+    elif hotspot_decision:
+        comment = "# No hotspot was selected.\n"
+    else:
+        comment = "# No hotspot is set because the deposit does not name an interface.\n"
+    spec = comment + (
         "binder:\n"
         f"  input: {quoted_name}\n"
         f'  contig: "{length}, /0, {span}"\n'
@@ -375,3 +460,7 @@ def _render(quoted_name: str, length: str, asym: str, start: int, end: int) -> s
         "      true:\n"
         f'        - select: "{sequence}"\n'
     )
+    if patch is not None:
+        spec += "    C_HOT:\n      true:\n"
+        spec += "".join(f'        - select: "{selector}"\n' for selector in patch.selections())
+    return spec

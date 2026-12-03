@@ -43,6 +43,7 @@ from rfproteina.transforms.design_task import (
     UnconditionalTask,
 )
 from rfproteina.transforms.invariants import (
+    _segment_has_one_value,
     check_bond_length_violations,
     find_index_group_res_id_gaps,
 )
@@ -50,6 +51,26 @@ from rfproteina.utils.logging import print_df_as_table
 from rfproteina.utils.parse_presets import RCSB_WITH_METALS
 
 _TEST_DATA_DIR = Path(__file__).parent.parent / "data" / "pdb"
+
+
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        (np.array(["A", "A"]), True),
+        (np.array(["A", "B"]), False),
+        (np.array([np.nan, np.nan]), True),
+        (np.array([np.nan, 1.0]), False),
+        (np.array(["NaT", "NaT"], dtype="datetime64[D]"), True),
+    ],
+)
+def test_uniform_segment_check_after_numpy_broadcast_error(monkeypatch, values, expected):
+    assert _segment_has_one_value(values) == expected
+
+    def broken_unique(_):
+        raise ValueError("input operand has more dimensions than allowed by the axis remapping")
+
+    monkeypatch.setattr(np, "unique", broken_unique)
+    assert _segment_has_one_value(values) == expected
 
 
 def _parse_test_structure(pdb_id: str) -> dict:

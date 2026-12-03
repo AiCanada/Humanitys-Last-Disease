@@ -155,6 +155,25 @@ def test_thunor_reports_measured_growth_and_matched_controls(tmp_path):
         thunor(tmp_path, manifest)
 
 
+def test_negative_thunor_rate_can_accompany_a_higher_final_count(tmp_path):
+    from rfproteina.disease import screen_board
+
+    pytest.importorskip("thunor")
+    treated = [10, 160, 80, 40, 20]
+    control = [10, 20, 40, 80, 160]
+    rows = []
+    for well, label, dose, counts in (("A1", "A", 1e-6, treated), ("B1", "", 0, control)):
+        for step, count in enumerate(counts):
+            rows.append(("p1", well, "cells", label, dose, "M", step * 24, count))
+    _write(tmp_path / "counts.tsv", "upid well cell.line drug1 drug1.conc drug1.units time cell.count", rows)
+    result = thunor(tmp_path, {"candidate_id": "A", "cell_line": "cells", "plate_id": "p1",
+                               "concentration_molar": 1e-6, "counts_file": "counts.tsv"})
+    assert treated[-1] > treated[0]
+    assert result["treated_median_doublings_per_hour"] == pytest.approx(-1 / 24)
+    reading = " ".join(screen_board.catalogue_result_lines("thunor", result))
+    assert "fitted time windows" in reading and "first and last counts" in reading
+
+
 @pytest.mark.parametrize(("key", "invalid", "message"), [
     ("tcplfit2", {"assay_id": "assay1", "concentration_unit": "pIC50"}, "concentration unit"),
     ("copairs", {"condition_id": "c", "feature_columns": ["plate_id"]}, "feature column"),

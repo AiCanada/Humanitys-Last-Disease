@@ -186,7 +186,9 @@ def _cellgemma_result_lines(record: Mapping) -> list[str]:
         lines.append("The comparison uses the supplied control profile. Its source determines "
                      "how closely it represents untreated cells in this assay.")
     if record.get("control_source_sha256"):
-        lines.append(_snapshot_sentence("The source record identifies the reference as {control_source_dataset}.", record))
+        lines.append(
+            _snapshot_sentence("The source record identifies the reference as {control_source_dataset}.", record)
+        )
         if record.get("control_assay_matched") is None:
             lines.append("The source record does not confirm whether the reference and decoder share an assay.")
     scope_issues = expression_scope_issues(record)
@@ -236,8 +238,9 @@ def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
     status = record.get("status")
     if templates is None or status not in ("reported", "partial", "untested"):
         return []
+    blocker = _snapshot_text(record.get("blocker")) if status in ("partial", "untested") else ""
+    blocker = _BLOCKERS.get(blocker, blocker)
     if status == "untested":
-        blocker = _snapshot_text(record.get("blocker"))
         if key == "tcplfit2" and record.get("source_activity_call") in ("active", "inactive"):
             classification = f"The source classified this result as {record['source_activity_call']}."
             return [line for line in (blocker, classification) if line]
@@ -281,7 +284,9 @@ def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
     elif key == "thunor":
         rate = record.get("treated_median_doublings_per_hour")
         if type(rate) in (float, int) and rate < 0 and _snapshot_text(rate):
-            lines.append("The negative median rate indicates a net loss of cells in treated wells over this period.")
+            lines.append("The negative median points to falling counts during the fitted time windows. "
+                         "To check for a net loss of cells in treated wells from start to finish, "
+                         "compare their first and last counts.")
     elif key == "pybmds":
         for field, phrase in (("benchmark_extra_risk", "The model was fitted for {:.3g}% extra risk above background."),
                               ("one_sided_confidence", "Each one-sided confidence limit uses {:.3g}% confidence.")):
@@ -289,7 +294,7 @@ def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
             if type(fraction) in (int, float) and 0 < fraction <= 1:
                 lines.append(phrase.format(100 * fraction))
     if status == "partial":
-        lines.append(_snapshot_text(record.get("blocker")))
+        lines.append(blocker)
     return [line for line in lines if line]
 
 
@@ -384,6 +389,59 @@ def tox21_conditions_html(record: Mapping) -> str:
             '</details>')
 
 
+def recorded_observations_html(measurement: Mapping) -> str:
+    """Display the attributed readings retained by the recorded-evidence screen."""
+    status = measurement.get("status")
+    if status not in ("recorded", "untested"):
+        return ""
+    observations = measurement.get("observations")
+    rows = observations if isinstance(observations, list) else []
+    items = []
+    if status == "recorded":
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            value = row.get("value")
+            candidate = row.get("candidate_id")
+            endpoint = row.get("endpoint")
+            if not (isinstance(candidate, str) and candidate.strip() and isinstance(endpoint, str) and endpoint.strip()
+                    and type(value) in (int, float) and _snapshot_text(value)):
+                continue
+            unit = row.get("unit")
+            unit_label = _esc(unit) if isinstance(unit, str) and unit.strip() else "(unit not supplied)"
+            items.append(f"<li><strong>{_esc(candidate)}</strong> &middot; {_esc(endpoint)} &mdash; "
+                         f"{_esc(value)} {unit_label}</li>")
+            if len(items) == 8:
+                break
+
+    omitted = _whole(measurement.get("omitted_observations")) or 0
+    counted = sum(_whole(measurement.get(key)) or 0
+                  for key in ("attached_observations", "metric_cells", "sample_observations"))
+    total = max(counted, len(rows) + omitted)
+    if items:
+        noun = "reading" if total == 1 else "readings"
+        parts = [f"<p>Showing {len(items)} of {total} recorded {noun} for this selection. "
+                 "The labels and units come from the supplied record.</p>",
+                 '<ul style="overflow-wrap:anywhere">' + "".join(items) + "</ul>"]
+    elif status == "recorded" and total:
+        noun = "reading" if total == 1 else "readings"
+        parts = [f"<p>The record counted {total} {noun}. No individual numeric value is available to display.</p>"]
+    else:
+        parts = ["<p>No numeric reading is available for this selection.</p>"]
+    if omitted:
+        noun = "reading" if omitted == 1 else "readings"
+        parts.append(f"<p>The stored list leaves out {omitted} {noun} included in the total.</p>")
+    unmatched = _whole(measurement.get("unmatched_observations"))
+    if unmatched:
+        noun = "row" if unmatched == 1 else "rows"
+        parts.append(f"<p>The reader left out {unmatched} other {noun} because the candidate name could "
+                     "not be matched to this run.</p>")
+    if measurement.get("candidate_scope_unverified") is True:
+        parts.append("<p>The run's candidate list was unavailable. The candidate names in the observations "
+                     "could not be checked against it.</p>")
+    return "".join(parts)
+
+
 def catalogue_snapshot_html(screen: Mapping, candidate_id: str | None = None) -> str:
     """Show recorded values for this candidate without rerunning the tools or reading their inputs."""
     from rfproteina.disease.catalogue_methods import BY_KEY
@@ -469,6 +527,21 @@ _STATES = frozenset({"hit", "clear", "untested"})
 #: the tabs name a state exactly as its own tab does.
 _STATE_WORD = {"clear": "Clear", "hit": "Hit", "untested": "Not decided"}
 _BLOCKERS = {
+    # Catalogue receipts can carry a sentence as the reason, including in saved runs.
+    "Every matched native estimate was excluded or missing.": (
+        "All matching estimates in the source file were missing or marked for exclusion."
+    ),
+    "The local provider could not process the supplied inputs.": (
+        "The screening software could not finish processing these inputs, so there is no result."
+    ),
+    "The matched substance has no deposited observation in these thirteen conditions.": (
+        "The database lists the substance but has no result for it under any of the 13 test conditions."
+    ),
+    "The verified reference has no exact deposited substance match for this chemical form.": (
+        "The reference database has no entry matching this exact chemical form."
+    ),
+    "tcplfit2 could not select a fitted model.": "tcplfit2 could not choose a curve to describe the readings.",
+    "invalid_cellgemma_receipt": "The saved CellGemma result could not be read.",
     "retired_no_signal": "This screen was retired after its tested use showed no useful signal.",
     "unknown_measurement": "The requested measurement is not in the current structure screen roster.",
     "bayesherg_no_usable_result": "BayesHERG did not produce a usable prediction for any nominated compound.",
@@ -812,7 +885,9 @@ _BLOCKERS = {
     "jazzy_rdkit_unavailable": "RDKit is needed to validate the Jazzy molecular nominations.",
     "jazzy_invalid_report": "The Jazzy hydration report failed numerical or candidate attribution validation.",
     "jazzy_no_usable_results": "None of the Jazzy nominations produced supported hydration evidence.",
-    "jazzy_unsupported_candidate": "The nominated form is outside the supported Jazzy chemistry or stereochemistry scope.",
+    "jazzy_unsupported_candidate": (
+        "The nominated form is outside the supported Jazzy chemistry or stereochemistry scope."
+    ),
     "jazzy_geometry_unavailable": "Jazzy could not obtain a converged geometry in the fixed 3D workflow.",
     "jazzy_calculation_failed": "The local Jazzy hydration calculation could not score this geometry.",
     "jazzy_runtime_unavailable": "The isolated local Jazzy CPU environment is unavailable.",
@@ -822,10 +897,14 @@ _BLOCKERS = {
     "jazzy_output_unreadable": "The local Jazzy worker did not return a readable hydration report.",
     "espsim_manifest_missing": "The nominated ESP-Sim pose pair is missing.",
     "invalid_espsim_manifest": "The ESP-Sim pair nomination is invalid or does not confirm a shared coordinate frame.",
-    "espsim_candidate_mismatch": "The nominated ESP-Sim candidate does not match the selected candidate or supplied pose.",
+    "espsim_candidate_mismatch": (
+        "The nominated ESP-Sim candidate does not match the selected candidate or supplied pose."
+    ),
     "espsim_reference_mismatch": "The reference SDF title does not match the nominated reference identifier.",
     "espsim_structure_unreadable": "A nominated ESP-Sim structure could not be read within its input limit.",
-    "espsim_invalid_structure": "A nominated ESP-Sim structure has inconsistent coordinates, bonding, or stereochemistry.",
+    "espsim_invalid_structure": (
+        "A nominated ESP-Sim structure has inconsistent coordinates, bonding, or stereochemistry."
+    ),
     "espsim_unsupported_structure": "A nominated ligand is outside the supported ESP-Sim chemistry or size range.",
     "espsim_frame_out_of_scope": "The combined ESP-Sim pose extent exceeds the local comparison limit.",
     "espsim_rdkit_unavailable": "RDKit is needed to validate the nominated ESP-Sim pose pair.",
@@ -1796,10 +1875,8 @@ def _summary(screen: Mapping[str, object], prefix: str) -> str:
         *_row_blocker_lines(screen.get("samples")),
     ]
     checks.extend(_solubility_lines(_dict(screen.get("solubility"))))
-    checks.extend(_ames_lines(_dict(screen.get("ligand_ames"))))
-    checks.extend(_dili_lines(_dict(screen.get("ligand_dili"))))
-    checks.extend(_microsomal_clearance_lines(_dict(screen.get("ligand_microsomal_clearance"))))
-    checks.extend(_caco2_lines(_dict(screen.get("ligand_caco2"))))
+    for key, read_prediction in COMPOUND_PREDICTION_READERS.items():
+        checks.extend(read_prediction(_dict(screen.get(key))))
     prepared = _dict(_dict(screen.get("method_selection")).get("prepared_measurements"))
     parts.append(catalogue_snapshot_html(screen))
     if "epa_httk" in prepared:
@@ -1896,7 +1973,9 @@ def _ames_lines(record: Mapping[str, object]) -> list[str]:
     return _admet_lines(
         _ames_view(record) if record else {}, label="ADMET-AI Ames",
         score_key="predicted_ames_probability", score_label="Predicted Ames-positive probability",
-        advisory="A model prediction for assay planning. It does not establish an experimental result or a pass.",
+        advisory="Higher scores mean the model leans more strongly toward a positive bacterial test. The study "
+                 "did not show that eight in ten compounds scoring 0.8 tested positive. The score does not "
+                 "establish an experimental result or a pass.",
     )
 
 
@@ -1905,8 +1984,8 @@ def _dili_lines(record: Mapping[str, object]) -> list[str]:
     return _admet_lines(
         _dili_view(record) if record else {}, label="ADMET-AI drug-induced liver injury",
         score_key="predicted_dili_probability", score_label="Predicted DILI-positive model probability",
-        advisory="An advisory model score for the TDC DILI label. It does not establish patient risk, severity, "
-                 "or safety. No pass cutoff applies.",
+        advisory="This score describes how strongly the model expects the drug to carry the study's liver-injury "
+                 "label. It does not establish patient risk, severity, or safety. No pass cutoff applies.",
     )
 
 
@@ -2017,7 +2096,8 @@ def _microsomal_clearance_lines(record: Mapping[str, object]) -> list[str]:
         _microsomal_clearance_view(record) if record else {}, label="ADMET-AI human liver microsomal clearance",
         score_key="predicted_clint_ul_min_mg", score_label="Predicted microsomal intrinsic clearance",
         unit="uL/min/mg microsomal protein",
-        advisory="A model prediction for assay planning. It does not establish systemic clearance or half-life.",
+        advisory="Higher values predict faster breakdown in the liver-enzyme test. The result does not establish "
+                 "systemic clearance or half-life.",
     )
 
 
@@ -2084,8 +2164,9 @@ def _fastsolv_lines(raw: object) -> list[str]:
         for prediction in row["predictions"][:2]:
             solvent = prediction["solvent"].replace("_", " ")
             lines.append(
-                f"For {row['candidate_id']} in {solvent} at {prediction['temperature_k']:g} K, predicted log10 mol/L is "
-                f"{prediction['log_s']:.3g} with four-model SD {prediction['ensemble_sd']:.3g}."
+                f"For {row['candidate_id']} in {solvent} at {prediction['temperature_k']:g} K, "
+                f"predicted log10 mol/L is {prediction['log_s']:.3g} "
+                f"with four-model SD {prediction['ensemble_sd']:.3g}."
             )
     return lines
 
@@ -2334,7 +2415,7 @@ def _dimorphite_lines(raw: object) -> list[str]:
     report = report_view(raw)
     if not report["molecules"]:
         return ["Dimorphite-DL untested.", *_blocker_lines(report.get("blocker"))]
-    rows = [f"Dimorphite-DL ligand protonation review at pH {report['ph_min']:g}–{report['ph_max']:g}."]
+    rows = [f"Dimorphite-DL ligand protonation review at pH {report['ph_min']:g} to {report['ph_max']:g}."]
     for molecule in report["molecules"]:
         name = molecule["candidate_id"] or "Unattributed candidate"
         if molecule["status"] == "complete":
@@ -2379,6 +2460,35 @@ def _httk_lines(raw: object) -> list[str]:
     return found
 
 
+def _prediction_display_rows(record: Mapping) -> tuple[list[tuple[str, Mapping]], list[str]]:
+    """Label a bounded set of projected compounds using only the nominations matched to each."""
+    compounds = record["compounds"]
+    if len(compounds) == 1:
+        return [("", compounds[0])], []
+    names: dict[str, list[str]] = {}
+    for nomination in record.get("inputs", []):
+        compound_id = nomination.get("compound_id")
+        name = nomination.get("candidate_id")
+        if compound_id and name and _snapshot_text(name) == name:
+            names.setdefault(compound_id, []).append(name)
+    rows = []
+    for index, compound in enumerate(compounds[:_SAMPLE_CAP], start=1):
+        heading = f"Compound {index}"
+        aliases = names.get(compound["compound_id"], [])
+        if aliases:
+            labels = ", ".join(aliases[:3])
+            if len(aliases) > 3:
+                remaining = len(aliases) - 3
+                labels += f" and {remaining} other {'name' if remaining == 1 else 'names'}"
+            heading += f" (submitted as {labels})"
+        rows.append((heading + ". ", compound))
+    note = []
+    if len(compounds) > _SAMPLE_CAP:
+        note.append(f"Showing the first {_SAMPLE_CAP} of {len(compounds)} distinct compounds in the order "
+                    "they were submitted. The full result contains the rest.")
+    return rows, note
+
+
 def _caco2_lines(raw: Mapping[str, object]) -> list[str]:
     """Read both Caco-2 heads separately, on their native model scale."""
     if not raw:
@@ -2401,11 +2511,20 @@ def _caco2_lines(raw: Mapping[str, object]) -> list[str]:
              f"distinct nominated compounds. Both scores were available for {complete} of {total}."]
     if record["status"] == "partial":
         found.extend(["Some nominations or model heads were not evaluated.", *explanations])
-    if len(compounds) == 1:
+    rows, overflow = _prediction_display_rows(record)
+    for prefix, compound in rows:
+        scores = []
         for name, label in zip(heads, ("Efflux ratio", "Apparent permeability"), strict=True):
-            head = compounds[0]["heads"][name]
+            head = compound["heads"][name]
             if head["status"] == "predicted":
-                found.append(f"{label} native model score {head['model_score']:.6g}.")
+                scores.append(f"{label} native model score {head['model_score']:.6g}.")
+            elif prefix:
+                scores.append(f"{label} score unavailable.")
+        if prefix:
+            found.append(prefix + " ".join(scores))
+        else:
+            found.extend(scores)
+    found.extend(overflow)
     found.append("These scores have no physical units or pass cutoff. They do not establish a transporter or oral "
                  "bioavailability.")
     return found
@@ -2438,14 +2557,26 @@ def _admet_lines(
     if status == "partial":
         found.append("Some nominations or compounds were not evaluated.")
         found.extend(explanations)
-    compounds = record.get("compounds")
-    if nominated == 1 and isinstance(compounds, list) and len(compounds) == 1 and isinstance(compounds[0], Mapping):
-        value = compounds[0].get(score_key)
+    rows, overflow = _prediction_display_rows(record)
+    suffix = f" {unit}" if unit else ""
+    for prefix, compound in rows:
+        value = compound.get(score_key)
         if type(value) in {int, float}:
-            suffix = f" {unit}" if unit else ""
-            found.append(f"{score_label} {value:.6g}{suffix}.")
+            found.append(f"{prefix}{score_label} {value:.6g}{suffix}.")
+        elif prefix:
+            found.append(f"{prefix}No score was available.")
+    found.extend(overflow)
     found.append(advisory)
     return found
+
+
+# Both the screening picker and the run report explain the same attributed results.
+COMPOUND_PREDICTION_READERS = {
+    "ligand_ames": _ames_lines,
+    "ligand_dili": _dili_lines,
+    "ligand_microsomal_clearance": _microsomal_clearance_lines,
+    "ligand_caco2": _caco2_lines,
+}
 
 
 def _diversity_lines(record: Mapping[str, object]) -> list[str]:

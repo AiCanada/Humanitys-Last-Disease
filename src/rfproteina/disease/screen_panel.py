@@ -380,9 +380,24 @@ def run(
             report = evidence.coverage(screen_inventory.BY_KEY[key], include_values=True)
             measurement = _redact(report)
         elif key in catalogue_methods.BY_KEY:
-            from rfproteina.disease.mcp_api import _AttestationDigest
+            from rfproteina.disease.mcp_api import _AttestationDigest, _AttestationRevision
 
             report = catalogue_methods.BY_KEY[key].run(directory, example)
+            if key == "cellgemma":
+                # These are file identities from the producer. Preserve them before
+                # the browser and MCP apply their sequence filtering to the report.
+                for field in (
+                    "control_sha256", "control_source_sha256",
+                    "mean_delta_global_sha256", "decoder_weights_sha256", "prompt_sha256",
+                    "ligand_candidates_sha256",
+                ):
+                    digest = report.get(field)
+                    if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+                        report[field] = _AttestationDigest(digest)
+                for field in ("revision", "expected_revision"):
+                    revision = report.get(field)
+                    if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision):
+                        report[field] = _AttestationRevision(revision)
             for name in ("manifest_sha256", "reference_version", "reference_content_sha256",
                          "candidate_structure_sha256"):
                 if name in report:

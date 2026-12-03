@@ -65,6 +65,19 @@ def write_annotated_cif(
     data block. It never opens a ``data_`` block of its own, because a
     multi-block CIF cannot be loaded.
     """
+    record = inference_class_record(
+        class_name, binder_kind=binder_kind, target_id=target_id, target_is_panel=target_is_panel,
+    )
+    body = source.read_text(encoding="utf-8")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(body.rstrip() + "\n" + record, encoding="utf-8")
+    return dest
+
+
+def inference_class_record(
+    class_name: str | Combination, *, binder_kind: str, target_id: str, target_is_panel: bool = False,
+) -> str:
+    """Validate and render the class category before any job files are written."""
     if isinstance(class_name, Combination):
         combination = class_name
     elif class_name == INFERENCE_CLASS:
@@ -83,7 +96,4 @@ def write_annotated_cif(
             "Inference attaches a requested-clear combination. "
             f"{combination.call!r} is a training contrast, not a generation request."
         )
-    body = source.read_text(encoding="utf-8")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(body.rstrip() + "\n" + combination_record(combination), encoding="utf-8")
-    return dest
+    return combination_record(combination)

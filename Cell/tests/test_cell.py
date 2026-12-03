@@ -635,7 +635,47 @@ def _wsl_python() -> list[str] | None:
 
 
 class RealPanelTest(unittest.TestCase):
-    """The relay in front of the real panel pages, served by a real BrowserSession in WSL."""
+    """The relay in front of the checked-out program's real BrowserSession."""
+
+    def test_hotspot_evidence_and_progress_through_the_relay(self) -> None:
+        try:
+            from rfproteina.disease.hotspot_preview import Card, HotspotPreview
+            from rfproteina.disease.ui import BrowserSession
+        except ModuleNotFoundError as exc:
+            if exc.name != "rfproteina":
+                raise
+            self.skipTest("run with the checkout's Python to exercise the real panel")
+
+        preview = HotspotPreview([], [], "protein")
+        preview._update(Card("chain", "1YCR", "A", explanation="Awaiting review"))
+        session = BrowserSession()
+        session.set_hotspot_preview(preview, "relay-test")
+        session._ensure()
+        self.addCleanup(session.close)
+        self.addCleanup(session.mark_sent)
+        relay = RunningRelay("--panel-port", str(session._server.server_port), "--no-discovery")
+        self.addCleanup(relay.stop)
+
+        def read_json(path: str) -> dict:
+            status, headers, body = relay.get(path)
+            self.assertEqual(status, 200, path)
+            self.assertEqual(headers["cache-control"], "no-store")
+            self.assertEqual(headers["content-type"].split(";")[0], "application/json")
+            return json.loads(body)
+
+        path = "/structure/hotspot-evidence/relay-test"
+        self.assertEqual(read_json("/progress")["hotspots"], {"token": "relay-test", "revision": 1})
+        evidence = read_json(path)
+        self.assertEqual((evidence["token"], evidence["revision"]), ("relay-test", 1))
+        self.assertIn("Awaiting review", evidence["cards"]["chain"])
+        preview._update(Card("chain", "1YCR", "A", explanation="Review finished"))
+        self.assertEqual(read_json("/progress")["hotspots"]["revision"], 2)
+        updated = read_json(path)
+        self.assertEqual(updated["revision"], 2)
+        self.assertIn("Review finished", updated["cards"]["chain"])
+        session.set_hotspot_preview(None)
+        self.assertNotIn("hotspots", read_json("/progress"))
+        self.assertEqual(relay.get(path)[0], 404)
 
     def test_real_pages_through_the_relay(self) -> None:
         python = _wsl_python()

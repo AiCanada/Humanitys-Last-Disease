@@ -579,6 +579,8 @@ def test_bindingdb_lookup_leaves_an_unmeasured_ligand_untested(tmp_path):
 
 
 def test_bindingdb_keeps_endpoint_specific_medians_in_the_export(tmp_path):
+    from rfproteina.disease import screen_performance
+
     key = ls._inchikey(ASPIRIN)
     path = _subset(tmp_path / "s.tsv", [_bdb_reading(key, nm="100", assay="Ki"),
                                         _bdb_reading(key, nm="20000", assay="IC50")])
@@ -587,6 +589,10 @@ def test_bindingdb_keeps_endpoint_specific_medians_in_the_export(tmp_path):
     assert {(r["standard_type"], float(r["nm"])) for r in ls.to_toxicology_rows(panel)} == {
         ("Ki", 100), ("IC50", 20000),
     }
+    grouped = panel.axes["herg"]["opinions"]
+    assert {row["value_nm"] for row in grouped} == {100, 20000}
+    guidance = screen_performance.for_method("bindingdb_exact", "native_result_reader")["interpretation"]
+    assert "blank main value" in guidance and "'opinions'" in guidance
 
 
 def test_bindingdb_lookup_excludes_a_bound_and_counts_it(tmp_path):
@@ -1087,6 +1093,17 @@ def test_offtarget_profile_says_nothing_when_nothing_is_close(tmp_path):
     assert profile.families == {}
     assert profile.withdrawn_analogues == ()
     assert any("no measured compound reached" in note for note in profile.notes)
+
+
+@pytest.mark.parametrize("withdrawn", ["no", ""])
+def test_withdrawal_guidance_covers_both_sources_of_a_false_flag(tmp_path, withdrawn):
+    from rfproteina.disease import screen_performance
+
+    path = _ot_subset(tmp_path / "ot.tsv", [_ot_row(ASPIRIN, withdrawn=withdrawn)])
+    analogue, = ls.offtarget_profile(ASPIRIN, path).analogues
+    assert analogue["withdrawn"] is False
+    guidance = screen_performance.for_method("gtopdb", "native_result_reader")["interpretation"]
+    assert "said no or left the entry blank" in guidance
 
 
 def test_offtarget_profile_is_never_a_reading_of_this_design(tmp_path):

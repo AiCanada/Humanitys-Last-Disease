@@ -68,6 +68,7 @@ def test_describe_architecture_names_the_three_layers(monkeypatch):
         "retrieve_databases",
         "retrieve_structures",
         "read_sequence_measures",
+        "preview_hotspots",
         "run",
         "run",
         "run",
@@ -84,6 +85,7 @@ def test_describe_architecture_names_the_three_layers(monkeypatch):
         "list_validation_reports",
         "plan_screening",
         "run_selected_screens",
+        "read_screening_history",
         "declare_corpora",
     ]
     refolding = next(item for item in layers["mcp_integration"]["capabilities"] if item["name"] == "Refolding workflow")

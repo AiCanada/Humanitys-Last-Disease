@@ -250,7 +250,7 @@ def admet_solubility(directory: Path, example: str | None) -> Decision:
         directory,
         example,
         classify,
-        "Estimate aqueous logS for the nominated compound to plan a solubility measurement.",
+        "The submitted structures passed the solubility model's input checks.",
     )
     if len(compounds) > ligand_solubility.BATCH_SIZE:
         reason = f"{len(compounds)} distinct molecules require multiple CPU batches. Select this ensemble explicitly."
@@ -261,7 +261,7 @@ def admet_solubility(directory: Path, example: str | None) -> Decision:
 def admet_ames(directory: Path, example: str | None) -> Decision:
     return _bounded_admet_decision(
         directory, example, ligand_ames, ligand_ames.AmesError,
-        label="Ames", purpose="Prioritize bacterial reverse-mutation testing for the nominated compound.",
+        label="Ames", purpose="The submitted structures passed the Ames model's input checks.",
     )
 
 
@@ -269,7 +269,7 @@ def admet_microsomal_clearance(directory: Path, example: str | None) -> Decision
     return _bounded_admet_decision(
         directory, example, ligand_microsomal_clearance, ligand_microsomal_clearance.ClearanceError,
         label="human microsomal clearance",
-        purpose="Estimate human microsomal intrinsic clearance to prioritize a metabolic stability assay.",
+        purpose="The submitted structures passed the liver clearance model's input checks.",
     )
 
 

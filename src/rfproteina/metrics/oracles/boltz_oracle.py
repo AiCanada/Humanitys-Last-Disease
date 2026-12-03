@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import math
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 
 from rfproteina.metrics.oracles.free_oracle_common import (
@@ -183,7 +184,14 @@ class Boltz2Oracle(SequenceRefoldOracle):
         logger.info(f"{self.oracle_name}: running {' '.join(cmd)}")
         subprocess.run(cmd, check=True, capture_output=True, text=True)
 
-        return self.build_output(self.result_directory(out_dir, stem), stem, list(sequences.keys()))
+        # The folded sequences are what tokenised, so their lengths are the
+        # authoritative token ranges for the per-token PAE and pLDDT arrays.
+        return self.build_output(
+            self.result_directory(out_dir, stem),
+            stem,
+            list(sequences.keys()),
+            {chain: len(seq) for chain, seq in sequences.items()},
+        )
 
     @staticmethod
     def result_directory(out_dir: Path, stem: str) -> Path:
@@ -195,12 +203,124 @@ class Boltz2Oracle(SequenceRefoldOracle):
         return legacy if legacy.is_dir() else current
 
     @staticmethod
-    def build_output(predictions_dir: Path, stem: str, chain_ids: list[str]) -> PredictOutput:
+    def _pae_matrices(
+        predictions_dir: Path,
+        stem: str,
+        chain_ids: list[str],
+        chain_lengths: Mapping[str, int] | None,
+    ) -> dict[str, object]:
+        """AF3-shaped PAE and pLDDT aggregates from Boltz's per-token arrays.
+
+        Boltz writes ``pae_<stem>_model_0.npz`` and ``plddt_<stem>_model_0.npz``
+        but reports neither in its confidence JSON, so ``chain_pair_pae_min`` --
+        the only input ``min_ipae_coi`` has -- was absent and the repository's
+        ``ppi`` pass criterion could not be evaluated at all. It needs
+        ``oracle_ppi.min_ipae_coi`` alongside ``ptm_coi`` and a refolded RMSD,
+        and a criterion missing one metric reports ``all_metrics_present = 0``:
+        untested, not failed. That is a true statement but a useless one, and the
+        numbers to make it a real verdict were already on disk.
+
+        The arrays are per token. For a protein chain one token is one residue,
+        so the token ranges are the chain lengths laid end to end in the order
+        the input YAML declared them -- which is ``chain_ids``, because
+        :meth:`to_yaml` writes the sequences dict in that order.
+
+        ``chain_lengths`` is therefore required to slice them, and it is the
+        sequences that were actually folded rather than anything re-derived.
+        **If the lengths do not sum to the matrix dimension this returns nothing**:
+        a ligand or a modified residue tokenises differently, and a mis-sliced
+        interface PAE would be a confidently wrong number where no number is the
+        honest result. PAE stays in angstroms, which is the scale
+        ``min_ipae_coi`` and ``ipae_coi`` are read on; pLDDT is kept as a 0..1
+        fraction, as the sibling confidences here are.
+        """
+        if not chain_lengths:
+            return {}
+        try:
+            import numpy as np
+        except ImportError:  # pragma: no cover - numpy ships with the model stack
+            return {}
+        try:
+            lengths = [int(chain_lengths[chain]) for chain in chain_ids]
+        except (KeyError, TypeError, ValueError):
+            return {}
+        if any(length <= 0 for length in lengths):
+            return {}
+
+        out: dict[str, object] = {}
+        bounds: list[tuple[int, int]] = []
+        start = 0
+        for length in lengths:
+            bounds.append((start, start + length))
+            start += length
+        total = start
+
+        pae_path = predictions_dir / f"pae_{stem}_model_0.npz"
+        if pae_path.is_file():
+            try:
+                with np.load(pae_path) as handle:
+                    pae = np.asarray(handle["pae"], dtype=float)
+            except (OSError, ValueError, KeyError):
+                pae = None
+            if pae is not None and pae.ndim == 2 and pae.shape[0] == pae.shape[1] == total:
+                pair_min: list[list[float | None]] = []
+                pair_mean: list[list[float | None]] = []
+                chain_pae: list[float | None] = []
+                for i, (lo_i, hi_i) in enumerate(bounds):
+                    block = pae[lo_i:hi_i, lo_i:hi_i]
+                    chain_pae.append(float(np.mean(block)) if block.size else None)
+                    row_min: list[float | None] = []
+                    row_mean: list[float | None] = []
+                    for j, (lo_j, hi_j) in enumerate(bounds):
+                        if i == j:
+                            row_min.append(None)
+                            row_mean.append(None)
+                            continue
+                        cross = pae[lo_i:hi_i, lo_j:hi_j]
+                        row_min.append(float(np.min(cross)) if cross.size else None)
+                        row_mean.append(float(np.mean(cross)) if cross.size else None)
+                    pair_min.append(row_min)
+                    pair_mean.append(row_mean)
+                out["chain_pair_pae_min"] = pair_min
+                out["chain_pair_pae"] = pair_mean
+                out["chain_pae"] = chain_pae
+            elif pae is not None:
+                logger.warning(
+                    f"boltz2: per-token PAE is {pae.shape} for {total} residues across "
+                    f"{len(chain_ids)} chain(s), so the token ranges are not the chain lengths; "
+                    f"interface PAE is left unreported rather than sliced on a guess."
+                )
+
+        plddt_path = predictions_dir / f"plddt_{stem}_model_0.npz"
+        if plddt_path.is_file():
+            try:
+                with np.load(plddt_path) as handle:
+                    plddt = np.asarray(handle["plddt"], dtype=float)
+            except (OSError, ValueError, KeyError):
+                plddt = None
+            if plddt is not None and plddt.ndim == 1 and plddt.shape[0] == total:
+                out["chain_plddt"] = [
+                    float(np.mean(plddt[lo:hi])) if hi > lo else None for lo, hi in bounds
+                ]
+        return out
+
+    @staticmethod
+    def build_output(
+        predictions_dir: Path,
+        stem: str,
+        chain_ids: list[str],
+        chain_lengths: Mapping[str, int] | None = None,
+    ) -> PredictOutput:
         """Parse Boltz's per-sample outputs into a :class:`PredictOutput`.
 
         Reads ``<stem>_model_0.cif`` (the top sample) and
         ``confidence_<stem>_model_0.json``, mapping Boltz's per-chain dicts onto
         AF3-shaped ordered lists/matrix.
+
+        ``chain_lengths`` additionally unlocks the per-token ``pae`` and ``plddt``
+        arrays -- see :meth:`_pae_matrices`. Omitted, the refold still carries
+        every confidence Boltz reports in JSON, and ``min_ipae_coi`` stays absent
+        exactly as before.
         """
         predictions_dir = Path(predictions_dir)
         cif_path = predictions_dir / f"{stem}_model_0.cif"
@@ -230,6 +350,9 @@ class Boltz2Oracle(SequenceRefoldOracle):
         if all(score is None for score in available):
             raise ValueError("Boltz reported no applicable structural confidence")
         summary.update(chain_ptm=chain_ptm_list, chain_pair_iptm=matrix, chain_ids=chain_ids)
+        # Keyed the same as AF3's, so `extract_confidence_metrics` reduces them into
+        # `min_ipae_coi`, `ipae_coi`, `pae_coi` and `plddt_coi` with no special case.
+        summary.update(Boltz2Oracle._pae_matrices(predictions_dir, stem, chain_ids, chain_lengths))
         return PredictOutput(cif_path=cif_path, summary_confidences=summary)
 
 

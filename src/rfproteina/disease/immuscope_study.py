@@ -21,7 +21,9 @@ def published_study() -> dict[str, object]:
             "ImmuScope-EL": {
                 "endpoint": "MHC-II peptide presentation",
                 "corpus_provenance": "Single- and multi-allelic eluted ligands from the NetMHCIIpan-4.3 dataset.",
-                "evaluation": "Fivefold evaluation of eluted ligands and decoys, summarized across alleles.",
+                "evaluation": "In five rounds of testing, the researchers ranked known examples alongside "
+                "comparison fragments. Each round used examples set aside for that round. They summarized "
+                "the results across forms of the immune-system protein MHC-II.",
                 "source_figure": "2c",
                 "paired_allele_comparisons": 58,
                 "metrics": {"area_under_precision_recall_curve": 0.856, "positive_predictive_value": 0.796},
@@ -29,7 +31,9 @@ def published_study() -> dict[str, object]:
             "ImmuScope-CD4": {
                 "endpoint": "CD4 T-cell epitope identification",
                 "corpus_provenance": "Presentation pretraining followed by fine-tuning on binding-affinity data.",
-                "evaluation": "ROC AUC calculated for each source protein, epitope and MHC-II allele triplet.",
+                "evaluation": "The researchers checked the ranking separately for each combination of source "
+                "protein, known fragment and form of MHC-II. The reported score is the average of those rankings' "
+                "ROC AUC scores.",
                 "source_figure": "2a",
                 "paired_comparisons_in_figure": 824,
                 "distinct_triplets_in_methods": 842,
@@ -38,7 +42,8 @@ def published_study() -> dict[str, object]:
             "ImmuScope-IM": {
                 "endpoint": "Peptide-level T-cell immunogenicity",
                 "corpus_provenance": "IEDB and MHCBN interferon-gamma assay labels with sampled peptide negatives.",
-                "evaluation": "Held-out records in the authors' random training/test split.",
+                "evaluation": "The researchers tested the model on records set aside at random. They checked "
+                "how well its scores ranked fragments with a recorded response above comparison fragments.",
                 "source_figure": "5a",
                 "test_records": 17897,
                 "metrics": {"roc_auc": 0.909, "roc_auc_95_percent_ci": [0.901, 0.918]},

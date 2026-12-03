@@ -10,7 +10,11 @@ reached with ``ssh``.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -21,6 +25,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from rfproteina.disease.design_spec import prepare_design_spec
+from rfproteina.disease.hotspot_input import has_file_hotspots
 from rfproteina.disease.shards import WorkerShard, generation_commands
 
 Runner = Callable[[list[str]], int]
@@ -33,6 +39,8 @@ LOCAL_HOSTS = frozenset({"local", "localhost"})
 #: caller of it would otherwise have to thread a handle back out.
 _running: set[subprocess.Popen[bytes]] = set()
 _running_lock = threading.Lock()
+_PINNED_CIF = re.compile(r"hotspot-input-([0-9a-f]{64})\.cif", re.ASCII)
+_SHA256 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -40,7 +48,8 @@ class GenerationRequest:
     """One ``rfd4-generate`` invocation and the files it needs.
 
     ``companions`` are files that must sit beside a remote condition spec.
-    The spec's ``input:`` path is relative to the spec file.
+    The spec's ``input:`` path is relative to the spec file. Selected hotspot
+    jobs also carry the exact condition spec digest from their receipt.
     """
 
     host: str
@@ -49,6 +58,7 @@ class GenerationRequest:
     remote_input: str
     remote_out_dir: str
     companions: tuple[tuple[Path, str], ...] = ()
+    hotspot_spec_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -89,17 +99,34 @@ def generation_requests(
     for command, (host, structure) in zip(commands, assigned, strict=True):
         filename = _command_input_name(command)
         local_input = Path(out_dir) / filename
-        companions = _companions(local_input, root)
-        requests.append(
-            GenerationRequest(
-                host=host,
-                argv=command,
-                local_input=local_input,
-                remote_input=f"{root}/{filename}",
-                remote_out_dir=f"{root}/{structure.group}_{structure.entry_id}_{structure.chain}",
-                companions=companions,
-            )
+        verified = _selected_hotspot_plan(local_input)
+        inputs_root = root
+        if verified and not is_local_host(host):
+            # Keep the relative-CIF bundle together without letting another
+            # request truncate a file this one may already be reading.
+            inputs_root = f"{root}/.hotspot-inputs/{secrets.token_hex(16)}"
+        companions = _companions(local_input, inputs_root)
+        if verified:
+            expected_cif, digest = verified
+            if not companions or companions[0][0] != local_input.with_name(expected_cif):
+                raise ValueError(
+                    f"The verified hotspot spec {local_input.name} names a different CIF. Prepare it again."
+                )
+        else:
+            digest = None
+            if companions and _PINNED_CIF.fullmatch(companions[0][0].name):
+                raise ValueError(f"The verified hotspot spec {local_input.name} is missing its job receipt.")
+        request = GenerationRequest(
+            host=host,
+            argv=command,
+            local_input=local_input,
+            remote_input=f"{inputs_root}/{filename}",
+            remote_out_dir=f"{root}/{structure.group}_{structure.entry_id}_{structure.chain}",
+            companions=companions,
+            hotspot_spec_sha256=digest,
         )
+        _check_generation_inputs(request)
+        requests.append(request)
     return requests
 
 
@@ -119,6 +146,7 @@ def execute_generation(
     retrieve: Retrieve | None = None,
     local_workers: int | None = None,
     remote_workers: int | None = None,
+    before_start: Callable[[GenerationRequest], None] | None = None,
 ) -> list[RunResult]:
     """Start every request. Local and remote requests run at the same time.
 
@@ -137,11 +165,16 @@ def execute_generation(
     A per-machine remote limit is a different question and is not this: the host
     list already answers it, because a name repeated in that list is a second
     worker on that machine.
+
+    ``before_start`` runs immediately before each runner, after checking inputs
+    and completing transfers. A rejected job does not call it.
     """
     if local_workers is not None and local_workers < 1:
         raise ValueError("Local workers must be at least 1. Omit the limit to start every local request.")
     if remote_workers is not None and remote_workers < 1:
         raise ValueError("Remote workers must be at least 1. Omit the limit to start every remote request.")
+    for request in requests:
+        _check_generation_inputs(request, verify_receipt=True)
     local_count = sum(1 for request in requests if is_local_host(request.host))
     remote_count = len(requests) - local_count
     slots = threading.Semaphore(local_workers if local_workers is not None else max(local_count, 1))
@@ -149,14 +182,24 @@ def execute_generation(
 
     def launch(request: GenerationRequest) -> RunResult:
         argv = execution_argv(request)
+        # A queued request may acquire its slot long after the batch was checked.
+        # Recheck the approved inputs before they are used or transferred.
         if is_local_host(request.host):
             with slots:
+                _check_generation_inputs(request)
+                if before_start is not None:
+                    before_start(request)
                 code = runner(argv)
         else:
             with remote_slots:
+                _check_generation_inputs(request)
                 transfer(request.host, request.local_input, request.remote_input)
                 for local_path, remote_path in request.companions:
                     transfer(request.host, local_path, remote_path)
+                if request.hotspot_spec_sha256 is not None:
+                    _check_generation_inputs(request)
+                if before_start is not None:
+                    before_start(request)
                 code = runner(argv)
                 if code == 0 and retrieve is not None:
                     retrieve(request.host, request.remote_out_dir, request.local_input.parent)
@@ -271,6 +314,103 @@ def _companions(local_input: Path, root: str) -> tuple[tuple[Path, str], ...]:
         return ()
     companion = _condition_spec_input(local_input)
     return ((companion, f"{root}/{companion.name}"),)
+
+
+def _selected_hotspot_plan(path: Path, *, verify_contents: bool = True) -> tuple[str, str] | None:
+    """Read the receipt even if the chosen input fell back from YAML to a CIF."""
+    name = path.name.removesuffix(".annotated.cif") if path.name.endswith(".annotated.cif") else path.stem
+    receipt = path.with_name(f"{name}.job.json")
+    if not receipt.is_file():
+        return None
+    job = json.loads(receipt.read_text(encoding="utf-8"))
+    if not isinstance(job, dict):
+        raise ValueError(f"Invalid generation job receipt {receipt.name}.")
+    selection = job.get("hotspot_selection")
+    if not isinstance(selection, dict) or selection.get("mode") not in {"manual", "selected"}:
+        if "hotspot_conditioning" in job:
+            raise ValueError(f"The receipt for {name} lacks verified hotspot inputs. Prepare the job again.")
+        return None
+    if path.suffix != ".yaml":
+        raise ValueError(f"The verified hotspot spec {name}.yaml is missing. Prepare the job again.")
+    cif, spec_digest = selection.get("generation_input_cif"), selection.get("generation_spec_sha256")
+    input_digest = selection.get("input_sha256")
+    if (
+        not isinstance(spec_digest, str) or not _SHA256.fullmatch(spec_digest)
+        or not isinstance(input_digest, str) or not _SHA256.fullmatch(input_digest)
+        or cif != f"hotspot-input-{input_digest}.cif"
+    ):
+        raise ValueError(f"The receipt for {name} lacks verified hotspot inputs. Prepare the job again.")
+    if not verify_contents:
+        return cif, spec_digest
+    # Hashes in an old or edited receipt can agree with each other without
+    # describing an approved structure. Reconstruct the effective public spec
+    # from its exact input and atom record before accepting a generation plan.
+    _check_bound_file(path, spec_digest, "spec")
+    source = path.with_name(cif)
+    _check_bound_file(source, input_digest, "input")
+    try:
+        record = job["hotspot_conditioning"]
+        request = tuple((row["label_seq_id"], atom) for row in record["residues"] for atom in row["label_atom_ids"])
+        if not request or not isinstance(job["binder_kind"], str) or not isinstance(record["label_asym_id"], str):
+            raise ValueError("Missing hotspot atoms, chain or binder kind.")
+        expected = prepare_design_spec(
+            source, path.parent, chain=record["label_asym_id"], binder_kind=job["binder_kind"], hotspots=request,
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid verified hotspot receipt for {name}: {exc}") from exc
+    if (
+        expected is None or expected.hotspot_patch is None or expected.hotspot_patch.record() != record
+        or hashlib.sha256(expected.text.encode()).hexdigest() != spec_digest
+    ):
+        raise ValueError(f"The verified hotspot receipt for {name} does not match its generated spec.")
+    return cif, spec_digest
+
+
+def _has_unsealed_hotspots(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    text = path.read_text(encoding="utf-8")
+    if path.suffix != ".yaml":
+        return has_file_hotspots(text)
+    import yaml
+
+    data = yaml.safe_load(text)
+    return isinstance(data, dict) and any(
+        isinstance(job, dict) and isinstance(job.get("conditions"), dict) and "C_HOT" in job["conditions"]
+        for job in data.values()
+    )
+
+
+def _check_generation_inputs(request: GenerationRequest, *, verify_receipt: bool = False) -> None:
+    for path, _ in request.companions:
+        if expected := _PINNED_CIF.fullmatch(path.name):
+            _check_bound_file(path, expected[1], "input")
+    if request.hotspot_spec_sha256 is None:
+        if _has_unsealed_hotspots(request.local_input):
+            raise ValueError(f"The verified hotspot input {request.local_input.name} is missing its job receipt.")
+        return
+    _check_bound_file(request.local_input, request.hotspot_spec_sha256, "spec")
+    plan = _selected_hotspot_plan(request.local_input, verify_contents=verify_receipt)
+    if plan is None or len(request.companions) != 1:
+        raise ValueError(f"The verified hotspot spec {request.local_input.name} is missing its job receipt or input.")
+    expected_name, digest = plan
+    local_path, remote_path = request.companions[0]
+    if (
+        digest != request.hotspot_spec_sha256 or local_path != request.local_input.with_name(expected_name)
+        or not is_local_host(request.host) and remote_path != f"{request.remote_input.rsplit('/', 1)[0]}/{expected_name}"
+    ):
+        raise ValueError(f"The verified hotspot spec {request.local_input.name} does not match its receipt.")
+    inputs = [Path(part.removeprefix("inputs=")) for part in request.argv if part.startswith("inputs=")]
+    if inputs != [request.local_input]:
+        raise ValueError(f"The verified hotspot command must use the reviewed spec {request.local_input.name}.")
+
+
+def _check_bound_file(path: Path, digest: str, kind: str) -> None:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"The verified hotspot {kind} {path.name} is no longer a regular file.")
+    with path.open("rb") as handle:
+        if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
+            raise ValueError(f"The verified hotspot {kind} {path.name} changed. Prepare the job again.")
 
 
 def _condition_spec_input(spec_path: Path) -> Path:

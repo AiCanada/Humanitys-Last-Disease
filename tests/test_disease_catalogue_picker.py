@@ -4,10 +4,12 @@ import hashlib
 import json
 from dataclasses import replace
 
+import jsonschema
 import pytest
 
 from rfproteina.disease import catalogue_history, catalogue_methods, mcp_api, screen, screen_panel, screen_selection, ui
 from rfproteina.disease.catalogue_screen import InputError, local_file
+from tests.helpers.disease import load_mcp_server
 
 EXPECTED = {
     "tcplfit2", "chembl_structure_check", "biogen_solubility", "usalign", "msbuddy",
@@ -43,6 +45,52 @@ def exposure_run(tmp_path):
         "time_unit": "h", "results": "exposure.csv",
     }))
     return tmp_path
+
+
+def test_mcp_catalogue_receipt_round_trip(exposure_run, monkeypatch):
+    monkeypatch.setenv("RFD4_MCP_ROOTS", str(exposure_run))
+    monkeypatch.setattr(screen_selection, "installations", lambda keys=None: {"pknca": True, "cellgemma": False})
+    schemas = {tool["name"]: tool["outputSchema"] for tool in load_mcp_server()._TOOLS}
+    scope = {"directory": str(exposure_run)}
+    plan = mcp_api.call_tool("plan_screening", scope)
+    jsonschema.validate(plan, schemas["plan_screening"])
+    choices = {item["id"]: item for item in plan["methods"]}
+    assert choices["pknca"]["attribution"]["licence"] == "AGPL-3"
+    assert choices["cellgemma"]["attribution"]["licence"] == "Apache-2.0"
+    scope["candidate_id"] = next(row["id"] for row in plan["candidates"] if row["label"] == "one")
+    args = {**scope, "methods": ["pknca"]}
+    default = mcp_api.call_tool("run_selected_screens", args)
+    assert "history_recorded_at" not in default
+    assert mcp_api.call_tool("read_screening_history", scope)["results"] == []
+
+    response = mcp_api.call_tool("run_selected_screens", {**args, "save_history": True, "include_performance": True})
+    jsonschema.validate(response, schemas["run_selected_screens"])
+    monkeypatch.setattr(screen_panel, "run", lambda *a, **kw: pytest.fail("receipt replay called a provider"))
+    history = mcp_api.call_tool("read_screening_history", scope)
+    jsonschema.validate(history, schemas["read_screening_history"])
+    row, = history["results"]
+    assert row["id"] == "pknca" and row["recorded_at"] == response["history_recorded_at"]
+    assert row["measurement"]["records"][0]["value"] == 7
+    assert row["measurement"]["records"][0]["unit"] == "ng/mL"
+    assert row["performance"]["interpretation"] == response["results"][0]["performance"]["interpretation"]
+    assert mcp_api.call_tool("read_screening_history", {"directory": str(exposure_run)})["results"] == []
+
+
+def test_history_save_error_returns_completed_results(exposure_run, monkeypatch):
+    monkeypatch.setenv("RFD4_MCP_ROOTS", str(exposure_run))
+    monkeypatch.setattr(screen_selection, "installations", lambda keys=None: {"pknca": True})
+    scope = {"directory": str(exposure_run)}
+    nothing = mcp_api.call_tool("run_selected_screens", {**scope, "methods": [], "save_history": True})
+    assert nothing["history_recorded_at"] is None
+    assert not (exposure_run / "screen_picker_history").exists()
+    with pytest.raises(ValueError, match="save_history must be a boolean"):
+        mcp_api.call_tool("run_selected_screens", {**scope, "methods": [], "save_history": "yes"})
+
+    (exposure_run / "screen_picker_history").write_text("reserved")
+    reply = mcp_api.call_tool("run_selected_screens", {**scope, "methods": ["pknca"], "save_history": True})
+    assert reply["history_error"] and "history_recorded_at" not in reply
+    assert reply["results"][0]["measurement"]["records"][0]["value"] == 7
+    assert (exposure_run / "screen_picker_history").read_text() == "reserved"
 
 
 def test_exposure_is_scoped_in_picker_and_persisted_in_cli(exposure_run, monkeypatch):

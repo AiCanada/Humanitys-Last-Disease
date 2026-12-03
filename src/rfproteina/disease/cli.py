@@ -31,6 +31,7 @@ panel. Dropdowns and tick boxes set every option. Flags without ``--ui`` skip it
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import shlex
@@ -59,7 +60,10 @@ from rfproteina.disease.dispatch import (
 from rfproteina.disease.focus import BiologicalFocus, search_additions, target_text
 from rfproteina.disease.follow_up import follow_up_commands
 from rfproteina.disease.grok_bot import GROK_BOT, AskDesktop
-from rfproteina.disease.jobs import write_job
+from rfproteina.disease.hotspot_preview import Card, HotspotPreview, input_digest, parse_choices, validate_choices
+from rfproteina.disease.hotspot_sources import permits_selection_source
+from rfproteina.disease.hotspots import PPI_BINDER_KINDS, HotspotRequest, parse_hotspots
+from rfproteina.disease.jobs import PreparedJob, check_job_destinations, prepare_job
 from rfproteina.disease.logs import log, start_log, stop_log
 from rfproteina.disease.longevity import (
     LONGEVITY_CONTEXT,
@@ -178,6 +182,7 @@ from rfproteina.metrics.oracles.imported_refolds import PathOracle, import_refol
 ReadLine = Callable[[str], str]
 Fetch = Callable[[StructureOption], bytes]
 Report = Callable[[str, object], None]
+_ONE_HOTSPOT_TARGET = "Select exactly one structure to use target hotspots. The numbers refer to that input only."
 
 
 class ChoiceRequiredError(Exception):
@@ -277,6 +282,20 @@ def build_parser() -> argparse.ArgumentParser:
         default="protein",
         choices=BINDER_KINDS,
         help="Binder kind for the requested-clear annotation.",
+    )
+    parser.add_argument(
+        "--hotspots",
+        help=(
+            "Optional hotspots for one verified human 1YCR chain in a protein or peptide binder job. Use mmCIF "
+            "label_seq_id numbers or residue:atom pairs, separated by commas. Blank leaves hotspots off."
+        ),
+    )
+    parser.add_argument(
+        "--preview-hotspots", action="store_true", help="Show evidence for selected structures without writing jobs.",
+    )
+    parser.add_argument(
+        "--hotspot-choice", dest="hotspot_choices", action="append", metavar="SELECTOR=CHOICE_ID",
+        help="Explicit hotspot choice from preview. Repeat for separate sites or structures.",
     )
     parser.add_argument(
         "--confirm-inference",
@@ -727,6 +746,14 @@ def main(
     ask_desktop: AskDesktop | None = None,
     report: Report | None = None,
 ) -> int:
+    supplied = sys.argv[1:] if argv is None else argv
+    preview_requested = "--preview-hotspots" in supplied
+    output = sys.stdout
+
+    def preview_report(name: str, value: object) -> None:
+        if name == "hotspot_preview":
+            print(json.dumps({name: value}, ensure_ascii=False, indent=2), file=output)
+
     # The log opens before the panel, so a failure in the very first page is in it.
     written = start_log(_log_override(argv))
     if written is not None:
@@ -735,8 +762,9 @@ def main(
         # the document makes the whole thing unparseable. Every other command
         # keeps it on stdout, where the person at the terminal expects it.
         # Read from argv before parsing, because parsing happens much later.
-        supplied = sys.argv[1:] if argv is None else argv
-        machine_readable = any(arg == "--benchmark-answer" or arg.startswith("--benchmark-answer=") for arg in supplied)
+        machine_readable = preview_requested or any(
+            arg == "--benchmark-answer" or arg.startswith("--benchmark-answer=") for arg in supplied
+        )
         print(f"Run log: {written}", file=sys.stderr if machine_readable else sys.stdout)
     log().info("human started")
     panel = OptionPanel(exchange)
@@ -752,23 +780,24 @@ def main(
         # lookups and nothing else.
         for _pass in range(MAX_PANEL_PASSES):
             try:
-                code = _run(
-                    argv,
-                    panel=panel,
-                    post=post,
-                    get=get,
-                    read_value=read_value,
-                    fetch=fetch,
-                    read_line=read_line,
-                    runner=runner,
-                    transfer=transfer,
-                    retrieve=retrieve,
-                    read_json=read_json,
-                    complete=complete,
-                    ask_desktop=ask_desktop,
-                    entry_records=entry_records,
-                    report=report,
-                )
+                with contextlib.redirect_stdout(sys.stderr) if preview_requested else contextlib.nullcontext():
+                    code = _run(
+                        argv,
+                        panel=panel,
+                        post=post,
+                        get=get,
+                        read_value=read_value,
+                        fetch=fetch,
+                        read_line=read_line,
+                        runner=runner,
+                        transfer=transfer,
+                        retrieve=retrieve,
+                        read_json=read_json,
+                        complete=complete,
+                        ask_desktop=ask_desktop,
+                        entry_records=entry_records,
+                        report=preview_report if preview_requested and report is None else report,
+                    )
             except StepBackError as back:
                 log().info("panel went back to step %s", back.target)
                 panel.rewind(back.target)
@@ -850,6 +879,11 @@ def _run(
     report: Report | None = None,
 ) -> int:
     incoming = list(sys.argv[1:] if argv is None else argv)
+    if "--ui" in incoming and any(
+        arg == "--preview-hotspots" or arg.startswith("--hotspot-choice") for arg in incoming
+    ):
+        _fail("The panel offers hotspot choices on Confirm inference. Use these CLI flags without --ui.")
+        return 2
     if wants_option_ui(incoming):
         try:
             incoming = panel.collect(incoming, build_parser())
@@ -861,6 +895,31 @@ def _run(
             print(str(exc), file=sys.stderr)
             return 2
     selected = build_parser().parse_args(incoming)
+    try:
+        hotspots = parse_hotspots(selected.hotspots, selected.binder_kind)
+        hotspot_choices = parse_choices(selected.hotspot_choices or ())
+        if hotspots and hotspot_choices:
+            raise ValueError("Choose --hotspots or --hotspot-choice, not both.")
+        if hotspot_choices and selected.binder_kind not in PPI_BINDER_KINDS:
+            raise ValueError("Target hotspots apply only to protein and peptide binder generation.")
+        if selected.preview_hotspots and (selected.run or hotspots or hotspot_choices):
+            raise ValueError("--preview-hotspots only returns evidence. Omit --run and any hotspot choices.")
+    except ValueError as exc:
+        _fail(str(exc))
+        return 2
+    if (hotspots or hotspot_choices or selected.preview_hotspots) and any(
+        (
+            selected.screen,
+            selected.refold,
+            selected.validate_output,
+            selected.declare_corpora,
+            selected.benchmark_answer,
+            selected.dynamics,
+            selected.human_protocol,
+        )
+    ):
+        _fail("Target hotspots apply only to the disease generation pipeline, not to existing results.")
+        return 2
     if selected.longevity_search and selected.catalog is not None:
         _fail("The longevity search uses a curated structure panel, not a disease catalog.")
         return 2
@@ -978,6 +1037,7 @@ def _run(
                 return status
             incoming = panel.replace_disease(selected, notice)
             selected = build_parser().parse_args(incoming)
+            hotspots = parse_hotspots(selected.hotspots, selected.binder_kind)
             longevity_records = None
             continue
         query = selected.disease if selected.disease is not None else read_line("Disease name: ")
@@ -994,6 +1054,7 @@ def _run(
             if selected.ui:
                 incoming = panel.replace_disease(selected, NOT_FOUND_MESSAGE)
                 selected = build_parser().parse_args(incoming)
+                hotspots = parse_hotspots(selected.hotspots, selected.binder_kind)
             else:
                 selected.disease = None
             continue
@@ -1074,19 +1135,24 @@ def _run(
         except (OSError, ValueError) as exc:
             _fail(f"Structure lookup failed: {exc}")
             return 2
-    if not records:
+    if not records and args.target_structure is None:
         print(f"No atomic structures found for {disease.name}.")
+        if args.preview_hotspots:
+            _report_hotspot_preview({}, report)
         return 0
 
+    uploaded = None
+    upload_bytes = None
+    defer_upload = args.preview_hotspots or bool(hotspot_choices)
     if args.target_structure is not None:
         try:
-            uploaded, kept = _uploaded_target(args.target_structure, args.out_dir)
+            uploaded, upload_bytes = _uploaded_target(args.target_structure)
+            if not defer_upload:
+                _save_uploaded_target(args.target_structure, args.out_dir, upload_bytes)
         except (OSError, ValueError) as exc:
             _fail(f"The uploaded target could not be read: {exc}")
             return 2
         records = [uploaded, *records]
-        print(f"Custom target: {kept}")
-        log().info("custom target %s", kept)
     grouped = group_options(records)
     flat = _print_structures(grouped, longevity_targets)
     if report is not None:
@@ -1259,6 +1325,10 @@ def _run(
                 picks=picks,
                 selectors=args.select_structure,
             )
+            if hotspots and len(program_selected) > 1:
+                notice = _ONE_HOTSPOT_TARGET
+                program_selected = []
+                continue
             if not program_selected and not ranking:
                 # Download with nothing ticked. On the command line that is the
                 # end of the run and the printed line tells the user which flag
@@ -1293,11 +1363,11 @@ def _run(
             _fail(str(exc))
             return 2
         providers = list(names)
-    report: dict[str, object] | None = None
+    research_report: dict[str, object] | None = None
     named: list[StructureOption] = []
     if providers:
         try:
-            report = research_targets(
+            research_report = research_targets(
                 disease,
                 flat,
                 providers=providers,
@@ -1309,27 +1379,27 @@ def _run(
                 sources=collected,
                 key_slots=panel.key_slots(),
             )
-            named = generation_rows(report, flat)
-            llm_options = explicit_structure_rows(report, flat)
+            named = generation_rows(research_report, flat)
+            llm_options = explicit_structure_rows(research_report, flat)
             comparison = compare_search_options(flat, llm_options, confirmed=program_selected)
-            report["option_comparison"] = comparison
-            report["returned_structures"] = returned_structure_records(flat, score_map)
+            research_report["option_comparison"] = comparison
+            research_report["returned_structures"] = returned_structure_records(flat, score_map)
             # The choose-structures page already saved this list. A flag run has no
             # page, so the comparison report is the other place the list is kept.
             if not (args.out_dir / "returned_structures.json").is_file():
                 _keep_returned(flat, score_map)
-            path = write_report(args.out_dir, report)
+            path = write_report(args.out_dir, research_report)
         except (OSError, ValueError) as exc:
             _fail(f"Target research failed: {exc}")
             return 2
-        print(format_report(report))
+        print(format_report(research_report))
         print(format_option_comparison(comparison))
         print(f"Wrote {path}.")
         log().info(
             "searched with %s, ranking %s, unavailable %s",
-            report.get("providers"),
-            report.get("ranking"),
-            sorted(report.get("providers_unavailable") or {}),
+            research_report.get("providers"),
+            research_report.get("ranking"),
+            sorted(research_report.get("providers_unavailable") or {}),
         )
         log().info(
             "option comparison confirmed %s, in both %s, only program %s, only llm %s",
@@ -1347,8 +1417,8 @@ def _run(
         _fail("Pass --research so the targets are ranked before --target picks them.")
         return 2
     targets: list[str] = []
-    if report is not None and not named:
-        ranked = _ranked(report)
+    if research_report is not None and not named:
+        ranked = _ranked(research_report)
         try:
             targets = _targets(args.target, ranked)
             if not targets and not program_selected and not args.all and not args.pick and args.ui and ranked:
@@ -1357,7 +1427,7 @@ def _run(
             _fail(str(exc))
             return 2
     elif args.target:
-        ranked = _ranked(report or {})
+        ranked = _ranked(research_report or {})
         try:
             targets = _targets(args.target, ranked)
         except ValueError as exc:
@@ -1372,7 +1442,45 @@ def _run(
         selected = list(named)
     if not selected:
         print("Pass --all, --pick, or --select-structure before download.")
+        if args.preview_hotspots:
+            _report_hotspot_preview({}, report)
         return 0
+    try:
+        if hotspots and len(selected) != 1:
+            raise ValueError(_ONE_HOTSPOT_TARGET)
+        if hotspot_choices.keys() - {structure_selector(option) for option in selected}:
+            raise ValueError("A hotspot choice names a structure that is not selected for generation.")
+        stems: set[str] = set()
+        reuse: dict[str, Path] = {}
+        download_dir = args.out_dir if args.download_dir is None else args.download_dir
+        for option in selected:
+            stem = f"{option.group}_{option.entry_id}_{option.chain}"
+            if stem.casefold() in stems or any(char in stem for char in "/\\:\0\r\n"):
+                raise ValueError("Selected structures must have distinct, local output names.")
+            stems.add(stem.casefold())
+            selector = structure_selector(option)
+            if not args.preview_hotspots:
+                check_job_destinations(args.out_dir, stem, requested=bool(hotspots or selector in hotspot_choices))
+            dest = args.out_dir / f"{stem}.cif"
+            download = download_dir / dest.name
+            source_record = download_dir / f"{stem}.source.json"
+            for target in (dest, download, source_record):
+                if target.is_symlink() or (target.exists() and not target.is_file()):
+                    raise ValueError(f"The input destination {target.name} is not a regular file.")
+            if args.preview_hotspots or selector in hotspot_choices:
+                if option is uploaded and upload_bytes is not None and _refresh_upload_preview(
+                    upload_bytes, dest, download, source_record, hotspot_choices.get(selector, ()),
+                ):
+                    continue
+                if dest.is_file():
+                    # Do not overwrite an edited preview input with a fresh download.
+                    reuse[selector] = dest
+        if defer_upload and upload_bytes is not None and uploaded in selected:
+            _save_uploaded_target(args.target_structure, args.out_dir, upload_bytes)
+    except (OSError, ValueError) as exc:
+        _fail(str(exc))
+        panel.note_closing([str(exc)])
+        return 2
 
     print(f"Selected {len(selected)} structure(s) for download.")
     log().info(
@@ -1383,7 +1491,13 @@ def _run(
     # One file per ticked deposit, from the RCSB archive the structure search
     # already used. The public record databases were asked when the page was
     # built. Download does not ask them again and does not call a model.
-    reader = fetch if fetch is not None else fetch_structure_cif
+    fetch_public = fetch if fetch is not None else fetch_structure_cif
+    preview_upload = args.ui or args.preview_hotspots or bool(hotspot_choices)
+
+    def reader(option: StructureOption) -> bytes:
+        if option is uploaded and upload_bytes is not None and (fetch is None or preview_upload):
+            return upload_bytes
+        return fetch_public(option)
 
     def _on_download(done: int, total: int, label: str) -> None:
         panel.note_download(done, total, label)
@@ -1391,14 +1505,22 @@ def _run(
     # Downloading is the first thing that cannot be undone, so navigation closes here.
     panel.seal()
     try:
-        download_dir = args.out_dir if args.download_dir is None else args.download_dir
         written = _place_for_jobs(
-            _download(selected, download_dir, reader, _on_download if args.ui else None),
+            _download(selected, download_dir, reader, _on_download if args.ui else None, reuse=reuse),
             args.out_dir,
         )
     except (OSError, ValueError) as exc:
         _fail(f"Structure download failed: {exc}")
         return 2
+
+    preview = None
+    if args.ui or args.preview_hotspots or hotspot_choices:
+        preview = HotspotPreview(selected, written, args.binder_kind)
+    if args.preview_hotspots:
+        assert preview is not None
+        preview.run()
+        _report_hotspot_preview(preview.snapshot(), report)
+        return 0
 
     # The page offering the model has to know whether there is a checkpoint for the
     # modified one, so the file is looked for before the page rather than after it.
@@ -1409,19 +1531,28 @@ def _run(
     # A panel run always shows this page, even with the first page's tick set: the
     # tick answers the inference question, it does not stand in for choosing the
     # model and starting generation, which is all this page is.
+    cards: dict[str, Card] = {}
     if args.ui:
+        assert preview is not None
         try:
-            confirmed, start_generation, model, workers = panel.confirm_inference(
+            confirmed, start_generation, model, workers, hotspot_choices, without_hotspots = panel.confirm_inference(
                 len(written),
                 modified="" if modified is None else str(modified),
                 confirmed=bool(args.confirm_inference),
                 hosts=args.hosts,
                 local_workers=args.local_workers,
                 remote_workers=args.remote_workers,
+                hotspots=args.hotspots if hotspots else None,
+                preview=preview,
             )
         except ValueError as exc:
-            _fail(f"Generation dispatch failed: {exc}")
+            message = f"Generation dispatch failed: {exc}"
+            _fail(message)
+            panel.note_closing([message])
             return 2
+        cards = preview.snapshot()
+        if hotspots and structure_selector(selected[0]) in without_hotspots:
+            hotspots = ()
     else:
         confirmed = _inference_confirmed(args.confirm_inference, len(written), read_line)
         start_generation = args.run
@@ -1434,11 +1565,32 @@ def _run(
         log().info("inference was not confirmed for %s structure(s)", len(written))
         return 0
 
-    ready = _write_jobs(written, selected, args.out_dir, binder_kind=args.binder_kind)
+    if not args.ui and preview is not None:
+        preview.run()
+        cards = preview.snapshot()
+    hosts = _hosts(args.hosts)
+    if any(not is_local_host(host) for host in hosts) and not args.remote_dir.strip():
+        _fail("Generation dispatch failed: A remote directory is required for generation on other machines.")
+        return 2
+    try:
+        ready = _write_jobs(
+            written,
+            selected,
+            args.out_dir,
+            binder_kind=args.binder_kind,
+            hotspots=hotspots,
+            hotspot_choices=hotspot_choices,
+            cards=cards,
+            report=report,
+        )
+    except (OSError, ValueError) as exc:
+        message = f"Could not prepare the {'hotspot ' if hotspots or hotspot_choices else ''}job. {exc}"
+        _fail(message)
+        panel.note_closing([message])
+        return 2
     if not ready:
         print("No structure could be annotated. Generation was not started.")
         return 0
-    hosts = _hosts(args.hosts)
     shards = shard_for_hosts(ready, hosts)
     try:
         checkpoint = model_checkpoint(model, modified)
@@ -1460,7 +1612,9 @@ def _run(
             binder_kind=args.binder_kind,
         )
     except (OSError, ValueError) as exc:
-        _fail(f"Generation dispatch failed: {exc}")
+        message = f"Generation dispatch failed: {exc}"
+        _fail(message)
+        panel.note_closing([message])
         return 2
     for request in requests:
         print(" ".join(shlex.quote(part) for part in request.argv))
@@ -1483,7 +1637,6 @@ def _run(
         )
         return 2
     try:
-        _mark_generation_started(requests)
         local_count = sum(1 for request in requests if is_local_host(request.host))
         remote_count = len(requests) - local_count
         print(f"Starting {local_count} local and {remote_count} remote generation request(s).")
@@ -1494,9 +1647,12 @@ def _run(
             retrieve=retrieve if retrieve is not None else scp_retrieve,
             local_workers=workers.local,
             remote_workers=workers.remote,
+            before_start=_mark_generation_started,
         )
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-        _fail(f"Generation dispatch failed: {exc}")
+        message = f"Generation dispatch failed: {exc}"
+        _fail(message)
+        panel.note_closing([message])
         return 2
     for result in results:
         quoted = " ".join(shlex.quote(part) for part in result.argv)
@@ -1560,8 +1716,39 @@ _TARGET_SUFFIXES = (".pdb", ".cif")
 _COMPRESSED = (b"\x1f\x8b", b"\x28\xb5\x2f\xfd", b"BZh", b"PK\x03\x04", b"\xfd7zXZ")
 
 
-def _uploaded_target(path: Path, out_dir: Path) -> tuple[StructureOption, Path]:
-    """Copy a custom target beside the run and return the row that lists it.
+def _refresh_upload_preview(
+    raw: bytes, dest: Path, download: Path, source_record: Path, choices: tuple[str, ...],
+) -> bool:
+    """Refresh a superseded upload while preserving edited previews and existing jobs."""
+    supplied = hashlib.sha256(raw).hexdigest()
+    if choices:
+        if any(choice.partition(".")[0] != supplied for choice in choices):
+            raise ValueError("The supplied upload file changed since hotspot preview. Preview it again.")
+        cached = dest if dest.is_file() else download
+        if cached.is_file() and input_digest(cached) != supplied:
+            raise ValueError(f"The input file {cached.name} changed since hotspot preview. Preview it again.")
+        return False
+    previous = {input_digest(path) for path in {dest, download} if path.is_file()} - {supplied}
+    if not previous:
+        return False
+    try:
+        record = json.loads(source_record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        record = None
+    if (
+        isinstance(record, dict)
+        and record.get("file") == dest.name
+        and record.get("source") == "upload"
+        and all(digest == record.get("sha256") for digest in previous)
+        and not dest.with_suffix(".job.json").exists()
+    ):
+        return True
+    directories = "output directory" if dest == download else "output directory and download directory"
+    raise ValueError(f"The supplied upload differs from the existing {dest.name}. Choose a fresh {directories}.")
+
+
+def _uploaded_target(path: Path) -> tuple[StructureOption, bytes]:
+    """Read a custom target and return its listing and the exact validated bytes.
 
     The file did not come from the program, so it is checked before it is kept: the
     suffix must be one the model reads, the bytes must not be a renamed archive, and
@@ -1584,23 +1771,20 @@ def _uploaded_target(path: Path, out_dir: Path) -> tuple[StructureOption, Path]:
         raise ValueError(f"{path.name} is not text: {exc}") from None
     if not _looks_like_structure(text, suffix):
         raise ValueError(f"{path.name} does not read as a {suffix} structure.")
+    row = StructureOption(
+        group="protein", accession=path.stem, entry_id=path.stem, chain="A",
+        title=f"uploaded {path.name}", predicted=False, source="upload", methodology_known=True,
+    )
+    return row, raw
+
+
+def _save_uploaded_target(path: Path, out_dir: Path, raw: bytes) -> None:
     directory = out_dir / "uploads"
     directory.mkdir(parents=True, exist_ok=True)
     kept = directory / path.name
     kept.write_bytes(raw)
-    return (
-        StructureOption(
-            group="protein",
-            accession=path.stem,
-            entry_id=path.stem,
-            chain="A",
-            title=f"uploaded {path.name}",
-            predicted=False,
-            source="upload",
-            methodology_known=True,
-        ),
-        kept,
-    )
+    print(f"Custom target: {kept}")
+    log().info("custom target %s", kept)
 
 
 def _looks_like_structure(text: str, suffix: str) -> bool:
@@ -1820,8 +2004,10 @@ def _download(
     directory: Path,
     fetch: Fetch,
     progress: Callable[[int, int, str], None] | None = None,
+    *,
+    reuse: dict[str, Path] | None = None,
 ) -> list[Path]:
-    return download_selected(selected, directory, fetch, progress=progress)
+    return download_selected(selected, directory, fetch, progress=progress, reuse=reuse)
 
 
 def _place_for_jobs(written: list[Path], out_dir: Path) -> list[Path]:
@@ -1847,29 +2033,84 @@ def _inference_confirmed(flag: bool, count: int, read_line: ReadLine) -> bool:
     return answer.strip().casefold() in {"y", "yes"}
 
 
+def _report_hotspot_preview(cards: dict[str, Card], report: Report | None) -> None:
+    records = [card.record() for card in cards.values()]
+    if report is not None:
+        report("hotspot_preview", records)
+    else:
+        print(json.dumps({"hotspot_preview": records}, ensure_ascii=False, indent=2))
+
+
 def _write_jobs(
     written: list[Path],
     selected: list[StructureOption],
     directory: Path,
     *,
     binder_kind: str,
+    hotspots: HotspotRequest = (),
+    hotspot_choices: dict[str, tuple[str, ...]] | None = None,
+    cards: dict[str, Card] | None = None,
+    report: Report | None = None,
 ) -> list[StructureOption]:
-    ready: list[StructureOption] = []
+    choices = hotspot_choices or {}
+    cards = cards or {}
+    if hotspots and choices:
+        raise ValueError("Choose manual or preview hotspots, not both.")
+    if hotspots and len(selected) != 1:
+        raise ValueError(_ONE_HOTSPOT_TARGET)
+    if choices.keys() - {structure_selector(option) for option in selected}:
+        raise ValueError("A hotspot choice names a structure that is not selected for generation.")
+    # Prepare and validate the whole batch before publishing any job artifacts.
+    batch: list[tuple[Path, StructureOption, PreparedJob, dict]] = []
     for path, option in zip(written, selected, strict=True):
+        selector = structure_selector(option)
+        requested = bool(hotspots or selector in choices)
+        if requested and not permits_selection_source(option.source, option.entry_id, predicted=option.predicted):
+            raise ValueError("Hotspot selection requires the reviewed human 1YCR structure.")
+        check_job_destinations(directory, path.stem, requested=requested)
+    for path, option in zip(written, selected, strict=True):
+        selector = structure_selector(option)
+        card = cards.get(selector)
+        selection = {
+            "mode": "manual" if hotspots else "none", "selector": selector, "input_sha256": input_digest(path),
+            "choices": [],
+        }
+        patch = None
+        if selector in choices:
+            patch, evidence = validate_choices(option, path, card, choices[selector])
+            selection.update(mode="selected", choices=[item.record() for item in evidence])
         try:
-            spec = write_job(
-                path,
-                directory,
-                binder_kind=binder_kind,
-                target_id=option.accession,
-                chain=option.chain,
+            prepared = prepare_job(
+                path, directory, binder_kind=binder_kind, target_id=option.accession, chain=option.chain,
+                hotspots=hotspots, hotspot_patch=patch, selection=selection,
             )
         except ValueError as exc:
+            if hotspots or selector in choices:
+                raise
             print(f"Skipped {option.entry_id}: {exc}")
             continue
+        batch.append((path, option, prepared, selection))
+    for path, option, _, selection in batch:
+        if selection["mode"] != "none" and input_digest(path) != selection["input_sha256"]:
+            raise ValueError(f"{option.entry_id} chain {option.chain}: the input file changed before writing jobs.")
+
+    ready: list[StructureOption] = []
+    selections = []
+    for _, option, prepared, _ in batch:
+        spec = prepared.write()
         if spec["generation_started"]:
             raise RuntimeError(f"Job for {option.entry_id} marked generation as started.")
+        patch = spec.get("hotspot_conditioning")
+        if patch:
+            print(f"Target hotspots recorded for {option.entry_id} chain {patch['label_asym_id']}.")
+            if report is not None:
+                report("hotspot_conditioning", {"entry_id": option.entry_id, **patch})
+        selections.append({
+            "entry_id": option.entry_id, "chain": option.chain, **spec["hotspot_selection"], "effective": patch,
+        })
         ready.append(option)
+    if report is not None:
+        report("hotspot_selections", selections)
     return ready
 
 
@@ -2858,13 +3099,12 @@ def _structure_for_archive(output_dir: Path | None, structures: list[StructureOp
     return None
 
 
-def _mark_generation_started(requests: list[GenerationRequest]) -> None:
-    """Record that generation is being launched. Planning leaves the flag false."""
-    for request in requests:
-        job = _job_path(request.local_input)
-        spec = json.loads(job.read_text(encoding="utf-8"))
-        spec["generation_started"] = True
-        job.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+def _mark_generation_started(request: GenerationRequest) -> None:
+    """Mark one job at launch, after checking its inputs and any remote transfer."""
+    job = _job_path(request.local_input)
+    spec = json.loads(job.read_text(encoding="utf-8"))
+    spec["generation_started"] = True
+    write_text_atomically(job, json.dumps(spec, indent=2))
 
 
 def _job_path(generation_input: Path) -> Path:

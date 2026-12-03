@@ -90,6 +90,57 @@ for how the oracle, refolding metrics, and pass criteria fit together, and the
 In practice, leave pre-oracle filters on — they are your biggest lever on refolding cost — and
 disable them only when benchmarking per example, with `~metrics/pre_oracle_filters`.
 
+## Compare saved OpenDDE and Boltz-2 refolds
+
+The comparison scripts score predictions that already exist on disk. They do not run OpenDDE
+inference or register it as a pipeline oracle. Run them from the repository root in the project
+environment. Give each OpenDDE job the name `GENE__RUN__DESIGN`, where `RUN` is the
+campaign run (`protein_<ENTRY>_<TARGET_CHAIN>`) and `DESIGN` is the exact CIF stem in that
+run's `inference_samples/`. Keep the prediction CIF and its matching summary confidence JSON
+in the [OpenDDE v2 output layout](https://github.com/aurekaresearch/OpenDDE/blob/v2.0.0/docs/infer_json_format.md#output-layout).
+
+```bash
+python scripts/opendde_rmsd.py runs/opendde/predictions runs/campaign runs/opendde_scores.json \
+    --jobs runs/opendde/input.json --samples-per-seed 1
+python scripts/refold_rmsd.py runs/campaign --output runs/boltz_scores.json
+python scripts/two_oracle_table.py --opendde runs/opendde_scores.json --boltz runs/boltz_scores.json \
+    --output runs/two_oracle_comparison.md
+```
+
+Point `--jobs` at the submitted OpenDDE job list or a directory containing the submitted JSON
+inputs. Include the number of samples requested per seed. When inference used a seed override,
+pass the same seeds by repeating `--seed`. Otherwise the scorer reads each job's `modelSeeds`.
+The scorer writes a row for every expected job, seed, and sample, including missing or duplicate
+predictions. The comparison keeps these rows in its planned denominator. Use its `--seed` or
+`--sample` selector to compare one result per design when the run contains several. Selection
+checks the full inventory before filtering. Planned scores and comparisons write diagnostics
+and exit nonzero when coverage is incomplete.
+
+For an archive without the submitted inputs, use `--observed-only` instead of `--jobs`.
+That report cannot establish campaign coverage and does not report campaign pass rates.
+If the OpenDDE run recorded its identity, pass `--run-metadata path.json` with `model`,
+`release`, and `checkpoint_sha256` from that run. Without those records, the report calls the
+model and checkpoint provenance unverified. A prediction filename is not evidence of a version.
+
+Both scorers use the same Kabsch geometry for two-chain protein designs. Each metric requires
+all of its design atoms to pair with finite coordinates in the prediction. Partially paired
+metrics are untested and the score JSON carries the paired and expected counts. The comparison
+checks the full design path, the SHA-256 of the decompressed CIF that each scorer used, and the
+target and binder chain IDs. Rescore older reports without these fields. RMSD thresholds use the
+unrounded numbers. A comparison with no jointly measured geometry exits nonzero.
+
+OpenDDE's summary reports pTM and ipTM on a 0–1 scale and overall pLDDT on a 0–100 scale.
+Missing confidence is reported separately from missing geometry. OpenDDE confidence does not
+inherit Boltz-2's thresholds or substitute for the pipeline's `ppi` metrics.
+The local Boltz-2 PPI approximation is untested unless its confidence record identifies the
+same binder chain as the geometry.
+
+To summarize saved Boltz-2 score files, supply each input explicitly. Use
+`python scripts/per_target_rates.py runs/boltz_scores.json` for target-level rates or
+`python scripts/pool_ppi.py runs/first_scores.json runs/second_scores.json` for comparable
+groups. The denominators count observed score records. The per-target report lists exclusions
+for chain disagreements. The pooled report requires boolean results for each reported criterion.
+
 ## A design can have more than one refold
 
 See [A design can have more than one refold](../concepts/refolding.md#a-design-can-have-more-than-one-refold)

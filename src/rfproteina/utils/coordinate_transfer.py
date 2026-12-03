@@ -59,6 +59,46 @@ def remove_terminal_oxygen_atoms(atom_array: AtomArray) -> AtomArray:
     return atom_array
 
 
+def _standardize_order_for_transfer(atom_array: AtomArray) -> np.ndarray:
+    """Use the CCD order even if Biotite's string broadcast fails on export."""
+    try:
+        return struc.info.standardize_order(atom_array)
+    except ValueError as exc:
+        if str(exc) != "input operand has more dimensions than allowed by the axis remapping":
+            raise
+
+    # The affected operation compares two 1D name arrays via a 2D broadcast.
+    # Use scalar names instead, preserving CCD order, duplicate detection and
+    # the relative order of non-CCD atoms. No atoms or coordinates are changed.
+    starts = struc.get_residue_starts(atom_array, add_exclusive_stop=True)
+    order = []
+    for start, stop in zip(starts[:-1], starts[1:], strict=True):
+        reference = struc.info.get_from_ccd("chem_comp_atom", atom_array.res_name[start], "atom_id")
+        if reference is None:
+            order.extend(range(start, stop))
+            continue
+        origin = atom_array.atom_name[start:stop]
+        target = reference.as_array()
+        if origin.ndim != 1 or target.ndim != 1:
+            raise ValueError("Expected one atom name per row for CCD ordering")
+        by_name = {}
+        for index, name in enumerate(origin.tolist(), int(start)):
+            by_name.setdefault(name, []).append(index)
+        matched = []
+        for name in target.tolist():
+            hits = by_name.get(name, ())
+            if len(hits) > 1:
+                raise struc.BadStructureError(f"Input structure has duplicate atom '{name}'")
+            matched.extend(hits)
+        matched_indices = set(matched)
+        order.extend(matched)
+        order.extend(index for index in range(start, stop) if index not in matched_indices)
+    indices = np.array(order, dtype=np.intp)
+    if len(indices) != atom_array.array_length() or len(set(order)) != len(order):
+        raise ValueError("CCD atom ordering did not produce a one-to-one permutation")
+    return indices
+
+
 def _copy_coords_by_atom_name(
     source_array: AtomArray,
     source_mask: np.ndarray,
@@ -311,7 +351,7 @@ def copy_generated_coordinates_to_input(
         )
 
         # Standardize atom order
-        input_atom_array = input_atom_array[struc.info.standardize_order(input_atom_array)]
+        input_atom_array = input_atom_array[_standardize_order_for_transfer(input_atom_array)]
 
         # Add any missing canonical bonds after atom insertion.
         # connect_via_residue_names returns indices relative to the subset it receives,

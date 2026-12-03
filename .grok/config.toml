@@ -27,3 +27,5 @@ save_validation_report = 120
 list_validation_reports = 120
 plan_screening = 120
 run_selected_screens = 3600
+read_screening_history = 120
+preview_hotspots = 600

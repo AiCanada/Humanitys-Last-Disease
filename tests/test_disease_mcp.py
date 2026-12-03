@@ -37,6 +37,8 @@ _TOOL_NAMES = (
     "list_validation_reports",
     "plan_screening",
     "run_selected_screens",
+    "read_screening_history",
+    "preview_hotspots",
 )
 
 
@@ -332,7 +334,7 @@ def test_the_options_schema_covers_every_option_and_offers_no_key():
         action.dest
         for action in build_parser()._actions
         if action.option_strings
-        and action.dest not in {"help", "ui", "validate_output"}
+        and action.dest not in {"help", "ui", "validate_output", "longevity_search"}
         and not re.search(r"(?i)key|token|secret|password", action.dest)
     }
     assert set(properties) == selectable
@@ -784,16 +786,20 @@ def test_run_refuses_a_prompt_and_the_browser_without_calling_the_program(monkey
 
 def test_list_options_covers_the_parser_and_hides_keys():
     from rfproteina.disease.cli import build_parser
-    from rfproteina.disease.mcp_api import list_options
+    from rfproteina.disease.mcp_api import argv_from_options, list_options
 
     catalog = list_options()
     names = {option["name"] for option in catalog["options"]}
     parser_names = {
         action.dest
         for action in build_parser()._actions
-        if action.option_strings and action.dest not in {"help", "ui", "validate_output"}
+        if action.option_strings and action.dest not in {"help", "ui", "validate_output", "longevity_search"}
     }
     assert names == parser_names
+    for shortcut in ("ui", "validate_output", "longevity_search"):
+        assert shortcut not in catalog["schema"]["properties"]
+        with pytest.raises(ValueError, match="Unknown option"):
+            argv_from_options({shortcut: True})
     by_name = {option["name"]: option for option in catalog["options"]}
     assert "protein" in by_name["binder_kind"]["choices"]
     assert by_name["run"]["kind"] == "boolean"

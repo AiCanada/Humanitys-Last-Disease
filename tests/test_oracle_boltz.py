@@ -143,3 +143,74 @@ def test_the_oracle_picks_the_declaration_from_its_own_setting(tmp_path, monkeyp
         online._predict({"A": "ACD"}, online_dir)
     assert "msa:" not in seen["yaml"]
     assert "--use_msa_server" in seen["cmd"]
+
+
+def _write_token_arrays(predictions_dir, stem):
+    """Per-token PAE and pLDDT for two chains of 2 and 3 residues.
+
+    ``pae[i][j] = 10 + 10 * i + j`` so every block has a distinct, hand-checkable
+    minimum and mean.
+    """
+    import numpy as np
+
+    pae = np.array([[10.0 + 10 * i + j for j in range(5)] for i in range(5)], dtype="float32")
+    np.savez(predictions_dir / f"pae_{stem}_model_0.npz", pae=pae)
+    plddt = np.array([0.9, 0.8, 0.5, 0.6, 0.7], dtype="float32")
+    np.savez(predictions_dir / f"plddt_{stem}_model_0.npz", plddt=plddt)
+
+
+def test_chain_lengths_unlock_the_interface_pae_the_ppi_criterion_needs(tmp_path):
+    # Boltz writes a per-token PAE matrix and reports none of it in its JSON, so
+    # `chain_pair_pae_min` was absent and `min_ipae_coi` -- the only interface
+    # distance the `ppi` pass criterion reads -- could never be computed.
+    pred = tmp_path / "predictions" / "design"
+    _write_predictions(pred, "design", "A", "B")
+    _write_token_arrays(pred, "design")
+
+    out = Boltz2Oracle.build_output(pred, "design", ["A", "B"], {"A": 2, "B": 3})
+    s = out.summary_confidences
+    # A->B block is rows 0-1 x cols 2-4; B->A is rows 2-4 x cols 0-1.
+    assert s["chain_pair_pae_min"] == [[None, 12.0], [30.0, None]]
+    # A->B cells are 12,13,14,22,23,24 -> mean 18.0
+    assert s["chain_pair_pae"][0][1] == pytest.approx(18.0)
+    assert s["chain_pae"] == pytest.approx([15.5, 43.0])
+    assert s["chain_plddt"] == pytest.approx([0.85, 0.6])
+
+    from rfproteina.metrics.oracles.oracle_metric import extract_confidence_metrics
+
+    # The COI reduction averages each pair's forward and reverse cell before
+    # reducing, so these are not the raw matrix cells:
+    #   min_ipae_coi = (12.0 + 30.0) / 2
+    #   ipae_coi     = (18.0 + 40.5) / 2
+    metrics = extract_confidence_metrics(s, "A", ["A", "B"])
+    assert metrics["min_ipae_coi"] == pytest.approx(21.0)
+    assert metrics["ipae_coi"] == pytest.approx(29.25)
+    assert metrics["pae_coi"] == pytest.approx(15.5)
+
+
+def test_omitting_chain_lengths_leaves_the_refold_exactly_as_it_was(tmp_path):
+    # Backward compatible: every caller that does not know the token ranges still
+    # gets the JSON confidences, and nothing PAE-derived is invented for it.
+    pred = tmp_path / "predictions" / "design"
+    _write_predictions(pred, "design", "A", "B")
+    _write_token_arrays(pred, "design")
+
+    s = Boltz2Oracle.build_output(pred, "design", ["A", "B"]).summary_confidences
+    assert "chain_pair_pae_min" not in s
+    assert s["chain_ptm"] == [0.86, 0.84]
+
+
+def test_token_count_mismatch_reports_nothing_rather_than_a_mis_sliced_pae(tmp_path):
+    # A ligand or a modified residue does not tokenise one-per-residue. Slicing
+    # on the chain lengths anyway would emit a confidently wrong interface PAE,
+    # so the arrays are refused instead.
+    pred = tmp_path / "predictions" / "design"
+    _write_predictions(pred, "design", "A", "B")
+    _write_token_arrays(pred, "design")
+
+    s = Boltz2Oracle.build_output(pred, "design", ["A", "B"], {"A": 2, "B": 99}).summary_confidences
+    assert "chain_pair_pae_min" not in s
+    assert "chain_pae" not in s
+    assert "chain_plddt" not in s
+    # The JSON-reported confidences are unaffected by the refusal.
+    assert s["overall_plddt"] == 0.88

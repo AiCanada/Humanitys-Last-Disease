@@ -69,6 +69,24 @@ def test_unavailable_values_cannot_turn_into_numeric_readings():
     ))
 
 
+@pytest.mark.parametrize(("method", "reason", "expected"), [
+    ("cellgemma", "invalid_cellgemma_receipt", "The saved CellGemma result could not be read."),
+    ("pknca", "Every matched native estimate was excluded or missing.", "missing or marked for exclusion"),
+    ("copairs", "The local provider could not process the supplied inputs.", "could not finish processing these inputs"),
+    ("tcplfit2", "tcplfit2 could not select a fitted model.", "could not choose a curve to describe the readings"),
+    ("tox21_interference", "The matched substance has no deposited observation in these thirteen conditions.",
+     "no result for it under any of the 13 test conditions"),
+    ("tox21_interference", "The verified reference has no exact deposited substance match for this chemical form.",
+     "no entry matching this exact chemical form"),
+])
+def test_current_and_saved_pages_explain_untested_results(method, reason, expected):
+    record = {"status": "untested", "blocker": reason}
+    current = ui._scientific_result_detail({"id": method, "status": "untested", "measurement": record})
+    saved = screen_board.catalogue_snapshot_html({"method_selection": {"prepared_measurements": {method: record}}})
+    assert expected in current.split("<summary>Technical record (JSON)</summary>")[0]
+    assert expected in saved
+
+
 def test_pknca_shows_available_reading_after_excluded_rows():
     excluded = {"subject": "S0", "parameter": "cmax", "value": 999, "exclusion": "Source excluded this estimate."}
     record = {"status": "partial", "interval_time_unit": "h", "excluded_count": 6, "records": [excluded] * 6 + [{

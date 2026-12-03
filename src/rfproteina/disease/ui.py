@@ -47,6 +47,15 @@ from rfproteina.disease.focus import (
     row_role,
 )
 from rfproteina.disease.grok_bot import GROK_BOT, GROK_BOT_LABEL, GROK_BOT_MODEL
+from rfproteina.disease.hotspot_preview import (
+    Card,
+    EvidenceSelectionError,
+    HotspotPreview,
+    HotspotSelectionError,
+    ViewerSelectionError,
+)
+from rfproteina.disease.hotspot_view import PICKER_SCRIPT, PICKER_STYLE, render_hotspot_picker
+from rfproteina.disease.hotspots import parse_hotspots
 from rfproteina.disease.human_protocol import PROTOCOL_LABEL, PROTOCOL_LIMIT
 from rfproteina.disease.human_protocol import SEQUENCE_RESEMBLANCE as HUMAN_SEQUENCE_ROUTE
 from rfproteina.disease.key_store import (
@@ -215,6 +224,13 @@ class ReturnToStartError(Exception):
 
 class RestartFreshError(Exception):
     """The panel was asked to drop this run and show the first page empty."""
+
+
+class _StaleConfirmationError(Exception):
+    """The browser submitted a confirmation form that is not being asked now."""
+
+
+_CONFIRMATION_FIELD = "__inference_confirmation"
 
 
 BINDER_KINDS = ("protein", "ligand", "peptide", "nucleic")
@@ -459,6 +475,11 @@ form.landing > :not(h1):not(.page-actions-top) { grid-column: 1 / -1; }
   font-size: 13px; font-weight: 600; padding: 7px 9px; white-space: normal;
   word-break: break-all; }
 .file-picks button.file-pick[aria-pressed="true"] { outline: 2px solid #0b6e4f; }
+.hotspot-card { border: 1px solid #c6d0d8; border-radius: 8px; margin: 10px 0; padding: 10px 14px; }
+.hotspot-card h3, .hotspot-card p { margin: 5px 0; }
+.hotspot-evidence li { margin-bottom: 8px; }
+.hotspot-retry { border-left: 3px solid #9b451f; padding: 6px 10px; background: #fff3e9; }
+input[name="hotspot_none"] { margin-top: 9px; }
 button.llm-add, button.llm-remove { margin: 0; padding: 3px 8px; border-radius: 6px;
   font-size: 11px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
 #run-status { margin: 8px 0 12px; }
@@ -487,8 +508,12 @@ _PAGE_SCRIPT = """
     var count = panel.querySelector("[data-screening-count]");
     function updateCount() {
       if (count) count.textContent = panel.querySelectorAll("input[type=checkbox]:enabled:checked").length;
+      var initialNote = panel.querySelector("[data-screening-initial-note]");
+      if (initialNote) initialNote.hidden = true;
     }
-    if (count) panel.addEventListener("change", updateCount);
+    if (count) panel.addEventListener("change", function (event) {
+      if (event.target.matches("input[type=checkbox]")) updateCount();
+    });
     panel.addEventListener("click", function (event) {
       var choice = event.target.closest("button[data-validation-select]");
       if (!choice) return;
@@ -523,6 +548,8 @@ _PAGE_SCRIPT = """
     if (notice.scrollIntoView) notice.scrollIntoView({block: "center"});
     diseaseBox.focus();
   }
+  var pickerRetry = form.querySelector(".hotspot-retry");
+  if (pickerRetry) pickerRetry.focus();
   var submitting = false;
   var leaving = false;
   var shown = form.getAttribute("data-step");
@@ -564,6 +591,7 @@ _PAGE_SCRIPT = """
     var next = String(data.step);
     if (!digits(next) || next === shown) return;
     window.location.replace("/step/" + next);
+    return true;
   }
   function paint(data) {
     var status = document.getElementById("run-status");
@@ -580,21 +608,126 @@ _PAGE_SCRIPT = """
     if (data.label) text += ": " + data.label;
     caption.textContent = text;
   }
-  function watch() {
-    fetch("/progress", {cache: "no-store"}).then(function (response) {
-      return response.json();
-    }).then(function (data) {
-      follow(data);
-      if (submitting) paint(data);
-    }).catch(function () {});
+  var hotspotPanel = form.querySelector("[data-hotspot-preview]");
+  var hotspotToken = hotspotPanel && hotspotPanel.getAttribute("data-hotspot-preview");
+  var delayNotice = hotspotPanel && hotspotPanel.querySelector("[data-hotspot-delay]");
+  var failedPolls = 0;
+  var initialRevision = hotspotPanel && hotspotPanel.getAttribute("data-hotspot-revision");
+  var hotspotRevision = digits(initialRevision) ? Number(initialRevision) : -1;
+  if (hotspotPanel) hotspotPanel.addEventListener("change", function (event) {
+    var card = event.target.closest("[data-hotspot-selector]");
+    if (!card || !event.target.checked) return;
+    if (event.target.name === "hotspot_none") {
+      card.querySelectorAll("[data-hotspot-choice]").forEach(function (input) { input.checked = false; });
+    } else if (event.target.hasAttribute("data-hotspot-choice")) {
+      card.querySelector('input[name="hotspot_none"]').checked = false;
+    }
+  });
+  async function readPollJSON(path, controller) {
+    var deadline = window.setTimeout(function () { controller.abort(); }, 8000);
+    try {
+      var response = await fetch(path, {cache: "no-store", signal: controller.signal});
+      if (!response.ok) throw new Error("Panel request failed");
+      return await response.json();
+    } finally {
+      window.clearTimeout(deadline);
+    }
   }
-  var timer = window.setInterval(watch, 300);
+  async function updateHotspots(info, poll) {
+    if (!hotspotToken || !info || info.token !== hotspotToken || submitting ||
+        !Number.isSafeInteger(info.revision) || info.revision <= hotspotRevision) return;
+    poll.evidence = true;
+    var endpoint = "/structure/hotspot-evidence/" + encodeURIComponent(hotspotToken);
+    var snapshot = await readPollJSON(endpoint, poll.controller);
+    if (activePoll !== poll || poll.controller.signal.aborted || leaving || submitting) return;
+    var cards = Array.from(hotspotPanel.querySelectorAll("[data-hotspot-selector]"));
+    if (!snapshot || snapshot.token !== hotspotToken || !Number.isSafeInteger(snapshot.revision) ||
+        snapshot.revision < info.revision || !snapshot.cards || !cards.every(function (card) {
+          return typeof snapshot.cards[card.getAttribute("data-hotspot-selector")] === "string";
+        })) {
+      throw new Error("Incomplete hotspot evidence response");
+    }
+    cards.forEach(function (card) {
+      var evidence = card.querySelector("[data-hotspot-evidence]");
+      var markup = snapshot.cards[card.getAttribute("data-hotspot-selector")];
+      if (markup === evidence.hotspotMarkup) return;
+      evidence.hotspotMarkup = markup;
+      if (markup === evidence.innerHTML) return;
+      var selected = new Set(Array.from(evidence.querySelectorAll("[data-hotspot-choice]:checked"), function (input) {
+        return input.value;
+      }));
+      var focused = evidence.contains(document.activeElement) ? document.activeElement : null;
+      var focusValue = focused && focused.hasAttribute("data-hotspot-choice") ? focused.value : null;
+      var focusLink = focused && focused.tagName === "A" ? focused.href : null;
+      evidence.innerHTML = markup;
+      evidence.querySelectorAll("[data-hotspot-choice]").forEach(function (input) {
+        input.checked = selected.has(input.value);
+        if (input.value === focusValue) input.focus({preventScroll: true});
+      });
+      if (focusLink) {
+        var replacement = Array.from(evidence.querySelectorAll("a[href]")).find(function (link) {
+          return link.href === focusLink;
+        });
+        if (replacement) replacement.focus({preventScroll: true});
+      }
+    });
+    hotspotRevision = snapshot.revision;
+  }
+  var activePoll = null;
+  var timer = null;
+  var pollDelay = 300;
+  async function watch() {
+    if (leaving || activePoll) return;
+    var poll = {controller: new AbortController(), evidence: false};
+    activePoll = poll;
+    try {
+      var data = await readPollJSON("/progress", poll.controller);
+      if (!data || activePoll !== poll || poll.controller.signal.aborted || leaving) return;
+      if (follow(data) || leaving) return;
+      if (submitting) paint(data);
+      await updateHotspots(data.hotspots, poll);
+      if (activePoll === poll) {
+        pollDelay = 300;
+        if (delayNotice && data.hotspots && data.hotspots.token === hotspotToken &&
+            (poll.evidence || data.hotspots.revision === hotspotRevision)) {
+          failedPolls = 0;
+          delayNotice.hidden = true;
+        }
+      }
+    } catch (error) {
+      // A relay can go away or time out. Retry the last unapplied revision.
+      if (activePoll === poll) {
+        pollDelay = Math.min(pollDelay * 2, 5000);
+        if (delayNotice && !submitting && !leaving) {
+          failedPolls++;
+          if (failedPolls === 2) delayNotice.hidden = false;
+        }
+      }
+    } finally {
+      if (activePoll === poll) {
+        activePoll = null;
+        if (!leaving) timer = window.setTimeout(watch, submitting && poll.evidence ? 0 : pollDelay);
+      }
+    }
+  }
   watch();
   // pagehide means this document is actually going away. The submit itself
   // does not: the old page stays up until the next step loads.
   window.addEventListener("pagehide", function () {
     leaving = true;
-    window.clearInterval(timer);
+    window.clearTimeout(timer);
+    if (activePoll) activePoll.controller.abort();
+    activePoll = null;
+  });
+  window.addEventListener("pageshow", function (event) {
+    if (!event.persisted) return;
+    if (submitting) {
+      window.location.replace("/");
+      return;
+    }
+    leaving = false;
+    pollDelay = 300;
+    watch();
   });
   form.addEventListener("submit", function (event) {
     if (submitting) {
@@ -602,6 +735,12 @@ _PAGE_SCRIPT = """
       return;
     }
     submitting = true;
+    if (delayNotice) delayNotice.hidden = true;
+    if (activePoll && activePoll.evidence) activePoll.controller.abort();
+    if (!activePoll) {
+      window.clearTimeout(timer);
+      watch();
+    }
     var all = form.querySelectorAll("button[type=submit]");
     var pressed = event.submitter;
     if (!pressed || pressed.tagName !== "BUTTON") {
@@ -1091,6 +1230,17 @@ class WorkerChoice:
     remote: int | None = None
 
 
+@dataclass(frozen=True)
+class _InferenceRetry:
+    error: HotspotSelectionError
+    model: str
+    workers: WorkerChoice
+    choices: Mapping[str, tuple[str, ...]]
+    picks: Mapping[str, str]
+    opted_in: set[str]
+    without: set[str]
+
+
 @dataclass
 class OptionForm:
     """The options the panel edits. Empty optional fields stay unset."""
@@ -1104,6 +1254,7 @@ class OptionForm:
     take_all: bool = False
     pick: str | None = None
     binder_kind: str = "protein"
+    hotspots: str | None = None
     out_dir: str = "disease_runs"
     #: None uses ``out_dir``. A different path is where the structure files are fetched.
     download_dir: str | None = None
@@ -1575,7 +1726,7 @@ class OptionPanel:
         self._key_store_error = ""
         print("Saved encrypted API keys for the next run.")
 
-    def ask(self, html: str) -> dict[str, list[str]]:
+    def ask(self, html: str, *, confirmation_nonce: str | None = None) -> dict[str, list[str]]:
         """Return the submitted form, replaying an earlier answer after a Back.
 
         Tests pass an exchange and never open a browser. A page the user has
@@ -1592,6 +1743,7 @@ class OptionPanel:
         fields = self._show(
             with_nav(html, back=index > 0 and not self._sealed, forward=remembered is not None),
             index,
+            confirmation_nonce=confirmation_nonce,
         )
         move = _first(fields, "__nav")
         if move == "start":
@@ -1760,7 +1912,9 @@ class OptionPanel:
         hosts: str | None = None,
         local_workers: int | None = None,
         remote_workers: int | None = None,
-    ) -> tuple[bool, bool, str, WorkerChoice]:
+        hotspots: str | None = None,
+        preview: HotspotPreview | None = None,
+    ) -> tuple[bool, bool, str, WorkerChoice, dict[str, tuple[str, ...]], set[str]]:
         """Inference, starting generation, and which of the two models generates.
 
         One page, so every answer comes back together. ``modified`` is the
@@ -1772,30 +1926,98 @@ class OptionPanel:
         directly above the button that already did it, so the two answers are
         one answer: clearing the inference box stops here, and continuing runs.
         """
-        fields = self.ask(
-            render_inference(
-                count,
-                modified=modified,
-                confirmed=confirmed,
-                hosts=hosts,
-                local_workers=local_workers,
-                remote_workers=remote_workers,
-            )
-        )
-        accepted = _checked(fields, "accept")
-        # Read strictly, the way the first page reads them: a number that is not
-        # one refuses the page rather than falling back to "every request at
-        # once", which would start an uncapped run nobody asked for on the one
-        # page where the next click launches it.
-        return (
-            accepted,
-            accepted,
-            generation_model_from_fields(fields, modified=modified),
-            WorkerChoice(
-                local=_workers_from_fields(fields),
-                remote=_workers_from_fields(fields, field="remote_workers", label="Remote workers"),
-            ),
-        )
+        token = secrets.token_hex(12) if preview is not None else ""
+        if preview is not None and self._exchange is None:
+            if self._session is None:
+                self._session = BrowserSession()
+                self._flush_structures()
+            self._session.set_hotspot_preview(preview, token, bool(hotspots))
+        if preview is not None:
+            preview.start()
+        try:
+            retry = None
+            for attempt in range(self.MAX_REFUSED):
+                confirmation_nonce = secrets.token_hex(16) if self._exchange is None else None
+                revision, cards = preview.snapshot_with_revision() if preview is not None else (-1, None)
+                fields = self.ask(
+                    render_inference(
+                        count,
+                        modified=modified,
+                        confirmed=confirmed,
+                        hosts=hosts,
+                        local_workers=local_workers,
+                        remote_workers=remote_workers,
+                        hotspots=hotspots,
+                        hotspot_cards=cards.values() if cards is not None else None,
+                        hotspot_token=token,
+                        hotspot_revision=revision,
+                        retry=retry,
+                        confirmation_nonce=confirmation_nonce,
+                    ),
+                    confirmation_nonce=confirmation_nonce,
+                )
+                accepted = _checked(fields, "accept")
+                model = generation_model_from_fields(fields, modified=modified)
+                workers = WorkerChoice(
+                    local=_workers_from_fields(fields),
+                    remote=_workers_from_fields(fields, field="remote_workers", label="Remote workers"),
+                )
+                if not accepted:
+                    return False, False, model, workers, {}, set()
+                without = set(fields.get("hotspot_none", ()))
+                choices = {
+                    name.removeprefix("hotspot_site_"): tuple(values)
+                    for name, values in fields.items() if name.startswith("hotspot_site_")
+                }
+                try:
+                    picked = _posted_hotspot_picks(fields)
+                    if conflict := without & picked.keys():
+                        raise ViewerSelectionError(min(conflict), "Choose picked atoms or Generate without hotspots.")
+                    if conflict := without & choices.keys():
+                        raise EvidenceSelectionError(
+                            min(conflict), "Choose hotspot evidence or Generate without hotspots.",
+                        )
+                    if choices:
+                        if preview is None:
+                            raise EvidenceSelectionError(next(iter(choices)), "There is no current hotspot evidence.")
+                        if hotspots:
+                            raise EvidenceSelectionError(
+                                next(iter(choices)), "Hotspot evidence cannot be combined with the manual list.",
+                            )
+                        preview.validate_evidence_choices(choices)
+                    if picked:
+                        if preview is None or hotspots:
+                            raise ViewerSelectionError(
+                                next(iter(picked)), "3D hotspot picks cannot be combined with the manual list.",
+                            )
+                        for selector, ids in preview.apply_viewer_choices(picked).items():
+                            choices[selector] = (*choices.get(selector, ()), *ids)
+                except HotspotSelectionError as exc:
+                    if attempt + 1 == self.MAX_REFUSED:
+                        raise
+                    # Preserve unrelated form choices. A refused evidence choice
+                    # must not be checked again on the retry page.
+                    if isinstance(exc, EvidenceSelectionError):
+                        choices.pop(exc.selector, None)
+                    drafts = {
+                        name.removeprefix("hotspot_pick_"): values[0]
+                        for name, values in fields.items()
+                        if name.startswith("hotspot_pick_") and not name.startswith("hotspot_pick_use_")
+                        and len(values) == 1 and values[0]
+                    }
+                    if isinstance(exc, ViewerSelectionError):
+                        drafts.pop(exc.selector, None)
+                    kept = preview.retain_viewer_drafts(drafts) if preview else {}
+                    opted_in = {key for key in kept if fields.get(f"hotspot_pick_use_{key}") == ["yes"]} - without
+                    retry = _InferenceRetry(exc, model, workers, choices, kept, opted_in, without)
+                    continue
+                return True, True, model, workers, choices, without
+            raise RuntimeError("Confirmation retry did not finish.")
+        finally:
+            if preview is not None:
+                preview.stop()
+            if self._session is not None:
+                self._session.set_hotspot_preview(None)
 
     def rewind(self, target: int) -> None:
         """Prepare the next pass to replay up to ``target`` and ask there."""
@@ -1803,13 +2025,13 @@ class OptionPanel:
         self._replay = self._answers[:target]
         self._answers = []
 
-    def _show(self, html: str, index: int) -> dict[str, list[str]]:
+    def _show(self, html: str, index: int, *, confirmation_nonce: str | None = None) -> dict[str, list[str]]:
         if self._exchange is not None:
             return self._exchange(html)
         if self._session is None:
             self._session = BrowserSession()
             self._flush_structures()
-        return self._session.exchange(html, step=index)
+        return self._session.exchange(html, step=index, confirmation_nonce=confirmation_nonce)
 
     def close(self) -> None:
         """Release the browser step that is waiting for the next page."""
@@ -1862,6 +2084,39 @@ class OptionPanel:
             self._session.clear_download()
 
 
+class _HotspotPage:
+    """Evidence response cache owned by one confirmation, shared by its tabs."""
+
+    def __init__(self, model: HotspotPreview, token: str, manual: bool) -> None:
+        self.model = model
+        self.token = token
+        self.manual = manual
+        self._lock = threading.Lock()
+        self._revision = -1
+        self._cards: dict[str, tuple[Card, str]] = {}
+        self._body = b""
+
+    def evidence(self) -> bytes:
+        # Only evidence readers wait for rendering. Polls, confirmation and
+        # retiring this page never acquire this lock.
+        with self._lock:
+            if self.model.revision == self._revision:
+                return self._body
+            revision, cards = self.model.snapshot_with_revision()
+            rendered = {}
+            for key, card in cards.items():
+                cached = self._cards.get(key)
+                if cached is None or cached[0] is not card:
+                    cached = card, _render_hotspot_evidence(card, manual=self.manual)
+                rendered[key] = cached
+            body = json.dumps({
+                "token": self.token, "revision": revision,
+                "cards": {key: html for key, (_, html) in rendered.items()},
+            }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self._revision, self._cards, self._body = revision, rendered, body
+            return body
+
+
 class BrowserSession:
     """One localhost page. Each submit waits until the next page, or until close.
 
@@ -1875,6 +2130,7 @@ class BrowserSession:
         self._html = ""
         self._posted = threading.Event()
         self._fields: dict[str, list[str]] = {}
+        self._confirmation_nonce: str | None = None
         self._next_ready = threading.Event()
         self._next_html: str | None = None
         self._opened = False
@@ -1882,6 +2138,7 @@ class BrowserSession:
         self._inflight = False
         self._result = threading.Event()
         self._progress = dict(_IDLE_PROGRESS)
+        self._hotspot_preview: _HotspotPage | None = None
         self._step = 0
         self._closed = False
         self._sealed = False
@@ -1934,16 +2191,17 @@ class BrowserSession:
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
-    def exchange(self, html: str, step: int = 0) -> dict[str, list[str]]:
+    def exchange(self, html: str, step: int = 0, *, confirmation_nonce: str | None = None) -> dict[str, list[str]]:
         """Serve ``html`` as panel step ``step`` and block until it is submitted."""
         self._ensure()
         with self._lock:
+            self._posted.clear()
             self._html = html
             self._next_html = html
             self._step = step
+            self._confirmation_nonce = confirmation_nonce
             self._progress = dict(_IDLE_PROGRESS)
-        self._posted.clear()
-        self._next_ready.set()
+            self._next_ready.set()
         if not self._opened:
             self._opened = True
             assert self._server is not None
@@ -1963,12 +2221,16 @@ class BrowserSession:
         Both answers use the page prepared for the first submission.
         """
         with self._lock:
+            expected = self._confirmation_nonce
+            posted = fields.get(_CONFIRMATION_FIELD)
+            if posted != ([expected] if expected is not None else None):
+                raise _StaleConfirmationError
             if self._inflight:
                 follower = True
             else:
                 self._inflight = True
                 follower = False
-                self._fields = fields
+                self._fields = {name: values for name, values in fields.items() if name != _CONFIRMATION_FIELD}
                 self._next_html = None
                 self._result.clear()
         if follower:
@@ -2048,7 +2310,12 @@ class BrowserSession:
 
     def go_back(self, target: int) -> str | None:
         """Ask the waiting flow to go back to ``target`` and return the page it shows."""
-        return self.submit({"__nav": ["back"], "__to": [str(target)]})
+        with self._lock:
+            nonce = self._confirmation_nonce
+        fields = {"__nav": ["back"], "__to": [str(target)]}
+        if nonce is not None:
+            fields[_CONFIRMATION_FIELD] = [nonce]
+        return self.submit(fields)
 
     def mark_sent(self) -> None:
         """The POST response has been written, so close may stop the server."""
@@ -2086,7 +2353,35 @@ class BrowserSession:
             reported["step"] = self._step
             reported["closed"] = self._closed
             reported["results"] = self._results_version
-            return reported
+            preview = self._hotspot_preview
+            if preview is not None:
+                reported["hotspots"] = {"token": preview.token, "revision": preview.model.revision}
+        return reported
+
+    def set_hotspot_preview(self, preview: HotspotPreview | None, token: str = "", manual: bool = False) -> None:
+        with self._lock:
+            self._hotspot_preview = None if preview is None else _HotspotPage(preview, token, manual)
+
+    def hotspot_evidence(self, token: str) -> bytes | None:
+        """Return a complete evidence snapshot only while its confirmation is active."""
+        with self._lock:
+            preview = self._hotspot_preview
+        if preview is None or token != preview.token:
+            return None
+        body = preview.evidence()
+        with self._lock:
+            return body if self._hotspot_preview is preview else None
+
+    def hotspot_structure(self, request: str) -> dict[str, object] | None:
+        """Serve only the structures registered to the current confirmation page."""
+        token, _, selector = request.partition("/")
+        with self._lock:
+            preview = self._hotspot_preview
+        if preview is None or token != preview.token:
+            return None
+        payload = preview.model.viewer_payload(selector, allow_picks=not preview.manual)
+        with self._lock:
+            return payload if self._hotspot_preview is preview else None
 
     def _auto_import(self) -> None:
         """Pick up an AlphaFold archive the moment it finishes downloading.
@@ -2314,7 +2609,8 @@ class BrowserSession:
                         return ("Screening finished for the previous selection. "
                                 "Its catalogue results were saved with that run.")
                     if catalogue_rows:
-                        return "Screening finished for the previous selection, but its local history could not be saved."
+                        return ("Screening finished for the previous selection, "
+                                "but its local history could not be saved.")
                     return "Screening finished for the previous scope. Review the current selections."
                 self._screen_method_selection = methods
                 self._screen_method_results = results
@@ -2540,6 +2836,8 @@ class BrowserSession:
             self._shutdown = True
             self._next_html = None
             self._closed = True
+            self._confirmation_nonce = None
+            self._hotspot_preview = None
         self._next_ready.set()
         self._result.set()
         self._sent.wait(timeout=5)
@@ -2599,6 +2897,20 @@ class BrowserSession:
                         return
                     self._send(script, "application/javascript")
                     return
+                if path.startswith("/structure/hotspot/"):
+                    choice_view = session.hotspot_structure(path.removeprefix("/structure/hotspot/"))
+                    if choice_view is None:
+                        self._missing()
+                        return
+                    self._send(json.dumps(choice_view).encode("utf-8"), "application/json")
+                    return
+                if path.startswith("/structure/hotspot-evidence/"):
+                    evidence = session.hotspot_evidence(path.removeprefix("/structure/hotspot-evidence/"))
+                    if evidence is None:
+                        self._missing()
+                        return
+                    self._send(evidence, "application/json")
+                    return
                 if path.startswith("/structure/"):
                     payload = session.structure_bytes(path.removeprefix("/structure/"))
                     if payload is None:
@@ -2635,20 +2947,26 @@ class BrowserSession:
                 # The browser's own Back button reached an earlier step. The flow is
                 # rewound and whatever page it comes back with is served here, so the
                 # address the browser is already showing is the page it gets.
+                submitted = False
                 try:
                     page = session.go_back(asked)
+                    submitted = True
                     if page is None:
                         self._send_page(session.done_page(), closed=True)
                         return
                     session.remember(page)
                     self._send_page(page)
+                except _StaleConfirmationError:
+                    self._redirect(session.step_url())
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     return
                 finally:
                     # This GET answers a submission, so close may stop the server.
-                    session.mark_sent()
+                    if submitted:
+                        session.mark_sent()
 
             def do_POST(self) -> None:
+                submitted = False
                 try:
                     length = _body_length(self.headers.get("Content-Length", "0"))
                     if length is None:
@@ -2667,6 +2985,7 @@ class BrowserSession:
                         session.upload_dir(),
                     )
                     page = session.submit(fields)
+                    submitted = True
                     if page:
                         # The browser follows this to a GET of the page it should
                         # keep. A refresh then reloads that page instead of the form.
@@ -2674,10 +2993,13 @@ class BrowserSession:
                         self._redirect(session.step_url())
                     else:
                         self._send_page(session.done_page(), closed=True)
+                except _StaleConfirmationError:
+                    self._redirect(session.step_url())
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     return
                 finally:
-                    session.mark_sent()
+                    if submitted:
+                        session.mark_sent()
 
             def log_message(self, format: str, *args: object) -> None:
                 return
@@ -2873,6 +3195,12 @@ Confirm inference without another prompt (useful for uploaded targets)</label>
 <span>Leave blank to use the original release model.</span>
 </label>
 </div>
+<label class="field">Target hotspots (optional)
+<input type="text" name="hotspots" value="{_esc(form.hotspots or '')}" placeholder="residue, residue:atom">
+<span>Select one chain of the verified human 1YCR structure for a protein or peptide binder.
+Enter mmCIF label_seq_id numbers and separate entries with commas. A number selects observed side-chain heavy atoms
+(C&alpha; for glycine). Use residue:atom to name a single atom. Leave blank for no site guidance.</span>
+</label>
 </section>
 <section class="panel-api">
 <h2>API keys</h2>
@@ -3462,6 +3790,12 @@ def render_inference(
     hosts: str | None = None,
     local_workers: int | None = None,
     remote_workers: int | None = None,
+    hotspots: str | None = None,
+    hotspot_cards: Iterable[Card] | None = None,
+    hotspot_token: str = "",
+    hotspot_revision: int = -1,
+    retry: _InferenceRetry | None = None,
+    confirmation_nonce: str | None = None,
 ) -> str:
     """The last decisions before any generation command exists.
 
@@ -3485,6 +3819,15 @@ def render_inference(
     """
     ready = bool(modified)
     held = "" if ready else " disabled"
+    model = "modified" if ready else "original"
+    retry_note = ""
+    cards = tuple(hotspot_cards) if hotspot_cards is not None else None
+    if retry is not None:
+        model = retry.model
+        local_workers = retry.workers.local
+        remote_workers = retry.workers.remote
+        if not any(card.selector == retry.error.selector for card in cards or ()):
+            retry_note = _render_hotspot_retry(retry.error)
     local_choice, local_custom = _worker_choice(local_workers)
     remote_choice, remote_custom = _worker_choice(remote_workers)
     # ``confirmed`` is the first page's tick. It answers the inference question
@@ -3515,24 +3858,43 @@ def render_inference(
         else "Modified Low Toxic needs a checkpoint file, and none was named on the first page, "
         "so the original is the one model this run can generate with."
     )
+    hotspot_note = (
+        f'<p class="hint">The requested target hotspots are {_esc(hotspots)}. '
+        "The program checks them against the target before generation.</p>"
+        if hotspots
+        else ""
+    )
+    hotspot_section = ""
+    if cards is not None:
+        hotspot_section = _render_hotspot_cards(
+            cards, hotspot_token, revision=hotspot_revision, manual=bool(hotspots), retry=retry,
+        )
+    confirmation_field = (
+        f'<input type="hidden" name="{_CONFIRMATION_FIELD}" value="{_esc(confirmation_nonce)}">'
+        if confirmation_nonce is not None else ""
+    )
     body = f"""
 <section>
 <h2>Inference</h2>
+{retry_note}
 <p class="hint">{opening}</p>
+{hotspot_note}
 <div class="ticks">
 {asked}
+{confirmation_field}
 </div>
 <h3>Generate with</h3>
 <div class="ticks">
-<label><input type="radio" name="generate_with" value="original"{_on(not ready)}>
+<label><input type="radio" name="generate_with" value="original"{_on(model == "original")}>
 Original RFD4</label>
-<label><input type="radio" name="generate_with" value="modified"{held}{_on(ready)}>
+<label><input type="radio" name="generate_with" value="modified"{held}{_on(model == "modified")}>
 Modified Low Toxic</label>
 </div>
 <p class="hint">{note} One model generates: every structure goes through the model
 picked here, and the designs say which one in the report beside them.</p>
 <p class="hint">{closing}</p>
 </section>
+{hotspot_section}
 <section class="panel-machines">
 <h2>Machines</h2>
 <p class="hint">{_esc(_where_summary(hosts))} Continue starts generation, so this is
@@ -3570,7 +3932,99 @@ page: the jobs are written against those names before this page is reached, so
 changing them here would not change where the designs go.</p>
 </section>
 """
-    return _page("Confirm inference", body, "Continue")
+    return _page(
+        "Confirm inference", body, "Continue",
+        extra_style=PICKER_STYLE if hotspot_section else "", extra_script=PICKER_SCRIPT if hotspot_section else "",
+    )
+
+
+def _posted_hotspot_picks(fields: Mapping[str, list[str]]) -> dict[str, str]:
+    posted = {}
+    for name, values in fields.items():
+        if not name.startswith("hotspot_pick_use_"):
+            continue
+        selector = name.removeprefix("hotspot_pick_use_")
+        atoms = fields.get(f"hotspot_pick_{selector}", [])
+        if values != ["yes"] or len(atoms) != 1 or not atoms[0]:
+            raise ViewerSelectionError(selector, "Pick at least one atom in the 3D viewer before using that selection.")
+        posted[selector] = atoms[0]
+    return posted
+
+
+def _render_hotspot_retry(error: HotspotSelectionError) -> str:
+    recovery = (
+        "Review the current evidence, or continue without that evidence choice."
+        if isinstance(error, EvidenceSelectionError)
+        else "Reopen the affected 3D view to pick again, or continue without its picks."
+    )
+    return (
+        f'<p class="hotspot-retry" role="alert" tabindex="-1">{_esc(str(error))} '
+        f"No jobs were written. {recovery}</p>"
+    )
+
+
+def _render_hotspot_cards(
+    cards: Iterable[Card], token: str, *, revision: int, manual: bool, retry: _InferenceRetry | None = None,
+) -> str:
+    rows = []
+    for card in cards:
+        selector = _esc(card.selector)
+        draft = retry.picks.get(card.selector, "") if retry else ""
+        chosen = retry.choices.get(card.selector, ()) if retry else ()
+        without = retry is not None and card.selector in retry.without
+        picker = render_hotspot_picker(
+            card.selector, token, manual=manual, draft=draft,
+            use_draft=retry is not None and card.selector in retry.opted_in,
+        )
+        retry_note = _render_hotspot_retry(retry.error) if retry and retry.error.selector == card.selector else ""
+        rows.append(f'''<article class="hotspot-card" data-hotspot-selector="{selector}">
+<h3>{_esc(card.structure_id)} · Chain {_esc(card.requested_chain)}</h3>
+{retry_note}
+{picker}
+<div data-hotspot-evidence>{_render_hotspot_evidence(card, manual=manual, selected=chosen)}</div>
+<label><input type="checkbox" name="hotspot_none" value="{selector}"{_on(without)}> Generate without hotspots</label>
+</article>''')
+    instructions = (
+        "Your manually entered hotspots are kept unless you choose Generate without hotspots."
+        if manual else "Every suggestion starts unchecked. You can continue without waiting for the search."
+    )
+    return f'''<section data-hotspot-preview="{_esc(token)}" data-hotspot-revision="{_esc(revision)}">
+<h2>Hotspots</h2><p class="hint">{instructions}</p>
+<div role="status">
+<p class="hint" data-hotspot-delay hidden>Evidence updates are delayed. Retrying automatically.</p>
+</div>
+{''.join(rows)}</section>'''
+
+
+def _render_hotspot_evidence(card: Card, *, manual: bool, selected: tuple[str, ...] = ()) -> str:
+    chain = f" · Resolved label chain {_esc(card.chain)}" if card.chain and card.chain != card.requested_chain else ""
+    html = [f'<p aria-live="polite"><strong>{_esc(card.status)}</strong>{chain} · {_esc(card.explanation)}</p>']
+    if not card.evidence:
+        return html[0]
+    html.append('<ul class="hotspot-evidence">')
+    for item in card.evidence:
+        html.append(f"<li><strong>{_esc(item.source)}</strong> · {_esc(item.explanation)}")
+        if item.site:
+            html.append(f" <span>{_esc(item.site)}.</span>")
+        if item.patch:
+            positions = ", ".join(f"{number} ({', '.join(names)})" for number, names in item.patch.residues)
+            html.append(f"<p>Positions (label_seq_id) · {_esc(positions)}</p>")
+        if item.citation:
+            cite = item.citation
+            html.append(
+                f'<p><a href="{_esc(cite.url)}" target="_blank" rel="noopener noreferrer">{_esc(cite.title)}</a>'
+            )
+            html.append(f" · {_esc(cite.locator)}</p>" if cite.locator else "</p>")
+        if item.choice_id:
+            disabled = " disabled" if manual else ""
+            checked = _on(not manual and item.choice_id in selected)
+            html.append(
+                f'<label><input type="checkbox" data-hotspot-choice name="hotspot_site_{_esc(card.selector)}" '
+                f'value="{_esc(item.choice_id)}"{disabled}{checked}> Use for this structure</label>'
+            )
+        html.append("</li>")
+    html.append("</ul>")
+    return "".join(html)
 
 
 def _where_summary(hosts: str | None) -> str:
@@ -4337,6 +4791,8 @@ def form_from_fields(fields: dict[str, list[str]]) -> OptionForm:
     if kind not in BINDER_KINDS:
         known = ", ".join(BINDER_KINDS)
         raise ValueError(f"Unknown binder kind {kind!r}. Expected one of {known}.")
+    hotspots = _blank(_first(fields, "hotspots"))
+    parse_hotspots(hotspots, kind)
     choice = _optional_int(_first(fields, "choice"), "Similar-name choice")
     out_dir = _process_path(_first(fields, "out_dir") or "disease_runs")
     remote_dir = _first(fields, "remote_dir") or "disease_runs"
@@ -4351,6 +4807,7 @@ def form_from_fields(fields: dict[str, list[str]]) -> OptionForm:
         take_all=_checked(fields, "take_all"),
         pick=_blank(_first(fields, "pick")),
         binder_kind=kind,
+        hotspots=hotspots,
         out_dir=out_dir,
         download_dir=_download_dir(fields, out_dir),
         hosts=_hosts_from_fields(fields),
@@ -4394,6 +4851,7 @@ def draft_from_fields(fields: dict[str, list[str]]) -> OptionForm:
         take_all=_checked(fields, "take_all"),
         pick=_blank(_first(fields, "pick")),
         binder_kind=kind if kind in BINDER_KINDS else "protein",
+        hotspots=_blank(_first(fields, "hotspots")),
         out_dir=_process_path(_first(fields, "out_dir") or "disease_runs"),
         download_dir=_download_dir(fields, _process_path(_first(fields, "out_dir") or "disease_runs")),
         hosts=_blank(",".join(_split_hosts(_first(fields, "hosts")))),
@@ -4803,6 +5261,8 @@ def to_argv(form: OptionForm) -> list[str]:
     if form.pick:
         argv.extend(["--pick", form.pick])
     argv.extend(["--binder-kind", form.binder_kind, "--out-dir", form.out_dir])
+    if form.hotspots:
+        argv.extend(["--hotspots", form.hotspots])
     if form.download_dir:
         argv.extend(["--download-dir", form.download_dir])
     if form.hosts:
@@ -4853,6 +5313,7 @@ def _form_from_namespace(args: argparse.Namespace) -> OptionForm:
         take_all=bool(args.all),
         pick=args.pick,
         binder_kind=args.binder_kind,
+        hotspots=args.hotspots,
         out_dir=str(args.out_dir),
         download_dir=_download_dir_arg(args.download_dir, args.out_dir),
         hosts=args.hosts,
@@ -5211,22 +5672,36 @@ def _immuscope_study_reference() -> str:
         )
     return (
         f'<details class="results-tools" data-study-reference><summary>{_esc(study["study"])} '
-        f'study reference</summary><p>Published cohort benchmarks for interpreting '
-        f'immunogenicity evidence.</p><ul>{"".join(endpoints)}</ul>'
-        '<p>PR AUC summarizes precision across recall levels. Positive predictive value is the fraction of '
-        'positive calls supported by the study labels. ROC AUC measures discrimination between positive and '
-        'negative examples. The confidence interval describes uncertainty in that cohort estimate.</p>'
+        f'study reference</summary><p>The researchers asked three different questions about an immune '
+        f'response. These figures describe the examples they studied. The screens you select show their '
+        f'own results.</p><ul>{"".join(endpoints)}</ul>'
+        '<p><strong>PR AUC</strong> summarizes how well positive examples stay near the top of a ranked '
+        'list. As the list grows, it tracks both the share of selected examples that are positive and '
+        'the share of all known positives found.</p>'
+        '<p><strong>Positive predictive value</strong> uses a particular rule in this study. For example, '
+        'in a group with ten known positives, the researchers checked what fraction of the ten highest '
+        'scores belonged to those positives.</p>'
+        '<p><strong>ROC AUC</strong> measures how often a known positive ranks above a known negative. '
+        'A score of 1 means perfect ordering. A score of 0.5 is what chance would give on average. '
+        "The 95% confidence interval describes uncertainty in the study's ranking score. "
+        'It gives no probability of an immune response for an individual sample.</p>'
         f'<p><a href="{_esc(study["source"])}" target="_blank" rel="noopener noreferrer">'
         'Shen et al. (2025)</a></p></details>'
     )
 
 
-def _screen_performance_text(performance: Mapping) -> str:
+def _screen_performance_text(performance: Mapping, *, method_label: str = "") -> str:
     basis = performance.get("basis") or "Unspecified in this record."
     source = performance.get("source")
-    link_label = "Method reference" if performance.get("status") == "reference_dependent" else "Validation source"
+    status = performance.get("status")
+    link_label = "Method reference"
+    if status == "published_benchmark":
+        link_label = "Validation source"
+    elif status == "source_evidence":
+        link_label = "Evidence source"
+    link_context = f' aria-label="{_esc(link_label)} for {_esc(method_label)}"' if method_label else ""
     citation = (
-        f' <a href="{_esc(source)}" target="_blank" rel="noopener noreferrer">{link_label}</a>'
+        f' <a href="{_esc(source)}" target="_blank" rel="noopener noreferrer"{link_context}>{link_label}</a>'
         if isinstance(source, str) and source.startswith("https://") else ""
     )
     significance = performance.get("significance")
@@ -5258,34 +5733,61 @@ def _saved_catalogue_snapshot(directory: Path, candidate_id: str | None) -> str:
     return catalogue_snapshot_html(saved, candidate_id)
 
 
-def _scientific_result_detail(outcome: dict, *, previous_inputs: bool = False) -> str:
+def _scientific_result_detail(outcome: dict, *, previous_inputs: bool = False, method_label: str = "") -> str:
     from rfproteina.disease.catalogue_methods import BY_KEY
-    from rfproteina.disease.screen_board import catalogue_result_lines, tox21_conditions_html
+    from rfproteina.disease.screen_board import (
+        COMPOUND_PREDICTION_READERS,
+        catalogue_result_lines,
+        recorded_observations_html,
+        tox21_conditions_html,
+    )
 
     body = (json.dumps(outcome["measurement"], ensure_ascii=False, indent=2)
-            if "measurement" in outcome else outcome["reason"])
+            if "measurement" in outcome else outcome.get("reason", ""))
+    method = outcome.get("id")
+    read_prediction = COMPOUND_PREDICTION_READERS.get(method)
+    imported_reference = method in {"hpa", "string_network", "uniref", "ensembl_paralog", "plasma_fold"}
+    readable_here = read_prediction is not None or imported_reference
+    recorded_at = outcome.get("recorded_at")
+    dated = isinstance(recorded_at, str) and bool(recorded_at)
+    current_result = readable_here and not dated
     evidence = outcome.get("performance")
     if isinstance(evidence, Mapping) and all(isinstance(evidence.get(k), str) for k in ("summary", "interpretation")):
-        at_execution = f'<h4>Validation evidence at execution</h4><p>{_screen_performance_text(evidence)}</p>'
+        label = method_label or method
+        context = "at execution" if current_result else "saved result"
+        source_context = f"{label} ({context})" if label else ""
+        evidence_html = _screen_performance_text(evidence, method_label=source_context)
+        at_execution = f'<h4>Validation evidence at execution</h4><p>{evidence_html}</p>'
     else:
         at_execution = '<p class="hint">Validation evidence for this result is unavailable.</p>'
     caption = outcome["status"]
     endpoint_evidence = ""
-    if outcome.get("id") in BY_KEY and ("measurement" in outcome or "recorded_at" in outcome):
+    if (method in BY_KEY or readable_here) and ("measurement" in outcome or dated):
         caption = f"Result from the previous execution ({caption})"
+        if readable_here:
+            caption = "Screening result" if current_result else "Saved screening result"
         if previous_inputs:
             caption += ". The required inputs or provider are currently unavailable."
-        recorded_at = outcome.get("recorded_at")
-        time = (f'<p>Recorded <time>{_esc(recorded_at)}</time></p>'
-                if isinstance(recorded_at, str) and recorded_at else "")
+        time = f'<p>Recorded <time>{_esc(recorded_at)}</time></p>' if dated else ""
         measurement = outcome.get("measurement")
         if not isinstance(measurement, Mapping):
+            reason = outcome.get("reason") or "This record contains no result to interpret."
             return (f'<details><summary>{_esc(caption)}</summary>{time}'
-                    f'<p>{_esc(outcome.get("reason", ""))}</p>{at_execution}</details>')
-        lines = catalogue_result_lines(outcome["id"], measurement)
-        reading = "".join(f"<p>{_esc(line)}</p>" for line in lines)
-        if outcome["id"] == "tox21_interference":
-            reading += tox21_conditions_html(measurement)
+                    f'<p>{_esc(reason)}</p>{at_execution}</details>')
+        if imported_reference:
+            if measurement.get("method") == method:
+                reading = recorded_observations_html(measurement) or (
+                    "<p>This record contains no result to interpret.</p>"
+                )
+            else:
+                reading = "<p>The record does not identify this screen as the source of the observation.</p>"
+        else:
+            lines = read_prediction(measurement) if read_prediction else catalogue_result_lines(method, measurement)
+            if read_prediction and not lines:
+                lines = ["This record contains no result to interpret."]
+            reading = "".join(f"<p>{_esc(line)}</p>" for line in lines)
+            if method == "tox21_interference":
+                reading += tox21_conditions_html(measurement)
         return (
             f'<details><summary>{_esc(caption)}</summary>{time}{reading}{at_execution}'
             f'<details><summary>Technical record (JSON)</summary><pre>{_esc(body)}</pre></details></details>'
@@ -5345,7 +5847,9 @@ def _scientific_screen_panel(
                 not choice.installed or not choice.applicable or directory is None
                 or not matches_toxscan_ames_nomination(directory, candidate_id, outcome["measurement"])
             )
-        detail = _scientific_result_detail(outcome, previous_inputs=previous_inputs) if outcome else ""
+        detail = _scientific_result_detail(
+            outcome, previous_inputs=previous_inputs, method_label=choice.method.label,
+        ) if outcome else ""
         if key == "toxscan" and choice.installed and kind == "ligand" and scope_version is not None:
             detail += ui_toxscan.controls(candidate_id is not None, toxscan_request)
         if not choice.installed:
@@ -5358,24 +5862,32 @@ def _scientific_screen_panel(
         rationale = choice.reason if purpose in choice.reason else f"{purpose} {choice.reason}"
         reason_id = f"screen-reason-{_esc(key)}"
         performance_id = f"screen-performance-{_esc(key)}"
+        evidence_html = _screen_performance_text(choice.performance, method_label=choice.method.label)
         groups[group].append(
             f'<div><label><input type="checkbox" name="{SCREENING_FIELD}" '
             f'value="{_esc(key)}"{attributes}{_on(checked)} aria-describedby="{reason_id} {performance_id}"> '
             f'<strong>{_esc(choice.method.label)}</strong></label> '
             f'<small>{_esc(choice.method.workload)}</small>'
             f'<p class="hint" id="{reason_id}">{_esc(rationale)}</p>'
-            f'<p class="hint" id="{performance_id}">{_screen_performance_text(choice.performance)}</p>{detail}</div>'
+            f'<p class="hint" id="{performance_id}">{evidence_html}</p>{detail}</div>'
         )
     scope_stamp = ""
     if scope_version is not None:
         scope_stamp = f'<input type="hidden" name="{SCREENING_SCOPE_FIELD}" value="{scope_version}">'
     controls_disabled = "" if installed else " disabled"
+    selection_note = "The checkboxes show your current selection."
+    if selected is None:
+        initial_note = ("Recommended screens are preselected." if checked_count
+                        else "No screens were preselected for these inputs.")
+        selection_note = f'<span data-screening-initial-note>{initial_note}</span>'
     return (
         '<section class="results-tools" data-screening-methods><h2>Post-generation screening</h2>'
-        f'{scope_stamp}<p class="hint">Recommended screens are preselected. The validation figures describe '
-        'how each method performed in earlier tests. Results for your selection appear separately. '
-        'Selected screens run one at a time. '
-        'Screens that do not apply to this scope are skipped.</p><p class="results-row">'
+        f'{scope_stamp}<p class="hint">{selection_note} You can change the checkboxes. '
+        'Recommendations reflect the inputs available here. Each card explains how the method was checked. '
+        'The figures under Validation performance describe those checks. When a screen runs, its result '
+        'appears under its card. '
+        'Selected screens run one at a time. The program skips any that do not apply.'
+        '</p><p class="results-row">'
         f'<button type="button" class="nav" data-validation-select="all"{controls_disabled}>'
         'Select all installed screens</button>'
         f'<button type="button" class="nav" data-validation-select="recommended"{controls_disabled}>'
@@ -5947,7 +6459,10 @@ def _retrieve_row(which: str, label: str, action: str, *, accession: bool, label
 """
 
 
-def _page(title: str, body: str, submit: str, *, restart: bool = True, extra_actions: str = "") -> str:
+def _page(
+    title: str, body: str, submit: str, *, restart: bool = True, extra_actions: str = "",
+    extra_style: str = "", extra_script: str = "",
+) -> str:
     """One panel page. The project name is the top heading on every page.
 
     Back, Forward, and the action sit beside that heading. The buttons stay
@@ -5977,7 +6492,7 @@ def _page(title: str, body: str, submit: str, *, restart: bool = True, extra_act
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Russo+One&amp;display=swap" rel="stylesheet">
-<style>{_PAGE_STYLE}</style>
+<style>{_PAGE_STYLE}{extra_style}</style>
 </head>
 <body>
 <main>
@@ -5990,7 +6505,7 @@ def _page(title: str, body: str, submit: str, *, restart: bool = True, extra_act
 </div>
 </form>
 </main>
-<script>{_PAGE_SCRIPT}</script>
+<script>{_PAGE_SCRIPT}{extra_script}</script>
 </body>
 </html>
 """

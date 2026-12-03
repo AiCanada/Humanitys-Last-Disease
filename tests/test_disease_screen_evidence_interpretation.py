@@ -1,5 +1,7 @@
 """Keep picker guidance tied to the quantity each named screen actually reports."""
 
+import json
+
 import pytest
 
 from rfproteina.disease import pksim_curves, screen_performance, toxicology
@@ -23,6 +25,8 @@ from rfproteina.disease import pksim_curves, screen_performance, toxicology
          "each assay keeps its own number"),
         ("bindingdb_exact", "native_result_reader", "full InChIKey", "study source",
          "Repeating the assay on your own material"),
+        ("foldseek_search", "recorded_evidence", "Foldseek compares the shape", "0.8711",
+         "In Foldseek's TM-align mode, even the column called 'E-value' reports a shape score"),
         ("openmm", "recorded_evidence", "single-structure implicit-solvent", "a sign change", "component energies"),
         ("dynamics", "recorded_evidence", "Per-residue fluctuation", "radius of gyration",
          "distances in angstroms"),
@@ -120,4 +124,28 @@ def test_cellgemma_card_distinguishes_the_two_reference_points_and_held_out_data
     assert "usual response across treatments" in record["interpretation"]
     assert "control expression profile" in record["interpretation"]
     assert "log-normalized scale" in record["interpretation"]
+    assert "L1000 measures cells together" in record["interpretation"]
+    assert "known mismatch" in record["significance"]
+    assert "does not say whether the control matches" in record["significance"]
     assert "diagnosis or treatment decisions" in record["significance"]
+
+
+def test_recorded_plasma_comparison_shows_the_submitted_scale_and_execution_context(tmp_path, monkeypatch):
+    from rfproteina.disease import screen_inventory, screen_panel, screen_selection, ui
+
+    (tmp_path / "generation.json").write_text('{"binder_kind":"ligand"}')
+    (tmp_path / "ligand_candidates.tsv").write_text("candidate_id\tsmiles\nsample_1\tO\n")
+    row = {"candidate_id": "sample_1", "endpoint": "group A vs B", "value": -2.0, "unit": "log2 ratio"}
+    (tmp_path / screen_inventory.ATTACHMENT).write_text(json.dumps({"plasma_fold": [row]}))
+    monkeypatch.setattr(screen_selection, "installations", lambda keys=None: {"plasma_fold": False})
+    result, = screen_panel.run(tmp_path, None, "explicit", ("plasma_fold",), include_performance=True)
+    assert result["status"] == "recorded"
+    detail = ui._scientific_result_detail(result, method_label="Plasma comparison")
+    reading, technical = detail.split("<summary>Technical record (JSON)</summary>")
+    assert all(text in reading for text in ("sample_1", "group A vs B", "-2", "log2 ratio"))
+    assert 'aria-label="Evidence source for Plasma comparison (at execution)"' in reading
+    assert "<summary>Screening result</summary>" in reading and "<pre>" in technical
+
+    different_method = {**result, "id": "hpa"}
+    reading = ui._scientific_result_detail(different_method).split("<summary>Technical record (JSON)</summary>")[0]
+    assert "does not identify this screen" in reading and "group A vs B" not in reading

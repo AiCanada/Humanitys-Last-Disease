@@ -1,5 +1,6 @@
 """Tests for coordinate transfer utilities."""
 
+import biotite.structure as struc
 import numpy as np
 import pytest
 from atomworks.io.utils.atom_array_plus import insert_atoms
@@ -17,12 +18,30 @@ from rfproteina.transforms.design_task import (
     UnconditionalTask,
 )
 from rfproteina.utils.coordinate_transfer import (
+    _standardize_order_for_transfer,
     copy_generated_coordinates_to_input,
 )
 from tests.pipeline.test_pipeline_invariants import (
     GLOBAL_DESIGN_TASK_KWARGS,
     parse_and_run_pipeline,
 )
+
+
+def test_atom_order_fallback_preserves_ccd_order_and_nonstandard_atoms(monkeypatch):
+    atoms = AtomArray(7)
+    atoms.res_id[:] = 1
+    atoms.res_name[:] = "ALA"
+    atoms.atom_name[:] = ["CB", "Q1", "O", "CA", "C", "Q2", "N"]
+    expected = struc.info.standardize_order(atoms)
+
+    def broken_broadcast(_):
+        raise ValueError("input operand has more dimensions than allowed by the axis remapping")
+
+    monkeypatch.setattr(struc.info, "standardize_order", broken_broadcast)
+    assert np.array_equal(_standardize_order_for_transfer(atoms), expected)
+    atoms.atom_name[1] = "CA"
+    with pytest.raises(struc.BadStructureError, match="duplicate atom 'CA'"):
+        _standardize_order_for_transfer(atoms)
 
 
 def apply_test_mutations(atom_array: AtomArray, skip_mask: np.ndarray | None = None) -> AtomArray:

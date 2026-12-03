@@ -98,7 +98,7 @@ METHODS = (
         LIGAND,
         SMILES,
         "CPU model ensemble",
-        "Estimate aqueous logS for planning a solubility measurement.",
+        "Estimate how much of the compound will dissolve in water.",
     ),
     Method(
         ligand_ames.METHOD_ID,
@@ -106,7 +106,7 @@ METHODS = (
         LIGAND,
         SMILES,
         "CPU classification ensemble",
-        "Prioritize bacterial reverse-mutation testing for nominated small-molecule leads.",
+        "Estimate whether this compound would give a positive result in a bacterial mutation test.",
     ),
     Method(
         toxscan.METHOD_ID,
@@ -128,7 +128,7 @@ METHODS = (
         LIGAND,
         SMILES,
         "CPU regression ensemble",
-        "Prioritize a human liver microsomal stability assay for nominated systemic small-molecule leads.",
+        "Estimate how quickly enzymes from human liver cells would break down this compound in a lab test.",
     ),
     Method(
         ligand_caco2.METHOD_ID,
@@ -136,7 +136,7 @@ METHODS = (
         LIGAND,
         SMILES,
         "CPU graph model",
-        "Review model scores to plan a Caco-2 permeability and efflux assay for oral small-molecule leads.",
+        "Estimate how readily the compound may cross a layer of cells and whether one direction is favoured.",
     ),
     Method(
         ligand_dili.METHOD_ID,
@@ -374,13 +374,11 @@ _PURPOSES = {
     "deepviscosity": "Review the recorded viscosity endpoint with its concentration and formulation conditions.",
     "alchemlyb": "Review thermodynamic integration with the transformation, simulation states and uncertainty.",
     "dynamics": "Review stored trajectory statistics with the atom selection, trajectory and sampling interval.",
-    "hpa": "Review recorded plasma abundance with the target protein, assay and concentration units.",
-    "string_network": "Review recorded physical-network evidence with the protein identifiers and STRING release.",
-    "uniref": "Review the recorded human cluster membership with the input accession and UniRef release.",
-    "ensembl_paralog": (
-        "Review the recorded paralog relationship with its species, gene identifiers and Compara release."
-    ),
-    "plasma_fold": "Review the recorded plasma change with the target analyte, comparator and fold-change scale.",
+    "hpa": "Read a saved observation about how much protein is in the liquid part of blood.",
+    "string_network": "Read a saved observation about a protein's listed partners.",
+    "uniref": "Read a saved observation about a group of human proteins with similar sequences.",
+    "ensembl_paralog": "Read a saved comparison of proteins made by related human genes.",
+    "plasma_fold": "Read a saved comparison of blood protein levels between groups.",
     "lddt": "Review the recorded local distance score with its structure pair, atom selection and scale.",
     "ca_rmsd": "Review C-alpha displacement with the input structure, alignment and matched residue set.",
     "cath_s95": "Review the recorded domain assignment with its boundaries and CATH reference release.",
@@ -488,13 +486,16 @@ def _with_installation(choice: Choice, available: bool) -> Choice:
     usable = available or (recorded and choice.applicable)
     reason = choice.reason
     if not available and usable:
-        reason = f"{reason} The local reader can open these saved results. The producing software is unavailable."
+        reason = (
+            f"{reason} The local reader can show these saved results even though the software that made "
+            "them is unavailable."
+        )
     elif not available and not choice.resolved:
         catalogue = catalogue_methods.BY_KEY.get(choice.method.key)
         required = catalogue.requirement if catalogue else _REQUIREMENTS.get(
-            choice.method.key, "Requires the local provider and its configured assets."
+            choice.method.key, "This method needs its software and supporting files."
         )
-        reason = f"Unavailable in this runtime. {required} {reason}"
+        reason = f"This screen cannot run with the current setup. {required} {reason}"
     return replace(
         choice, installed=usable, recommended=usable and choice.recommended,
         producer_installed=available if recorded else None, reason=reason,
@@ -661,7 +662,7 @@ def _input_requirement(directory: Path, method: Method, kind: str, example: str 
     if example is not None and method.key in _RUN_LEVEL:
         return "Select this screen for the whole run."
     if example == "":
-        return "Select a candidate with an identifiable input."
+        return "Choose a candidate whose input file can be identified."
     inputs = method.inputs
     if method.key == openantigens.METHOD_ID:
         return None  # The archived run or job can identify the target without a separate nomination.
@@ -674,13 +675,13 @@ def _input_requirement(directory: Path, method: Method, kind: str, example: str 
     if path is None or not _regular(path):
         if method.key in catalogue_methods.BY_KEY:
             return catalogue_methods.BY_KEY[method.key].missing_input
-        return "Requires a regular " + " or ".join(inputs) + " file."
+        return "The run folder needs a file named " + " or ".join(inputs) + ". Links cannot be used here."
     if path.stat().st_size > _READ_LIMIT:
-        return "The supplied input exceeds the size limit for interactive screening."
+        return "This input file exceeds the size limit for this screen."
     if method.key == "protein_sol":
         fasta = directory / "protein_sol.fasta"
         if (fasta.exists() or fasta.is_symlink()) and not screen_inventory.Evidence.safe_table(fasta):
-            return "Requires a readable regular protein_sol.fasta for sample attribution."
+            return "The screen needs a readable protein_sol.fasta file to match the result to the sample."
     if method.key in catalogue_methods.BY_KEY:
         try:
             catalogue_methods.BY_KEY[method.key].inputs(directory, example)
@@ -779,7 +780,7 @@ def plan(
                 missing = None
                 if coverage.get("unmatched_observations") or coverage.get("candidate_scope_unverified"):
                     decision = screen_criteria.Decision(
-                        True, False, "Review the candidate attribution of the supplied observations."
+                        True, False, "Check which candidate the saved results belong to."
                     )
                 elif method.key == "posebusters":
                     decision = screen_criteria.recorded_pose_checks(evidence, {c.example_id for c in candidates})
@@ -792,7 +793,7 @@ def plan(
                         True, method.default, f"{total} saved {noun} in this selection. {method.purpose}"
                     )
             else:
-                missing = "No attributable result from this producer is attached to the selected scope."
+                missing = "No saved result from this method could be matched to this selection."
         else:
             try:
                 missing = _input_requirement(directory, method, kind, example)
