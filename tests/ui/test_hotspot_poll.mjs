@@ -26,8 +26,9 @@ function events() {
 }
 
 // The polling code treats server fragments as opaque. Represent each fragment by
-// its choice values and citation URLs so replacing it creates fresh DOM controls.
-function evidenceFragment(document, initial) {
+// its choice values, citation-review IDs and URLs so replacing it creates fresh controls.
+// Prefix verified single-choice recommendations with "study-" to also mark those inputs.
+function evidenceFragment(document, card, initial) {
   let markup;
   let children;
   const fragment = {
@@ -36,11 +37,16 @@ function evidenceFragment(document, initial) {
       this.writes++;
       if (this.contains(document.activeElement)) document.activeElement = null;
       markup = html;
-      children = html.split(" ").filter(Boolean).map(value => {
+      children = html.split(" ").filter(Boolean).map(token => {
+        const [value, alias] = token.split("|");
         const link = value.startsWith("https://");
+        const marker = value.startsWith("review-") ? "data-citation-review" : "data-hotspot-choice";
         return {
-          tagName: link ? "A" : "INPUT", value, href: link ? value : "", checked: false,
-          hasAttribute: attr => !link && attr === "data-hotspot-choice",
+          tagName: link ? "A" : "INPUT", value, href: link ? value : "", checked: false, disabled: false,
+          hasAttribute: attr => !link && (attr === marker || (attr === "data-review-aliases" && Boolean(alias))
+            || (attr === "data-hotspot-recommended" && value.startsWith("study-"))),
+          getAttribute: attr => attr === "data-review-aliases" ? alias : null,
+          closest: selector => selector === "[data-hotspot-selector]" ? card : null,
           focus(options) { this.focusOptions = options; document.activeElement = this; },
         };
       });
@@ -49,8 +55,13 @@ function evidenceFragment(document, initial) {
     contains(node) { return children?.includes(node) ?? false; },
     querySelectorAll(selector) {
       if (selector === "a[href]") return children.filter(node => node.tagName === "A");
-      const boxes = children.filter(node => node.tagName === "INPUT");
-      return selector.endsWith(":checked") ? boxes.filter(box => box.checked) : boxes;
+      const markers = selector.split(",").map(part => {
+        const match = /^\[(data-hotspot-choice|data-hotspot-recommended|data-citation-review)\](:checked)?$/.exec(part.trim());
+        assert.ok(match, `unsupported fixture selector ${part}`);
+        return {attribute: match[1], checkedOnly: Boolean(match[2])};
+      });
+      return children.filter(node => markers.some(rule =>
+        node.hasAttribute(rule.attribute) && (!rule.checkedOnly || node.checked)));
     },
   };
   fragment.innerHTML = initial;
@@ -58,19 +69,44 @@ function evidenceFragment(document, initial) {
   return fragment;
 }
 
-function harness({sections = {A: "a https://example.org/study", B: "b"}, revision = "0", ignoreAbort = false} = {}) {
+function harness({sections = {A: "a https://example.org/study", B: "b"}, revision = "0", ignoreAbort = false,
+  recommendations = true} = {}) {
   const navigation = [];
   const requests = [];
   const timers = new Map();
   const indicators = {"run-status": {}, "run-progress": {}, "run-status-label": {}};
   const document = {...events(), activeElement: null, getElementById: id => indicators[id] ?? null};
-  const fragments = new Map(Object.entries(sections).map(([selector, html]) => [selector, evidenceFragment(document, html)]));
-  const cards = Array.from(fragments, ([selector, evidence]) => ({
-    getAttribute: () => selector, querySelector: () => evidence,
-  }));
+  const fragments = new Map();
+  const cards = new Map();
+  for (const [selector, initial] of Object.entries(sections)) {
+    const card = {
+      getAttribute: key => key === "data-hotspot-selector" ? selector : null,
+      querySelector(key) {
+        if (key === "[data-hotspot-evidence]") return evidence;
+        if (key === 'input[name="hotspot_none"]') return this.without;
+        if (key === "[data-picker-value]") return this.draft;
+        if (key === "[data-hotspot-declined]") return this.declined;
+        return this.querySelectorAll(key)[0] ?? null;
+      },
+      querySelectorAll: key => evidence.querySelectorAll(key),
+    };
+    card.without = {name: "hotspot_none", checked: false, hasAttribute: () => false, closest: () => card};
+    card.draft = {value: ""};
+    card.declined = {value: ""};
+    const evidence = evidenceFragment(document, card, initial);
+    fragments.set(selector, evidence);
+    cards.set(selector, card);
+  }
   const delayNotice = {hidden: true};
-  const panel = cards.length ? {...events(), querySelectorAll: () => cards,
-    querySelector: key => key === "[data-hotspot-delay]" ? delayNotice : null,
+  const recommend = recommendations ? {...events(), disabled: false} : null;
+  const recommendationStatus = {textContent: ""};
+  const panelControls = new Map([["[data-hotspot-delay]", delayNotice], ["[data-hotspot-select-recommended]", recommend],
+    ["[data-hotspot-recommendation-status]", recommendationStatus]]);
+  const panel = cards.size ? {...events(), querySelectorAll: key => {
+    assert.equal(key, "[data-hotspot-selector]");
+    return Array.from(cards.values());
+  },
+    querySelector: key => panelControls.get(key) ?? null,
     getAttribute: key => key === "data-hotspot-preview" ? sectionToken : revision,
   } : null;
   const form = {...events(), getAttribute: key => key === "data-step" ? "3" : null,
@@ -102,7 +138,12 @@ function harness({sections = {A: "a https://example.org/study", B: "b"}, revisio
     last.reply(body, ok);
     await settle();
   }
-  return {requests, timers, navigation, document, form, window, fragments, indicators, delayNotice, tick, answer};
+  function setChecked(target, checked) {
+    target.checked = checked;
+    panel.emit("change", {target});
+  }
+  return {requests, timers, navigation, document, form, window, fragments, cards, indicators, delayNotice,
+    recommend, recommendationStatus, setChecked, tick, answer};
 }
 
 test("unchanged, foreign, and absent previews only request progress", async () => {
@@ -116,6 +157,20 @@ test("unchanged, foreign, and absent previews only request progress", async () =
   const normal = harness({sections: {}});
   await normal.answer("/progress", progress(9));
   assert.equal(normal.requests.length, 1);
+});
+
+test("a paper changing from a file DOI to its verified PMID keeps its mark and keyboard focus", async () => {
+  const page = harness({sections: {A: "review-doi"}});
+  const card = page.fragments.get("A");
+  const marked = card.querySelectorAll("[data-citation-review]")[0];
+  marked.checked = true;
+  marked.focus();
+  await page.answer("/progress", progress(1));
+  await page.answer(evidencePath, snapshot(1, {A: "review-pmid|review-doi review-other"}));
+  const [merged, other] = card.querySelectorAll("[data-citation-review]");
+  assert.equal(merged.checked, true);
+  assert.equal(other.checked, false);
+  assert.equal(page.document.activeElement, merged);
 });
 
 test("changed evidence preserves live checkbox edits, keyboard focus and unchanged card controls", async () => {
@@ -144,6 +199,75 @@ test("changed evidence preserves live checkbox edits, keyboard focus and unchang
   assert.deepEqual(first.querySelectorAll("[data-hotspot-choice]:checked"), []);
 });
 
+test("one explicit action selects verified recommendations across untouched cards and preserves other decisions", () => {
+  const page = harness({sections: {
+    A: "study-a file-a review-a", B: "file-b review-b", C: "study-c", D: "study-d",
+    E: "study-e file-e", F: "study-f", G: "study-g", H: "study-h", I: "study-i",
+  }});
+  const card = id => page.cards.get(id);
+  const choices = id => card(id).querySelectorAll("[data-hotspot-choice]");
+  const selected = () => Array.from(page.cards.values()).flatMap(current =>
+    current.querySelectorAll("[data-hotspot-choice]:checked").map(input => input.value));
+  assert.deepEqual(selected(), [], "loading evidence never selects a site");
+  page.setChecked(card("A").querySelector("[data-citation-review]"), true);
+  page.setChecked(card("C").without, true);
+  card("D").draft.value = "retained-view|42";
+  page.setChecked(choices("E")[1], true);
+  choices("F")[0].disabled = true;
+  page.setChecked(choices("G")[0], true);
+  page.setChecked(choices("G")[0], false);
+  card("I").declined.value = "study-i"; // restored by a server-rendered retry
+
+  page.recommend.emit("click");
+  assert.deepEqual(selected(), ["study-a", "file-e", "study-h"]);
+  assert.match(page.recommendationStatus.textContent, /2 of 9 cards/);
+  assert.equal(card("A").querySelector("[data-citation-review]").checked, true);
+  assert.equal(card("C").without.checked, true);
+  assert.equal(card("D").draft.value, "retained-view|42");
+  page.recommend.emit("click");
+  assert.deepEqual(selected(), ["study-a", "file-e", "study-h"], "repeated activation is idempotent");
+  assert.match(page.recommendationStatus.textContent, /no additional/i);
+});
+
+test("late evidence requires a new activation and a refreshed choice remembers a manual deselection", async () => {
+  const page = harness({sections: {A: "study-a", B: "review-b", C: "file-c"}});
+  const recommended = id => page.cards.get(id).querySelector("[data-hotspot-recommended]");
+  page.recommend.emit("click");
+  assert.equal(recommended("A").checked, true);
+  await page.answer("/progress", progress(1));
+  page.setChecked(recommended("A"), false);
+  await page.answer(evidencePath, snapshot(1, {A: "review-a study-a", B: "study-b review-b", C: "file-c"}));
+  assert.equal(recommended("A").checked, false);
+  assert.equal(recommended("B").checked, false);
+  assert.match(page.recommendationStatus.textContent, /new recommendations.*again/i);
+  page.recommend.emit("click");
+  assert.equal(recommended("A").checked, false, "refresh preserves the veto for this evidence choice");
+  assert.equal(recommended("B").checked, true);
+  assert.equal(page.cards.get("C").querySelector("[data-hotspot-choice]").checked, false);
+  page.tick();
+  await page.answer("/progress", progress(2));
+  await page.answer(evidencePath, snapshot(2, {A: "study-replacement", B: "study-b", C: "file-c"}));
+  assert.equal(recommended("A").checked, false, "a new choice remains unchecked until requested");
+  page.recommend.emit("click");
+  assert.equal(recommended("A").checked, true, "a previous decision applies only to its original choice");
+});
+
+test("manual mode and submission cannot acquire batch selections from a pending update", async () => {
+  const manual = harness({sections: {A: "review-a"}, recommendations: false});
+  await manual.answer("/progress", progress(1));
+  await manual.answer(evidencePath, snapshot(1, {A: "review-a file-a"}));
+  assert.equal(manual.recommend, null);
+  assert.deepEqual(manual.cards.get("A").querySelectorAll("[data-hotspot-choice]:checked"), []);
+
+  const page = harness({sections: {A: "study-a"}, ignoreAbort: true});
+  await page.answer("/progress", progress(1));
+  page.form.emit("submit");
+  page.recommend.emit("click");
+  await page.answer(evidencePath, snapshot(1, {A: "study-late"}));
+  assert.deepEqual(page.cards.get("A").querySelectorAll("[data-hotspot-choice]:checked"), []);
+  assert.equal(page.fragments.get("A").writes, 0);
+});
+
 test("a stale revision, incomplete document, or wrong token cannot partially overwrite a card", async () => {
   const page = harness();
   for (const body of [snapshot(7, {A: "x"}), snapshot(5, {A: "x", B: "y"}), snapshot(8, {A: "x", B: "y"}, "old")]) {
@@ -157,6 +281,32 @@ test("a stale revision, incomplete document, or wrong token cannot partially ove
   await page.answer(evidencePath, snapshot(7, {A: "fixed", B: "b"}));
   assert.equal(page.fragments.get("A").innerHTML, "fixed");
   assert.equal(page.tick(), 300);
+});
+
+test("citation reviews stay with their file and chain across live refreshes", async () => {
+  const url = "https://example.org/study";
+  const original = "review-" + "a".repeat(64);
+  const otherChain = "review-" + "b".repeat(64);
+  const replacement = "review-" + "c".repeat(64);
+  const page = harness({sections: {A: `a ${url} ${original}`, B: `b ${url} ${otherChain}`}});
+  const a = page.fragments.get("A"), b = page.fragments.get("B");
+  const review = fragment => fragment.querySelectorAll("[data-citation-review]")[0];
+  await page.answer("/progress", progress(1));
+  review(a).checked = true;
+  review(a).focus();
+  await page.answer(evidencePath, snapshot(1, {A: `${url} ${original} a x`, B: `${otherChain} b ${url} z`}));
+  assert.equal(review(a).checked, true);
+  assert.equal(page.document.activeElement, review(a));
+  assert.equal(review(a).focusOptions.preventScroll, true);
+  assert.equal(review(b).checked, false);
+  assert.deepEqual(a.querySelectorAll("[data-hotspot-choice]:checked"), []);
+  assert.deepEqual(b.querySelectorAll("[data-hotspot-choice]:checked"), []);
+  page.tick();
+  await page.answer("/progress", progress(2));
+  await page.answer(evidencePath, snapshot(2, {A: `${url} ${replacement} a`, B: `${otherChain} b ${url} z`}));
+  assert.equal(review(a).checked, false, "the same citation URL on a replacement file has a different ID");
+  assert.notEqual(page.document.activeElement, review(a));
+  assert.deepEqual(a.querySelectorAll("[data-hotspot-choice]:checked"), []);
 });
 
 test("hung progress and failed evidence requests back off and recover without overlap", async () => {

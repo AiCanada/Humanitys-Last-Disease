@@ -100,6 +100,7 @@ def prepare_job(
     hotspots: HotspotRequest = (),
     hotspot_patch: HotspotPatch | None = None,
     selection: dict | None = None,
+    prefer_label_chain: bool = False,
 ) -> PreparedJob:
     stem = structure_stem(source_cif)
     check_job_destinations(work_dir, stem, requested=bool(hotspots or hotspot_patch))
@@ -128,6 +129,8 @@ def prepare_job(
         hotspot_patch=hotspot_patch,
         hotspot_decision=selection is not None,
         source_text=source_text,
+        prefer_label_chain=prefer_label_chain,
+        study_selection=selection if mode == "selected" else None,
     )
     if prepared is None and (work_dir / f"{stem}.yaml").exists():
         raise ValueError(

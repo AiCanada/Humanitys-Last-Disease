@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -130,6 +131,8 @@ def prepare_design_spec(
     hotspot_patch: HotspotPatch | None = None,
     hotspot_decision: bool = False,
     source_text: str | None = None,
+    prefer_label_chain: bool = False,
+    study_selection: dict | None = None,
 ) -> PreparedDesignSpec | None:
     """Validate the design request before any job artifacts are written.
 
@@ -162,7 +165,7 @@ def prepare_design_spec(
     quoted = _yaml_quote(snapshot.path.name if snapshot else source_cif.name)
     if quoted is None:
         return None
-    span = _polymer_span(text, chain.strip(), strict=conditioned)
+    span = _polymer_span(text, chain.strip(), strict=conditioned, prefer_label_chain=prefer_label_chain)
     if span is None:
         if conditioned:
             raise ValueError(f"Target hotspots need a protein chain in mmCIF. Could not resolve chain {chain}.")
@@ -174,7 +177,12 @@ def prepare_design_spec(
             if hotspot_patch.chain != asym:
                 raise ValueError(f"Hotspot choice is for chain {hotspot_patch.chain}, not resolved chain {asym}.")
             hotspots = tuple((number, atom) for number, atoms in hotspot_patch.residues for atom in atoms)
-        patch = resolve_hotspots(source_cif, asym, start, end, hotspots, source_text=text)
+        if study_selection is not None and hotspot_patch is not None:
+            from rfproteina.disease.hotspot_input import verify_study_selection
+
+            patch = verify_study_selection(text, asym, (start, end), binder_kind, study_selection, hotspot_patch)
+        else:
+            patch = resolve_hotspots(source_cif, asym, start, end, hotspots, source_text=text)
         if not patch.residues or (hotspot_patch is not None and patch != hotspot_patch):
             raise ValueError("The hotspot patch does not match the resolved atoms on the reviewed structure.")
         snapshot.check_destination()
@@ -186,11 +194,22 @@ def prepare_design_spec(
     )
 
 
-def _polymer_span(text: str, chain: str, *, strict: bool = False) -> tuple[str, int, int] | None:
+def _polymer_span(
+    text: str, chain: str, *, strict: bool = False, prefer_label_chain: bool = False,
+) -> tuple[str, int, int] | None:
     residues = _backbone_residues(text)
-    chosen = [row for row in residues if row[1] == chain]
-    if not chosen:
-        chosen = [row for row in residues if chain in {row[0], row[2]}]
+    if prefer_label_chain:
+        chosen = [row for row in residues if row[0] == chain]
+        if not chosen:
+            # Older saved selections can contain a unique author-only ID. Never
+            # borrow it when the requested label exists but has no usable backbone.
+            chosen = [row for row in residues if row[2] == chain]
+            if chosen and (len({row[0] for row in chosen}) != 1 or _declared_label(text, chain)):
+                raise ValueError(f"Chain {chain} does not identify a unique protein with a resolved backbone.")
+    else:
+        chosen = [row for row in residues if row[1] == chain]
+        if not chosen:
+            chosen = [row for row in residues if chain in {row[0], row[2]}]
     if not chosen:
         return None
     by_asym: dict[str, set[int]] = {}
@@ -209,6 +228,19 @@ def _polymer_span(text: str, chain: str, *, strict: bool = False) -> tuple[str, 
     # A missing residue number stays inside the span. The contig keeps every
     # residue that exists in that range and does not require a filled sequence.
     return asym, seq_ids[0], seq_ids[-1]
+
+
+def _declared_label(text: str, chain: str) -> bool:
+    from biotite.file import DeserializationError, InvalidFileError
+    from biotite.structure.io.pdbx import CIFFile
+
+    try:
+        block = CIFFile.read(io.StringIO(text)).block
+        return any(chain in block[table][column].as_array(str) for table, column in (
+            ("struct_asym", "id"), ("atom_site", "label_asym_id"),
+        ) if table in block and column in block[table])
+    except (DeserializationError, InvalidFileError, KeyError, IndexError) as exc:
+        raise ValueError(f"Could not verify whether {chain} is a deposited label in this CIF.") from exc
 
 
 def _backbone_residues(text: str) -> list[tuple[str, str, str, int]]:

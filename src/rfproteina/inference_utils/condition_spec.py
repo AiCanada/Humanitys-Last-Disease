@@ -14,6 +14,7 @@ import json
 from dataclasses import fields as dataclass_fields
 from os import PathLike
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import numpy as np
@@ -52,6 +53,10 @@ from rfproteina.utils.parse_presets import ANNOTATED_CIF, RCSB_WITH_METALS
 from rfproteina.utils.structure_files import is_structure_file
 
 logger = RankedLogger(__name__, rank_zero_only=True)
+
+# AtomWorks installs CIF component definitions in a process-wide registry while
+# parsing. Its per-operation lock does not protect a parse's full save/restore scope.
+_NATIVE_CCD_LOCK = Lock()
 
 _PREPARE_CONFIG_FIELD_NAMES = {f.name for f in dataclass_fields(PrepareConfig)}
 
@@ -198,7 +203,8 @@ def load_condition_spec_inputs(paths: list[str | PathLike], *, as_annotated_cif:
     for raw_path in paths:
         path = Path(raw_path)
         _validate_structure_file_suffix(path)
-        result = parse(path, config=config)
+        with _NATIVE_CCD_LOCK:
+            result = parse(path, config=config)
         arr = as_atom_array_plus(result["asym_unit"][0])
         if "transformation_id" not in arr.get_annotation_categories():
             # The asymmetric unit has exactly one copy per chain_id/res_id by construction
@@ -535,7 +541,9 @@ def build_annotated_atom_array_from_condition_spec(
 
     _finalize(example_id, atom_array, strict=strict, validate=validate)
 
-    result = parse_atom_array(atom_array, config=_FINALIZE_PREPARE_CONFIG)
+    # Preparing an existing array also looks up component definitions.
+    with _NATIVE_CCD_LOCK:
+        result = parse_atom_array(atom_array, config=_FINALIZE_PREPARE_CONFIG)
     built = result["assemblies"]["1"][0]
     return {
         "atom_array": built,
@@ -572,7 +580,9 @@ def write_condition_spec_cif(
         spec, spec_dir=spec_dir, example_id=example_id, validate=validate
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    to_cif_file(data["atom_array"], out_path, save_standard_annotations=True, chain_disambiguation="chain_iid")
+    # Writing an array with custom components temporarily installs them in the same registry.
+    with _NATIVE_CCD_LOCK:
+        to_cif_file(data["atom_array"], out_path, save_standard_annotations=True, chain_disambiguation="chain_iid")
     return out_path
 
 

@@ -34,6 +34,32 @@ async function smoke(chrome) {
   assert.ok(pageScript && pickerScript && css && template, 'load production markup, styles, and scripts');
   const cif = gunzipSync(readFileSync(join(root, 'tests/fixtures/hotspot_preview/1YCR.cif.gz'))).toString('utf8');
   const sha256 = createHash('sha256').update(cif).digest('hex');
+  const ligandCif = `data_inspection
+_entry.id inspection
+loop_
+_atom_site.group_PDB
+_atom_site.id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.auth_atom_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_seq_id
+_atom_site.pdbx_PDB_model_num
+HETATM 1 O O1 . EDO X 1 . -2.05 0.00 0.00 O1 EDO L 17 1
+HETATM 2 C C1 . EDO X 1 . -0.65 0.00 0.00 C1 EDO L 17 1
+HETATM 3 C C2 . EDO X 1 .  0.65 0.65 0.00 C2 EDO L 17 1
+HETATM 4 O O2 . EDO X 1 .  2.05 0.65 0.00 O2 EDO L 17 1
+#
+`;
   const lines = cif.trimEnd().split(/\r?\n/).map(line => line.trim());
   const first = lines.indexOf('_atom_site.group_PDB');
   assert.ok(first > 0);
@@ -53,8 +79,14 @@ async function smoke(chrome) {
       /^\d+$/.test(row.label_seq_id) && row.type_symbol !== 'H' ? [[serial, Number(row.label_seq_id),
         row.label_atom_id, row.label_comp_id, Number(row.Cartn_x), Number(row.Cartn_y), Number(row.Cartn_z), chain]] : [])});
   const allowedB = new Set(manifest('B').atoms.map(row => row[0]));
+  const highlightRow = manifest('B').atoms.find(row => row[2] === 'O');
+  const site = {sha256, chain: 'B', title: 'Fixture interface',
+    positions: [{label_seq_id: highlightRow[1], label_atom_ids: [highlightRow[2]]}]};
   const evidence = (chain, revision) => `<p>Evidence revision ${revision}</p>` +
-    `<label><input data-hotspot-choice type="checkbox" name="hotspot_site_${chain}" value="fixture-${chain}">Use for this structure</label>`;
+    (chain === 'B' ? `<button type="button" data-hotspot-highlight='${JSON.stringify(site)}'>Inspect in 3D</button>` : '') +
+    `<label><input data-citation-review type="checkbox" value="review-${chain.toLowerCase().repeat(64)}">Mark citation for review</label>` +
+    `<label><input data-hotspot-choice ${chain === 'B' ? 'data-hotspot-recommended' : ''} type="checkbox" ` +
+    `name="hotspot_site_${chain}" value="fixture-${chain}">Use for this structure</label>`;
   const renderCard = chain => {
     const values = {endpoint: `/structure/hotspot/smoke/${chain}`, mode: 'pick',
       label: 'View 3D atoms and pick hotspots', opt_in_visibility: ' hidden', badge: '',
@@ -66,11 +98,14 @@ async function smoke(chrome) {
     });
     return `<section id="card${chain}" data-hotspot-selector="${chain}">${markup}` +
       `<div data-hotspot-evidence>${evidence(chain, 0)}</div>` +
+      `<input type="hidden" data-hotspot-declined name="hotspot_declined_${chain}" value="">` +
       `<input type="checkbox" name="hotspot_none" value="${chain}"></section>`;
   };
   const html = `<!doctype html><meta charset="utf-8"><title>Reviewed CIF picker smoke</title>` +
     `<style>body {max-width: 1000px; margin: 15px auto; font-family: sans-serif;} ${css}</style>` +
     `<form data-step="1"><div data-hotspot-preview="smoke" data-hotspot-revision="0">` +
+    `<button type="button" data-hotspot-select-recommended>Select recommended hotspots</button>` +
+    `<p data-hotspot-recommendation-status role="status"></p>` +
     `<div role="status"><p data-hotspot-delay hidden>Evidence updates delayed</p></div>${renderCard('B')}${renderCard('A')}</div></form>` +
     `<script>${pageScript}</script><script>${pickerScript}</script>`;
 
@@ -89,6 +124,7 @@ async function smoke(chrome) {
   let revision = 0;
   let progressReports = 0;
   let evidenceRequests = 0;
+  let inspectLigand = false;
   let heldEvidence;
   const server = createServer((request, response) => {
     const route = request.url;
@@ -117,7 +153,11 @@ async function smoke(chrome) {
     }
     if (route === '/structure/hotspot/smoke/A' || route === '/structure/hotspot/smoke/B') {
       response.setHeader('Content-Type', 'application/json; charset=utf-8');
-      return response.end(JSON.stringify(manifest(route.at(-1))));
+      if (inspectLigand && route.endsWith('/A')) {
+        return response.end(JSON.stringify({cif: ligandCif, sha256: createHash('sha256').update(ligandCif).digest('hex'),
+          atoms: [], view_id: null, notice: 'View only.'}));
+      }
+      return response.end(JSON.stringify({...manifest(route.at(-1)), inspection_atoms: route.endsWith('/B') ? [highlightRow] : []}));
     }
     response.statusCode = 404;
     response.end();
@@ -238,6 +278,15 @@ async function smoke(chrome) {
       throw new Error(`Picker markup missing at ${await evalPage('location.href')}: ` +
         `${await evalPage('document.body?.innerText?.slice(0, 300)')}`, {cause: error});
     }
+    const selectRecommended = () => evalPage(`document.querySelector('[data-hotspot-select-recommended]').click()`);
+    const submittedSites = () => evalPage(`Array.from(new FormData(document.querySelector('form')))
+      .filter(([name]) => name.startsWith('hotspot_site_'))`);
+    assert.deepEqual(await submittedSites(), []);
+    await selectRecommended();
+    assert.deepEqual(await submittedSites(), [['hotspot_site_B', 'fixture-B']]);
+    await evalPage(`document.querySelector('#cardB [data-hotspot-choice]').click()`);
+    await selectRecommended();
+    assert.deepEqual(await submittedSites(), [], 'a manual deselection survives another recommendation request');
     await open('B');
     try { await ready('B'); }
     catch (error) { throw new Error(`Chain B did not become actionable: ${await status('B')}`, {cause: error}); }
@@ -251,15 +300,18 @@ async function smoke(chrome) {
     assert.equal(rendered.lost, false);
     assert.equal(rendered.clickable, allowedB.size);
     await waitFor(async () => (await drawnPixels()) > 25, 'visible WebGL drawing');
-    const point = await evalPage(`(() => {
+    const visibleAtom = (chain = null) => evalPage(`(() => {
       for (const atom of smokeViewer.clickables) {
+        if (${JSON.stringify(chain)} && atom.lchain !== ${JSON.stringify(chain)}) continue;
         const pos = smokeViewer.modelToScreen(atom);
+        if (document.elementFromPoint(pos.x - scrollX, pos.y - scrollY) !== smokeViewer.getCanvas()) continue;
         const {x, y} = smokeViewer.mouseXY(pos.x, pos.y);
         const hit = smokeViewer.targetedObjects(x, y, smokeViewer.clickables)[0]?.clickable;
-        if (hit === atom) return {x: pos.x - scrollX, y: pos.y - scrollY, serial: atom.serial};
+        if (hit === atom) return {x: pos.x - scrollX, y: pos.y - scrollY, serial: atom.serial, name: atom.atom};
       }
       return null;
     })()`);
+    const point = await visibleAtom();
     assert.ok(point && allowedB.has(point.serial), 'visible eligible atom with a real 3Dmol raycast hit');
     await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 2});
     const touch = (type, touchPoints) => send('Input.dispatchTouchEvent', {type, touchPoints});
@@ -279,6 +331,30 @@ async function smoke(chrome) {
     assert.equal(await evalPage(`new FormData(document.querySelector('form')).has('hotspot_pick_use_B')`), false);
     await evalPage(`document.querySelector('#cardB [data-picker-use]').click()`);
     assert.equal(await evalPage(`new FormData(document.querySelector('form')).get('hotspot_pick_use_B')`), 'yes');
+    const formValues = () => evalPage(`Array.from(new FormData(document.querySelector('form')).entries())`);
+    const confirmedForm = await formValues();
+    const confirmedCamera = await evalPage('smokeViewer.getView()');
+    const interactionMode = mode => evalPage(`(() => {
+      const select = document.querySelector('#cardB [data-picker-granularity]');
+      select.value = ${JSON.stringify(mode)};
+      select.dispatchEvent(new Event('change', {bubbles: true}));
+    })()`);
+    await interactionMode('inspect');
+    const partnerPoint = await visibleAtom('A');
+    assert.ok(partnerPoint && !allowedB.has(partnerPoint.serial), 'partner chain is visible for inspection');
+    await click(partnerPoint);
+    const partnerInfo = await waitFor(async () => {
+      if (await readCard('B', '[data-picker-inspection]', 'hidden')) return false;
+      return readCard('B', '[data-picker-inspection]', 'textContent');
+    }, 'inspected partner in the verified complex');
+    assert.ok(partnerInfo.includes('Atom ' + partnerPoint.name), partnerInfo);
+    assert.match(partnerInfo, /Chain A\b/);
+    assert.deepEqual(await formValues(), confirmedForm);
+    await interactionMode('atom');
+    assert.equal(await readCard('B', '[data-picker-inspection]', 'hidden'), true);
+    assert.equal(await evalPage('smokeViewer.clickables.every(atom => atom.lchain === "B")'), true);
+    assert.deepEqual(await evalPage('smokeViewer.getView()'), confirmedCamera);
+    assert.deepEqual(await formValues(), confirmedForm);
     await click(point, 'right');
     await click(point, 'middle');
     assert.equal(await readCard('B', '[data-picker-value]', 'value'), draft, 'camera buttons must not edit the draft');
@@ -348,6 +424,9 @@ async function smoke(chrome) {
     revision++;
     await waitFor(() => heldEvidence, 'automatic retry after an unavailable evidence response');
     assert.equal(await evalPage(`document.querySelector('[data-hotspot-delay]').hidden`), false);
+    const beforeCitationReview = await formValues();
+    await evalPage(`document.querySelector('#cardB [data-citation-review]').click()`);
+    assert.deepEqual(await formValues(), beforeCitationReview);
     await evalPage(`(() => {
       const box = document.querySelector('#cardB [data-hotspot-choice]');
       box.click();
@@ -358,9 +437,14 @@ async function smoke(chrome) {
       'evidence revision visible in the live card');
     assert.equal(await evalPage(`document.activeElement === document.querySelector('#cardB [data-hotspot-choice]')`), true);
     assert.equal(await readCard('B', '[data-hotspot-choice]', 'checked'), true);
+    assert.equal(await readCard('B', '[data-citation-review]', 'checked'), true);
+    assert.equal(await readCard('A', '[data-citation-review]', 'checked'), false);
     assert.equal(await readCard('B', '[data-picker-value]', 'value'), draft);
     assert.equal(await readCard('B', '[data-picker-use]', 'checked'), true);
     assert.equal(await evalPage(`document.querySelector('[data-hotspot-delay]').hidden`), true);
+    const afterEvidenceRefresh = await formValues();
+    await selectRecommended();
+    assert.deepEqual(await formValues(), afterEvidenceRefresh, 'another request preserves a confirmed shape and site');
     const afterRefresh = progressReports;
     await waitFor(() => progressReports >= afterRefresh + 2, 'steady progress polling after evidence recovery');
     assert.equal(evidenceRequests, 3, 'two failed requests and one recovery for the changed revision');
@@ -372,12 +456,54 @@ async function smoke(chrome) {
     assert.equal(await readCard('B', '[data-picker-value]', 'value'), draft, 'pinching must not change opted-in picks');
     await evalPage(`document.querySelector('#cardB input[name="hotspot_none"]').click()`);
     assert.equal(await readCard('B', '[data-hotspot-choice]', 'checked'), false);
+    assert.equal(await readCard('B', '[data-citation-review]', 'checked'), true, 'review stays when generation is declined');
     assert.equal(await evalPage(`new FormData(document.querySelector('form')).has('hotspot_pick_use_B')`), false);
     assert.match(await readCard('B', '[data-picker-summary]', 'textContent'), /Draft/);
+
+    const beforeEvidenceInspection = await formValues();
+    await evalPage(`document.querySelector('#cardB [data-hotspot-highlight]').click()`);
+    assert.match(await readCard('B', '[data-picker-evidence]', 'textContent'), /1 atom highlighted/);
+    const highlightedRows = await evalPage(`smokeModel.selectedAtoms({}).filter(
+      atom => atom.style.sphere?.color === '#14765d' || atom.style.sphere?.color === 0x14765d).map(atom => atom.serial)`);
+    assert.deepEqual(highlightedRows, [highlightRow[0]]);
+    assert.deepEqual(await formValues(), beforeEvidenceInspection);
+
+    inspectLigand = true;
+    await open('A');
+    await waitFor(() => evalPage(`smokeViewer.clickables.length === 4 &&
+      smokeViewer.clickables.every(atom => atom.resn === 'EDO')`), 'ligand atoms available for inspection');
+    const ligandPoint = await visibleAtom();
+    assert.ok(ligandPoint, 'visible ligand atom with a real raycast hit');
+    await click(ligandPoint);
+    const inspected = await waitFor(async () => {
+      if (await readCard('A', '[data-picker-inspection]', 'hidden')) return false;
+      return readCard('A', '[data-picker-inspection]', 'textContent');
+    }, 'inspected ligand atom label');
+    assert.ok(inspected.includes('Atom ' + ligandPoint.name), inspected);
+    assert.match(inspected, /Residue EDO 17/);
+    const ligandCamera = await evalPage('smokeViewer.getView()');
+    const beforeInspectionRadius = await formValues();
+    const chooseInspectionRadius = size => evalPage(`(() => {
+      const radius = document.querySelector('#cardA [data-picker-inspection-radius]');
+      radius.value = '${size}';
+      radius.dispatchEvent(new Event('change', {bubbles: true}));
+      return smokeViewer.shapes.filter(Boolean).length;
+    })()`);
+    assert.equal(await chooseInspectionRadius(4), 1);
+    assert.deepEqual(await evalPage('smokeViewer.getView()'), ligandCamera);
+    assert.equal(await chooseInspectionRadius(2), 1);
+    assert.deepEqual(await formValues(), beforeInspectionRadius);
+    assert.equal(await chooseInspectionRadius(0), 0);
+    assert.equal(await readCard('A', '[data-picker-inspection]', 'textContent'), inspected);
+    assert.equal(await readCard('A', '[data-picker-use]', 'disabled'), true);
+    assert.equal(await readCard('A', '[data-picker-value]', 'value'), '');
+    assert.equal(await evalPage(`new FormData(document.querySelector('form')).has('hotspot_pick_use_A')`), false);
     assert.deepEqual(exceptions, []);
     const summary = {browser: await evalPage('navigator.userAgent'), rendered, realMousePick: point.serial,
       areaHoverAndUndo: true, areaAtomCount: expectedArea.length, oneViewer: true, oneCanvas: true,
-      restoredDraftOptInAndCamera: true, recoveredActualContextLoss: lossExtension,
+      restoredDraftOptInAndCamera: true, recoveredActualContextLoss: lossExtension, batchRecommendationsPreservedForm: true,
+      inspectedLigand: inspected, inspectedPartner: partnerInfo, inspectionRadiusToggled: true,
+      inspectedEvidenceAtom: highlightRow[0],
       cameraButtonsPreservedDraft: true, touchTapAndPinch: true, evidenceRecoveredWithFocusAndPicks: true, evidenceRequests, exceptions};
     console.log(JSON.stringify(summary, null, 2));
   } catch (error) {

@@ -27,6 +27,7 @@ from pathlib import Path
 
 from rfproteina.disease.design_spec import prepare_design_spec
 from rfproteina.disease.hotspot_input import has_file_hotspots
+from rfproteina.disease.hotspots import HotspotPatch
 from rfproteina.disease.shards import WorkerShard, generation_commands
 
 Runner = Callable[[list[str]], int]
@@ -59,6 +60,7 @@ class GenerationRequest:
     remote_out_dir: str
     companions: tuple[tuple[Path, str], ...] = ()
     hotspot_spec_sha256: str | None = None
+    hotspot_receipt_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -107,13 +109,14 @@ def generation_requests(
             inputs_root = f"{root}/.hotspot-inputs/{secrets.token_hex(16)}"
         companions = _companions(local_input, inputs_root)
         if verified:
-            expected_cif, digest = verified
+            expected_cif, digest, receipt_digest = verified
             if not companions or companions[0][0] != local_input.with_name(expected_cif):
                 raise ValueError(
                     f"The verified hotspot spec {local_input.name} names a different CIF. Prepare it again."
                 )
         else:
             digest = None
+            receipt_digest = None
             if companions and _PINNED_CIF.fullmatch(companions[0][0].name):
                 raise ValueError(f"The verified hotspot spec {local_input.name} is missing its job receipt.")
         request = GenerationRequest(
@@ -124,6 +127,7 @@ def generation_requests(
             remote_out_dir=f"{root}/{structure.group}_{structure.entry_id}_{structure.chain}",
             companions=companions,
             hotspot_spec_sha256=digest,
+            hotspot_receipt_sha256=receipt_digest,
         )
         _check_generation_inputs(request)
         requests.append(request)
@@ -316,7 +320,7 @@ def _companions(local_input: Path, root: str) -> tuple[tuple[Path, str], ...]:
     return ((companion, f"{root}/{companion.name}"),)
 
 
-def _selected_hotspot_plan(path: Path, *, verify_contents: bool = True) -> tuple[str, str] | None:
+def _selected_hotspot_plan(path: Path, *, verify_contents: bool = True) -> tuple[str, str, str] | None:
     """Read the receipt even if the chosen input fell back from YAML to a CIF."""
     name = path.name.removesuffix(".annotated.cif") if path.name.endswith(".annotated.cif") else path.stem
     receipt = path.with_name(f"{name}.job.json")
@@ -340,8 +344,12 @@ def _selected_hotspot_plan(path: Path, *, verify_contents: bool = True) -> tuple
         or cif != f"hotspot-input-{input_digest}.cif"
     ):
         raise ValueError(f"The receipt for {name} lacks verified hotspot inputs. Prepare the job again.")
+    # Metadata unrelated to conditioning, such as a sibling job's progress, can
+    # change independently. Bind the scientific evidence that was actually checked.
+    proof = [selection, job.get("hotspot_conditioning"), job.get("binder_kind")]
+    receipt_digest = hashlib.sha256(json.dumps(proof, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if not verify_contents:
-        return cif, spec_digest
+        return cif, spec_digest, receipt_digest
     # Hashes in an old or edited receipt can agree with each other without
     # describing an approved structure. Reconstruct the effective public spec
     # from its exact input and atom record before accepting a generation plan.
@@ -353,9 +361,19 @@ def _selected_hotspot_plan(path: Path, *, verify_contents: bool = True) -> tuple
         request = tuple((row["label_seq_id"], atom) for row in record["residues"] for atom in row["label_atom_ids"])
         if not request or not isinstance(job["binder_kind"], str) or not isinstance(record["label_asym_id"], str):
             raise ValueError("Missing hotspot atoms, chain or binder kind.")
-        expected = prepare_design_spec(
-            source, path.parent, chain=record["label_asym_id"], binder_kind=job["binder_kind"], hotspots=request,
-        )
+        chain = record["label_asym_id"]
+        if selection["mode"] == "selected":
+            patch = HotspotPatch(chain, tuple((row["label_seq_id"], tuple(row["label_atom_ids"]))
+                                              for row in record["residues"]))
+            expected = prepare_design_spec(
+                source, path.parent, chain=chain, binder_kind=job["binder_kind"], hotspot_patch=patch,
+                study_selection=selection, prefer_label_chain=True,
+            )
+        else:
+            expected = prepare_design_spec(
+                source, path.parent, chain=chain, binder_kind=job["binder_kind"], hotspots=request,
+                prefer_label_chain=True,
+            )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"Invalid verified hotspot receipt for {name}: {exc}") from exc
     if (
@@ -363,7 +381,7 @@ def _selected_hotspot_plan(path: Path, *, verify_contents: bool = True) -> tuple
         or hashlib.sha256(expected.text.encode()).hexdigest() != spec_digest
     ):
         raise ValueError(f"The verified hotspot receipt for {name} does not match its generated spec.")
-    return cif, spec_digest
+    return cif, spec_digest, receipt_digest
 
 
 def _has_unsealed_hotspots(path: Path) -> bool:
@@ -393,11 +411,14 @@ def _check_generation_inputs(request: GenerationRequest, *, verify_receipt: bool
     plan = _selected_hotspot_plan(request.local_input, verify_contents=verify_receipt)
     if plan is None or len(request.companions) != 1:
         raise ValueError(f"The verified hotspot spec {request.local_input.name} is missing its job receipt or input.")
-    expected_name, digest = plan
+    expected_name, digest, receipt_digest = plan
+    if request.hotspot_receipt_sha256 != receipt_digest:
+        raise ValueError(f"The verified hotspot receipt for {request.local_input.name} changed after planning.")
     local_path, remote_path = request.companions[0]
+    expected_remote = f"{request.remote_input.rsplit('/', 1)[0]}/{expected_name}"
     if (
         digest != request.hotspot_spec_sha256 or local_path != request.local_input.with_name(expected_name)
-        or not is_local_host(request.host) and remote_path != f"{request.remote_input.rsplit('/', 1)[0]}/{expected_name}"
+        or (not is_local_host(request.host) and remote_path != expected_remote)
     ):
         raise ValueError(f"The verified hotspot spec {request.local_input.name} does not match its receipt.")
     inputs = [Path(part.removeprefix("inputs=")) for part in request.argv if part.startswith("inputs=")]

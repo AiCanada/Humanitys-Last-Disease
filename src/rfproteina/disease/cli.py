@@ -61,7 +61,7 @@ from rfproteina.disease.focus import BiologicalFocus, search_additions, target_t
 from rfproteina.disease.follow_up import follow_up_commands
 from rfproteina.disease.grok_bot import GROK_BOT, AskDesktop
 from rfproteina.disease.hotspot_preview import Card, HotspotPreview, input_digest, parse_choices, validate_choices
-from rfproteina.disease.hotspot_sources import permits_selection_source
+from rfproteina.disease.hotspot_sources import permits_selection_source, public_entry_id
 from rfproteina.disease.hotspots import PPI_BINDER_KINDS, HotspotRequest, parse_hotspots
 from rfproteina.disease.jobs import PreparedJob, check_job_destinations, prepare_job
 from rfproteina.disease.logs import log, start_log, stop_log
@@ -2065,8 +2065,11 @@ def _write_jobs(
     for path, option in zip(written, selected, strict=True):
         selector = structure_selector(option)
         requested = bool(hotspots or selector in choices)
-        if requested and not permits_selection_source(option.source, option.entry_id, predicted=option.predicted):
+        if hotspots and not permits_selection_source(option.source, option.entry_id, predicted=option.predicted):
             raise ValueError("Hotspot selection requires the reviewed human 1YCR structure.")
+        public_source = option.source == "upload" or (option.source == "rcsb" and public_entry_id(option.entry_id))
+        if selector in choices and (option.predicted or not public_source):
+            raise ValueError("Study or viewer hotspots require a verified experimental structure or upload.")
         check_job_destinations(directory, path.stem, requested=requested)
     for path, option in zip(written, selected, strict=True):
         selector = structure_selector(option)
@@ -2078,11 +2081,16 @@ def _write_jobs(
         patch = None
         if selector in choices:
             patch, evidence = validate_choices(option, path, card, choices[selector])
-            selection.update(mode="selected", choices=[item.record() for item in evidence])
+            selection.update(
+                mode="selected", choices=[item.record() for item in evidence],
+                target={"group": option.group, "source": option.source,
+                        "entry_id": option.entry_id, "chain": option.chain},
+            )
         try:
             prepared = prepare_job(
                 path, directory, binder_kind=binder_kind, target_id=option.accession, chain=option.chain,
                 hotspots=hotspots, hotspot_patch=patch, selection=selection,
+                prefer_label_chain=option.prefers_label_chain,
             )
         except ValueError as exc:
             if hotspots or selector in choices:

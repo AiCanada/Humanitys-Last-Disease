@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -167,12 +167,7 @@ def options_from_rcsb(payload: dict, *, accession: str, group: str) -> list[Stru
     """Read polymer-entity descriptions produced for one accession."""
     rows = payload.get("result_set") or []
     options: list[StructureOption] = []
-    for row in rows:
-        identifier = str(row.get("identifier") or "")
-        split = _split_identifier(identifier)
-        if split is None:
-            continue
-        entry_id, chain = split
+    for row, entry_id, chain in _chain_rows(rows):
         polymer = str(row.get("polymer") or group).casefold()
         if polymer not in {"protein", "dna", "rna", "gene"}:
             polymer = group
@@ -181,8 +176,8 @@ def options_from_rcsb(payload: dict, *, accession: str, group: str) -> list[Stru
                 group=polymer,
                 accession=accession,
                 entry_id=entry_id,
-                chain=chain or "A",
-                title=str(row.get("title") or identifier),
+                chain=chain,
+                title=str(row.get("title") or row["identifier"]),
                 predicted=bool(row.get("predicted")),
                 source="rcsb",
             )
@@ -549,6 +544,19 @@ def _split_identifier(identifier: str) -> tuple[str, str] | None:
     return entry_id, chain or "A"
 
 
+def _chain_rows(rows: Iterable[dict]) -> Iterator[tuple[dict, str, str]]:
+    """List the selectable copies separately for the two reviewed assemblies of 1XQS."""
+    # RCSB polymer-entity search returns 1XQS_2 for both HSPA1A copies.
+    # Choosing an assembly here would select its partner on the user's behalf.
+    copies = {("1XQS", "1"): ("A", "B"), ("1XQS", "2"): ("C", "D")}
+    for row in rows:
+        identity = _split_identifier(str(row.get("identifier") or ""))
+        if identity is not None:
+            entry_id, entity = identity
+            for chain in copies.get((entry_id.upper(), entity), (entity,)):
+                yield row, entry_id, chain
+
+
 def _rcsb_query(attribute: str, value: str, *, rows: int) -> dict:
     return {
         "query": {
@@ -589,12 +597,8 @@ def _add_hits(
 ) -> None:
     rows = (payload.get("result_set") or [])[:row_limit]
     _prefetch_entries(get, rows, cache)
-    for row in rows:
+    for row, entry_id, chain in _chain_rows(rows):
         identifier = str(row.get("identifier") or "")
-        split = _split_identifier(identifier)
-        if split is None:
-            continue
-        entry_id, chain = split
         entry = _load_entry(get, entry_id, cache)
         title = str((entry.get("struct") or {}).get("title") or identifier)
         method = str((entry.get("rcsb_entry_info") or {}).get("structure_determination_methodology") or "")

@@ -4,7 +4,9 @@ import gzip
 import hashlib
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from html.parser import HTMLParser
 from http.client import IncompleteRead
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -16,7 +18,7 @@ from rfproteina.disease import hotspot_preview as preview_module
 from rfproteina.disease import hotspot_sources as sources
 from rfproteina.disease.hotspot_preview import HotspotPreview, read_cif, validate_choices
 from rfproteina.disease.structures import StructureOption, structure_selector
-from rfproteina.disease.ui import BrowserSession, OptionPanel, render_inference
+from rfproteina.disease.ui import BrowserSession, OptionPanel, _render_hotspot_evidence, render_inference
 from tests.helpers.disease import asthma_catalog, structures_json, validated
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "hotspot_preview"
@@ -34,9 +36,11 @@ def public_read(monkeypatch):
         calls.append(url)
         if url == sources.RCSB + "1YCR":
             return (_FIXTURES / "entry.json").read_bytes()
+        if url == "https://www.ebi.ac.uk/pdbe/api/pdb/entry/related_publications/1ycr":
+            return b'{"1ycr":{"appears_without_citation":{"Articles":[],"Reviews":[]}}}'
         if "esearch.fcgi?" in url:
             assert parse_qs(urlparse(url).query)["term"] == ['PDB/1YCR[si] OR "1YCR"[tiab]']
-            return b'{"esearchresult":{"idlist":["8875929"]}}'
+            return b'{"esearchresult":{"count":"1","retstart":"0","retmax":"1","idlist":["8875929"]}}'
         if "efetch.fcgi?" in url:
             return (_FIXTURES / "pubmed.xml").read_bytes()
         pytest.fail(f"Unexpected public source request: {url}")
@@ -88,15 +92,37 @@ def test_one_public_lookup_and_different_evidence_per_chain(tmp_path, payloads, 
     first, second = cards.values()
     assert first.chain == "A" and second.chain == "B"
     assert public_read.count(sources.RCSB + "1YCR") == 1
-    assert sum("efetch.fcgi?" in url for url in public_read) == 1
+    assert public_read.count("https://www.ebi.ac.uk/pdbe/api/pdb/entry/related_publications/1ycr") == 1
+    (fetch_url,) = [url for url in public_read if "efetch.fcgi?" in url]
+    assert set(parse_qs(urlparse(fetch_url).query)["id"][0].split(",")) == {"8875929", "20226197"}
     assert first.evidence[0].source == "Marked in this file"
     assert first.evidence[0].patch.residues == ((payloads[1], ("CA",)),)
     published = next(item for item in second.evidence if item.choice_id)
     assert published.source == "Supported by a study"
     assert published.citation.locator.startswith("Abstract")
     assert published.citation.url == "https://pubmed.ncbi.nlm.nih.gov/8875929/"
+    assert published.experimental_method == "X-ray crystallography"
+    (scan,) = published.supporting_findings
+    assert scan.citation.url == "https://pubmed.ncbi.nlm.nih.gov/20226197/"
+    assert "Table 3" in scan.citation.locator and "surface plasmon resonance" in scan.experimental_method
+    assert "beyond reliable quantification" in scan.finding
+    for card in (first, second):
+        cited_urls = [item.citation.url for item in card.evidence if item.citation]
+        cited_urls.extend(finding.citation.url for item in card.evidence for finding in item.supporting_findings)
+        assert cited_urls.count(published.citation.url) == cited_urls.count(scan.citation.url) == 1
+    html = _render_hotspot_evidence(second, manual=False)
+    for citation in (published.citation, scan.citation):
+        assert html.count(f'href="{citation.url}"') == 1 and citation.locator in html
     assert [number for number, _ in published.patch.residues] == [5, 9, 12]
     assert published.choice_id.startswith(f"{second.sha256}.")
+    assert first.recommendation["state"] == "none" and first.recommendation["choice_id"] is None
+    assert second.record()["recommendation"] == {
+        "state": "recommended", "choice_id": published.choice_id, "reason": published.explanation,
+    }
+    coverage = second.record()["search_coverage"]
+    assert (coverage["matched"], coverage["returned"], coverage["fetched"]) == (1, 1, 1)
+    assert first.search_coverage == second.search_coverage
+    assert "1 matched · Valid IDs 1 · Usable records 1" in _render_hotspot_evidence(second, manual=False)
 
 
 @pytest.mark.parametrize("finish_first", [False, True], ids=["invalidation-first", "publication-first"])
@@ -131,6 +157,9 @@ def test_late_publication_cannot_restore_evidence_for_an_invalidated_file(
     current = model.snapshot()[structure_selector(_TARGETS[0])]
     assert current.status == "Input changed or is unavailable"
     assert current.sha256 is None and not current.evidence
+    assert current.primary_reference is None
+    assert current.search_coverage is None
+    assert current.coordinate_partner_check is None
 
 
 def test_archive_site_and_unavailable_text_never_offer_choices(tmp_path, payloads, public_read, monkeypatch):
@@ -164,6 +193,173 @@ def test_conflicting_site_claims_stay_separate_from_distinct_sites(tmp_path, pay
     card = list(_preview(paths).values())[1]
     assert len([item for item in card.evidence if "disagree" in item.explanation]) == 2
     assert [item.site for item in card.evidence if item.choice_id] == ["distinct test site"]
+    assert card.recommendation["state"] == "choose_site" and card.recommendation["choice_id"] is None
+
+
+def test_distinct_study_sites_require_a_choice_even_when_both_map(tmp_path, payloads, public_read, monkeypatch):
+    reference = sources.REVIEWED_ENTRIES["1YCR"]
+    site = next(claim for claim in reference.sites if claim.pmid == "8875929")
+    another = replace(site, site="second test site", positions=(("22", "LEU"),))
+    monkeypatch.setitem(sources.REVIEWED_ENTRIES, "1YCR", replace(reference, sites=(another, site)))
+    model = HotspotPreview(_TARGETS, _inputs(tmp_path, payloads), "protein")
+    assert all(card.recommendation["state"] == "pending" for card in model.snapshot().values())
+    model.run()
+    card = model.snapshot()[structure_selector(_TARGETS[1])]
+    assert len([item for item in card.evidence if item.choice_id]) == 2
+    assert card.recommendation["state"] == "choose_site" and card.recommendation["choice_id"] is None
+
+
+def test_partial_lookup_keeps_valid_study_for_individual_review(tmp_path, payloads, public_read, monkeypatch):
+    fixture_read = sources._get
+
+    def read(url, accept):
+        if "esearch.fcgi?" in url:
+            raise TimeoutError()
+        return fixture_read(url, accept)
+
+    monkeypatch.setattr(sources, "_get", read)
+    card = _preview(_inputs(tmp_path, payloads))[structure_selector(_TARGETS[1])]
+    assert any(item.source == "Supported by a study" and item.choice_id for item in card.evidence)
+    recommendation = card.recommendation
+    assert recommendation["state"] == "incomplete" and recommendation["choice_id"] is None
+    assert "PubMed search unavailable" in recommendation["reason"]
+
+
+@pytest.mark.parametrize("limitation", ["missing passage", "correction"])
+def test_secondary_paper_losing_support_preserves_original_study_only(
+    tmp_path, payloads, public_read, monkeypatch, limitation,
+):
+    paths = _inputs(tmp_path, payloads)
+    key = structure_selector(_TARGETS[1])
+    (combined_choice,) = _choices(_preview(paths))[key]
+    read = sources._get
+
+    def changed_paper(url, accept):
+        data = read(url, accept)
+        if "efetch.fcgi?" not in url:
+            return data
+        if limitation == "missing passage":
+            return data.replace(b"ETFSDLWKLLPE", b"unavailable")
+        return data.replace(
+            b"<PMID>20226197</PMID>",
+            b'<PMID>20226197</PMID><CommentsCorrectionsList><CommentsCorrections RefType="ErratumIn"/>'
+            b'</CommentsCorrectionsList>',
+        )
+
+    monkeypatch.setattr(sources, "_get", changed_paper)
+    model = HotspotPreview(_TARGETS, paths, "protein")
+    model.run()
+    card = model.snapshot()[key]
+    (kept,) = [item for item in card.evidence if item.choice_id]
+    assert kept.citation.url == "https://pubmed.ncbi.nlm.nih.gov/8875929/" and not kept.supporting_findings
+    with pytest.raises(preview_module.EvidenceSelectionError, match="unavailable"):
+        model.validate_evidence_choices({key: (combined_choice,)})
+    if limitation == "missing passage":
+        assert card.recommendation["state"] == "incomplete" and card.recommendation["choice_id"] is None
+    else:
+        (flagged,) = [item for item in card.evidence if item.publication_notices]
+        assert flagged.citation.url == "https://pubmed.ncbi.nlm.nih.gov/20226197/" and not flagged.choice_id
+        assert card.recommendation["choice_id"] == kept.choice_id
+
+
+def test_new_editorial_notice_withholds_old_study_choice_on_the_same_file(tmp_path, payloads, public_read, monkeypatch):
+    paths = _inputs(tmp_path, payloads)
+    key = structure_selector(_TARGETS[1])
+    (prior,) = _choices(_preview(paths))[key]
+    read = sources._get
+
+    def corrected_record(url, accept):
+        data = read(url, accept)
+        if "efetch.fcgi?" in url:
+            notice = (
+                b'<CommentsCorrectionsList><CommentsCorrections RefType="ErratumIn">'
+                b'<RefSource>Test journal correction</RefSource><PMID>12345</PMID>'
+                b'</CommentsCorrections></CommentsCorrectionsList>'
+            )
+            return data.replace(b"</MedlineCitation>", notice + b"</MedlineCitation>")
+        return data
+
+    monkeypatch.setattr(sources, "_get", corrected_record)
+    model = HotspotPreview(_TARGETS, paths, "protein")
+    model.run()
+    file_card, study_card = model.snapshot().values()
+    assert study_card.recommendation["state"] == "review_only" and study_card.recommendation["choice_id"] is None
+    assert not any(item.choice_id for item in study_card.evidence)
+    studies = [item for item in study_card.evidence if item.source == "Study needs review"]
+    assert {item.citation.url for item in studies} == {
+        "https://pubmed.ncbi.nlm.nih.gov/8875929/", "https://pubmed.ncbi.nlm.nih.gov/20226197/",
+    }
+    assert all(item.record()["publication_notices"][0]["kind"] == "correction" for item in studies)
+    html = _render_hotspot_evidence(study_card, manual=False)
+    assert 'href="https://pubmed.ncbi.nlm.nih.gov/12345/"' in html
+    assert "data-hotspot-recommended" not in html
+    with pytest.raises(preview_module.EvidenceSelectionError, match="unavailable"):
+        model.validate_evidence_choices({key: (prior,)})
+    assert any(item.choice_id and item.source == "Marked in this file" for item in file_card.evidence)
+
+
+def test_unrelated_publication_notice_is_visible_without_suppressing_verified_study(tmp_path, payloads, monkeypatch):
+    data = (_FIXTURES / "pubmed.xml").read_bytes()
+    originals = sources._articles(data, {"8875929", "20226197"}, inspect_text=True)
+    related = sources.Publication(
+        "54321", sources.Citation("Other paper", "https://pubmed.ncbi.nlm.nih.gov/54321/"),
+        notices=(sources.PublicationNotice("retracted", "PubMed identifies this paper as retracted."),),
+    )
+    monkeypatch.setattr(sources, "lookup_publications", lambda *a, **kw: sources.PublicationLookup(
+        primary=related.citation, publications=(related, *originals),
+    ))
+    card = _preview(_inputs(tmp_path, payloads))[structure_selector(_TARGETS[1])]
+    assert card.recommendation["state"] == "recommended"
+    (flagged,) = [item for item in card.evidence if item.publication_notices]
+    assert flagged.citation == related.citation and flagged.choice_id is None
+    assert "retracted" in _render_hotspot_evidence(card, manual=False)
+
+
+def test_malformed_and_slow_downloads_do_not_block_another_recommendation(tmp_path, payloads, public_read, monkeypatch):
+    reference = _TARGETS[1]
+    malformed = replace(reference, entry_id="8XYZ")
+    slow = replace(reference, entry_id="9XYZ")
+    malformed_path = tmp_path / "broken.cif"
+    malformed_path.write_text(
+        "data_bad\nloop_\n_entry.id\n_entry.details\n8XYZ\n#\n_atom_site.group_PDB ATOM\n", encoding="utf-8",
+    )
+    slow_path = tmp_path / "other.cif"
+    slow_path.write_bytes(payloads[0]["B"].replace(b"1YCR", b"9XYZ"))
+    model = HotspotPreview(
+        [malformed, slow, reference], [malformed_path, slow_path, _inputs(tmp_path, payloads)[1]], "protein",
+    )
+    slow_started, release_slow, fast_published = threading.Event(), threading.Event(), threading.Event()
+    lookup = sources.lookup_publications
+    update = model._update
+
+    def lookup_entry(entry, *, inspect_text, **options):
+        if entry == slow.entry_id:
+            assert not inspect_text
+            slow_started.set()
+            assert release_slow.wait(15)
+            return sources.PublicationLookup()
+        return lookup(entry, inspect_text=inspect_text, **options)
+
+    def observe_update(card, *, expected=None):
+        update(card, expected=expected)
+        if card.recommendation["state"] == "recommended":
+            fast_published.set()
+
+    monkeypatch.setattr(sources, "lookup_publications", lookup_entry)
+    monkeypatch.setattr(model, "_update", observe_update)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        running = worker.submit(model.run)
+        try:
+            assert slow_started.wait(10) and fast_published.wait(10)
+            snapshot = model.snapshot()
+            assert list(snapshot) == [structure_selector(row) for row in (malformed, slow, reference)]
+            assert snapshot[structure_selector(malformed)].recommendation["state"] == "incomplete"
+            assert snapshot[structure_selector(slow)].recommendation["state"] == "pending"
+            assert snapshot[structure_selector(reference)].recommendation["choice_id"]
+        finally:
+            release_slow.set()
+        running.result(timeout=10)
+    assert model.snapshot()[structure_selector(slow)].recommendation["state"] == "review_only"
 
 
 def test_timeout_is_not_no_documented_match(tmp_path, payloads, public_read, monkeypatch):
@@ -182,7 +378,7 @@ def test_timeout_is_not_no_documented_match(tmp_path, payloads, public_read, mon
 @pytest.mark.parametrize(("failed_endpoint", "problem"), [
     (sources.RCSB, "RCSB entry or primary citation unavailable"),
     ("esearch.fcgi?", "PubMed search unavailable"),
-    ("efetch.fcgi?", "PubMed publication records unavailable"),
+    ("efetch.fcgi?", "PubMed publication records unavailable for PMID 8875929, 20226197 (incomplete response)"),
 ])
 def test_interrupted_source_response_preserves_other_results(public_read, failed_endpoint, problem):
     def read(url, accept):
@@ -196,8 +392,9 @@ def test_interrupted_source_response_preserves_other_results(public_read, failed
     if failed_endpoint == "efetch.fcgi?":
         assert not lookup.publications
     else:
-        assert [paper.pmid for paper in lookup.publications] == ["8875929"]
-        assert lookup.publications[0].supports(sources.REVIEWED_ENTRIES["1YCR"].sites[0])
+        papers = {paper.pmid: paper for paper in lookup.publications}
+        assert set(papers) == {"8875929", "20226197"}
+        assert all(papers[claim.pmid].supports(claim) for claim in sources.REVIEWED_ENTRIES["1YCR"].sites)
 
 
 def test_unknown_publication_encoding_settles_cards_and_preserves_file_annotations(
@@ -231,8 +428,145 @@ def test_upload_without_verified_identity_is_local_only(tmp_path, payloads, monk
     model.run()
     card = next(iter(model.snapshot().values()))
     assert card.status == "Literature matching unavailable"
+    assert card.recommendation["state"] == "review_only" and card.recommendation["choice_id"] is None
     assert card.evidence[0].source == "Marked in this file"
     assert card.evidence[0].choice_id is None and card.evidence[0].patch is None
+    reference = next(item for item in card.evidence if item.source == "Cited in this file")
+    assert reference.citation.url == "https://pubmed.ncbi.nlm.nih.gov/8875929/"
+    assert reference.choice_id is None and reference.patch is None
+
+
+def test_nonpolymer_upload_keeps_valid_citations_without_a_chain_or_network(tmp_path, monkeypatch):
+    path = tmp_path / "ligand.cif"
+    path.write_text(
+        "data_local\n_atom_site.group_PDB HETATM\n_atom_site.label_atom_id O1\n"
+        "loop_\n_citation.id\n_citation.title\n_citation.pdbx_database_id_PubMed\n_citation.pdbx_database_id_DOI\n"
+        "1 'First article' 12345 .\n2 Duplicate 12345 .\n3 Unknown . ?\n4 Bad junk https://example.org/\n"
+        "5 ? 9876 .\n6 'DOI only' ? 10.5555/test(2)\n7 Duplicate . https://doi.org/10.5555/test(2)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sources, "_get", lambda *args: pytest.fail("upload bibliography is local"))
+    option = replace(_TARGETS[0], source="upload", entry_id="local")
+    preview = HotspotPreview([option], [path], "ligand")
+    preview.run()
+    (card,) = preview.snapshot().values()
+    assert card.chain is None
+    assert [(item.citation.title, item.citation.url) for item in card.evidence] == [
+        ("First article", "https://pubmed.ncbi.nlm.nih.gov/12345/"),
+        ("PubMed 9876", "https://pubmed.ncbi.nlm.nih.gov/9876/"),
+        ("DOI only", "https://doi.org/10.5555/test%282%29"),
+    ]
+    assert all(item.choice_id is None and item.patch is None for item in card.evidence)
+
+
+def test_citation_marks_are_unique_to_each_selected_download_and_chain():
+    class ReviewInputs(HTMLParser):
+        def __init__(self, card):
+            super().__init__()
+            self.inputs = []
+            self.feed(_render_hotspot_evidence(card, manual=False))
+
+        def handle_starttag(self, tag, attrs):
+            attributes = dict(attrs)
+            if tag == "input" and "data-citation-review" in attributes:
+                self.inputs.append(attributes)
+
+    reference = preview_module.Evidence(
+        "Cited in this file", "Listed in the input.",
+        sources.Citation('Title with <tags> & "quotes"', "https://pubmed.ncbi.nlm.nih.gov/12345/"),
+    )
+    card = preview_module.Card("one", "download-one", "A", chain="A", sha256="a" * 64, evidence=(reference, reference))
+    keys = set()
+    for variant in (card, replace(card, sha256="b" * 64), replace(card, chain="B"), replace(card, selector="two")):
+        (control,) = ReviewInputs(variant).inputs
+        assert "checked" not in control and "name" not in control
+        assert "data-hotspot-choice" not in control
+        assert reference.citation.title in control["aria-label"]
+        keys.add(control["value"])
+    assert len(keys) == 4
+    assert ReviewInputs(replace(card, sha256=None)).inputs == []
+
+
+def test_each_selected_download_gets_its_own_evidence_and_3d_input(tmp_path, payloads, public_read):
+    reference = _TARGETS[1]
+    other = replace(reference, source="upload", entry_id="another-download", chain="L")
+    known_file = _inputs(tmp_path, payloads)[1]
+    other_file = tmp_path / "ligand.cif"
+    other_file.write_text(
+        "data_ligand\n_atom_site.group_PDB HETATM\n_atom_site.label_atom_id O1\n"
+        "_citation.id primary\n_citation.pdbx_database_id_DOI 10.5555/ligand\n", encoding="utf-8",
+    )
+    model = HotspotPreview([other, reference], [other_file, known_file], "protein")
+    model.run()
+    cards = model.snapshot()
+    for option, path in ((other, other_file), (reference, known_file)):
+        key = structure_selector(option)
+        card = cards[key]
+        view = model.viewer_payload(key)
+        assert view["cif"].encode() == path.read_bytes()
+        assert view["sha256"] == card.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+        if option == reference:
+            assert view["view_id"] and any(item.choice_id for item in card.evidence)
+        else:
+            citation, = card.evidence
+            assert citation.citation.url == "https://doi.org/10.5555/ligand"
+            assert view["view_id"] is None and citation.choice_id is None
+    assert model.viewer_payload(structure_selector(_TARGETS[0])) is None
+
+
+def test_public_entry_citation_is_available_without_a_protein_chain(tmp_path, monkeypatch):
+    option = replace(_TARGETS[0], entry_id="9XYZ", chain="L")
+    path = tmp_path / "9XYZ.cif"
+    path.write_text("data_9XYZ\n_entry.id 9XYZ\n_atom_site.group_PDB HETATM\n_atom_site.label_atom_id O1\n")
+    paper = sources.Citation("Example entry citation", "https://pubmed.ncbi.nlm.nih.gov/12345/")
+
+    def lookup(entry, *, inspect_text, selected_chains=(), reference_pmids=(), deposited_primary=None):
+        assert entry == option.entry_id and not inspect_text
+        return sources.PublicationLookup(primary=paper)
+
+    monkeypatch.setattr(sources, "lookup_publications", lookup)
+    model = HotspotPreview([option], [path], "ligand")
+    model.run()
+    card = model.snapshot()[structure_selector(option)]
+    assert card.chain is None
+    assert "Could not resolve a protein chain" in card.explanation
+    assert any(item.citation == paper for item in card.evidence)
+    assert card.record()["primary_reference"] == paper.record()
+    assert not any(item.patch or item.choice_id for item in card.evidence)
+
+
+def test_archive_primary_citation_can_link_to_a_doi_without_pubmed_or_a_title():
+    def read(url, accept):
+        if url == sources.RCSB + "9XYZ":
+            return json.dumps({
+                "rcsb_id": "9XYZ", "rcsb_primary_citation": {"pdbx_database_id_DOI": "doi:10.5555/test(2)"},
+            }).encode()
+        if url == "https://www.ebi.ac.uk/pdbe/api/pdb/entry/related_publications/9xyz":
+            return b'{"9xyz":{"appears_without_citation":{"Articles":[],"Reviews":[]}}}'
+        assert "esearch.fcgi?" in url
+        return b'{"esearchresult":{"count":"0","retstart":"0","retmax":"0","idlist":[]}}'
+
+    response = sources.lookup_publications("9XYZ", inspect_text=False, read=read)
+    assert response.problems == ()
+    assert response.primary == sources.Citation(
+        "10.5555/test(2)", "https://doi.org/10.5555/test%282%29", "RCSB primary citation",
+    )
+
+
+@pytest.mark.parametrize("metadata", [{"source": "prediction", "predicted": True}, {"entry_id": "9ZZZ"}])
+def test_mismatched_source_can_inspect_exact_coordinates_and_file_citations_only(tmp_path, payloads, metadata, monkeypatch):
+    path = _inputs(tmp_path, payloads)[1]
+    monkeypatch.setattr(sources, "_get", lambda *args: pytest.fail("mismatched source must stay local"))
+    option = replace(_TARGETS[1], **metadata)
+    preview = HotspotPreview([option], [path], "protein")
+    preview.run()
+    selector = structure_selector(option)
+    card = preview.snapshot()[selector]
+    assert any(item.source == "Cited in this file" for item in card.evidence)
+    assert not any(item.choice_id for item in card.evidence)
+    view = preview.viewer_payload(selector)
+    assert view["cif"] == path.read_text(encoding="utf-8")
+    assert view["view_id"] is None and view["atoms"] == []
 
 
 def test_batch_checks_last_choice_and_destinations_before_writing(tmp_path, payloads, public_read):
@@ -262,6 +596,12 @@ def test_selection_follows_selector_not_order_and_stales_after_any_file_edit(tmp
     for option, path in zip(_TARGETS, paths, strict=True):
         record = json.loads(path.with_suffix(".job.json").read_text())
         assert record["hotspot_selection"]["choices"][0]["choice_id"] == choices[structure_selector(option)][0]
+        if option.chain == "B":
+            (study,) = record["hotspot_selection"]["choices"]
+            (scan,) = study["supporting_findings"]
+            assert scan["citation"]["url"] == "https://pubmed.ncbi.nlm.nih.gov/20226197/"
+            assert "Table 3" in scan["citation"]["locator"]
+            assert "surface plasmon resonance" in scan["experimental_method"]
     paths[-1].write_bytes(paths[-1].read_bytes() + b"\n# edited\n")
     key = structure_selector(_TARGETS[-1])
     with pytest.raises(ValueError, match="input file changed"):

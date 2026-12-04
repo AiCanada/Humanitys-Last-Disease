@@ -24,7 +24,7 @@ def downloaded(tmp_path, monkeypatch):
     path = tmp_path / "protein_1YCR_B.cif"
     path.write_bytes(gzip.decompress(_REFERENCE.read_bytes()))
 
-    def lookup(entry, *, inspect_text):
+    def lookup(entry, *, inspect_text, selected_chains=(), reference_pmids=(), deposited_primary=None):
         assert entry == "1YCR" and inspect_text
         return sources.PublicationLookup(problems=("Literature lookup timed out",))
 

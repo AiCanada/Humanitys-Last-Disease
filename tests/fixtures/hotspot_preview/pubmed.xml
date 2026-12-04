@@ -11,4 +11,16 @@
       </Article>
     </MedlineCitation>
   </PubmedArticle>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID>20226197</PMID>
+      <Article>
+        <ArticleTitle>Systematic mutational analysis of peptide inhibition of the p53-MDM2/MDMX interactions.</ArticleTitle>
+        <Abstract>
+          <AbstractText>(17-28)p53 (ETFSDLWKLLPE) […] Phe, Trp, and Leu dominate […] (17-28)p53 binding to MDM2 […] Ala scanning mutational analysis of PMI and (17-28)p53.</AbstractText>
+        </Abstract>
+        <PublicationTypeList><PublicationType>Journal Article</PublicationType></PublicationTypeList>
+      </Article>
+    </MedlineCitation>
+  </PubmedArticle>
 </PubmedArticleSet>

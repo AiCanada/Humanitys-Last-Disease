@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import stat
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from rfproteina.disease import hotspot_sources as sources
 
 if TYPE_CHECKING:
     from biotite.structure.io.pdbx import CIFFile
+
+    from rfproteina.disease.hotspots import HotspotPatch
+    from rfproteina.disease.structures import StructureOption
 
 _HOTSPOT_COLUMNS = frozenset({"condition_hotspot_1_atom", "hotspot_1_atom", "mask_hotspot_1_atom", "c_hot"})
 _HAS_HOTSPOT_COLUMN = re.compile(
@@ -89,8 +94,102 @@ def require_reviewed_input(text: str) -> None:
         reviewed = reviewed_reference(read_cif(text))
     except (ValueError, KeyError, IndexError) as exc:
         raise ValueError(message) from exc
-    if reviewed is None:
+    if reviewed is None or reviewed is not sources.REVIEWED_ENTRIES["1YCR"]:
         raise ValueError(message)
+
+
+def _replay_target(selection: dict, cif: CIFFile, chain: str) -> StructureOption:
+    from rfproteina.disease.structures import StructureOption, structure_selector
+
+    entry = str(cif.block["entry"]["id"].as_item())
+    # A prepared archive job from an older release can still identify its original
+    # row by the stored selector. Never guess the source or label for an upload.
+    info = selection.get("target", {"entry_id": entry, "chain": chain, "group": "protein", "source": "rcsb"})
+    if (not isinstance(info, dict) or set(info) != {"entry_id", "chain", "group", "source"}
+            or not all(isinstance(value, str) and value for value in info.values())):
+        raise ValueError("Missing the selected study target.")
+    option = StructureOption(info["group"], "", info["entry_id"], info["chain"], "", False, info["source"])
+    archived = option.source == "rcsb" and sources.public_entry_id(option.entry_id) == entry
+    if (option.source != "upload" and not archived) or structure_selector(option) != selection.get("selector"):
+        raise ValueError("The study receipt identifies a different archive, source or chain.")
+    return option
+
+
+def _replay_choices(path: Path, text: str, chain: str, binder_kind: str, selection: dict) -> HotspotPatch:
+    from rfproteina.disease.hotspot_preview import HotspotPreview, validate_choices
+    from rfproteina.disease.structures import structure_selector
+
+    cif = read_cif(text)
+    target = _replay_target(selection, cif, chain)
+    submitted = selection["choices"]
+    if (not isinstance(submitted, list) or not submitted
+            or not all(isinstance(row, dict) and isinstance(row.get("choice_id"), str) for row in submitted)):
+        raise ValueError("The study receipt must contain the selected evidence.")
+    if any(row.get("source") not in {"Supported by a study", "Reference-complex interface", "Picked in 3D viewer"}
+           for row in submitted):
+        raise ValueError("These atoms do not belong to eligible study or viewer evidence.")
+    preview = HotspotPreview([target], [path], binder_kind)
+    # Free picks on the individually fingerprinted picker references can be
+    # reconstructed from their exact manifest without a publication lookup.
+    if any(row["source"] != "Picked in 3D viewer" or row.get("reference_interface") for row in submitted):
+        preview.run()
+    selector = structure_selector(target)
+    chosen = []
+    for row in submitted:
+        if row["source"] == "Picked in 3D viewer":
+            view = preview.viewer_payload(selector)
+            if not view or not view["view_id"]:
+                raise ValueError("These coordinates have no authorized 3D selection.")
+            atoms = {(r[1], r[2]): r[0] for r in view["atoms"]}
+            serials = [str(atoms[(p["label_seq_id"], atom)]) for p in row["positions"] for atom in p["label_atom_ids"]]
+            choice, = preview.apply_viewer_choices({selector: view["view_id"] + "|" + ",".join(serials)})[selector]
+            chosen.append(choice)
+        else:
+            chosen.append(row["choice_id"])
+    if len(set(chosen)) != len(chosen):
+        raise ValueError("The study receipt repeats a selection.")
+    card = preview.snapshot()[selector]
+    if target.entry_id == "2FID":
+        # The first publication of this reviewed site predated the method field.
+        old = tuple(
+            card.bind(replace(i, choice_id=None, experimental_method=None)) for i in card.evidence
+            if i.source == "Supported by a study" and i.choice_id and i.experimental_method
+        )
+        card = replace(card, evidence=(*card.evidence, *old))
+    patch, verified = validate_choices(target, path, card, tuple(chosen))
+    records = {item.choice_id: item.record() for item in verified}
+    if any(json.dumps(records.get(row["choice_id"]), sort_keys=True) != json.dumps(row, sort_keys=True)
+           for row in submitted):
+        raise ValueError("The recorded hotspot evidence differs from the verified study or viewer selection.")
+    return patch
+
+
+def verify_study_selection(
+    text: str, chain: str, span: tuple[int, int], binder_kind: str, selection: dict, expected: HotspotPatch,
+) -> HotspotPatch:
+    """Re-derive a selected patch from public evidence on immutable input bytes."""
+    raw = text.encode("utf-8")
+    if selection.get("mode") != "selected" or hashlib.sha256(raw).hexdigest() != selection.get("input_sha256"):
+        raise ValueError("The study selection does not match the verified input.")
+    with TemporaryDirectory(prefix="hotspot-study-") as directory:
+        path = Path(directory) / "input.cif"
+        path.write_bytes(raw)
+        try:
+            cif = read_cif(text)
+            if reviewed_reference(cif) is sources.REVIEWED_ENTRIES["1YCR"]:
+                from rfproteina.disease.hotspots import resolve_study_atoms
+
+                if "target" in selection:
+                    _replay_target(selection, read_cif(text), chain)
+                request = tuple((n, atom) for n, names in expected.residues for atom in names)
+                patch = resolve_study_atoms(path, chain, *span, request, source_text=text)
+            else:
+                patch = _replay_choices(path, text, chain, binder_kind, selection)
+        except (KeyError, TypeError, IndexError, OSError, ValueError) as exc:
+            raise ValueError(f"Could not verify the selected hotspot evidence: {exc}") from exc
+    if patch != expected or patch.chain != chain:
+        raise ValueError("The verified study selection and requested hotspot atoms differ.")
+    return patch
 
 
 @dataclass(frozen=True)

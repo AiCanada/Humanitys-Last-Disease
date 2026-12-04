@@ -60,16 +60,25 @@ class HotspotPatch:
 def resolve_hotspots(
     source: Path, chain: str, start: int, end: int, request: HotspotRequest, *, source_text: str | None = None,
 ) -> HotspotPatch:
-    """Resolve only named residues within the target contig on the native parsed input."""
+    """Resolve a manual request only on the verified public manual-entry reference."""
+    try:
+        text = source.read_bytes().decode("utf-8") if source_text is None else source_text
+        require_reviewed_input(text)
+    except (OSError, ValueError, KeyError) as exc:
+        raise ValueError(f"Could not read {source.name} as a hotspot mmCIF input: {exc}") from exc
+    return resolve_study_atoms(source, chain, start, end, request, source_text=text)
+
+
+def resolve_study_atoms(
+    source: Path, chain: str, start: int, end: int, request: HotspotRequest, *, source_text: str | None = None,
+) -> HotspotPatch:
+    """Read observed atoms for a study or inspection. Job authorization is separate."""
     import numpy as np
 
     from rfproteina.inference_utils.condition_spec import load_condition_spec_inputs
 
     try:
-        # The native loader accepts paths. Parse a private copy of the verified
-        # bytes so a replaced download cannot change the atoms being resolved.
         text = source.read_bytes().decode("utf-8") if source_text is None else source_text
-        require_reviewed_input(text)
         with TemporaryDirectory(prefix="hotspot-input-") as directory:
             snapshot = Path(directory) / "input.cif"
             snapshot.write_bytes(text.encode("utf-8"))

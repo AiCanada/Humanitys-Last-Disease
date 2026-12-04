@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import re
@@ -26,7 +27,7 @@ from email import message_from_bytes
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 from rfproteina.disease import ui_toxscan
 from rfproteina.disease.archive import generation_archive_root
@@ -49,6 +50,7 @@ from rfproteina.disease.focus import (
 from rfproteina.disease.grok_bot import GROK_BOT, GROK_BOT_LABEL, GROK_BOT_MODEL
 from rfproteina.disease.hotspot_preview import (
     Card,
+    Evidence,
     EvidenceSelectionError,
     HotspotPreview,
     HotspotSelectionError,
@@ -611,16 +613,53 @@ _PAGE_SCRIPT = """
   var hotspotPanel = form.querySelector("[data-hotspot-preview]");
   var hotspotToken = hotspotPanel && hotspotPanel.getAttribute("data-hotspot-preview");
   var delayNotice = hotspotPanel && hotspotPanel.querySelector("[data-hotspot-delay]");
+  var recommendButton = hotspotPanel && hotspotPanel.querySelector("[data-hotspot-select-recommended]");
+  var recommendationStatus = hotspotPanel && hotspotPanel.querySelector("[data-hotspot-recommendation-status]");
+  var usedRecommendations = false;
   var failedPolls = 0;
   var initialRevision = hotspotPanel && hotspotPanel.getAttribute("data-hotspot-revision");
   var hotspotRevision = digits(initialRevision) ? Number(initialRevision) : -1;
+  function availableRecommendation(card) {
+    var choice = card.querySelector("[data-hotspot-recommended]");
+    if (!choice || choice.checked || choice.disabled) return null;
+    var without = card.querySelector('input[name="hotspot_none"]');
+    var draft = card.querySelector("[data-picker-value]");
+    var declined = card.querySelector("[data-hotspot-declined]");
+    if (!without || without.checked || !draft || draft.value || !declined ||
+        card.querySelector("[data-hotspot-choice]:checked")) return null;
+    return declined.value.split(" ").includes(choice.value) ? null : choice;
+  }
+  if (recommendButton) recommendButton.addEventListener("click", function () {
+    if (submitting || leaving) return;
+    var cards = hotspotPanel.querySelectorAll("[data-hotspot-selector]");
+    var count = 0;
+    cards.forEach(function (card) {
+      var choice = availableRecommendation(card);
+      if (choice) {
+        choice.checked = true;
+        count++;
+      }
+    });
+    usedRecommendations = true;
+    recommendationStatus.textContent = count ?
+      "Selected recommendations on " + count + " of " + cards.length + (cards.length === 1 ? " card." : " cards.") :
+      "No additional recommendations are available for selection.";
+  });
   if (hotspotPanel) hotspotPanel.addEventListener("change", function (event) {
-    var card = event.target.closest("[data-hotspot-selector]");
-    if (!card || !event.target.checked) return;
-    if (event.target.name === "hotspot_none") {
+    var input = event.target;
+    var card = input.closest("[data-hotspot-selector]");
+    if (!card) return;
+    if (input.name === "hotspot_none" && input.checked) {
       card.querySelectorAll("[data-hotspot-choice]").forEach(function (input) { input.checked = false; });
-    } else if (event.target.hasAttribute("data-hotspot-choice")) {
-      card.querySelector('input[name="hotspot_none"]').checked = false;
+    } else if (input.hasAttribute("data-hotspot-choice")) {
+      if (input.checked) card.querySelector('input[name="hotspot_none"]').checked = false;
+      if (recommendButton) {
+        var field = card.querySelector("[data-hotspot-declined]");
+        var declined = new Set(field.value.split(" ").filter(Boolean));
+        if (input.checked) declined.delete(input.value);
+        else declined.add(input.value);
+        field.value = Array.from(declined).join(" ");
+      }
     }
   });
   async function readPollJSON(path, controller) {
@@ -647,22 +686,29 @@ _PAGE_SCRIPT = """
         })) {
       throw new Error("Incomplete hotspot evidence response");
     }
+    var newRecommendation = false;
     cards.forEach(function (card) {
       var evidence = card.querySelector("[data-hotspot-evidence]");
       var markup = snapshot.cards[card.getAttribute("data-hotspot-selector")];
       if (markup === evidence.hotspotMarkup) return;
       evidence.hotspotMarkup = markup;
       if (markup === evidence.innerHTML) return;
-      var selected = new Set(Array.from(evidence.querySelectorAll("[data-hotspot-choice]:checked"), function (input) {
-        return input.value;
-      }));
+      var before = usedRecommendations && availableRecommendation(card);
+      var controls = "[data-hotspot-choice], [data-citation-review]";
+      var previous = Array.from(evidence.querySelectorAll(controls));
+      var selected = new Set(previous.filter(function (input) { return input.checked; })
+        .map(function (input) { return input.value; }));
       var focused = evidence.contains(document.activeElement) ? document.activeElement : null;
-      var focusValue = focused && focused.hasAttribute("data-hotspot-choice") ? focused.value : null;
+      var focusValue = previous.includes(focused) ? focused.value : null;
       var focusLink = focused && focused.tagName === "A" ? focused.href : null;
       evidence.innerHTML = markup;
-      evidence.querySelectorAll("[data-hotspot-choice]").forEach(function (input) {
-        input.checked = selected.has(input.value);
-        if (input.value === focusValue) input.focus({preventScroll: true});
+      evidence.querySelectorAll(controls).forEach(function (input) {
+        var keys = [input.value];
+        if (input.hasAttribute("data-citation-review") && input.hasAttribute("data-review-aliases")) {
+          keys = keys.concat(input.getAttribute("data-review-aliases").split(" "));
+        }
+        input.checked = keys.some(function (key) { return selected.has(key); });
+        if (keys.includes(focusValue)) input.focus({preventScroll: true});
       });
       if (focusLink) {
         var replacement = Array.from(evidence.querySelectorAll("a[href]")).find(function (link) {
@@ -670,8 +716,16 @@ _PAGE_SCRIPT = """
         });
         if (replacement) replacement.focus({preventScroll: true});
       }
+      if (usedRecommendations) {
+        var after = availableRecommendation(card);
+        if (after && (!before || before.value !== after.value)) newRecommendation = true;
+      }
     });
     hotspotRevision = snapshot.revision;
+    if (newRecommendation) {
+      recommendationStatus.textContent =
+        "New recommendations are available. Use Select recommended hotspots again to apply them.";
+    }
   }
   var activePoll = null;
   var timer = null;
@@ -735,6 +789,7 @@ _PAGE_SCRIPT = """
       return;
     }
     submitting = true;
+    if (recommendButton) recommendButton.disabled = true;
     if (delayNotice) delayNotice.hidden = true;
     if (activePoll && activePoll.evidence) activePoll.controller.abort();
     if (!activePoll) {
@@ -1239,6 +1294,7 @@ class _InferenceRetry:
     picks: Mapping[str, str]
     opted_in: set[str]
     without: set[str]
+    declined: Mapping[str, str]
 
 
 @dataclass
@@ -2009,7 +2065,11 @@ class OptionPanel:
                         drafts.pop(exc.selector, None)
                     kept = preview.retain_viewer_drafts(drafts) if preview else {}
                     opted_in = {key for key in kept if fields.get(f"hotspot_pick_use_{key}") == ["yes"]} - without
-                    retry = _InferenceRetry(exc, model, workers, choices, kept, opted_in, without)
+                    declined = {
+                        name.removeprefix("hotspot_declined_"): values[0]
+                        for name, values in fields.items() if name.startswith("hotspot_declined_") and len(values) == 1
+                    }
+                    retry = _InferenceRetry(exc, model, workers, choices, kept, opted_in, without, declined)
                     continue
                 return True, True, model, workers, choices, without
             raise RuntimeError("Confirmation retry did not finish.")
@@ -3972,6 +4032,16 @@ def _render_hotspot_cards(
         draft = retry.picks.get(card.selector, "") if retry else ""
         chosen = retry.choices.get(card.selector, ()) if retry else ()
         without = retry is not None and card.selector in retry.without
+        # Preserve individual deselections on a correction page only for
+        # evidence IDs that still belong to this file, chain and selector.
+        declined = set(retry.declined.get(card.selector, "").split()) if retry else set()
+        retained_declines = " ".join(
+            item.choice_id for item in card.evidence if item.choice_id and item.choice_id in declined
+        )
+        decline_field = "" if manual else (
+            f'<input type="hidden" name="hotspot_declined_{selector}" data-hotspot-declined '
+            f'value="{_esc(retained_declines)}">'
+        )
         picker = render_hotspot_picker(
             card.selector, token, manual=manual, draft=draft,
             use_draft=retry is not None and card.selector in retry.opted_in,
@@ -3981,6 +4051,7 @@ def _render_hotspot_cards(
 <h3>{_esc(card.structure_id)} · Chain {_esc(card.requested_chain)}</h3>
 {retry_note}
 {picker}
+{decline_field}
 <div data-hotspot-evidence>{_render_hotspot_evidence(card, manual=manual, selected=chosen)}</div>
 <label><input type="checkbox" name="hotspot_none" value="{selector}"{_on(without)}> Generate without hotspots</label>
 </article>''')
@@ -3988,8 +4059,16 @@ def _render_hotspot_cards(
         "Your manually entered hotspots are kept unless you choose Generate without hotspots."
         if manual else "Every suggestion starts unchecked. You can continue without waiting for the search."
     )
+    action = "" if manual else (
+        '<button type="button" class="nav" data-hotspot-select-recommended>Select recommended hotspots</button>'
+        '<p class="hint">Selects the recommended site on each eligible card. '
+        'Cards with a selection or a 3D draft keep your choices. '
+        'You can use it again as evidence arrives.</p>'
+        '<p class="hint" role="status" data-hotspot-recommendation-status></p>'
+    )
     return f'''<section data-hotspot-preview="{_esc(token)}" data-hotspot-revision="{_esc(revision)}">
 <h2>Hotspots</h2><p class="hint">{instructions}</p>
+{action}
 <div role="status">
 <p class="hint" data-hotspot-delay hidden>Evidence updates are delayed. Retrying automatically.</p>
 </div>
@@ -3999,31 +4078,249 @@ def _render_hotspot_cards(
 def _render_hotspot_evidence(card: Card, *, manual: bool, selected: tuple[str, ...] = ()) -> str:
     chain = f" · Resolved label chain {_esc(card.chain)}" if card.chain and card.chain != card.requested_chain else ""
     html = [f'<p aria-live="polite"><strong>{_esc(card.status)}</strong>{chain} · {_esc(card.explanation)}</p>']
+    if card.coordinate_partner_check and card.chain:
+        detail = card.coordinate_partner_check.explanation(card.chain)
+        if card.coordinate_partner_check.state == "absent" and any(i.reference_interface for i in card.evidence):
+            detail = (f"Chain {card.chain} has no second protein chain in this download. "
+                      "The partner was observed in the cited reference complex.")
+        if not card.explanation.startswith(detail):
+            html.append(f'<p class="hint">{_esc(detail)}</p>')
+    if card.assemblies:
+        counts = {a.subunit_count for a in card.assemblies if a.subunit_count is not None}
+        expand = len(counts) > 1 or (card.coordinate_partner_check and card.coordinate_partner_check.state == "absent"
+                                    and any(count > 1 for count in counts))
+        html.append(f'<details{" open" if expand else ""}><summary>Deposited biological assemblies for this chain'
+                    '</summary><ul>')
+        html.extend(f'<li>{_esc(assembly.description())}</li>' for assembly in card.assemblies)
+        html.append('</ul></details>')
+    if card.literature_problems and card.status != "Search incomplete":
+        issues = ". ".join(card.literature_problems)
+        html.append(f'<p class="hint">Literature search incomplete. {_esc(issues)}.</p>')
+    if card.search_coverage is not None:
+        coverage = card.search_coverage
+        total = "match count unavailable" if coverage.matched is None else f"{coverage.matched} matched"
+        html.append(
+            f'<p class="hint">PubMed search for this entry · {total} · '
+            f'Valid IDs {coverage.returned} · Usable records {coverage.fetched}</p>'
+        )
+        if len(coverage.confirmed_empty_fields) > 1:
+            names = " and ".join(_esc(field) for field in coverage.confirmed_empty_fields)
+            html.append(f'<p class="hint">PubMed confirmed zero matches in both {names}.</p>')
+        elif coverage.confirmed_empty_field:
+            html.append(f'<p class="hint">PubMed confirmed zero matches in {_esc(coverage.confirmed_empty_field)}.</p>')
+    for search in card.protein_searches:
+        details = ["PubMed search for the selected protein"]
+        if search.name:
+            details.append(search.name)
+        if search.accession:
+            details.append(search.accession)
+        if search.organism:
+            details.append(search.organism)
+        if search.reference_ranges:
+            spans = ", ".join(f"{start}\N{EN DASH}{end}" for start, end in search.reference_ranges)
+            details.append(f"UniProt residues in this construct {spans}")
+        if search.coverage is not None:
+            coverage = search.coverage
+            details.append("Match count unavailable" if coverage.matched is None else f"{coverage.matched} matched")
+            details.extend([f"Valid IDs {coverage.returned}", f"Usable records {coverage.fetched}"])
+        elif search.problem:
+            details.append("Search incomplete")
+        html.append(f'<p class="hint">{_esc(" · ".join(details))}')
+        if search.query:
+            query_url = "https://pubmed.ncbi.nlm.nih.gov/?" + urlencode({"term": search.query})
+            html.append(f' · <a href="{_esc(query_url)}" target="_blank" rel="noopener noreferrer">'
+                        'Open this PubMed search</a>')
+        html.append("</p>")
+        if search.recovery:
+            initial_url = "https://pubmed.ncbi.nlm.nih.gov/?" + urlencode({"term": search.initial_query})
+            html.append(f'<p class="hint">{_esc(search.recovery)} '
+                        f'<a href="{_esc(initial_url)}" target="_blank" rel="noopener noreferrer">'
+                        'Original search</a></p>')
+        if search.problem and search.problem not in (card.discovery_problem or ""):
+            html.append(f'<p class="hint">{_esc(search.problem)}</p>')
+    if card.discovery_problem:
+        html.append(f'<p class="hint">{_esc(card.discovery_problem)}</p>')
+    if card.pdbe_record_count is not None:
+        html.append(f'<p class="hint">PDBe papers mentioning the entry without citing its deposition paper · '
+                    f'{card.pdbe_record_count} retrieved</p>')
+    if card.sha256 and card.status != "Searching" and not card.reading_recommendations:
+        html.append('<p class="hint">No paper could be suggested for this download from the available sources.</p>')
+    recommendation = card.recommendation
+    if not manual and (
+        recommendation["state"] == "choose_site"
+        or (recommendation["state"] in {"none", "review_only"} and card.status == "Choices available")
+    ):
+        html.append(f'<p class="hint">{_esc(recommendation["reason"])}</p>')
     if not card.evidence:
-        return html[0]
+        return "".join(html)
     html.append('<ul class="hotspot-evidence">')
+    review_urls: set[str] = set()
+    review_aliases: dict[str, list[str]] = {}
+    for shown_url, file_url in card.review_url_aliases:
+        review_aliases.setdefault(shown_url, []).append(file_url)
+    suggested_by_url = {
+        url: (rank, paper) for rank, paper in enumerate(card.reading_recommendations, start=1) for url in paper.urls
+    }
+    shown_ranks: set[int] = set()
+    primary_url = card.primary_reference.url if card.primary_reference else None
     for item in card.evidence:
         html.append(f"<li><strong>{_esc(item.source)}</strong> · {_esc(item.explanation)}")
+        if item.deposition_reference:
+            deposit = item.deposition_reference
+            html.append(f'<p>{_esc(deposit.title)}</p>')
+            if deposit.archive_url:
+                html.append(f'<p><a href="{_esc(deposit.archive_url)}" target="_blank" rel="noopener noreferrer">'
+                            'View structure entry at RCSB PDB</a></p>')
         if item.site:
             html.append(f" <span>{_esc(item.site)}.</span>")
-        if item.patch:
+        if item.experimental_method:
+            html.append(f"<p>Experimental method · {_esc(item.experimental_method)}</p>")
+        if item.patch and not item.reference_interface:
             positions = ", ".join(f"{number} ({', '.join(names)})" for number, names in item.patch.residues)
             html.append(f"<p>Positions (label_seq_id) · {_esc(positions)}</p>")
-        if item.citation:
-            cite = item.citation
+        if item.reference_interface or item.inspection_positions:
+            html.append(_render_hotspot_inspection(card, item))
+        if (not manual and item.reference_interface and item.reference_interface.get("observed_in_download")
+                and item.choice_id and item.choice_id == recommendation["choice_id"]):
+            html.append('<p class="hint">For a subset, leave the full site unchecked, pick the target atoms in 3D, '
+                        'and check <strong>Use picked atoms for this structure</strong>.</p>')
+        previous_url = None
+        for finding in (None, *item.supporting_findings):
+            cite = finding.citation if finding else item.citation
+            if cite is None:
+                continue
+            if finding:
+                html.append(f'<p>Supporting finding · {_esc(finding.finding)}</p>')
+                if finding.experimental_method:
+                    html.append(f'<p>Experimental method · {_esc(finding.experimental_method)}</p>')
+            # Consecutive findings in one paper may cite different passages.
+            if cite.url == previous_url:
+                if cite.locator:
+                    html.append(f'<p>{_esc(cite.locator)}</p>')
+                continue
+            previous_url = cite.url
             html.append(
                 f'<p><a href="{_esc(cite.url)}" target="_blank" rel="noopener noreferrer">{_esc(cite.title)}</a>'
             )
+            if cite.url == primary_url:
+                html.append(" · <small>Primary reference</small>")
+                primary_url = None
             html.append(f" · {_esc(cite.locator)}</p>" if cite.locator else "</p>")
+            suggestion = suggested_by_url.get(cite.url.casefold())
+            if suggestion and suggestion[0] not in shown_ranks:
+                rank, paper = suggestion
+                shown_ranks.add(rank)
+                providers = _esc(", ".join(paper.sources))
+                html.append(f'<p class="hint"><strong>Suggested reading {rank}</strong> · {_esc(paper.reason)} '
+                            f'Found in {providers}.</p>')
+            for notice in (() if finding else item.publication_notices):
+                html.append(f'<p>{_esc(notice.reason)}')
+                if notice.related_pmid:
+                    pmid = _esc(notice.related_pmid)
+                    html.append(
+                        f' <a href="https://pubmed.ncbi.nlm.nih.gov/{pmid}/" target="_blank" '
+                        f'rel="noopener noreferrer">Related PubMed record {pmid}</a>'
+                    )
+                html.append('</p>')
+            if card.sha256 and cite.url not in review_urls:
+                review_urls.add(cite.url)
+                identity = (card.selector, card.structure_id, card.requested_chain, card.chain, card.sha256)
+                keys = [
+                    "review-" + hashlib.sha256(json.dumps((*identity, url), separators=(",", ":")).encode()).hexdigest()
+                    for url in (cite.url, *review_aliases.get(cite.url, ()))
+                ]
+                alias_attr = f' data-review-aliases="{" ".join(keys[1:])}"' if len(keys) > 1 else ""
+                # An unnamed control stays on this page. Its value only restores
+                # a mark when fresh evidence still refers to this file and chain.
+                html.append(
+                    '<label><input type="checkbox" data-citation-review autocomplete="off" '
+                    f'value="{keys[0]}"{alias_attr} '
+                    f'aria-label="Mark citation for review, {_esc(cite.title)}"> '
+                    'Mark citation for review</label>'
+                )
         if item.choice_id:
             disabled = " disabled" if manual else ""
             checked = _on(not manual and item.choice_id in selected)
+            recommended = not manual and item.choice_id == recommendation["choice_id"]
+            marker = " data-hotspot-recommended" if recommended else ""
+            label = "Use recommended site for this structure" if recommended else "Use for this structure"
             html.append(
-                f'<label><input type="checkbox" data-hotspot-choice name="hotspot_site_{_esc(card.selector)}" '
-                f'value="{_esc(item.choice_id)}"{disabled}{checked}> Use for this structure</label>'
+                f'<label><input type="checkbox" data-hotspot-choice name="hotspot_site_{_esc(card.selector)}"'
+                f'{marker} autocomplete="off" value="{_esc(item.choice_id)}"{disabled}{checked}> {label}</label>'
             )
         html.append("</li>")
     html.append("</ul>")
+    return "".join(html)
+
+
+def _render_hotspot_inspection(card: Card, item: Evidence) -> str:
+    """Link this evidence to the local 3D view independently of form selections."""
+    reference = item.reference_interface
+    html = []
+    if reference:
+        entry = _esc(reference["reference_entry"])
+
+        def chain_name(label: str, author: str | None) -> str:
+            return _esc(f"{label} (author {author})" if author and author != label else label)
+
+        target_chain = chain_name(reference["reference_chain"], reference.get("reference_auth_chain"))
+        partner_chain = chain_name(reference["reference_partner_chain"], reference.get("reference_partner_auth_chain"))
+        observed = reference.get("observed_in_download") is True
+        context = "Observed in this download" if observed else "Observed in"
+        html.append(
+            f'<p>{context} <a href="https://www.rcsb.org/structure/{entry}" target="_blank" '
+            f'rel="noopener noreferrer">{entry}</a>, target chain {target_chain} '
+            f'with {_esc(reference["partner"])} on chain {partner_chain}.</p>'
+        )
+        html.append(f'<p>Assay subject · {_esc(reference["assay_subject"])}</p>')
+        if observed:
+            first_contact = reference["positions"][0]["observed_contact"]
+            caption = (f'Contacts in assembly {_esc(first_contact["assembly_id"])}, '
+                       f'model {_esc(first_contact["model"])}')
+            columns = ("Target residue (author → label)", "Atom", "Partner atom", "Distance (Å)")
+        else:
+            caption = f'Downloaded chain {_esc(card.chain)} mapped to {entry}'
+            columns = ("Downloaded residue (author → label)", "Atom", "Reference residue (author → label)",
+                       "Partner atom")
+        html.append(f'<table class="protocol-readout"><caption>{caption}</caption><thead><tr>')
+        html.extend(f'<th scope="col">{name}</th>' for name in columns)
+        html.append('</tr></thead><tbody>')
+        for row in reference["positions"]:
+            residue = f'{row["comp_id"]} {row["auth_seq_id"]} → {row["label_seq_id"]}'
+            origin = f'{row["reference_auth_seq_id"]} → {row["reference_label_seq_id"]}'
+            contact = str(row["reference_partner_atom"])
+            if water := row.get("reference_water"):
+                contact += f" via water {water}"
+            if observed:
+                distances = row["observed_contact"]["distances_angstrom"]
+                if water:
+                    distance = (f'Target to water {distances["target_water"]:.2f}, '
+                                f'water to partner {distances["water_partner"]:.2f}')
+                else:
+                    distance = f'{distances["target_partner"]:.2f}'
+                fields = (residue, row["label_atom_id"], contact, distance)
+            else:
+                fields = (residue, row["label_atom_id"], origin, contact)
+            html.append("<tr>" + "".join(f"<td>{_esc(field)}</td>" for field in fields) + "</tr>")
+        html.append("</tbody></table>")
+    if not card.sha256 or not card.chain:
+        return "".join(html)
+
+    def inspect_button(positions: list, text: str) -> str:
+        highlight = {"sha256": card.sha256, "chain": card.chain, "positions": positions,
+                     "title": item.site or item.source}
+        encoded = _esc(json.dumps(highlight, ensure_ascii=False, separators=(",", ":")))
+        return f'<button type="button" data-hotspot-highlight="{encoded}">{_esc(text)}</button>'
+
+    if reference and item.choice_id and item.patch:
+        html.append(inspect_button(item.patch.record()["residues"], "Inspect in 3D"))
+    authors = dict(item.inspection_numbering)
+    for number in item.inspection_positions:
+        label = f"CIF residue {number}"
+        if number in authors and authors[number] != number:
+            label += f" (author {authors[number]})"
+        html.append(inspect_button([{"label_seq_id": number, "label_atom_ids": ["CA"]}],
+                                   f"Inspect {label} in 3D"))
     return "".join(html)
 
 

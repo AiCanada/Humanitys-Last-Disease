@@ -11,6 +11,10 @@ correctness issues a red-team pass found: symmetry-copy duplication and cross-fi
 molecule/index-group aliasing when combining more than one input file.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from atomworks.io.parser import parse
@@ -19,12 +23,75 @@ from atomworks.ml.conditions import C_SEQ
 from atomworks.ml.utils.testing import cached_parse
 
 from rfproteina.conditions import C_CENTROID, C_CRDGRP, C_HOT, C_IDX, C_IDXGRP, C_INTCRD, C_RAS, RasaEnum
+from rfproteina.inference_utils import condition_spec
 from rfproteina.inference_utils.condition_spec import (
     build_annotated_atom_array_from_condition_spec,
     load_condition_spec_inputs,
     split_global_args,
 )
 from rfproteina.utils.parse_presets import ANNOTATED_CIF
+
+
+@pytest.mark.parametrize("second_call", ["load", "finalize", "write"])
+def test_parses_isolate_file_scoped_ccd_definitions(monkeypatch, tmp_path, second_call):
+    """A reader must see the original component after a concurrent file parse restores its registry."""
+    lock = condition_spec._NATIVE_CCD_LOCK
+    first_registered = Event()
+    second_attempted = Event()
+    allow_restore = Event()
+    registry = {"LIG": "original"}
+
+    class ObservedLock:
+        def __enter__(self):
+            if first_registered.is_set():
+                second_attempted.set()
+            lock.acquire()
+
+        def __exit__(self, *_):
+            lock.release()
+
+    class ProbeCompleteError(Exception):
+        """Stop at the native parser boundary, before assembling a real structure."""
+
+    def file_parse(path, *, config):
+        if path.name == "first.cif":
+            registry["LIG"] = "first file"
+            first_registered.set()
+            try:
+                assert allow_restore.wait(5)
+            finally:
+                registry["LIG"] = "original"
+        raise ProbeCompleteError(registry["LIG"])
+
+    def probe_registry(*args, **kwargs):
+        raise ProbeCompleteError(registry["LIG"])
+
+    monkeypatch.setattr(condition_spec, "_NATIVE_CCD_LOCK", ObservedLock())
+    monkeypatch.setattr(condition_spec, "parse", file_parse)
+    monkeypatch.setattr(condition_spec, "parse_atom_array", probe_registry)
+    monkeypatch.setattr(condition_spec, "load_example_input", lambda *_: SimpleNamespace(res_id=np.array([1])))
+    monkeypatch.setattr(condition_spec, "_finalize", lambda *args, **kwargs: None)
+    if second_call == "write":
+        monkeypatch.setattr(condition_spec, "build_annotated_atom_array_from_condition_spec",
+                            lambda *args, **kwargs: {"atom_array": object()})
+        monkeypatch.setattr(condition_spec, "to_cif_file", probe_registry)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(load_condition_spec_inputs, [tmp_path / "first.cif"])
+        try:
+            assert first_registered.wait(5)
+            if second_call == "load":
+                second = pool.submit(load_condition_spec_inputs, [tmp_path / "second.cif"])
+            elif second_call == "finalize":
+                second = pool.submit(build_annotated_atom_array_from_condition_spec, {}, spec_dir=tmp_path)
+            else:
+                second = pool.submit(condition_spec.write_condition_spec_cif, "probe", {}, tmp_path / "out.cif",
+                                     spec_dir=tmp_path)
+            assert second_attempted.wait(5)
+        finally:
+            allow_restore.set()
+        for future in (first, second):
+            with pytest.raises(ProbeCompleteError, match="original"):
+                future.result()
 
 
 def _build_spec_atom_array(lysozyme_cif_path, tmp_path, conditions, contig="A10-20, A60-70, MOTIF:5-8"):

@@ -68,6 +68,11 @@ class StructureOption:
     #: Design classes this row can start. Empty means they are read from the group and title.
     campaigns: tuple[str, ...] = ()
 
+    @property
+    def prefers_label_chain(self) -> bool:
+        """RCSB chain letters identify deposited instances; its numeric search hits identify entities."""
+        return self.source == "rcsb" and not self.predicted and self.chain.isascii() and self.chain.isalpha()
+
 
 def structure_selector(row: StructureOption) -> str:
     """Opaque, order-independent identity for selecting one freshly listed row."""

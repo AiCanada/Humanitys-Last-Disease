@@ -9,6 +9,17 @@ README](https://github.com/RosettaCommons/RFD4-Proteina/blob/main/README.md). Fo
 standards, see
 [AGENTS.md](https://github.com/RosettaCommons/RFD4-Proteina/blob/main/AGENTS.md).
 
+## Commit verification
+
+Sign every new commit, including merge commits. Before committing, review the staged
+diff, run `git diff --cached --check`, and run the tests that cover the change. For
+documentation changes, check the edited text and links.
+
+Before publishing, verify each commit in the outgoing range with a trusted signing key
+using `git verify-commit <sha>`, or check the full SHA with GitHub's commit verification
+API. After publishing, confirm the destination branch points to the intended SHA and
+that GitHub reports a valid signature for every new commit.
+
 ## Setup
 
 Install the native Python environment and configure `.env.local` as described in the
