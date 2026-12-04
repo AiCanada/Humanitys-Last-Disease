@@ -25,55 +25,7 @@ https://github.com/AiCanada/Humanitys-Last-Disease (Code)
 Not Medically Verified. No warranties, No liability, Use at own Risk 
 
 For aging research, click **Life Extensions/Longevity Search** on the first page. It finds experimental structures for six human proteins and opens the usual structure picker. [Longevity search guide](docs/disease-longevity-search.md)
-
-After downloading structures, open **Hotspots** on **Confirm inference**. Each selected structure and chain has its own card. **Cited in this file** links to PubMed records or DOIs listed in the mmCIF, including on uploads. **Primary reference** identifies the paper designated by the file or archive, including on structures available only for review. Use **Mark citation for review** to keep track of papers on a card while the page is open. Checking a citation leaves the generation job unchanged.
-
-**Suggested reading** identifies up to three distinct papers on each card and gives the reason for each. A reviewed finding for the selected chain comes first, followed by the structure's primary paper, other deposited references, explicit PDB entry mentions from PDBe, and PubMed search results. The preview names every source in which it found each suggested paper. It merges DOI and PubMed links only when an unambiguous cross-reference connects them. Papers carrying a known PubMed editorial notice stay available for individual review. The CLI and MCP return the same list in `reading_recommendations`. [PDBe citation categories](https://www.ebi.ac.uk/training/online/courses/exploring-pdb-entry/pdb-entry-overview/citations/)
-
-For protein and peptide binder jobs, the preview checks whether another protein chain shares a coordinate model with the selected chain. It reads the molecule types and chain labels from the downloaded mmCIF and reports the outcome in `coordinate_partner_check`. For example, 1CRN contains one modeled crambin chain. Its card reports **No protein partner in coordinates** and keeps the papers found by the search. Incomplete chain metadata leaves the coordinate check unresolved. [RCSB 1CRN](https://www.rcsb.org/structure/1CRN) · [wwPDB polymer types](https://mmcif.wwpdb.org/dictionaries/mmcif_pdbx_v50.dic/Items/_entity_poly.type.html)
-
-**Deposited biological assemblies for this chain** lists the archive's assembly descriptions and who assigned them. For 3SN0, eight coordinate operations describe an octamer built from one modeled protein chain. For folliculin structure 3V42, the authors specify a monomer for chain A while software proposes a dimer. The card shows both assignments. The CLI and MCP expose these records in `deposited_assemblies`. A primary citation marked “To be published” without a paper identifier is labeled as a deposition reference. [RCSB 3SN0](https://www.rcsb.org/structure/3SN0) · [RCSB 3V42](https://www.rcsb.org/structure/3V42)
-
-When an RCSB chain letter also names a different chain in the authors' numbering, the preview and prepared job use the deposited label. For example, selecting label A in 8EY0 targets the chain the authors called B. Older selections containing only an author ID can still resolve when that ID identifies one chain and the deposit has no matching label. [8EY0 archive entry](https://www.rcsb.org/structure/8EY0)
-
-You can inspect atoms in any readable download and apply file-marked atoms on the verified human 1YCR structure. A **Supported by a study** choice requires a primary-source passage and an unambiguous match to the chain and interaction in the downloaded coordinates. Reviewed references include human p53–MDM2 (1YCR) and ubiquitin–Rabex-5 complexes from two studies (2FID, 2FIF, 2C7M and 2C7N). Each crystal form has its own verified chain mappings. You can continue while the search runs or choose **Generate without hotspots** to clear guidance for a structure. [1YCR study](https://pubmed.ncbi.nlm.nih.gov/8875929/) · [Lee et al.](https://pubmed.ncbi.nlm.nih.gov/16462746/) · [Penengo et al.](https://pubmed.ncbi.nlm.nih.gov/16499958/)
-
-**Reference-complex interface** identifies an interface observed in another experimental structure. For example, 7GY4 contains human HSPA1A and a small molecule. Its HSPBP1 interface was observed in 1XQS. The card shows the reference chains, the study, and the residue numbers in the selected download. For bovine trypsin in 6YZC, the mapped BPTI interface includes a valine backbone oxygen. Inspecting a site highlights its mapped atoms in the downloaded CIF. The checkbox applies those atoms to generation. [HSPA1A–HSPBP1 structure](https://www.rcsb.org/structure/1XQS) · [Trypsin–BPTI experiment](https://pmc.ncbi.nlm.nih.gov/articles/PMC5669249/) · [SIFTS residue mapping](https://www.ebi.ac.uk/pdbe/docs/sifts/)
-
-When you select the original complex, **Observed in this download** shows the partner, assembly and atom-to-atom distances. The structure picker lists both HSPA1A copies in 1XQS. Choose C for its interface with HSPBP1 chain A, or D for its interface with chain B. In 4Y0Y, trypsin chain A (author E) contacts BPTI chain B (author I) through two ordered waters. The table reports both distances for each water bridge. Only the target atoms enter a checked selection. These studies establish the location of the interface. [1XQS study](https://pubmed.ncbi.nlm.nih.gov/15694338/) · [4Y0Y study](https://pmc.ncbi.nlm.nih.gov/articles/PMC5669249/)
-
-The same BPTI study applies to downloads of the unmodified mature bovine trypsin chain with calcium and water, including 2PTN and 3PTN. Each download must match its public archive file, its own SIFTS residue map, and the atoms read by generation. Reopening a locally saved copy of a digest-pinned entry such as 6YZC or 7GY4 also restores its reviewed interface. [2PTN](https://www.rcsb.org/structure/2PTN) · [3PTN](https://www.rcsb.org/structure/3PTN)
-
-For folliculin in 3V42, select either deposited protein chain to inspect a proposed recognition motif and three reported phosphorylation sites in 3D. The card describes the whole-protein binding assay and the uncertainty about the motif's contribution. These annotations are available for inspection. [Clausen et al., Figures 5B, 6G and S8](https://pmc.ncbi.nlm.nih.gov/articles/PMC7660926/) · [Dunlop et al., Figure 5](https://pubmed.ncbi.nlm.nih.gov/25126726/)
-
-Click **Select recommended hotspots** to check one study-backed site on each eligible structure and chain. Each card starts unchecked. If two sites qualify, the studies disagree, or a required source is unavailable, review that card individually. The batch action respects earlier selections, unchecked recommendations, 3D drafts and **Generate without hotspots**. Citations from the CIF appear while public lookups run. If another recommendation arrives later, click the button again to include it.
-
-Study choices show the experimental method behind the cited finding. When reviewed papers identify the same site on the same partner interface and map to the same atoms, one choice keeps their findings, methods and citations in the job receipt. For 1YCR, the crystal structure identifies the interface and a second study measured changes in binding using alanine scanning and surface plasmon resonance. The citation identifies the binding measurements in Table 3. Refresh the preview to get the current choice ID when its supporting evidence changes. [Kussie et al.](https://pubmed.ncbi.nlm.nih.gov/8875929/) · [Li et al., Table 3](https://pmc.ncbi.nlm.nih.gov/articles/PMC2856455/#T3)
-
-The preview reports how many records matched the PubMed query for the entry, how many identifiers came back, and how many article records it retrieved. It reads up to 24 entry search hits, newest publication first, and requests the archive's primary paper and the curated studies. It also searches for the selected protein using its verified accession, name and organism, and shows the UniProt span covered by the construct. PDBe contributes up to 24 more papers mentioning the entry. A gap in the broader bibliography is reported separately when the named reference-complex study and its coordinate mapping have been verified. If a required study is unavailable, the card reports **Search incomplete**. Papers carrying a known retraction, concern or correction show the notice and a link when available. A site that relies on such a paper requires fresh review. [NCBI E-utilities search documentation](https://www.ncbi.nlm.nih.gov/sites/books/NBK25499/) · [NLM editorial policy](https://www.ncbi.nlm.nih.gov/bsd/policy/errata.html)
-
-If PubMed flags the entry ID as a missing phrase, the preview can check the accession and title/abstract fields separately. It reports one empty field when the other field reproduces the original set of article IDs. It reports both fields empty only after both exact searches independently return zero. A failed request or inconsistent result stays visible as incomplete coverage. [PubMed search fields](https://pubmed.ncbi.nlm.nih.gov/help/#si)
-
-If a protein search returns a phrase warning, the card shows any successful follow-up query and its coverage. For a nonempty result, the follow-up must reproduce the count and ordered article IDs. For a zero-result search, the preview can use a species-matched reviewed UniProt name or the NLM human indexing term. When RCSB metadata omits the primary paper, the downloaded public CIF can supply its PMID after an archive fingerprint check. [NLM Humans indexing term](https://meshb.nlm.nih.gov/record/ui?name=Humans) · [UniProt protein names](https://www.uniprot.org/help/protein_names)
-
-For LARP1–poly(A) structures from the Kozlov study, the 3D inspection controls show the CIF residue number and the author number used in the binding assay. In 7SOU, the RNA-binding measurements map to the downloaded protein. The PABPC1 experiment used a different part of the protein, outside this construct. When interpreting a possible protein partner, the card also identifies copies of the selected protein entity and chains joined to it by a deposited disulfide bond. [RNA-binding measurements](https://pubmed.ncbi.nlm.nih.gov/35979957/) · [PABPC1 experiment](https://pubmed.ncbi.nlm.nih.gov/33292040/)
-
-Open the 3D viewer on a Hotspots card to rotate and zoom the downloaded CIF. Click any displayed atom in **Inspect** mode to see its name, element, residue and chain. The atom-table row counts from 1 within the displayed CIF block, so two alternate positions can be told apart even when their names match. The readout also shows differing mmCIF labels when available. Use **Region around atom** to draw a sphere of 2, 4, 6 or 8 Å around the inspected atom.
-
-For a verified target, set **Click action** to **Atom**, **Residue**, or **Area** to make picks for the job. Choose **Inspect** whenever you want to examine another chain or a ligand. Returning to a picking mode preserves your camera, draft picks, undo history and opt-in setting. In Area mode, set a radius and hover to preview which atoms a click would add or remove. **Focus picks** zooms in on your selection, and **Undo** reverses the last edit. Check **Use picked atoms for this structure** before continuing. For a subset of the observed 1XQS or 4Y0Y interface, leave the full-site checkbox clear and pick among the verified target atoms. The job receipt lists the citation and contact distances for the atoms you picked.
-
-Switching between structures keeps your picks and camera view while the viewed file stays unchanged. If a confirmation needs correction, valid picks return with their previous opt-in setting, including drafts you were still editing. If an input changes, reopen its 3D view and pick again. Jobs with accepted hotspots read a saved copy of the verified input, so later edits to the download do not change what the job reads.
-
-The app checks the saved CIF and its YAML condition spec before launching a verified hotspot job. If either was edited or removed, prepare the job again. For study-backed selections beyond 1YCR, the app rechecks the required sources and selected atoms when preparing and launching the job. If a required source is unavailable, retry when access returns. Prepare older hotspot jobs again if they lack a verified input copy or YAML digest. Verified remote jobs use separate input folders, even when they run on the same host and share the same source CIF.
-
-Run the browser regressions with `node --test tests/ui/test_hotspot_view.mjs tests/ui/test_hotspot_poll.mjs`. To exercise picking, graphics recovery, and evidence refresh together in a real browser, run `node tests/ui/smoke_hotspot_webgl.mjs <chromium executable>` with Node 22 or newer and an existing Chromium browser. The smoke uses the saved 1YCR fixture and an isolated profile.
-
-For the same preview from the terminal, add `--preview-hotspots` to your usual disease and structure selection flags. Each structure's JSON record includes its `selector` and a `recommendation` with the decision, reason and file-bound `choice_id` when one site is recommended. To apply a choice, rerun the selection without `--preview-hotspots` and add `--hotspot-choice SELECTOR=CHOICE_ID`. Repeat the flag for additional choices. In MCP, call `preview_hotspots` with the structure selection options, then pass `run.options.hotspot_choices` as an object mapping each structure selector to a list of choice IDs. Both previews keep the input files but write no generation jobs. An edit to the input invalidates its previously issued choices.
-
-When you replace an uploaded CIF under the same filename, run the preview again to get choices for the replacement. If the previous preview has local edits or a prepared job, use a fresh output directory and, if configured separately, a fresh download directory.
-
-For a single chain of the verified human 1YCR structure, enter **Target hotspots (optional)** under **Binder and model**, pass `human --hotspots`, or set MCP `run.options.hotspots`. Use comma-separated `label_seq_id` numbers or exact `residue:atom` pairs. A prepared job records the resolved atoms and writes them as `C_HOT` in the generation YAML. Hotspots guide site choice and do not constrain independent refolds.
-
+OR
 INPUT=Disease
 
 Then Confirm selection of Disease, and select pathway to investigate.
@@ -103,53 +55,10 @@ Each structure is then ranked by LLM/Bot for Binding
 
 Post-generation screening options include:
 
-Protein and peptide
-• Immunogenicity, Calis 2013 class I 9-mer
-• Proteome off-target, exact distinct 9-mer
-• MHC class I, from a local predictor table
-• MHC class II, from a local predictor table
-• ADA, Paul et al. 2015 DR-panel breadth
-• Paralog, UniRef50, with a co-evolution note beside it
-• Plasma abundance, Human Protein Atlas
-• Plasma hub, STRING physical score 700
-• Plasma fold, from plasma_fold.tsv plus a named study
-• GRAVY-only sequence check. See [retired screens](Screening%20No%20Signal/README.md) for the former instability index and other archived methods.
-• Chemical liability: deamidation (NG, NS), isomerization (DG), N-glycosylation (NXS, NXT), methionine, tryptophan, free cysteine, isoelectric point, and net charge at pH 7.4
-• Furin cleavage (RXKR, RXRR)
-• Asp-Pro acid-labile bond
-• N-terminal glutamine
-• Nonstandard residues, by position
-• Longest same-residue run
-• Longest hydrophobic run
-• Aliphatic index
-• Average molecular weight
-
-Peptide, added to the protein list
-• Membrane evidence from the peptide screen or a documented caller-supplied result
-
-Nucleic
-• Off-target hybridization against a configured reference
-• Innate immune motif findings, with a curated justification required for a clear
-• GC fraction
-• CpG count
-• Longest G run
-
-Ligand
-• hERG
-• Nav1.5
-• CYP3A4
-• CYP2D6
-• CYP2C9
-• CYP1A2
-• CYP2C19
-• P-gp
-• BCRP
-• BSEP
-• Formula weight, from the cell or from the chemical formula
 
 **Choosing screens for a finished candidate.** The picker recommends installed methods using the candidate’s inputs, the available model assets and the expected workload. Choose individual methods or select all installed screens. The results give a reason for each skipped method. MCP clients can inspect recommendations and catalogue citations with `plan_screening`, then use `run_selected_screens` with `save_history` to keep a receipt. `read_screening_history` reopens the latest saved result for each catalogue method, including CellGemma’s control and checkpoint provenance. [Screen selection guide](docs/reference/screen-inputs.md#choose-scientific-screens-for-a-finished-candidate) · [MCP tools](reports/01-mcp-integration-layer.md#mcp-tools)
 
-Version 5 and later screen records distinguish incomplete refolds, interface measurements without calibrated cuts, and ligand readings by assay. The [screening reference](docs/reference/screen-inputs.md) describes the current record. The [local verification notes](docs/screening-implementation-handoff.md) give the tested scope and program sizes.
+
 
 Structure and binder visual presentation after generation
 
