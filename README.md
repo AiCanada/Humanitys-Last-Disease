@@ -7,7 +7,7 @@ Generative protein design with rich conditioning.
 Goal: e/acc Simplified... Computation to Wet Lab. Help Guide Norms.
 
 - Looking for Ideas or Feedback.
-- Generation only takes 5-10 Min on labtop 4060. depending on residue size.
+- Generation only takes 5-10 Min on laptop 4060. depending on residue size.
 
 Prepping program for entry into Drug Discovery and Development Benchmark
 https://dddbench.insilico.com/?tab=core
