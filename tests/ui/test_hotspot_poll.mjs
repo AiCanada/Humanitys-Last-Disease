@@ -26,7 +26,7 @@ function events() {
 }
 
 // The polling code treats server fragments as opaque. Represent each fragment by
-// its choice values, citation-review IDs and URLs so replacing it creates fresh controls.
+// its choices, citation-review IDs, inspection buttons and URLs so replacing it creates fresh controls.
 // Prefix verified single-choice recommendations with "study-" to also mark those inputs.
 function evidenceFragment(document, card, initial) {
   let markup;
@@ -40,12 +40,16 @@ function evidenceFragment(document, card, initial) {
       children = html.split(" ").filter(Boolean).map(token => {
         const [value, alias] = token.split("|");
         const link = value.startsWith("https://");
-        const marker = value.startsWith("review-") ? "data-citation-review" : "data-hotspot-choice";
+        const inspect = value.startsWith("inspect-");
+        const marker = inspect ? "data-hotspot-highlight" :
+          value.startsWith("review-") ? "data-citation-review" : "data-hotspot-choice";
         return {
-          tagName: link ? "A" : "INPUT", value, href: link ? value : "", checked: false, disabled: false,
+          tagName: link ? "A" : inspect ? "BUTTON" : "INPUT", value, href: link ? value : "", checked: false,
+          disabled: false,
           hasAttribute: attr => !link && (attr === marker || (attr === "data-review-aliases" && Boolean(alias))
             || (attr === "data-hotspot-recommended" && value.startsWith("study-"))),
-          getAttribute: attr => attr === "data-review-aliases" ? alias : null,
+          getAttribute: attr => attr === "data-review-aliases" ? alias :
+            attr === "data-hotspot-highlight" && inspect ? value : null,
           closest: selector => selector === "[data-hotspot-selector]" ? card : null,
           focus(options) { this.focusOptions = options; document.activeElement = this; },
         };
@@ -56,7 +60,7 @@ function evidenceFragment(document, card, initial) {
     querySelectorAll(selector) {
       if (selector === "a[href]") return children.filter(node => node.tagName === "A");
       const markers = selector.split(",").map(part => {
-        const match = /^\[(data-hotspot-choice|data-hotspot-recommended|data-citation-review)\](:checked)?$/.exec(part.trim());
+        const match = /^\[(data-hotspot-choice|data-hotspot-recommended|data-citation-review|data-hotspot-highlight)\](:checked)?$/.exec(part.trim());
         assert.ok(match, `unsupported fixture selector ${part}`);
         return {attribute: match[1], checkedOnly: Boolean(match[2])};
       });
@@ -197,6 +201,25 @@ test("changed evidence preserves live checkbox edits, keyboard focus and unchang
   await page.answer(evidencePath, snapshot(3, {A: "q a https://example.org/study", B: "b"}));
   assert.equal(page.document.activeElement, first.querySelectorAll("a[href]")[0]);
   assert.deepEqual(first.querySelectorAll("[data-hotspot-choice]:checked"), []);
+});
+
+test("an inspection button retains focus across a refresh only while its inspection remains", async () => {
+  const page = harness({sections: {A: "a inspect-original", B: "b inspect-other"}});
+  const evidence = page.fragments.get("A");
+  const original = evidence.querySelectorAll("[data-hotspot-highlight]")[0];
+  original.focus();
+  await page.answer("/progress", progress(1));
+  await page.answer(evidencePath, snapshot(1, {A: "a inspect-new inspect-original", B: "b inspect-other"}));
+  const replacement = evidence.querySelectorAll("[data-hotspot-highlight]")[1];
+  assert.notEqual(replacement, original);
+  assert.equal(page.document.activeElement, replacement);
+  assert.equal(replacement.focusOptions.preventScroll, true);
+  assert.deepEqual(evidence.querySelectorAll("[data-hotspot-choice]:checked"), []);
+
+  page.tick();
+  await page.answer("/progress", progress(2));
+  await page.answer(evidencePath, snapshot(2, {A: "a inspect-new", B: "b inspect-original"}));
+  assert.equal(page.document.activeElement, null, "a changed or different-card inspection does not inherit focus");
 });
 
 test("one explicit action selects verified recommendations across untouched cards and preserves other decisions", () => {

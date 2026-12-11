@@ -279,6 +279,24 @@ def test_report_ambiguity_requires_an_explicit_selection(tmp_path, capsys):
     assert "23 / 1 |" in report
 
 
+@pytest.mark.parametrize("input_name", ["boltz.json", "opendde.json"])
+def test_report_cannot_replace_a_score_input(tmp_path, capsys, input_name):
+    boltz = tmp_path / "boltz.json"
+    opendde = tmp_path / "opendde.json"
+    for path in (boltz, opendde):
+        path.write_text("[]", encoding="utf-8")
+    subdirectory = tmp_path / "reports"
+    subdirectory.mkdir()
+    output = subdirectory / ".." / input_name
+
+    with pytest.raises(SystemExit, match="1"):
+        two_oracle_table.main(["--boltz", str(boltz), "--opendde", str(opendde), "--output", str(output)])
+
+    assert "Report output must be separate from both score inputs" in capsys.readouterr().err
+    assert boltz.read_text(encoding="utf-8") == "[]"
+    assert opendde.read_text(encoding="utf-8") == "[]"
+
+
 def test_report_matches_relative_windows_and_wsl_paths(monkeypatch):
     monkeypatch.setattr(two_oracle_table, "ROOT", Path("Z:/fixture"))
     boltz = _row("same", **{_TGT: 1, _BND: 1})

@@ -59,7 +59,9 @@ def entry_mentions(
             title = " ".join(title.split()) if isinstance(title, str) else ""
             locator = f"PDBe {kind} mentioning PDB {entry_id} without citing its deposition paper"
             cite = Citation(title if title not in {"", ".", "?"} else fallback, url, locator)
-            records.setdefault(url, cite)
+            previous = records.setdefault(url, cite)
+            if previous.title == fallback and cite.title != fallback:
+                records[url] = replace(previous, title=cite.title)
             if doi := doi_url(row.get("doi")):
                 dois[url].add(doi.casefold())
 

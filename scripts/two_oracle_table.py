@@ -329,6 +329,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, help="Write UTF-8 Markdown to this file instead of stdout")
     args = parser.parse_args(argv)
     try:
+        if args.output is not None and args.output.resolve() in (args.boltz.resolve(), args.opendde.resolve()):
+            raise ValueError("Report output must be separate from both score inputs")
         boltz = _load(args.boltz)
         opendde = _load(args.opendde)
         planned = _validate_inventory(opendde)

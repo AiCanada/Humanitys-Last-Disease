@@ -132,3 +132,15 @@ def test_duplicate_pdbe_identifiers_preserve_only_unambiguous_doi_mappings():
     ) for doi in dois]
     result = _lookup({"appears_without_citation": {"Articles": rows, "Reviews": []}})
     assert [cite.doi_url for cite in result.linked_citations] == ["https://doi.org/10.5555/a", "https://doi.org/10.5555/b", None]
+
+
+def test_duplicate_pdbe_records_fill_placeholder_titles_without_changing_source_order():
+    result = _lookup({"appears_without_citation": {
+        "Articles": [{"pubmed_id": "21", "title": "?"}, {"pubmed_id": "22", "title": "Second paper"}],
+        "Reviews": [{"pubmed_id": "21", "title": "  Complete\n  title "}, {"pubmed_id": "22", "title": "Other title"}],
+    }})
+    first, second = result.linked_citations
+    assert result.pdbe_record_count == 2
+    assert first.title == "Complete title" and first.url == "https://pubmed.ncbi.nlm.nih.gov/21/"
+    assert "article mentioning PDB 9XYZ" in first.locator
+    assert second.title == "Second paper" and second.url == "https://pubmed.ncbi.nlm.nih.gov/22/"

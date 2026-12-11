@@ -9,6 +9,11 @@ from rfproteina.disease.hotspot_preview import Card, _file_citations, _merge_bib
 from rfproteina.disease.ui import _render_hotspot_evidence
 
 
+def test_malformed_cif_block_uses_the_public_preview_error():
+    with pytest.raises(ValueError, match="Could not read the input's mmCIF atom table"):
+        read_cif("data_9xyz\n_atom_site.label_atom_id O\nloop_\n")
+
+
 def _file_card(title="Unpublished <study>", journal="To be Published"):
     cif = read_cif(
         f"data_9xyz\n_atom_site.label_atom_id O\n_citation.id primary\n_citation.title '{title}'\n"

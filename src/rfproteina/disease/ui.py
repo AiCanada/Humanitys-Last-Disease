@@ -703,6 +703,7 @@ _PAGE_SCRIPT = """
       var focused = evidence.contains(document.activeElement) ? document.activeElement : null;
       var focusValue = previous.includes(focused) ? focused.value : null;
       var focusLink = focused && focused.tagName === "A" ? focused.href : null;
+      var focusInspection = focused && focused.getAttribute("data-hotspot-highlight");
       evidence.innerHTML = markup;
       evidence.querySelectorAll(controls).forEach(function (input) {
         var keys = [input.value];
@@ -717,6 +718,12 @@ _PAGE_SCRIPT = """
           return link.href === focusLink;
         });
         if (replacement) replacement.focus({preventScroll: true});
+      }
+      if (focusInspection) {
+        var inspection = Array.from(evidence.querySelectorAll("[data-hotspot-highlight]")).find(function (button) {
+          return button.getAttribute("data-hotspot-highlight") === focusInspection;
+        });
+        if (inspection) inspection.focus({preventScroll: true});
       }
       if (usedRecommendations) {
         var after = availableRecommendation(card);

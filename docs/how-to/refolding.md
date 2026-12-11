@@ -107,6 +107,8 @@ python scripts/two_oracle_table.py --opendde runs/opendde_scores.json --boltz ru
     --output runs/two_oracle_comparison.md
 ```
 
+Write the Markdown comparison to a path separate from both input score files.
+
 Point `--jobs` at the submitted OpenDDE job list or a directory containing the submitted JSON
 inputs. Include the number of samples requested per seed. When inference used a seed override,
 pass the same seeds by repeating `--seed`. Otherwise the scorer reads each job's `modelSeeds`.

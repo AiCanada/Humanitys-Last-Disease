@@ -29,7 +29,7 @@ _HAS_HOTSPOT_COLUMN = re.compile(
 
 
 def read_cif(text: str) -> CIFFile:
-    from biotite.file import InvalidFileError
+    from biotite.file import DeserializationError, InvalidFileError
     from biotite.structure.io.pdbx import CIFFile
 
     try:
@@ -37,7 +37,7 @@ def read_cif(text: str) -> CIFFile:
         if len(cif) != 1 or "atom_site" not in cif.block:
             raise ValueError("Expected one mmCIF block with an atom table.")
         return cif
-    except (InvalidFileError, IndexError, KeyError) as exc:
+    except (DeserializationError, InvalidFileError, IndexError, KeyError) as exc:
         raise ValueError("Could not read the input's mmCIF atom table.") from exc
 
 
