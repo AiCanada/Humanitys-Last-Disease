@@ -1394,6 +1394,8 @@ _VERDICT_SCHEMA: dict[str, object] = {
         "ppi_blocker": {},
         "pre_oracle_pass": {},
         "requested_class": {},
+        "requested_designs": {"type": "integer", "minimum": 0},
+        "requested_designs_blocker": {"type": "string"},
         "target_accession": {},
         "job_mismatch": {},
         "screen_version": {

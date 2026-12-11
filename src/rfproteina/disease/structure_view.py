@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
 
@@ -21,6 +21,12 @@ import yaml
 from rfproteina.disease.design_spec import _atom_site_rows, cif_text
 from rfproteina.disease.logs import log
 from rfproteina.disease.screen import base_name, designed_chain, sample_cifs
+from rfproteina.disease.secondary_structure import (
+    SECONDARY_STRUCTURE_LEGEND,
+    SECONDARY_STRUCTURE_NAVIGATOR,
+    SECONDARY_STRUCTURE_SCRIPT,
+    pdb_view_cif,
+)
 
 _SELECT_CHAIN = re.compile(r"""sel\(\s*['"]([A-Za-z0-9]+)(?:/|['"])""")
 _MISSING = frozenset({".", "?"})
@@ -57,22 +63,21 @@ def structure_trios(output_dir: Path, *, entry_id: str, chain: str) -> list[Stru
     except (OSError, ValueError):
         designed = ""
     title = _title(entry_id, chain)
-    disease_labels = _label_chains(disease_source) if disease_source is not None else []
+    disease_labels, source_is_pdb = _label_chains(disease_source)
+    disease_chains = _source_chains(disease_labels, fixed, source_is_pdb)
     trios: list[StructureTrio] = []
     for sample, path in samples.items():
-        labels = _label_chains(path)
+        labels, _ = _label_chains(path)
         if not labels:
             log().warning("a generated structure could not be drawn")
             continue
         targets, binders = _split(labels, fixed, designed)
-        disease_present = {pair[0] for pair in disease_labels}
-        disease_chains = [label for label in fixed if label in disease_present]
         if disease_source is not None and disease_chains:
             disease_file: Path = disease_source
             shown_disease = tuple(disease_chains)
         else:
             disease_file = path
-            shown_disease = tuple(targets)
+            shown_disease = tuple(_source_chains(labels, targets, False))
         trios.append(
             StructureTrio(
                 sample=sample,
@@ -130,11 +135,18 @@ def render_structure_views(catalog: Sequence[dict[str, object]]) -> str:
 <style>{_ATOM_STYLE}</style>
 <h2>Structures</h2>
 <p class="hint">Three views of the generated design. Every heavy atom is drawn.
-Gray carbon is the disease structure. Dark green carbon is the binder. Orange is any other atom.
-Drag to rotate. Scroll to zoom. Point at an atom to name it.</p>
-<p class="atom-legend"><span><i class="swatch disease"></i>Disease</span>
+Drag to rotate. Scroll to zoom. Point at an atom to name it. Click or tap to pin its details, and again to clear.</p>
+<label class="atom-sample">Color structures by
+<select id="atom-color-mode"><option value="role">Structure role</option>
+<option value="secondary">Protein secondary structure</option></select></label>
+<p class="hint" data-role-colors>Gray carbon is the disease structure. Dark green carbon is the binder.
+Orange carbon marks other atoms.</p>
+<p class="atom-legend" data-role-colors><span><i class="swatch disease"></i>Disease</span>
 <span><i class="swatch binder"></i>Binder</span>
 <span><i class="swatch other"></i>Other</span></p>
+<div data-secondary-colors hidden><p class="atom-legend">{SECONDARY_STRUCTURE_LEGEND}</p>
+<p class="hint">Ligands, ions, and water use element colors. Inspect an atom for its component
+or its protein secondary-structure code and assignment source.</p></div>
 <p class="atom-title"></p>
 {picker}
 <div class="atom-grid">
@@ -144,11 +156,12 @@ Drag to rotate. Scroll to zoom. Point at an atom to name it.</p>
 </div>
 <h2>Retrieved AlphaFold models</h2>
 <p class="hint">Each overlay draws a retrieved model over this run's own structure, in the
-same frame. Blue carbon is the retrieved model. The line under each one says what was
+same frame. The line under each one says what was
 compared, over how many residues, and where the model came from. An overlay stays empty
 until a model has been retrieved for it.</p>
-<p class="atom-legend"><span><i class="swatch retrieved"></i>Retrieved model</span>
+<p class="atom-legend" data-role-colors><span><i class="swatch retrieved"></i>Retrieved model</span>
 <span><i class="swatch binder"></i>This run</span></p>
+<p class="hint" data-secondary-colors hidden>Retrieved models are translucent. This run's structure is opaque.</p>
 <div class="atom-grid">
 {_figure("atom-af2", "AlphaFold 2 model with binder")}
 {_figure("atom-af3", "AlphaFold 3 model with binder")}
@@ -165,6 +178,7 @@ the target is superposed.</p>
 <p class="atom-missing" hidden>The 3D viewer did not load.</p>
 <script type="application/json" id="atom-catalog">{payload}</script>
 <script src="/viewer/3dmol.js"></script>
+<script>{SECONDARY_STRUCTURE_SCRIPT}</script>
 <script>{_VIEWER_SCRIPT}</script>
 </section>
 """
@@ -187,10 +201,12 @@ def viewer_javascript() -> bytes | None:
 def _figure(stage_id: str, caption: str) -> str:
     return (
         "<figure>"
-        f"<figcaption>{escape(caption)}</figcaption>"
+        f'<figcaption id="{stage_id}-caption">{escape(caption)}</figcaption>'
         '<p class="atom-detail"></p>'
+        '<div class="atom-models" hidden></div>'
         f'<div id="{stage_id}" class="atom-stage" role="img" aria-label="{escape(caption)}"></div>'
         '<p class="atom-tools"><button type="button" class="atom-reset">Reset view</button></p>'
+        f"{SECONDARY_STRUCTURE_NAVIGATOR}"
         '<p class="atom-status" role="status"></p>'
         '<p class="atom-hover"></p>'
         "</figure>"
@@ -274,36 +290,64 @@ def _find_input(spec: Path, raw: str) -> Path | None:
     return None
 
 
-def _label_chains(path: Path | None) -> list[tuple[str, bool]]:
-    """Label chain ids in the order they appear, and whether each has a CA.
+@dataclass
+class _DisplayChain:
+    authors: set[str] = field(default_factory=set)
+    has_ca: bool = False
+    only_hetatm: bool = True
 
-    Goes through the decompressing read because ``sample_cifs`` returns
-    compressed designs now, and because the disease structure beside a run may
-    itself be a ``.cif.zst``. Read as plain text either one yielded no chains,
-    and the sample was dropped with "a generated structure could not be drawn".
-    """
+
+def _label_chains(path: Path | None) -> tuple[dict[str, _DisplayChain], bool]:
+    """Read chains in display order from plain or compressed coordinates."""
     if path is None:
-        return []
+        return {}, False
     text = cif_text(path)
     if text is None:
-        return []
-    seen: dict[str, bool] = {}
-    order: list[str] = []
-    for row in _atom_site_rows(text):
+        return {}, False
+    try:
+        display = pdb_view_cif(text)
+    except ValueError:
+        return {}, False
+    seen: dict[str, _DisplayChain] = {}
+    for row in _atom_site_rows(display):
         label = row.get("label_asym_id", "").strip()
         if not label or label in _MISSING:
             continue
-        if label not in seen:
-            seen[label] = False
-            order.append(label)
-        if row.get("label_atom_id") == "CA":
-            seen[label] = True
-    return [(label, seen[label]) for label in order]
+        chain = seen.get(label)
+        if chain is None:
+            chain = seen[label] = _DisplayChain()
+        author = row.get("auth_asym_id", "")
+        if author and author not in _MISSING:
+            chain.authors.add(author)
+        het = row.get("group_PDB", "").upper() == "HETATM"
+        chain.only_hetatm &= het
+        if row.get("label_atom_id") == "CA" and (
+            not het or (row.get("type_symbol", "").upper() == "C" and row.get("label_seq_id", "").isdecimal())
+        ):
+            chain.has_ca = True
+    return seen, display != text
 
 
-def _split(labels: list[tuple[str, bool]], fixed: list[str], designed: str) -> tuple[list[str], list[str]]:
+def _source_chains(chains: dict[str, _DisplayChain], fixed: Sequence[str], is_pdb: bool) -> list[str]:
+    """Include HETATM subchains sharing the selected polymer's deposited author chain."""
+    selected = []
+    for name in fixed:
+        if name in chains:
+            selected.append(name)
+        elif is_pdb:
+            selected.extend(label for label, chain in chains.items() if chain.has_ca and name in chain.authors)
+    authors = {author for label in selected if chains[label].has_ca for author in chains[label].authors}
+    context = [
+        label for label, chain in chains.items()
+        if label not in selected and chain.only_hetatm and not chain.has_ca
+        and len(chain.authors) == 1 and chain.authors <= authors
+    ]
+    return list(dict.fromkeys(selected + context))
+
+
+def _split(labels: dict[str, _DisplayChain], fixed: list[str], designed: str) -> tuple[list[str], list[str]]:
     """Disease chains and binder chains. A chain without CA is left in the complex only."""
-    polymers = [label for label, has_ca in labels if has_ca]
+    polymers = [label for label, chain in labels.items() if chain.has_ca]
     present = set(polymers)
     targets = [label for label in fixed if label in present]
     matched = _match_label(polymers, designed)
@@ -332,8 +376,10 @@ def _match_label(labels: Sequence[str], designed: str) -> str | None:
 
 _ATOM_STYLE = """
 .atom-views { margin: 0 0 18px; }
+.atom-views [hidden] { display: none; }
 .atom-legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 0 0 10px;
   font-size: 12px; color: #3d4a57; }
+.atom-views [data-role-colors][hidden], .atom-views [data-secondary-colors][hidden] { display: none; }
 .atom-legend i { display: inline-block; width: 0.75rem; height: 0.75rem;
   margin-right: 6px; border-radius: 2px; vertical-align: -1px; }
 .swatch.disease { background: #a9a9a9; }
@@ -348,6 +394,10 @@ _ATOM_STYLE = """
 .atom-stage { position: relative; overflow: hidden; height: 420px; touch-action: none;
   background: #f7f9fb; border: 1px solid #d5dee6; border-radius: 8px; }
 .atom-tools { margin: 6px 0 0; }
+.atom-models { display: flex; flex-wrap: wrap; gap: 0.35rem 0.7rem; margin: 0 0 0.5rem; }
+.atom-models label { display: flex; align-items: center; gap: 0.4rem; }
+.atom-views .atom-models select { min-width: 0; max-width: 12rem; }
+.atom-models small { flex-basis: 100%; }
 .atom-views button.atom-reset { margin: 0; padding: 3px 8px; border-radius: 6px;
   background: #e3e9ef; color: #26323d; font-size: 12px; font-weight: 600; }
 .atom-views button.atom-reset:focus-visible { outline: 2px solid #0b6e4f; outline-offset: 2px; }
@@ -370,6 +420,8 @@ _VIEWER_SCRIPT = """
   }
   var catalog = JSON.parse(node.textContent || "[]");
   var picker = document.getElementById("atom-sample");
+  var colorMode = document.getElementById("atom-color-mode");
+  var secondary = window.rfSecondaryStructure;
   var title = document.querySelector(".atom-title");
   var stages = {
     af2: document.getElementById("atom-af2"),
@@ -381,6 +433,9 @@ _VIEWER_SCRIPT = """
     binder: document.getElementById("atom-binder")
   };
   var viewers = {};
+  var navigators = {};
+  var repaint = {};
+  var scenes = {};
   var cache = {};
   var ticket = 0;
   function field(name, cls) {
@@ -407,35 +462,51 @@ _VIEWER_SCRIPT = """
     if (chains && chains.length) sel.lchain = chains.length === 1 ? chains[0] : chains;
     return sel;
   }
-  function appearance(viewer, sel, scheme) {
-    var atoms = viewer.selectedAtoms(sel);
-    var bonded = false;
-    for (var i = 0; i < atoms.length; i++) {
-      if (atoms[i].bonds && atoms[i].bonds.length) { bonded = true; break; }
+  function appearance(atoms, scheme, retrieved) {
+    var role = {colorscheme: scheme};
+    var color = role;
+    if (colorMode.value === "secondary") {
+      color = {colorfunc: function (atom) {
+        var assignment = secondary.get(atom);
+        if (assignment) return assignment.color;
+        var scheme = secondary.component(atom) ? {colorscheme: "Jmol"} : role;
+        return $3Dmol.getColorFromStyle(atom, scheme).getHex();
+      }};
+      if (retrieved) color.opacity = 0.6;
     }
-    if (!bonded) return {sphere: {scale: 0.75, colorscheme: scheme}};
+    var bonded = atoms.some(function (atom) { return atom.bonds && atom.bonds.length; });
+    if (!bonded) return {sphere: Object.assign({scale: 0.75}, color)};
     return {
-      stick: {radius: 0.15, colorscheme: scheme},
-      sphere: {scale: 0.25, colorscheme: scheme}
+      stick: Object.assign({radius: 0.15}, color),
+      sphere: Object.assign({scale: 0.25}, color)
     };
   }
-  function paintAtoms(viewer, chains, scheme) {
-    var sel = selection(chains);
-    if (!viewer.selectedAtoms(sel).length) {
-      var broad = {};
-      if (chains && chains.length) broad.lchain = sel.lchain;
-      if (viewer.selectedAtoms(broad).length) sel = broad;
+  function paintAtoms(viewer, chains, scheme, model, retrieved) {
+    var sel = retrieved ? {} : selection(chains);
+    if (model) sel.model = model;
+    var atoms = viewer.selectedAtoms(sel);
+    if (!atoms.length) {
+      delete sel.altLoc;
+      atoms = viewer.selectedAtoms(sel);
     }
-    if (!viewer.selectedAtoms(sel).length) return null;
-    viewer.setStyle(sel, appearance(viewer, sel, scheme));
-    return {sel: sel, count: viewer.selectedAtoms(sel).length};
+    if (!atoms.length) return null;
+    viewer.setStyle(sel, appearance(atoms, scheme, retrieved));
+    return {sel: sel, atoms: atoms};
+  }
+  function combined(layers) {
+    var present = layers.filter(Boolean);
+    if (present.length < 2) return present[0];
+    var visible = new Set(present.flatMap(function (layer) { return layer.atoms; }));
+    return {sel: {predicate: function (atom) { return visible.has(atom); }}, atoms: Array.from(visible)};
   }
   function paintComplex(viewer, item) {
     var base = paintAtoms(viewer, null, "orangeCarbon");
     if (!base) return null;
-    if (item.target_chains.length) paintAtoms(viewer, item.target_chains, "grayCarbon");
-    if (item.binder_chains.length) paintAtoms(viewer, item.binder_chains, "darkgreenCarbon");
-    return base;
+    return combined([
+      base,
+      item.target_chains.length && paintAtoms(viewer, item.target_chains, "grayCarbon"),
+      item.binder_chains.length && paintAtoms(viewer, item.binder_chains, "darkgreenCarbon")
+    ]);
   }
   function clean(value, max) {
     return String(value == null ? "" : value).replace(/[^A-Za-z0-9_.-]/g, "").slice(0, max);
@@ -444,25 +515,43 @@ _VIEWER_SCRIPT = """
     var bits = [];
     var chain = clean(atom.lchain || atom.chain, 4);
     if (chain) bits.push("chain " + chain);
-    var residue = (clean(atom.resn, 8) + " " + clean(atom.resi, 6)).trim();
+    var component = secondary.component(atom);
+    var residue = component ? [component.name, component.number].filter(Boolean).join(" ") :
+      (clean(atom.resn, 8) + " " + clean(atom.resi, 6)).trim();
     if (residue) bits.push(residue);
     var atomName = clean(atom.atom, 6);
     var elem = clean(atom.elem, 3);
     if (atomName) bits.push(atomName);
-    if (elem && elem !== atomName) bits.push(elem);
+    if (elem && elem !== atomName) bits.push("Element " + elem);
+    var assignment = secondary.describe(atom);
+    if (assignment) bits.push(assignment);
     return bits.join(" · ");
   }
   function chainLine(chains) {
     if (!chains || !chains.length) return "";
     return (chains.length > 1 ? "Chains " : "Chain ") + chains.join(", ");
   }
-  function summary(count, chains) {
-    var who = chainLine(chains);
-    var noun = count === 1 ? " atom. " : " atoms. ";
-    return (who ? who + ". " : "") + count + noun + "Point at an atom to name it.";
+  function registerColors(name, layers, paint) {
+    var drawn = layers.filter(Boolean);
+    var count = drawn.reduce(function (n, layer) { return n + layer.atoms.length; }, 0);
+    var hasAssignment = drawn.some(function (layer) { return layer.atoms.some(atom => secondary.get(atom)); });
+    var summary = count + (count === 1 ? " atom. " : " atoms. ") + "Point at an atom to name it.";
+    var status = field(name, ".atom-status");
+    function describeColors() {
+      status.textContent = colorMode.value === "secondary" && !hasAssignment
+        ? summary + " No protein secondary-structure assignment is available in this view." : summary;
+    }
+    describeColors();
+    repaint[name] = function () { paint(); describeColors(); };
+  }
+  function clearPin(viewer) {
+    if (viewer._atomLabel) viewer.removeLabel(viewer._atomLabel);
+    viewer._atomLabel = null;
+    viewer._atomPin = null;
   }
   function forget(viewer) {
     if (!viewer) return;
+    clearPin(viewer);
     viewer._atomView = null;
     viewer._atomLook = null;
   }
@@ -478,23 +567,29 @@ _VIEWER_SCRIPT = """
     }
     viewer.setView(viewer._atomView);
   }
-  function blank(name, message) {
-    var status = field(name, ".atom-status");
+  function clearScene(name) {
+    delete repaint[name];
+    delete scenes[name];
+    navigators[name].clear();
     var hover = field(name, ".atom-hover");
     if (viewers[name]) {
       forget(viewers[name]);
       viewers[name].clear();
-      viewers[name].render();
     }
-    if (hover) hover.textContent = "";
+    if (hover) { hover.textContent = ""; hover.dataset.pinned = ""; }
+  }
+  function blank(name, message) {
+    clearScene(name);
+    if (viewers[name]) viewers[name].render();
+    var status = field(name, ".atom-status");
     status.hidden = false;
     status.textContent = message;
   }
   function load(token) {
     if (!cache[token]) {
-      cache[token] = fetch("/structure/" + token, {cache: "no-store"}).then(function (response) {
+      cache[token] = fetch("/structure/view/" + token, {cache: "no-store"}).then(function (response) {
         if (!response.ok) throw new Error("missing");
-        return response.text();
+        return response.json();
       });
       cache[token].catch(function () { delete cache[token]; });
     }
@@ -505,63 +600,45 @@ _VIEWER_SCRIPT = """
     viewer.zoom(0.85, 0);
     remember(viewer);
   }
-  function watch(viewer, painted, status, hover) {
-    status.hidden = false;
-    status.textContent = summary(painted.count, null);
-    viewer.setHoverable(painted.sel, true, function (atom) {
-      hover.textContent = nameAtom(atom);
-    }, function () {
-      hover.textContent = "";
-    });
+  function atomDescription(atom, modelName) {
+    return (modelName ? modelName + " · " : "") + nameAtom(atom);
   }
-  function show(name, token, paint, mine) {
-    var status = field(name, ".atom-status");
+  function pinAtom(name, atom, modelName) {
+    var viewer = viewers[name];
     var hover = field(name, ".atom-hover");
-    var viewer = viewerFor(name);
-    if (!viewer) {
-      status.textContent = "The 3D viewer did not load.";
-      return;
+    clearPin(viewer);
+    if (atom) {
+      viewer._atomPin = atom;
+      viewer._atomLabel = secondary.addLabel(viewer, atom);
     }
-    if (hover) hover.textContent = "";
-    status.hidden = false;
-    status.textContent = "Loading atoms…";
-    load(token).then(function (text) {
-      if (mine !== ticket) return;
-      viewer.clear();
-      viewer.addModel(text, "cif", {altLoc: "*"});
-      viewer.setStyle({}, {});
-      var painted = paint(viewer);
-      if (!painted) {
-        forget(viewer);
-        viewer.clear();
-        viewer.render();
-        status.hidden = false;
-        status.textContent = "This view has no atoms to draw.";
-        return;
-      }
-      frame(viewer, painted);
-      watch(viewer, painted, status, hover);
-      viewer.resize();
-      viewer.render();
-    }).catch(function () {
-      if (mine !== ticket) return;
-      forget(viewer);
-      viewer.clear();
-      viewer.render();
-      status.hidden = false;
-      status.textContent = "This structure could not be loaded.";
+    hover.dataset.pinned = atom ? atomDescription(atom, modelName) : "";
+    hover.textContent = hover.dataset.pinned;
+    viewer.render();
+  }
+  function watch(name, painted, model, payload, modelName) {
+    if (!painted) return [];
+    var viewer = viewers[name];
+    var hover = field(name, ".atom-hover");
+    var scene = scenes[name];
+    viewer.setHoverable(painted.sel, true, function (atom) {
+      if (scenes[name] === scene) hover.textContent = atomDescription(atom, modelName);
+    }, function () {
+      if (scenes[name] === scene) hover.textContent = hover.dataset.pinned || "";
+    });
+    viewer.setClickable(painted.sel, true, function (atom) {
+      if (scenes[name] !== scene) return;
+      var pinned = viewer._atomPin === atom ? null : atom;
+      navigators[name].select(pinned);
+      pinAtom(name, pinned, modelName);
+    });
+    var entries = secondary.residues(model, payload.secondary_residues, painted.atoms);
+    if (!modelName) return entries;
+    return entries.map(function (entry) {
+      return Object.assign({}, entry, {text: modelName + " · " + entry.text, modelName: modelName});
     });
   }
-  function overlay(name, item, which) {
-    var token = item[which + "_token"];
-    var detail = field(name, ".atom-detail");
+  function show(name, tokens, paint, mine) {
     var status = field(name, ".atom-status");
-    detail.textContent = item[which + "_detail"] || "";
-    if (!token) {
-      blank(name, item[which + "_detail"] || "No model retrieved yet.");
-      return;
-    }
-    var mine = ++ticket;
     var viewer = viewerFor(name);
     if (!viewer) {
       status.textContent = "The 3D viewer did not load.";
@@ -569,45 +646,102 @@ _VIEWER_SCRIPT = """
     }
     status.hidden = false;
     status.textContent = "Loading atoms…";
-    // Both structures before either is painted: a model added after styling
-    // is drawn with the default style and reads as a third thing on screen.
-    Promise.all([load(item.complex_token), load(token)]).then(function (both) {
+    var failure = tokens.length > 1 ? "That model could not be drawn." : "This structure could not be loaded.";
+    Promise.all(tokens.map(load)).then(function (payloads) {
       if (mine !== ticket) return;
-      viewer.clear();
-      viewer.addModel(both[0], "cif", {altLoc: "*"});
-      var retrieved = viewer.addModel(both[1], "cif", {altLoc: "*"});
-      viewer.setStyle({}, {});
-      var own = null;
-      if (which === "af2c" || which === "af3c") {
-        // The complex panes draw both of this run's chains, because the
-        // question is whether the whole thing was reproduced.
-        if (item.target_chains.length) paintAtoms(viewer, item.target_chains, "grayCarbon");
-        own = item.binder_chains.length
-          ? paintAtoms(viewer, item.binder_chains, "darkgreenCarbon")
-          : null;
-      } else if (item.binder_chains.length) {
-        own = paintAtoms(viewer, item.binder_chains, "darkgreenCarbon");
+      var choices = payloads.map(payload => secondary.modelIds(payload));
+      var selected = choices.map(ids => ids[0]);
+      var layerNames = tokens.length > 1 ? ["This run", "Retrieved model"] : [""];
+      function drawModels() {
+        if (mine !== ticket) return;
+        try {
+          clearScene(name);
+          scenes[name] = {};
+          var models = payloads.map((payload, i) =>
+            secondary.addModel(viewer, payload, selected[i], {altLoc: "*"}));
+          viewer.setStyle({}, {});
+          var layers = paint(viewer, models);
+          var visible = combined(layers);
+          if (!visible) {
+            blank(name, "This view has no atoms to draw.");
+            return;
+          }
+          var entries = layers.flatMap(function (layer, i) {
+            var description = layerNames[i];
+            if (selected[i]) description += (description ? " · " : "") + "Model " + secondary.displayId(selected[i]);
+            return watch(name, layer, models[i], payloads[i], description);
+          });
+          navigators[name].setEntries(entries);
+          registerColors(name, layers, function () { paint(viewer, models); });
+          frame(viewer, visible);
+          viewer.resize();
+          viewer.render();
+        } catch (error) {
+          blank(name, failure);
+        }
       }
-      var sel = {model: retrieved};
-      viewer.setStyle(sel, appearance(viewer, sel, "blueCarbon"));
-      var painted = own || {sel: sel, count: 1};
-      frame(viewer, {sel: {}, count: 1});
-      watch(viewer, painted, status, field(name, ".atom-hover"));
-      viewer.resize();
-      viewer.render();
+      var controls = field(name, ".atom-models");
+      choices.forEach(function (ids, i) {
+        if (ids.length < 2) return;
+        var label = document.createElement("label");
+        label.textContent = layerNames.length === 1 ? "Model" : i === 0 ? "Model from this run" : "Retrieved model";
+        var select = document.createElement("select");
+        select.setAttribute("aria-describedby", "atom-" + name + "-caption");
+        for (const id of ids) {
+          var option = document.createElement("option");
+          option.value = id;
+          option.textContent = secondary.displayId(id);
+          select.appendChild(option);
+        }
+        select.value = selected[i];
+        select.addEventListener("change", function () {
+          if (mine !== ticket || !ids.includes(select.value) || selected[i] === select.value) return;
+          selected[i] = select.value;
+          drawModels();
+        });
+        label.appendChild(select);
+        controls.appendChild(label);
+        controls.hidden = false;
+      });
+      if (!controls.hidden && tokens.length > 1 && field(name, ".atom-detail").textContent) {
+        var note = document.createElement("small");
+        note.textContent = "The comparison above uses the alignment recorded at retrieval.";
+        controls.appendChild(note);
+      }
+      drawModels();
     }).catch(function () {
-      if (mine !== ticket) return;
-      forget(viewer);
-      viewer.clear();
-      viewer.render();
-      status.hidden = false;
-      status.textContent = "That model could not be drawn.";
+      if (mine === ticket) blank(name, failure);
     });
+  }
+  function overlay(name, item, mine) {
+    var token = item[name + "_token"];
+    var detail = field(name, ".atom-detail");
+    detail.textContent = item[name + "_detail"] || "";
+    if (!token) {
+      blank(name, item[name + "_detail"] || "No model retrieved yet.");
+      return;
+    }
+    show(name, [item.complex_token, token], function (viewer, models) {
+      var own = combined([
+        (name === "af2c" || name === "af3c") && item.target_chains.length &&
+          paintAtoms(viewer, item.target_chains, "grayCarbon", models[0]),
+        item.binder_chains.length && paintAtoms(viewer, item.binder_chains, "darkgreenCarbon", models[0])
+      ]);
+      return [own, paintAtoms(viewer, null, "blueCarbon", models[1], true)];
+    }, mine);
   }
   function draw(index) {
     var item = catalog[index];
     var mine = ++ticket;
     if (!item) return;
+    // Captions identify the new sample immediately. Retire its predecessor's
+    // atoms and callbacks before the new requests have a chance to settle.
+    names.forEach(function (name) {
+      var controls = field(name, ".atom-models");
+      controls.hidden = true;
+      controls.replaceChildren();
+      blank(name, "Loading atoms…");
+    });
     if (title) {
       var named = item.sample && item.title ? item.sample + " — " + item.title : "";
       title.textContent = named || item.sample || item.title || "";
@@ -619,20 +753,17 @@ _VIEWER_SCRIPT = """
     field("complex", ".atom-detail").textContent = complexLine.join(" · ");
     field("binder", ".atom-detail").textContent = chainLine(item.binder_chains);
     if (!item.disease_chains.length) blank("disease", "This view has no atoms to draw.");
-    else show("disease", item.disease_token, function (viewer) {
-      return paintAtoms(viewer, item.disease_chains, "grayCarbon");
+    else show("disease", [item.disease_token], function (viewer) {
+      return [paintAtoms(viewer, item.disease_chains, "grayCarbon")];
     }, mine);
-    show("complex", item.complex_token, function (viewer) {
-      return paintComplex(viewer, item);
+    show("complex", [item.complex_token], function (viewer) {
+      return [paintComplex(viewer, item)];
     }, mine);
     if (!item.binder_chains.length) blank("binder", "This view has no atoms to draw.");
-    else show("binder", item.complex_token, function (viewer) {
-      return paintAtoms(viewer, item.binder_chains, "darkgreenCarbon");
+    else show("binder", [item.complex_token], function (viewer) {
+      return [paintAtoms(viewer, item.binder_chains, "darkgreenCarbon")];
     }, mine);
-    overlay("af2", item, "af2");
-    overlay("af3", item, "af3");
-    overlay("af2c", item, "af2c");
-    overlay("af3c", item, "af3c");
+    ["af2", "af3", "af2c", "af3c"].forEach(function (name) { overlay(name, item, mine); });
   }
   function resizeAll() {
     Object.keys(viewers).forEach(function (name) {
@@ -640,15 +771,26 @@ _VIEWER_SCRIPT = """
       viewers[name].render();
     });
   }
-  var names = ["disease", "complex", "binder"];
-  var buttons = document.querySelectorAll(".atom-views .atom-reset");
-  for (var b = 0; b < buttons.length && b < names.length; b++) {
-    (function (name) {
-      buttons[b].addEventListener("click", function () {
-        restore(viewers[name]);
-      });
-    })(names[b]);
+  var names = Object.keys(stages);
+  names.forEach(function (name) {
+    var root = field(name, "[data-secondary-navigator]");
+    root.querySelector("[data-secondary-position]").setAttribute("aria-describedby", "atom-" + name + "-caption");
+    navigators[name] = secondary.navigator(root, function (entry) {
+      if (viewers[name]) pinAtom(name, entry && entry.atom, entry && entry.modelName);
+    });
+    field(name, ".atom-reset").addEventListener("click", function () { restore(viewers[name]); });
+  });
+  function updateColors() {
+    var bySecondary = colorMode.value === "secondary";
+    document.querySelectorAll("[data-role-colors]").forEach(function (node) { node.hidden = bySecondary; });
+    document.querySelectorAll("[data-secondary-colors]").forEach(function (node) { node.hidden = !bySecondary; });
+    Object.keys(repaint).forEach(function (name) {
+      repaint[name]();
+      viewers[name].render();
+    });
   }
+  colorMode.addEventListener("change", updateColors);
+  updateColors();
   if (picker) picker.addEventListener("change", function () { draw(Number(picker.value)); });
   draw(0);
   window.addEventListener("resize", resizeAll);

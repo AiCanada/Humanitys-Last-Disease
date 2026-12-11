@@ -18,6 +18,7 @@ from rfproteina.transforms.design_task import (
     UnconditionalTask,
 )
 from rfproteina.utils.coordinate_transfer import (
+    _assign_coordinate_rows,
     _standardize_order_for_transfer,
     copy_generated_coordinates_to_input,
 )
@@ -42,6 +43,24 @@ def test_atom_order_fallback_preserves_ccd_order_and_nonstandard_atoms(monkeypat
     atoms.atom_name[1] = "CA"
     with pytest.raises(struc.BadStructureError, match="duplicate atom 'CA'"):
         _standardize_order_for_transfer(atoms)
+
+
+@pytest.mark.parametrize("source_mask", [np.array([True, True]), np.array([False, True])])
+def test_coordinate_row_fallback_matches_vectorized_assignment(source_mask):
+    class AxisFailArray(np.ndarray):
+        def __setitem__(self, key, value):
+            if isinstance(key, np.ndarray) and key.dtype == bool:
+                raise ValueError("input operand has more dimensions than allowed by the axis remapping")
+            super().__setitem__(key, value)
+
+    source = np.arange(6, dtype=float).reshape(2, 3)
+    target = np.full((4, 3), -1.0)
+    target_mask = np.array([False, True, True, False])
+    expected = target.copy()
+    expected[target_mask] = source[source_mask]
+    fallback = target.view(AxisFailArray)
+    _assign_coordinate_rows(fallback, target_mask, source, source_mask)
+    assert np.array_equal(fallback, expected)
 
 
 def apply_test_mutations(atom_array: AtomArray, skip_mask: np.ndarray | None = None) -> AtomArray:

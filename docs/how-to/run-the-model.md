@@ -69,6 +69,25 @@ It documents all three ways to run inference, which are an in tree experiment co
 overrides, and a config file anywhere on the filesystem.
 :::
 
+### Checking generation and screening progress
+
+Run `human campaign-status ./runs/monomers` to inspect one output directory.
+Add `--watch 60` to check every minute and print changes. For a directory
+containing several runs, status reports each one separately.
+
+Check `coverage_basis` before using the counts to decide whether a run finished.
+With `planned_paths`, the run's `generation_plan.json` identifies the requested
+outputs under `inference_samples`. Status reports missing, extra, and unreadable
+files separately. `count_only` means the requested total is known but individual
+output paths are unavailable. `unknown` means the requested total is unavailable.
+For a run without a plan, pass `--expected 10` if you know the requested total.
+
+Status counts a screen record against the output it measured. For records with
+a recorded CIF text digest, replacing the output under the same name makes the
+earlier record stale. A matching screen record can still have untested endpoints.
+Registered campaigns can be inspected by passing the campaign directory or its
+`campaign.sqlite` file.
+
 ## Recycling schedules
 
 Select a task-specific `recycle_strategy` below. All presets use 60 sampling steps;

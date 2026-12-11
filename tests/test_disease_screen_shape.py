@@ -16,6 +16,8 @@ key to `SCREEN_REQUIRED_KEYS` or `SCREEN_OPTIONAL_KEYS` in `screen.py`, add it
 to the matching literal below, and raise `SCREEN_VERSION`.
 """
 
+import gzip
+import hashlib
 import json
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from rfproteina.disease.screen import (
     SCREEN_OPTIONAL_KEYS,
     SCREEN_REQUIRED_KEYS,
     SCREEN_VERSION,
+    format_screen_lines,
     screen_generation,
 )
 from tests.helpers.disease import (
@@ -34,7 +37,7 @@ from tests.helpers.disease import (
 )
 
 #: Raised whenever the screen shape or a stored field's meaning changes.
-_EXPECTED_VERSION = 20
+_EXPECTED_VERSION = 21
 
 _REQUIRED = (
     "bar",
@@ -82,6 +85,8 @@ _OPTIONAL = (
     "protein_sol",
     "qupkake",
     "replaced",
+    "requested_designs",
+    "requested_designs_blocker",
     "sequence_liability",
     "sygma",
     "synthesis",
@@ -186,3 +191,48 @@ def test_the_version_is_written_into_the_file(tmp_path: Path) -> None:
     screen_generation(output, binder_kind="protein", target_id="P05113")
     stored = json.loads((output / "screen.json").read_text(encoding="utf-8"))
     assert stored["screen_version"] == _EXPECTED_VERSION
+
+
+@pytest.mark.parametrize("recorded", [0, 1, 3])
+def test_screen_displays_recorded_samples_of_requested_total(tmp_path: Path, recorded: int) -> None:
+    from rfproteina.disease.generation_run_status import generation_run_status
+    from rfproteina.inference_utils.generation_plan import write_generation_plan
+
+    output = _build(tmp_path, "planned", {f"binder_{i}": _PROTEIN for i in range(recorded)})
+    write_generation_plan(output, input_examples=1, replicates_per_example=3)
+    record = screen_generation(output, binder_kind="other", target_id="example")
+    assert record["requested_designs"] == 3
+    assert len(record["samples"]) == recorded
+    assert f"Recorded {recorded} of 3 requested samples" in " ".join(format_screen_lines("entry", "A", record))
+    coverage = generation_run_status(output)["screening"]
+    assert coverage["verified_digest"] == recorded
+    assert coverage["missing_requested"] == 3 - recorded
+
+
+def test_digest_covers_decoded_design_text_and_missing_plan_preserves_display(tmp_path: Path) -> None:
+    output = _build(tmp_path, "legacy", {"binder_0": _PROTEIN})
+    design = output / "inference_samples/binder_0/binder_0_generated.cif"
+    measured_text = design.read_text(encoding="utf-8") + "# café\n"
+    design.with_suffix(".cif.gz").write_bytes(gzip.compress(measured_text.encode("utf-8")))
+    design.unlink()
+    record = screen_generation(output, binder_kind="other", target_id="example")
+    assert record["samples"][0]["design_text_sha256"] == hashlib.sha256(measured_text.encode("utf-8")).hexdigest()
+    assert "requested_designs" not in record and "requested_designs_blocker" not in record
+    assert "requested samples" not in " ".join(format_screen_lines("entry", "A", record))
+
+
+@pytest.mark.parametrize(
+    ("plan", "blocker"),
+    [
+        ("{", "generation_plan_unreadable"),
+        ('{"schema_version": 1, "requested_designs": null}', "requested_count_unspecified"),
+    ],
+)
+def test_unavailable_count_preserves_the_screen_and_explains_missing_denominator(tmp_path: Path, plan, blocker) -> None:
+    output = _build(tmp_path, "unknown_count", {"binder_0": _PROTEIN}, files={"generation_plan.json": plan})
+    record = screen_generation(output, binder_kind="other", target_id="example")
+    assert json.loads((output / "screen.json").read_text(encoding="utf-8")) == record
+    assert len(record["samples"]) == 1
+    assert "requested_designs" not in record
+    assert record["requested_designs_blocker"] == blocker
+    assert "Recorded 1 sample, requested count unavailable" in " ".join(format_screen_lines("entry", "A", record))

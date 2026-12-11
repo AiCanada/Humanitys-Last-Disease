@@ -117,10 +117,12 @@ from rfproteina.disease.results_actions import RETRIEVE_AF2 as RESULTS_AF2
 from rfproteina.disease.results_actions import RETRIEVE_AF2C as RESULTS_AF2C
 from rfproteina.disease.results_actions import RETRIEVE_AF3 as RESULTS_AF3_IMPORT
 from rfproteina.disease.results_actions import RETRIEVE_AF3C as RESULTS_AF3C
+from rfproteina.disease.results_compare import looks_like_pdb
 from rfproteina.disease.screen import SCREEN_LISTING_PREFIX, _canonical_kind, screen_reports_for_directory
 from rfproteina.disease.screen_board import catalogue_snapshot_html, render_closing
 from rfproteina.disease.screen_selection import PROTEIN
 from rfproteina.disease.screen_selection import Choice as ScreenChoice
+from rfproteina.disease.secondary_structure import secondary_structure_view
 from rfproteina.disease.shards import GENERATION_MODELS
 from rfproteina.disease.structure_view import (
     StructureTrio,
@@ -2232,6 +2234,7 @@ class BrowserSession:
         #: Token to the CIF it may serve. The page never receives the path.
         self._files: dict[str, Path] = {}
         self._file_bytes: dict[str, bytes] = {}
+        self._structure_generation = 0
         self._path_tokens: dict[Path, str] = {}
         self._catalog: list[dict[str, object]] = []
         self._validation_runs: tuple[Path, ...] = ()
@@ -2352,8 +2355,10 @@ class BrowserSession:
         with self._lock:
             self._closing.clear()
             self._screens.clear()
+            self._structure_generation += 1
             self._files.clear()
             self._file_bytes.clear()
+            self._text_bytes.clear()
             self._path_tokens.clear()
             self._catalog.clear()
             self._validation_runs = ()
@@ -2741,7 +2746,7 @@ class BrowserSession:
                 self._catalog.append(catalog_entry(trio, disease, complex_token))
 
     def structure_bytes(self, token: str) -> bytes | None:
-        """The CIF registered under ``token``. Any other token is refused."""
+        """The coordinates registered under ``token``. Any other token is refused."""
         if _STRUCTURE_TOKEN.fullmatch(token) is None:
             return None
         with self._lock:
@@ -2751,6 +2756,7 @@ class BrowserSession:
             path = self._files.get(token)
             if path is None:
                 return None
+            generation = self._structure_generation
             cached = self._file_bytes.get(token)
         if cached is not None:
             return cached
@@ -2769,10 +2775,24 @@ class BrowserSession:
         if data is None:
             return None
         with self._lock:
-            if token not in self._files:
+            if generation != self._structure_generation or self._files.get(token) != path:
                 return None
-            self._file_bytes[token] = data
-        return data
+            return self._file_bytes.setdefault(token, data)
+
+    def structure_view(self, token: str) -> dict[str, object] | None:
+        """Annotate a coordinate snapshot and return it only to its originating run."""
+        with self._lock:
+            generation = self._structure_generation
+        data = self.structure_bytes(token)
+        if data is None:
+            return None
+        try:
+            text = data.decode("utf-8-sig")
+            view = {"cif": text, **secondary_structure_view(text)}
+        except ValueError:
+            return None
+        with self._lock:
+            return view if generation == self._structure_generation else None
 
     def token_for_text(self, text: str) -> str | None:
         """A token serving ``text`` straight from memory.
@@ -2806,7 +2826,7 @@ class BrowserSession:
         if token is not None:
             return token
         token = secrets.token_hex(8)
-        while token in self._files:
+        while token in self._files or token in self._text_bytes:
             token = secrets.token_hex(8)
         self._files[token] = resolved
         self._path_tokens[resolved] = token
@@ -2971,12 +2991,20 @@ class BrowserSession:
                         return
                     self._send(evidence, "application/json")
                     return
+                if path.startswith("/structure/view/"):
+                    view = session.structure_view(path.removeprefix("/structure/view/"))
+                    if view is None:
+                        self._missing()
+                        return
+                    self._send(json.dumps(view).encode("utf-8"), "application/json")
+                    return
                 if path.startswith("/structure/"):
                     payload = session.structure_bytes(path.removeprefix("/structure/"))
                     if payload is None:
                         self._missing()
                         return
-                    self._send(payload, "chemical/x-mmcif")
+                    pdb = looks_like_pdb(payload.decode("utf-8-sig", errors="replace"))
+                    self._send(payload, "chemical/x-pdb" if pdb else "chemical/x-mmcif")
                     return
                 if path == "/progress":
                     body = json.dumps(session.progress()).encode("utf-8")

@@ -99,6 +99,38 @@ def _standardize_order_for_transfer(atom_array: AtomArray) -> np.ndarray:
     return indices
 
 
+def _assign_coordinate_rows(
+    target: np.ndarray,
+    target_mask: np.ndarray,
+    source: np.ndarray,
+    source_mask: np.ndarray,
+) -> None:
+    """Copy selected rows, retaining single-row broadcasting on an indexing failure."""
+    try:
+        target[target_mask] = source[source_mask]
+        return
+    except ValueError as exc:
+        if str(exc) != "input operand has more dimensions than allowed by the axis remapping":
+            raise
+
+    if target.ndim != 2 or source.ndim != 2 or target.shape[1:] != source.shape[1:]:
+        raise ValueError("Coordinate rows must have identical dimensionality")
+    if any(
+        mask.dtype.kind != "b" or mask.shape != (coords.shape[0],)
+        for mask, coords in ((target_mask, target), (source_mask, source))
+    ):
+        raise ValueError("Expected one boolean selection value per coordinate row")
+    destination = [i for i, selected in enumerate(target_mask) if selected]
+    origin = [i for i, selected in enumerate(source_mask) if selected]
+    if len(origin) == 1:
+        origin *= len(destination)
+    if len(destination) != len(origin):
+        raise ValueError("Cannot assign different numbers of selected coordinate rows")
+    for dst, src in zip(destination, origin, strict=True):
+        for axis in range(target.shape[1]):
+            target[dst, axis] = source[src, axis]
+
+
 def _copy_coords_by_atom_name(
     source_array: AtomArray,
     source_mask: np.ndarray,
@@ -116,7 +148,7 @@ def _copy_coords_by_atom_name(
 
         source_atom_mask = source_mask & (source_array.atom_name == atom_name)
         target_atom_mask = target_mask & (target_array.atom_name == atom_name)
-        target_array.coord[target_atom_mask] = source_array.coord[source_atom_mask]
+        _assign_coordinate_rows(target_array.coord, target_atom_mask, source_array.coord, source_atom_mask)
 
 
 def _broadcast_src_component_residue_wise(atom_array: AtomArray) -> AtomArray:

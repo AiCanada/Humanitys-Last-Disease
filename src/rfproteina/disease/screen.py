@@ -97,6 +97,7 @@ from rfproteina.disease.threshold_provenance import (
 )
 from rfproteina.disease.toxicology import measure_toxicology
 from rfproteina.disease.vina_pose import RunPoses
+from rfproteina.inference_utils.generation_plan import PLAN_FILENAME, read_requested_designs
 from rfproteina.utils.metric_thresholds import MetricThreshold
 from rfproteina.utils.metrics_files import PENDING, PRIMARY, MetricsBlocker, job_tables, verified_sources, wide_csv_rows
 
@@ -203,7 +204,8 @@ _STRAND = "_entity_poly.pdbx_strand_id"
 # Version 18 adds optional measured peptide red-cell compatibility evidence.
 # Version 19 adds optional whole-model MolProbity geometry measurements.
 # Version 20 records the GRAVY-only sequence triage basis and retires live instability, AGGRESCAN and TNP.
-SCREEN_VERSION = 20
+# Version 21 records each measured CIF text digest and the native plan count when available.
+SCREEN_VERSION = 21
 #: Keys every screen carries, whatever the kind and whatever was supplied.
 SCREEN_REQUIRED_KEYS = frozenset(
     {
@@ -246,6 +248,8 @@ SCREEN_OPTIONAL_KEYS = frozenset(
         "nucleic_liability",
         "peptide_rbc_evidence",
         "replaced",
+        "requested_designs",
+        "requested_designs_blocker",
         "sequence_liability",
         "target_accession",
         "target_liability",
@@ -684,6 +688,14 @@ def screen_generation(
         "samples": samples,
         "requested_class": "requested_clear",
     }
+    try:
+        requested_designs = read_requested_designs(output_dir)
+        if requested_designs is not None:
+            record["requested_designs"] = requested_designs
+        elif (output_dir / PLAN_FILENAME).is_file():
+            record["requested_designs_blocker"] = "requested_count_unspecified"
+    except (OSError, ValueError):
+        record["requested_designs_blocker"] = "generation_plan_unreadable"
     if selection_record is not None:
         record["method_selection"] = selection_record
     if affinity is not None:
@@ -1469,7 +1481,9 @@ def _screenable_directory(directory: Path, filenames: Sequence[str] | None, prep
     return _is_generation_directory(directory) or (prepared is not None and prepared(directory, filenames))
 
 
-def walk_for_screens(directory: Path, *, prepared: _PreparedRun | None = None) -> Iterator[tuple[Path, list[str]]]:
+def walk_for_screens(
+    directory: Path, *, prepared: _PreparedRun | None = None, on_error: Callable[[OSError], None] | None = None
+) -> Iterator[tuple[Path, list[str]]]:
     """Every directory worth looking in beneath ``directory``, and its filenames.
 
     One traversal for the two things that need it: listing the screens already
@@ -1484,8 +1498,10 @@ def walk_for_screens(directory: Path, *, prepared: _PreparedRun | None = None) -
     if not directory.is_dir():
         return
     try:
-        walker = directory.walk(top_down=True, on_error=_ignore_screen_walk, follow_symlinks=False)
-    except OSError:
+        walker = directory.walk(top_down=True, on_error=on_error or _ignore_screen_walk, follow_symlinks=False)
+    except OSError as exc:
+        if on_error is not None:
+            on_error(exc)
         return
     try:
         root = directory.resolve()
@@ -2854,6 +2870,8 @@ def _sample_measurements(
             "sequence_identity": _optional_metric(row, _IDENTITY_COLUMN),
             "ca_rmsd": _optional_metric(row, _CA_RMSD_COLUMN),
         }
+        if text is not None:
+            item["design_text_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
         found = sequence.get("chemical_liability")
         if isinstance(found, dict):
             item["chemical_liability"] = found
@@ -4240,10 +4258,19 @@ def _skip_loop_body(lines: list[str], index: int) -> int:
 
 
 def _samples_clause(screen: Mapping[str, object]) -> str | None:
-    """Count for more than one CIF. An absent sample is not counted as true."""
+    """Show plan coverage and keep per-sample pass counts on their measured denominator."""
     samples = screen.get("samples")
-    if not isinstance(samples, list) or len(samples) < 2:
+    if not isinstance(samples, list):
         return None
+    count = len(samples)
+    requested = screen.get("requested_designs")
+    coverage = None
+    if type(requested) is int and requested >= 0:
+        coverage = f"Recorded {count} of {requested} requested {'sample' if requested == 1 else 'samples'}"
+    elif screen.get("requested_designs_blocker") in ("generation_plan_unreadable", "requested_count_unspecified"):
+        coverage = f"Recorded {count} {'sample' if count == 1 else 'samples'}, requested count unavailable"
+    if count < 2:
+        return coverage
     true_count = 0
     failed: list[str] = []
     for item in samples:
@@ -4255,7 +4282,8 @@ def _samples_clause(screen: Mapping[str, object]) -> str | None:
             name = item.get("example_id")
             if isinstance(name, str) and name:
                 failed.append(name)
-    clause = f"Samples {len(samples)}, sequence_pass {true_count} of {len(samples)}"
+    label = coverage or f"Samples {count}"
+    clause = f"{label}, sequence_pass {true_count} of {count}"
     if failed:
         clause = f"{clause}. Failed sequence_pass: {', '.join(failed)}"
     return clause

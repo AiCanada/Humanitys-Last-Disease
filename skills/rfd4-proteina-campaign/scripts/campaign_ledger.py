@@ -16,6 +16,7 @@ import operator
 import os
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import uuid
@@ -318,6 +319,40 @@ def _campaign_id(connection: sqlite3.Connection) -> str:
     return str(rows[0]["id"])
 
 
+def _verified_blob(path: Path, digest: str, size: int) -> bool:
+    """Check an existing content-addressed object before reusing it."""
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != size or _sha256(path) != digest:
+        raise ValueError(f"Archived artifact differs from its recorded content: {path.name}")
+    return True
+
+
+def _publish_blob(source: Path, destination: Path, digest: str, size: int) -> None:
+    """Publish a complete, flushed copy after checking the bytes actually copied."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
+            temporary = Path(output.name)
+            copied = hashlib.sha256()
+            with source.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    output.write(block)
+                    copied.update(block)
+            if output.tell() != size or copied.hexdigest() != digest:
+                raise ValueError(f"Artifact source changed while it was being archived: {source.name}")
+            output.flush()
+            os.fsync(output.fileno())
+        shutil.copystat(source, temporary)
+        os.replace(temporary, destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def archive_artifact(
     connection: sqlite3.Connection,
     database: str | Path,
@@ -326,25 +361,37 @@ def archive_artifact(
 ) -> str:
     """Archive a file by digest and return its artifact ID."""
     source_path = Path(source).resolve()
-    if not source_path.is_file():
+    before = source_path.stat()
+    if not stat.S_ISREG(before.st_mode):
         raise FileNotFoundError(f"Artifact does not exist: {source_path}")
     digest = _sha256(source_path)
-    existing = connection.execute("SELECT id FROM artifacts WHERE kind = ? AND sha256 = ?", (kind, digest)).fetchone()
+    after = source_path.stat()
+    if (
+        not os.path.samestat(before, after)
+        or before.st_size != after.st_size
+        or before.st_mtime_ns != after.st_mtime_ns
+        or before.st_ctime_ns != after.st_ctime_ns
+    ):
+        raise ValueError(f"Artifact source changed while it was being read: {source_path.name}")
+
+    existing = connection.execute(
+        "SELECT id, relative_path, size_bytes FROM artifacts WHERE kind = ? AND sha256 = ?", (kind, digest)
+    ).fetchone()
+    bucket = Path("artifacts") / "sha256" / digest[:2]
+    suffix = "".join(source_path.suffixes)
+    relative = bucket / f"{digest}{suffix}"
+    if existing:
+        # A replay can supply identical bytes under another filename or extension.
+        relative = Path(existing["relative_path"])
+        if relative.parent != bucket or (relative.name != digest and not relative.name.startswith(digest + ".")):
+            raise ValueError(f"Invalid content-addressed path for artifact {existing['id']}")
+        if existing["size_bytes"] != before.st_size:
+            raise ValueError(f"Incorrect size recorded for artifact {existing['id']}")
+    destination = Path(database).resolve().parent / relative
+    if not _verified_blob(destination, digest, before.st_size):
+        _publish_blob(source_path, destination, digest, before.st_size)
     if existing:
         return str(existing["id"])
-
-    suffix = "".join(source_path.suffixes)
-    relative = Path("artifacts") / "sha256" / digest[:2] / f"{digest}{suffix}"
-    destination = Path(database).resolve().parent / relative
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if not destination.exists():
-        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as handle:
-            temporary = Path(handle.name)
-        try:
-            shutil.copy2(source_path, temporary)
-            os.replace(temporary, destination)
-        finally:
-            temporary.unlink(missing_ok=True)
     artifact_id = _new_id("artifact")
     connection.execute(
         "INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -354,7 +401,7 @@ def archive_artifact(
             relative.as_posix(),
             str(source_path),
             digest,
-            source_path.stat().st_size,
+            before.st_size,
             _now(),
         ),
     )
@@ -400,6 +447,7 @@ def register_config(
     """Register an exact resolved config and optional source config."""
     resolved_artifact = archive_artifact(connection, database, resolved_config, "resolved_config")
     source_artifact = archive_artifact(connection, database, source_config, "source_config") if source_config else None
+    config_hash = connection.execute("SELECT sha256 FROM artifacts WHERE id = ?", (resolved_artifact,)).fetchone()[0]
     registered_id = config_id or _new_id("config")
     connection.execute(
         "INSERT INTO config_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -410,7 +458,7 @@ def register_config(
             resolved_artifact,
             source_artifact,
             json.dumps(list(overrides), separators=(",", ":")),
-            _sha256(Path(resolved_config)),
+            config_hash,
             _now(),
         ),
     )
@@ -608,28 +656,57 @@ def _event_path(base_dir: Path, value: str | Path) -> Path:
     return path.resolve() if path.is_absolute() else (base_dir / path).resolve()
 
 
+class _EventError(ValueError):
+    """An event diagnostic safe to display without disclosing its payload."""
+
+
+def _import_event(connection: sqlite3.Connection, database: str | Path, base_dir: Path, line: bytes) -> str:
+    """Apply a new event or recognize its exact replay."""
+    try:
+        payload = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise _EventError("expected a UTF-8 JSON object") from None
+    if not isinstance(payload, dict):
+        raise _EventError("expected a JSON object")
+    event_id = str(payload.get("event_id") or "")
+    event_type = str(payload.get("type") or "")
+    if not event_id or not event_type:
+        raise _EventError("event_id and type are required")
+    # Match the canonical encoding used by existing ledgers.
+    serialized = json.dumps(payload, sort_keys=True)
+    existing = connection.execute("SELECT payload_json FROM imported_events WHERE event_id = ?", (event_id,)).fetchone()
+    if existing is not None:
+        if existing["payload_json"] != serialized:
+            raise _EventError("event_id was already imported with different content")
+        return "skipped"
+    _apply_event(connection, database, payload, base_dir)
+    connection.execute("INSERT INTO imported_events VALUES (?, ?, ?, ?)", (event_id, event_type, serialized, _now()))
+    return "imported"
+
+
 def ingest_events(connection: sqlite3.Connection, database: str | Path, events_file: str | Path) -> dict[str, int]:
     """Import one JSONL worker event stream transactionally and idempotently."""
     event_path = Path(events_file).resolve()
     counts = {"imported": 0, "skipped": 0}
-    with event_path.open() as handle, connection:
+    with event_path.open("rb") as handle, connection:
         for line_number, line in enumerate(handle, start=1):
             if not line.strip():
                 continue
-            payload = json.loads(line)
-            event_id = str(payload.get("event_id") or "")
-            event_type = str(payload.get("type") or "")
-            if not event_id or not event_type:
-                raise ValueError(f"{event_path}:{line_number}: event_id and type are required")
-            if connection.execute("SELECT 1 FROM imported_events WHERE event_id = ?", (event_id,)).fetchone():
-                counts["skipped"] += 1
-                continue
-            _apply_event(connection, database, payload, event_path.parent)
-            connection.execute(
-                "INSERT INTO imported_events VALUES (?, ?, ?, ?)",
-                (event_id, event_type, json.dumps(payload, sort_keys=True), _now()),
-            )
-            counts["imported"] += 1
+            location = f"{event_path.name}:{line_number}"
+            try:
+                outcome = _import_event(connection, database, event_path.parent, line)
+            except _EventError as exc:
+                raise _EventError(f"{location}: {exc}") from None
+            except KeyError as exc:
+                raise _EventError(f"{location}: missing required field {exc}") from None
+            except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+                raise _EventError(f"{location}: invalid event field") from None
+            except OSError as exc:
+                raise _EventError(f"{location}: artifact I/O failed ({type(exc).__name__})") from None
+            except sqlite3.Error as exc:
+                reason = getattr(exc, "sqlite_errorname", type(exc).__name__)
+                raise _EventError(f"{location}: ledger write failed ({reason})") from None
+            counts[outcome] += 1
     return counts
 
 
@@ -666,11 +743,15 @@ def _apply_event(
     elif event_type == "run_status":
         fields = {key: payload[key] for key in ("status", "started_at", "finished_at", "gpu_hours") if key in payload}
         if not fields:
-            raise ValueError("run_status event has no status fields")
+            raise _EventError("run_status event has no status fields")
         assignments = ", ".join(f"{key} = ?" for key in fields)
-        connection.execute(f"UPDATE runs SET {assignments} WHERE id = ?", (*fields.values(), payload["run_id"]))
+        update = connection.execute(
+            f"UPDATE runs SET {assignments} WHERE id = ?", (*fields.values(), payload["run_id"])
+        )
+        if update.rowcount != 1:
+            raise _EventError("run_status references an unknown run_id")
     else:
-        raise ValueError(f"Unsupported event type: {event_type}")
+        raise _EventError("unsupported event type")
 
 
 def register_criteria(connection: sqlite3.Connection, definition: Mapping[str, Any]) -> str:
@@ -1031,6 +1112,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             _json_print({"output": str(export_metrics(connection, args.output))})
         elif args.command_name == "show-design":
             _json_print(show_design(connection, args.design_id))
+    except _EventError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     finally:
         connection.close()
     return 0

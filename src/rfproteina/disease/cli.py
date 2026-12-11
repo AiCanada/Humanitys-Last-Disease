@@ -248,7 +248,9 @@ def _print_structures(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="human")
+    parser = argparse.ArgumentParser(
+        prog="human", epilog="Inspect generation and screening progress with human campaign-status --help."
+    )
     parser.add_argument("--catalog", type=Path, help="Local disease catalog JSON. Skips the disease search.")
     search_mode = parser.add_mutually_exclusive_group()
     search_mode.add_argument("--disease", help="Disease name. Prompted when omitted.")
@@ -747,6 +749,10 @@ def main(
     report: Report | None = None,
 ) -> int:
     supplied = sys.argv[1:] if argv is None else argv
+    if supplied[:1] == ["campaign-status"]:
+        from rfproteina.disease.campaign_status import main as campaign_status_main
+
+        return campaign_status_main(supplied[1:])
     preview_requested = "--preview-hotspots" in supplied
     output = sys.stdout
 

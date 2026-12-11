@@ -94,9 +94,13 @@ def save_generation(
     folder_name = archive_segment(source_stem, "generation")
     parent = generation_archive_root(out_dir) / disease_folder / target_folder
     parent.mkdir(parents=True, exist_ok=True)
-    dest = _unique_directory(parent, folder_name)
-    dest.mkdir()
-    if output_dir is not None and output_dir.is_dir() and not _contains(output_dir, dest):
+    dest = _reserve_directory(parent, folder_name)
+    if (
+        output_dir is not None
+        and not _is_link(output_dir)
+        and output_dir.is_dir()
+        and not _contains(output_dir, dest)
+    ):
         _copy_children(output_dir, dest)
     _copy_inputs(Path(out_dir), source_stem, dest)
     scrubbed = _scrub_archived_text(dest)
@@ -137,13 +141,13 @@ def _scrub_archived_text(dest: Path) -> int:
     under into ``_entry.author``, so that one value is replaced with the mmCIF
     null and the rest of the file is left as it was written.
 
-    A symlink is skipped rather than followed. ``copytree`` preserves them, and
-    writing through one would edit a file outside the archive entirely.
+    A link is skipped rather than followed. Writing through one could edit a
+    file outside the archive.
     """
     cleaned = 0
     for path in sorted(dest.rglob("*")):
         suffix = path.suffix.casefold()
-        if path.is_symlink() or suffix not in _SCRUBBED_SUFFIXES | _AUTHOR_SUFFIXES:
+        if _is_link(path) or suffix not in _SCRUBBED_SUFFIXES | _AUTHOR_SUFFIXES:
             continue
         try:
             if not path.is_file() or path.stat().st_size > _SCRUB_LIMIT:
@@ -180,17 +184,16 @@ def _run_id(parts: Sequence[str]) -> str:
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
-def _unique_directory(parent: Path, name: str) -> Path:
-    """A new directory name. An existing generation is kept."""
-    candidate = parent / name
-    if not candidate.exists():
+def _reserve_directory(parent: Path, name: str) -> Path:
+    """Create the first free archive directory without racing another save."""
+    for number in range(1, 10001):
+        candidate = parent / (name if number == 1 else f"{name}-{number}")
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            continue
         return candidate
-    number = 2
-    while (parent / f"{name}-{number}").exists():
-        number += 1
-        if number > 10000:
-            raise OSError(f"No free archive folder for {name}.")
-    return parent / f"{name}-{number}"
+    raise OSError(f"No free archive folder for {name}.")
 
 
 def _contains(parent: Path, child: Path) -> bool:
@@ -201,14 +204,23 @@ def _contains(parent: Path, child: Path) -> bool:
     return True
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _ignored_links(directory: str, names: list[str]) -> set[str]:
+    parent = Path(directory)
+    return {name for name in names if _is_link(parent / name)}
+
+
 def _copy_children(source: Path, dest: Path) -> None:
     for child in source.iterdir():
         target = dest / child.name
-        if target.exists():
+        if _is_link(child) or target.exists():
             continue
         if child.is_dir():
-            shutil.copytree(child, target, symlinks=True)
-        elif child.is_file() or child.is_symlink():
+            shutil.copytree(child, target, symlinks=True, ignore=_ignored_links)
+        elif child.is_file():
             shutil.copy2(child, target, follow_symlinks=False)
 
 
@@ -226,5 +238,5 @@ def _copy_inputs(out_dir: Path, stem: str, dest: Path) -> None:
     ):
         source = out_dir / name
         target = dest / name
-        if source.is_file() and not target.exists() and not _contains(dest, source):
-            shutil.copy2(source, target)
+        if not _is_link(source) and source.is_file() and not target.exists() and not _contains(dest, source):
+            shutil.copy2(source, target, follow_symlinks=False)

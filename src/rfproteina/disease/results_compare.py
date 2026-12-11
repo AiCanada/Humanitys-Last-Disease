@@ -140,7 +140,7 @@ def looks_like_pdb(text: str) -> bool:
     """
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped.startswith(("data_", "loop_", "_atom_site.")):
+        if stripped.lower().startswith(("data_", "loop_", "_atom_site.")):
             return False
         if stripped.startswith(("ATOM  ", "HETATM", "MODEL ", "HEADER", "TITLE ")):
             return True

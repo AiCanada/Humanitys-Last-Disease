@@ -83,6 +83,44 @@ def _expect_missing(url: str) -> None:
     raise AssertionError(url)
 
 
+def test_pdb_source_pane_includes_its_ligand_and_excludes_other_author_chains(tmp_path: Path) -> None:
+    output, disease = _prepare(tmp_path, "pdb-source")
+    source = disease.with_suffix(".PDB")
+    source.write_text(
+        "ATOM      1  CA  ALA C   1       1.000   2.000   3.000  1.00 20.00           C\nTER\n"
+        "HETATM    7 CA    CA C 201      12.000  13.000  14.000  1.00 20.00          CA\n"
+        "HETATM    8 ZN    ZN D 202      22.000  23.000  24.000  1.00 20.00          ZN\nEND\n",
+        encoding="ascii",
+    )
+    (tmp_path / "pdb-source.yaml").write_text(_SPEC.replace(disease.name, source.name), encoding="utf-8")
+    trio = structure_trios(output, entry_id="fixture", chain="C")[0]
+    assert trio.disease_file == source and len(trio.disease_chains) == 2
+    session = BrowserSession(opener=lambda _url: None)
+    session.note_structures([trio])
+    token = _catalog(session.done_page())[0]["disease_token"]
+    assert session.structure_bytes(token) == source.read_bytes()
+    view = session.structure_view(token)
+    assert view is not None
+    visible = {row[6] for row in view["component_residues"] if row[2] in trio.disease_chains}
+    assert visible == {"CA"}
+
+
+def test_reset_revokes_structures_during_annotation(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = BrowserSession(opener=lambda _url: None)
+    pasted = _atoms(_polymer("B", "B"))
+    token = session.token_for_text(pasted)
+    assert token is not None
+
+    def reset_during_annotation(text: str) -> dict[str, list[object]]:
+        assert text == pasted
+        session.clear_closing()
+        return {"secondary_structure": [], "secondary_residues": []}
+
+    monkeypatch.setattr("rfproteina.disease.ui.secondary_structure_view", reset_during_annotation)
+    assert session.structure_view(token) is None
+    assert session.structure_bytes(token) is None
+
+
 def test_the_disease_view_uses_the_conditioned_label_chain(tmp_path: Path) -> None:
     output, disease = _prepare(tmp_path, "hidden-output")
     trios = structure_trios(output, entry_id="1EGF", chain="1")
@@ -250,6 +288,8 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
     assert 'type="button"' in section
     assert "atom-reset" in section
     assert "Reset view" in section
+    assert '<option value="secondary">Protein secondary structure</option>' in section
+    assert 'id="atom-color-mode"' in section
     assert "#a9a9a9" in section
     assert "#006400" in section
     assert "#ffa500" in section
@@ -290,6 +330,11 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
         assert disease_body == disease.read_bytes()
         assert b"ZZMARK" in disease_body
         assert b"BBMARK" not in disease_body
+        with urllib.request.urlopen(f"{base}/structure/view/{disease_token}", timeout=5) as response:
+            assert response.headers.get_content_type() == "application/json"
+            view = json.load(response)
+        assert view["cif"] == disease_body.decode("utf-8")
+        assert isinstance(view["secondary_structure"], list)
         with urllib.request.urlopen(f"{base}/structure/{complex_token}", timeout=5) as response:
             complex_body = response.read()
         assert b"BBMARK" in complex_body
@@ -303,12 +348,15 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
         assert session.structure_bytes("A" * 16) is None
         _expect_missing(f"{base}/structure/not-a-token")
         _expect_missing(f"{base}/structure/abcdef0123456789")
+        _expect_missing(f"{base}/structure/view/not-a-token")
+        _expect_missing(f"{base}/structure/view/abcdef0123456789")
         session.clear_closing()
         cleared = session.done_page()
         assert "Return to the terminal." in cleared
         assert "Disease structure" not in cleared
         assert session.structure_bytes(disease_token) is None
         _expect_missing(f"{base}/structure/{disease_token}")
+        _expect_missing(f"{base}/structure/view/{disease_token}")
     finally:
         session.mark_sent()
         session.close()

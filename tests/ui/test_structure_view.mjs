@@ -1,0 +1,416 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import test from "node:test";
+import {runInNewContext} from "node:vm";
+
+const source = readFileSync(new URL("../../src/rfproteina/disease/structure_view.py", import.meta.url), "utf8");
+const script = /^_VIEWER_SCRIPT = """\r?\n([\s\S]*?)^"""/m.exec(source)[1];
+const shared = readFileSync(new URL("../../src/rfproteina/disease/secondary_structure.py", import.meta.url), "utf8");
+const secondaryScript = /^SECONDARY_STRUCTURE_SCRIPT = r"""\r?\n([\s\S]*?)^"""/m.exec(shared)[1];
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const names = ["disease", "complex", "binder", "af2", "af3", "af2c", "af3c"];
+const palette = {H: 0xa23e78, E: 0x0072b2};
+
+function element(value = "") {
+  return {value, textContent: "", dataset: {}, attributes: {}, children: [],
+    appendChild(child) { this.children.push(child); },
+    replaceChildren(...children) { this.children = children; },
+    setAttribute(key, val) { this.attributes[key] = String(val); },
+    addEventListener(event, callback) { this[event] = callback; }};
+}
+
+function viewer() {
+  return {
+    models: [], labels: [], fits: 0,
+    clear() { this.models = []; },
+    addModel(text) {
+      const chains = text.endsWith("absent\n") ? ["A", "A", "L", "A"] : ["A", "B", "L", "A"];
+      const model = {text, atoms: chains.map((lchain, serial) => ({
+        atom: "CA", elem: "C", resn: "ALA", resi: 4, lchain, bonds: [0], serial, x: serial, y: 0, z: 0,
+        altLoc: serial === 3 ? "B" : "",
+      })), selectedAtoms() { return this.atoms; }};
+      this.models.push(model);
+      return model;
+    },
+    selectedAtoms(sel) {
+      return (sel.model ? [sel.model] : this.models).flatMap(model => model.atoms)
+        .filter(atom => (!sel.lchain || sel.lchain.includes(atom.lchain)) &&
+          (!sel.altLoc || sel.altLoc.includes(atom.altLoc)) && (!sel.predicate || sel.predicate(atom)));
+    },
+    setStyle(sel, style) { this.selectedAtoms(sel).forEach(atom => { atom.style = style; }); },
+    setHoverable(sel, enabled, enter, leave) { this.selectedAtoms(sel).forEach(atom => Object.assign(atom, {enter, leave})); },
+    setClickable(sel, enabled, click) { this.selectedAtoms(sel).forEach(atom => { atom.click = click; }); },
+    addLabel(text, style) { const label = {text, style}; this.labels.push(label); return label; },
+    removeLabel(label) { this.labels.splice(this.labels.indexOf(label), 1); },
+    getView() { return [0, 1, 2]; }, setView(value) { this.restored = value; },
+    zoomTo(sel) { this.fits++; this.framed = this.selectedAtoms(sel); }, zoom() {}, render() {}, resize() {},
+  };
+}
+
+function start(payloadFor = (_token, payload) => payload) {
+  const stages = new Map();
+  const viewers = new Map();
+  const byId = new Map();
+  for (const name of names) {
+    const fields = new Map(["status", "hover", "detail", "reset", "models"].map(key => [".atom-" + key, element()]));
+    const controls = {"[data-secondary-position]": element("0"), "[data-secondary-value]": element()};
+    fields.set("[data-secondary-navigator]", {...element(), hidden: true, querySelector: selector => controls[selector]});
+    const stage = {parentNode: {querySelector: key => fields.get(key)}, name, fields};
+    stages.set(name, stage);
+    byId.set("atom-" + name, stage);
+  }
+  const picker = element("0"), colorMode = element("role");
+  byId.set("atom-sample", picker);
+  byId.set("atom-color-mode", colorMode);
+  const catalog = [0, 1].map(index => ({
+    sample: String(index), title: "test", disease_token: "d" + index, complex_token: "c" + index,
+    target_chains: ["B"], binder_chains: ["A"], disease_chains: ["B"],
+    ...Object.fromEntries(names.slice(3).map(name => [name + "_token", name + index])),
+    ...Object.fromEntries(names.slice(3).map(name => [name + "_detail", "Retrieved alignment"])),
+  }));
+  byId.set("atom-catalog", {textContent: JSON.stringify(catalog)});
+  const legends = {"[data-role-colors]": [element()], "[data-secondary-colors]": [element()]};
+  const document = {getElementById: id => byId.get(id), querySelector: () => element(),
+    querySelectorAll: key => legends[key], createElement: () => element()};
+  const requests = new Map();
+  function fetch(path) {
+    assert.ok(path.startsWith("/structure/view/"));
+    const token = path.split("/").at(-1);
+    assert.ok(!requests.has(token), "reuse downloads across panes");
+    const code = token.startsWith("af") ? "E" : "H";
+    return new Promise(resolve => requests.set(token, () => resolve({
+      ok: true, json: async () => payloadFor(token, {
+        cif: token, secondary_structure: [[0, 1, code, 0, 3], [3, 3, code, 0, 3]],
+        secondary_residues: [[3, "1", "A", 4, [0, 0, 3, 3]], [1, "1", "B", 4, [1, 1]]],
+      }),
+    })));
+  }
+  const $3Dmol = {createViewer(stage) { const instance = viewer(); viewers.set(stage.name, instance); return instance; },
+    getColorFromStyle(atom, style) {
+      assert.ok(style.colorscheme);
+      return {getHex: () => style.colorscheme === "Jmol" ? 0xff0d0d : 0xa9a9a9};
+    }};
+  const window = {$3Dmol, addEventListener() {}};
+  runInNewContext(secondaryScript, {window, document});
+  runInNewContext(script, {window, document, $3Dmol, fetch});
+  return {stages, viewers, requests, picker, colorMode, legends};
+}
+
+test("all result panes color their own model's residues while preserving camera and atom visibility", async () => {
+  const {stages, viewers, requests, colorMode, legends} = start();
+  assert.equal(requests.size, 6);
+  requests.forEach(release => release());
+  await settle();
+  for (const [name, instance] of viewers) {
+    assert.equal(instance.fits, 1, name + " was drawn");
+    assert.equal(instance.models.length, name.startsWith("af") ? 2 : 1);
+    assert.equal(stages.get(name).fields.get(".atom-models").hidden, true);
+  }
+  const overlay = viewers.get("af2c"), [own, retrieved] = overlay.models;
+  assert.equal(own.atoms[0].style.stick.colorscheme, "darkgreenCarbon");
+  assert.equal(retrieved.atoms[0].style.stick.colorscheme, "blueCarbon");
+  assert.equal(viewers.get("binder").models[0].atoms[1].style.stick, undefined);
+  colorMode.value = "secondary";
+  colorMode.change();
+  assert.equal(legends["[data-role-colors]"][0].hidden, true);
+  assert.equal(legends["[data-secondary-colors]"][0].hidden, false);
+  assert.equal(own.atoms[0].style.stick.colorfunc(own.atoms[0]), palette.H);
+  assert.equal(retrieved.atoms[0].style.stick.colorfunc(retrieved.atoms[0]), palette.E);
+  assert.equal(retrieved.atoms[0].style.stick.opacity, 0.6);
+  assert.equal(retrieved.atoms[2].style.stick.colorfunc(retrieved.atoms[2]), 0xa9a9a9);
+  const readout = stages.get("af2c").fields.get(".atom-hover");
+  retrieved.atoms[0].click(retrieved.atoms[0]);
+  assert.match(readout.textContent, /Retrieved model.*E · Sheet strand \(CIF annotation\)/);
+  assert.equal(overlay.labels.length, 1);
+  assert.equal(overlay._atomPin, retrieved.atoms[0]);
+  assert.equal(overlay.labels[0].style.position.x, retrieved.atoms[0].x);
+  own.atoms[0].enter(own.atoms[0]);
+  assert.match(readout.textContent, /This run.*H · Helix \(CIF annotation\)/);
+  own.atoms[0].leave();
+  assert.match(readout.textContent, /Retrieved model.*E · Sheet strand \(CIF annotation\)/);
+  colorMode.value = "role";
+  colorMode.change();
+  assert.equal(retrieved.atoms[0].style.stick.colorscheme, "blueCarbon");
+  assert.equal(overlay.fits, 1);
+  own.atoms[0].click(own.atoms[0]);
+  assert.equal(overlay.labels.length, 1);
+  assert.equal(overlay._atomPin, own.atoms[0]);
+  assert.equal(overlay.labels[0].style.position.x, own.atoms[0].x);
+  own.atoms[0].click(own.atoms[0]);
+  assert.equal(overlay.labels.length, 0);
+  assert.equal(readout.textContent, "");
+  retrieved.atoms[2].click(retrieved.atoms[2]);
+  assert.equal(overlay.labels.length, 0, "unassigned atoms keep their textual inspection only");
+  assert.equal(requests.size, 6);
+  stages.get("af2c").fields.get(".atom-reset").click();
+  assert.deepEqual(overlay.restored, [0, 1, 2]);
+});
+
+test("late data from the previous sample cannot overwrite a newer view or its assignments", async () => {
+  const {viewers, requests, picker} = start();
+  picker.value = "1";
+  picker.change();
+  const releaseSample = index => requests.forEach((resolve, token) => { if (token.endsWith(index)) resolve(); });
+  releaseSample("1");
+  await settle();
+  releaseSample("0");
+  await settle();
+  for (const instance of viewers.values()) {
+    assert.equal(instance.fits, 1);
+    assert.ok(instance.models.every(model => model.text.endsWith("1")));
+  }
+});
+
+test("overlay model switches isolate both layers, atom callbacks, navigation and camera bounds", async () => {
+  const {stages, viewers, requests, picker, colorMode} = start((token, payload) => {
+    if (token.endsWith("1")) return payload;
+    const ids = token.startsWith("af") ? ["3", "8"] : ["9", "27"];
+    return {...payload,
+      coordinate_models: [[ids[0], [0, 3]], [ids[1], [4, 7]]],
+      coordinate_model_atoms: {header: token + "\n", bodies: ["first\n", "second\n"]},
+      secondary_structure: [[0, 1, "H", 0, 3], [4, 5, "E", 0, 3]],
+      secondary_residues: [[0, ids[0], "A", 4, [0, 0]], [1, ids[0], "B", 4, [1, 1]],
+        [4, ids[1], "A", 4, [4, 4]], [5, ids[1], "B", 4, [5, 5]]],
+      component_residues: [[6, ids[1], "L", "305", [6, 6], "ligand", "GOL", "all"]],
+    };
+  });
+  requests.forEach(release => release());
+  await settle();
+  const name = "af2c", fields = stages.get(name).fields, pane = viewers.get(name);
+  const controls = fields.get(".atom-models");
+  assert.equal(controls.hidden, false);
+  const [own, retrieved] = controls.children.map(label => label.children[0]);
+  assert.equal(controls.children[0].textContent, "Model from this run");
+  assert.match(controls.children[2].textContent, /alignment recorded at retrieval/);
+  assert.deepEqual(own.children.map(option => option.textContent), ["9", "27"]);
+  assert.deepEqual(retrieved.children.map(option => option.textContent), ["3", "8"]);
+  assert.equal(own.attributes["aria-describedby"], "atom-af2c-caption");
+  const slider = fields.get("[data-secondary-navigator]").querySelector("[data-secondary-position]");
+  const stale = pane.models[1].atoms[0];
+  stale.click(stale);
+  assert.match(fields.get(".atom-hover").textContent, /Retrieved model · Model 3.*Helix/);
+  retrieved.value = "8";
+  retrieved.change();
+  assert.deepEqual(pane.models.map(model => model.text), ["c0\nfirst\n", "af2c0\nsecond\n"]);
+  assert.equal(own.value, "9");
+  assert.equal(fields.get(".atom-hover").textContent, "");
+  assert.equal(slider.value, "0");
+  assert.equal(pane.labels.length, 0);
+  stale.enter(stale);
+  stale.click(stale);
+  assert.equal(pane._atomPin, null);
+  assert.equal(fields.get(".atom-hover").textContent, "");
+  const ligand = pane.models[1].atoms[2];
+  assert.equal(ligand.serial, 6);
+  ligand.click(ligand);
+  assert.match(fields.get(".atom-hover").textContent, /Retrieved model · Model 8.*GOL 305.*Ligand \(HETATM\)/);
+  assert.match(slider.attributes["aria-valuetext"], /Retrieved model · Model 8.*GOL 305/);
+  colorMode.value = "secondary";
+  colorMode.change();
+  const atom = pane.models[1].atoms[0];
+  assert.equal(atom.style.stick.colorfunc(atom), palette.E);
+  const reference = pane.models[0].atoms[0];
+  assert.equal(reference.style.stick.colorfunc(reference), palette.H);
+  const otherPane = viewers.get("binder");
+  assert.equal(otherPane.models[0].text, "c0\nfirst\n");
+  assert.equal(otherPane.fits, 1);
+  own.value = "27";
+  own.change();
+  assert.deepEqual(pane.models.map(model => model.text), ["c0\nsecond\n", "af2c0\nsecond\n"]);
+  assert.deepEqual(new Set(pane.framed), new Set([...pane.models[0].atoms.slice(0, 2), ...pane.models[1].atoms]));
+  assert.equal(pane.fits, 3);
+  assert.equal(requests.size, 6);
+  picker.value = "1";
+  picker.change();
+  own.value = "9";
+  own.change();
+  assert.equal(controls.hidden, true);
+  assert.equal(controls.children.length, 0);
+  assert.equal(pane.models.length, 0, "a detached selector cannot reopen an earlier sample");
+});
+
+test("model selector remains operable when a selected model has no atoms in the pane's chain", async () => {
+  const {stages, viewers, requests} = start((token, payload) => token === "d0" ? {
+    ...payload, coordinate_models: [["4", [0, 3]], ["17", [4, 7]]],
+    coordinate_model_atoms: {header: token + "\n", bodies: ["first\n", "absent\n"]},
+  } : payload);
+  requests.forEach(release => release());
+  await settle();
+  const fields = stages.get("disease").fields, pane = viewers.get("disease");
+  const controls = fields.get(".atom-models"), select = controls.children[0].children[0];
+  assert.equal(controls.children.length, 1);
+  assert.equal(select.value, "4");
+  select.value = "17";
+  select.change();
+  assert.equal(pane.models.length, 0);
+  assert.equal(fields.get(".atom-status").textContent, "This view has no atoms to draw.");
+  assert.equal(controls.hidden, false);
+  select.value = "4";
+  select.change();
+  assert.equal(pane.models[0].text, "d0\nfirst\n");
+  assert.equal(pane.fits, 2);
+});
+
+test("invalid ensemble metadata leaves the canvas empty and a valid next design still draws", async () => {
+  const models = [["1", [0, 3]], ["2", [4, 7]]];
+  const table = {header: "data_ensemble\n", bodies: ["first\n", "second\n"]};
+  for (const invalid of [
+    {coordinate_models: models},
+    {coordinate_model_atoms: table},
+    {coordinate_models: models, coordinate_model_atoms: {...table, bodies: ["first\n"]}},
+    {coordinate_models: [["1", [0, 3]], ["2", [3, 7]]], coordinate_model_atoms: table},
+    {coordinate_models: [["1", [0, 1]], ["2", [2, 5]]], coordinate_model_atoms: table},
+  ]) {
+    const {stages, viewers, requests, picker} = start((token, payload) =>
+      token === "d0" ? {...payload, ...invalid} : payload);
+    requests.forEach(release => release());
+    await settle();
+    const pane = viewers.get("disease"), fields = stages.get("disease").fields;
+    assert.equal(pane.models.length, 0, "never falls back to the full coordinate table");
+    assert.equal(pane.fits, 0);
+    assert.equal(fields.get(".atom-status").textContent, "This structure could not be loaded.");
+    assert.equal(fields.get("[data-secondary-navigator]").hidden, true);
+    picker.value = "1";
+    picker.change();
+    requests.forEach((resolve, token) => { if (token.endsWith("1")) resolve(); });
+    await settle();
+    assert.equal(pane.models[0].text, "d1");
+    assert.equal(fields.get(".atom-models").hidden, true);
+    assert.equal(pane.fits, 1);
+  }
+});
+
+test("a ligand is inspectable in each visible layer and retains its own author identity", async () => {
+  const {stages, viewers, requests, colorMode} = start((token, payload) => ({
+    ...payload, component_residues: [[2, "1", "L", token.startsWith("af") ? "20C" : "100A",
+      [2, 2], "ligand", "ATP", "all"]],
+  }));
+  requests.forEach(release => release());
+  await settle();
+  colorMode.value = "secondary";
+  colorMode.change();
+  const complex = viewers.get("complex");
+  const ownLigand = complex.models[0].atoms[2];
+  assert.equal(ownLigand.style.stick.colorfunc(ownLigand), 0xff0d0d);
+  ownLigand.click(ownLigand);
+  assert.deepEqual(complex.labels.map(label => label.text), ["ATP · Ligand"]);
+  const hover = stages.get("complex").fields.get(".atom-hover");
+  assert.match(hover.textContent, /ATP 100A.*Ligand \(HETATM\)/);
+  assert.doesNotMatch(hover.textContent, /helix|sheet|coil/i);
+  const slider = name => stages.get(name).fields.get("[data-secondary-navigator]").querySelector("[data-secondary-position]");
+  assert.equal(slider("complex").value, "3");
+  assert.equal(slider("binder").max, "1", "a hidden ligand stays out of the binder pane");
+  const overlay = viewers.get("af2c"), position = slider("af2c");
+  position.value = position.max;
+  position.input();
+  assert.equal(overlay._atomPin, overlay.models[1].atoms[2]);
+  assert.match(position.attributes["aria-valuetext"], /Retrieved model.*ATP 20C.*Ligand \(HETATM\)/);
+  assert.equal(complex.fits, 1);
+});
+
+test("overlay camera bounds contain exactly the visible atoms from both models", async () => {
+  const {viewers, requests} = start();
+  requests.forEach(release => release());
+  await settle();
+  for (const name of ["af2", "af3", "af2c", "af3c"]) {
+    const pane = viewers.get(name);
+    const [own, retrieved] = pane.models;
+    const visible = name.endsWith("c") ? own.atoms.slice(0, 2) : own.atoms.slice(0, 1);
+    assert.deepEqual(new Set(pane.framed), new Set([...visible, ...retrieved.atoms]), name);
+  }
+});
+
+test("each pane's residue control pins its visible model and follows pointer inspection", async () => {
+  const {stages, viewers, requests, colorMode} = start();
+  requests.forEach(resolve => resolve());
+  await settle();
+  const lengths = {disease: 1, complex: 2, binder: 1, af2: 3, af3: 3, af2c: 4, af3c: 4};
+  for (const [name, count] of Object.entries(lengths)) {
+    const root = stages.get(name).fields.get("[data-secondary-navigator]");
+    const slider = root.querySelector("[data-secondary-position]");
+    assert.equal(root.hidden, false, name);
+    assert.equal(slider.max, String(count), "available residues in " + name);
+    assert.equal(slider.attributes["aria-describedby"], "atom-" + name + "-caption");
+  }
+  const name = "af2";
+  const overlay = viewers.get(name);
+  const [own, retrieved] = overlay.models;
+  const fields = stages.get(name).fields;
+  const slider = fields.get("[data-secondary-navigator]").querySelector("[data-secondary-position]");
+  function select(i) { slider.value = String(i); slider.input(); }
+  select(1);
+  assert.equal(overlay._atomPin, own.atoms[0], "fallback to a visible member when preferred alternate B is hidden");
+  assert.match(slider.attributes["aria-valuetext"], /This run.*Chain A.*label 4.*H · Helix/);
+  assert.match(fields.get(".atom-hover").textContent, /This run.*H · Helix/);
+  assert.equal(overlay.labels.length, 1);
+  select(2);
+  assert.equal(overlay._atomPin, retrieved.atoms[3], "the same residue in the retrieved layer uses its visible anchor");
+  assert.match(slider.attributes["aria-valuetext"], /Retrieved model.*Chain A.*E · Sheet/);
+  assert.match(fields.get(".atom-hover").textContent, /Retrieved model.*E · Sheet/);
+  assert.equal(overlay.labels.length, 1);
+  retrieved.atoms[1].click(retrieved.atoms[1]);
+  assert.equal(slider.value, "3");
+  assert.match(slider.attributes["aria-valuetext"], /Retrieved model.*Chain B/);
+  retrieved.atoms[0].click(retrieved.atoms[0]);
+  assert.equal(slider.value, "2", "nonrepresentative members map to their residue");
+  colorMode.value = "secondary";
+  colorMode.change();
+  assert.equal(slider.value, "2");
+  assert.equal(overlay.fits, 1, "inspecting and recoloring preserve camera");
+  select(0);
+  assert.equal(overlay.labels.length, 0);
+  assert.equal(fields.get(".atom-hover").textContent, "");
+});
+
+test("unassigned secondary colors are explained independently of the keyboard index", async () => {
+  const {stages, requests, colorMode} = start((token, payload) => ({
+    ...payload,
+    secondary_structure: token.startsWith("c") ? [[1, 1, "H", 0, 3]] : [],
+    secondary_residues: [],
+  }));
+  const status = name => stages.get(name).fields.get(".atom-status").textContent;
+  colorMode.value = "secondary";
+  colorMode.change();
+  assert.equal(status("binder"), "Loading atoms…");
+  requests.forEach(resolve => resolve());
+  await settle();
+  assert.match(status("binder"), /No protein secondary-structure assignment/);
+  assert.match(status("af2"), /No protein secondary-structure assignment/);
+  assert.doesNotMatch(status("complex"), /No protein/);
+  assert.doesNotMatch(status("af2c"), /No protein/);
+  for (const stage of stages.values()) assert.equal(stage.fields.get("[data-secondary-navigator]").hidden, true);
+  colorMode.value = "role";
+  colorMode.change();
+  assert.doesNotMatch(status("binder"), /No protein/);
+});
+
+test("switching designs clears the visible atoms and their readout during a slow load", async () => {
+  const {viewers, stages, requests, picker, colorMode} = start();
+  requests.forEach(resolve => resolve());
+  await settle();
+  const pane = viewers.get("af2c");
+  const oldAtom = pane.models[1].atoms[0];
+  const hover = stages.get("af2c").fields.get(".atom-hover");
+  const root = stages.get("af2c").fields.get("[data-secondary-navigator]");
+  const slider = root.querySelector("[data-secondary-position]");
+  oldAtom.click(oldAtom);
+  assert.match(hover.textContent, /Retrieved model/);
+  picker.value = "1";
+  picker.change();
+  colorMode.value = "secondary";
+  colorMode.change();
+  for (const instance of viewers.values()) assert.equal(instance.models.length, 0);
+  assert.equal(pane.labels.length, 0);
+  assert.equal(root.hidden, true);
+  assert.equal(slider.value, "0");
+  assert.equal(slider.disabled, true);
+  slider.input();
+  oldAtom.enter(oldAtom);
+  assert.equal(hover.textContent, "");
+  assert.equal(hover.dataset.pinned, "");
+  requests.forEach((resolve, token) => { if (token.endsWith("1")) resolve(); });
+  await settle();
+  assert.equal(pane.models[1].text, "af2c1");
+  assert.equal(root.hidden, false);
+  assert.equal(slider.value, "0");
+});

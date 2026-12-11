@@ -106,6 +106,19 @@ def _screened(folder: Path, record: dict) -> Path:
     return run
 
 
+@pytest.mark.parametrize("requested", [0, 3, -1, True])
+def test_verdict_exposes_and_validates_the_requested_count(requested) -> None:
+    from rfproteina.disease import mcp_api
+
+    result = mcp_api._verdict({"call": "untested", "requested_designs": requested}, include_record=False)
+    jsonschema.validate(result, _server()._VERDICT_SCHEMA)
+    if type(requested) is int and requested >= 0:
+        assert result["requested_designs"] == requested
+    else:
+        assert "requested_designs" in result["malformed"]
+        assert "requested_designs" not in result
+
+
 def test_affinity_rows_keep_their_identity_through_redaction(tmp_path: Path) -> None:
     from rfproteina.disease import mcp_api
 

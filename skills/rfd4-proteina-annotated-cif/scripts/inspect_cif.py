@@ -17,8 +17,9 @@ from atomworks.io.utils.selection import get_residue_starts
 from atomworks.io.utils.standard_annotations import S_SEGMAX, S_SEGMIN
 from atomworks.ml.conditions import C_IDX
 
-import rfproteina.conditions  # noqa: F401
+from rfproteina.conditions import C_IDXGRP
 from rfproteina.conditions_reporting import summarize_conditions
+from rfproteina.transforms.invariants import find_index_group_res_id_gaps
 from rfproteina.utils.parse_presets import ANNOTATED_CIF
 
 
@@ -59,6 +60,14 @@ def main(cif: str) -> None:
     print(f"  atoms: {array.array_length()}")
     print(f"  residues: {len(starts)}")
     print(f"  chains: {dict(sorted(chain_counts.items()))}")
+    print("  residue count basis: residues represented in the parsed structure")
+    if C_IDXGRP.has_annotation(array):
+        gaps = find_index_group_res_id_gaps(array)
+        print(f"  internal numbering gaps within index groups: {len(gaps)}")
+        for gap in gaps:
+            print(f"    [res_id_gap] {gap}")
+    else:
+        print("  internal numbering gaps within index groups: unchecked (index-group annotation absent)")
 
     ligand_labels = _residue_labels(array, np.asarray(array.is_ligand, dtype=bool))
     print(f"  ligand/non-polymer residues: {', '.join(ligand_labels) if ligand_labels else 'none'}")

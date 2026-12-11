@@ -23,6 +23,12 @@ Artifact paths stored in the database are relative to the campaign root. Each
 artifact is archived by SHA-256 so repeated inputs or predictions are deduplicated.
 The database also retains the original path for operator context.
 
+The archive hashes the bytes it stages for publication. A retry checks an
+existing archive file against that digest before using it. Registering a matching
+source can restore a missing file under its original artifact ID. If an existing
+archive file is corrupt, registration reports the problem and preserves the file
+for inspection.
+
 ## Worker events
 
 Workers emit one JSON object per line with a stable `event_id`. Supported event
@@ -36,8 +42,11 @@ types are `design`, `oracle_evaluation`, `oracle_prediction`, `metrics`, and
 {"event_id":"e4","type":"metrics","design_id":"d1","prediction_id":"op1","evaluator":"af3","values":{"on_target_af3_min_ipae":4.2}}
 ```
 
-Import is transactional and idempotent. A repeated `event_id` is skipped. Do not
-edit imported events; append a correcting event with a new ID.
+An identical replay of an imported event is skipped. Reusing its ID with changed
+content, referring to an unknown run in a status update, or supplying a damaged
+event rolls back that import and reports the failing line. Earlier imports stay
+in the ledger. Register the missing run or repair the damaged stream and import
+again. Append corrections to previously imported records as new events with new IDs.
 
 ## Required records
 
