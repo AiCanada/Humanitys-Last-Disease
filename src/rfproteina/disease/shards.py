@@ -87,6 +87,8 @@ def generation_commands(
     out_dir: str,
     modified_ckpt: Path | None = None,
     binder_kind: str | None = None,
+    *,
+    num_replicates: int | None = None,
 ) -> list[list[str]]:
     """Argv lists for ``rfd4-generate``. Nothing is executed.
 
@@ -94,6 +96,10 @@ def generation_commands(
     ``inputs``. A structure with no spec keeps the annotated CIF.
     """
     overrides = model_overrides(modified_ckpt, binder_kind)
+    if num_replicates is not None:
+        if type(num_replicates) is not int or num_replicates < 1:
+            raise ValueError("Generations per structure must be a positive whole number.")
+        overrides.append(f"num_replicates={num_replicates}")
     commands: list[list[str]] = []
     for shard in shards:
         if shard.generation_started:

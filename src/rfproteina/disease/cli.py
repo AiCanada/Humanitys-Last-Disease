@@ -1616,6 +1616,7 @@ def _run(
             modified_ckpt=checkpoint,
             remote_dir=args.remote_dir,
             binder_kind=args.binder_kind,
+            num_replicates=panel.generations_per_structure if args.ui else None,
         )
     except (OSError, ValueError) as exc:
         message = f"Generation dispatch failed: {exc}"

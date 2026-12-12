@@ -4607,6 +4607,7 @@ def test_the_panel_ticks_structures_and_builds_both_host_commands(tmp_path, monk
     )
     out = tmp_path / "ui-runs"
     pages: list[str] = []
+    started: list[list[str]] = []
 
     def exchange(page: str) -> dict[str, list[str]]:
         pages.append(page)
@@ -4632,7 +4633,8 @@ def test_the_panel_ticks_structures_and_builds_both_host_commands(tmp_path, monk
             assert "The program search is already confirmed." not in page
             return {"all": ["yes"]}
         if _is_generation_page(page):
-            return {"accept": ["yes"]}
+            assert 'name="generations_per_structure"' in page
+            return {"accept": ["yes"], "generations_per_structure": ["7"]}
         raise AssertionError("unexpected page")
 
     def unused(*_args, **_kwargs):
@@ -4646,7 +4648,7 @@ def test_the_panel_ticks_structures_and_builds_both_host_commands(tmp_path, monk
         fetch=lambda _option: b"data_source\n",
         # The structures page asks the public databases for each row's program score.
         read_json=lambda _url: {},
-        runner=lambda _argv: 0,
+        runner=lambda argv: started.append(list(argv)) or 0,
         # This run is local-and-remote, and the page starts generation now, so
         # the remote half would ssh and scp for real without these.
         transfer=lambda _host, _local, _remote: None,
@@ -4667,6 +4669,11 @@ def test_the_panel_ticks_structures_and_builds_both_host_commands(tmp_path, monk
     assert len(commands) == 2
     assert "+disease.host=local" in commands[0]
     assert "+disease.host=vm-a" in commands[1]
+    assert len(started) == 2
+    local = next(argv for argv in started if argv[0] == "rfd4-generate")
+    remote = next(argv for argv in started if argv[:2] == ["ssh", "vm-a"])
+    assert local.count("num_replicates=7") == 1
+    assert shlex.split(remote[2]).count("num_replicates=7") == 1
     for name in ("protein_1EGFR_A", "protein_1IL13_A"):
         spec = json.loads((out / f"{name}.job.json").read_text(encoding="utf-8"))
         assert spec["binder_kind"] == "peptide"
@@ -4906,20 +4913,21 @@ def test_the_panel_asks_for_inference_instead_of_the_terminal(tmp_path, monkeypa
     assert len(pages) == 2, "landing, then inference"
 
     inference = pages[1]
-    assert "Run inference on 1 downloaded structure(s)" in inference
-    assert 'name="accept" value="yes" checked' in inference
-    # No second box: a page whose action is Continue cannot also ask whether to
-    # continue, and the box sat directly above the button that already did it.
+    assert "Review 1 downloaded structure." in inference
+    assert 'type="hidden" name="accept" value="count"' in inference
+    assert 'type="checkbox" name="accept"' not in inference
+    assert 'name="generations_per_structure"' in inference
     assert 'name="run"' not in inference
     assert "Confirm inference for" not in captured.out, "the terminal must not be asked"
 
-    # Continuing with the inference box ticked starts generation.
+    # Continuing with an affirmative response starts generation.
     assert "Starting 1 local and 0 remote generation request(s)." in captured.out
     assert captured.out.strip().endswith("Generation finished.")
     assert [argv[0] for argv in started] == ["rfd4-generate"]
 
 
-def test_clearing_the_inference_box_stops_and_keeps_the_downloads(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("decision", [{}, {"accept": ["count"], "generations_per_structure": ["0"]}])
+def test_declining_inference_stops_and_keeps_the_downloads(tmp_path, monkeypatch, capsys, decision):
     catalog = asthma_catalog(tmp_path)
     records = structures_json(tmp_path, ROW_P00533)
     out = tmp_path / "declined"
@@ -4927,7 +4935,7 @@ def test_clearing_the_inference_box_stops_and_keeps_the_downloads(tmp_path, monk
     def exchange(page: str) -> dict[str, list[str]]:
         if 'name="binder_kind"' in page:
             return _panel_landing(catalog, records, out)
-        return {}  # neither box ticked
+        return decision
 
     code = _run_panel(
         monkeypatch,
@@ -5279,14 +5287,15 @@ def test_a_sealed_session_sends_the_browser_to_the_page_it_is_showing():
 
 def test_the_inference_page_names_the_count_and_both_choices():
     page = render_inference(117)
-    assert "Run inference on 117 downloaded structure(s)" in page
-    assert "117 structure(s) were downloaded" in page
-    assert 'name="accept" value="yes" checked' in page
-    # One box, not two. Continue starts generation, so a separate tick for it
-    # only ever repeated the button beneath it.
+    assert "Review 117 downloaded structures." in page
+    assert "Run inference on" not in page
+    assert 'type="checkbox" name="accept"' not in page
+    assert 'type="hidden" name="accept" value="count"' in page
+    assert page.count('data-generation-count inputmode="numeric"') == 117
+    assert 'Structure 117 · Generations per structure</label>' in page
     assert 'name="run"' not in page
     assert "Continue writes the job" in page
-    assert "Clear the box to stop here" in page
+    assert "Enter 0 to keep the downloads without starting inference." in page
 
 
 def test_the_panel_serves_the_form_on_localhost():

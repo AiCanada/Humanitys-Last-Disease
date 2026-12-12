@@ -83,6 +83,8 @@ def generation_requests(
     modified_ckpt: Path | None = None,
     remote_dir: str = "disease_runs",
     binder_kind: str | None = None,
+    *,
+    num_replicates: int | None = None,
 ) -> list[GenerationRequest]:
     """Pair each planned command with its local input and remote paths.
 
@@ -90,7 +92,13 @@ def generation_requests(
     is an existing file, matching ``generation_commands``. A remote directory
     is required only when a request leaves this machine.
     """
-    commands = generation_commands(shards, out_dir, modified_ckpt=modified_ckpt, binder_kind=binder_kind)
+    commands = generation_commands(
+        shards,
+        out_dir,
+        modified_ckpt=modified_ckpt,
+        binder_kind=binder_kind,
+        num_replicates=num_replicates,
+    )
     assigned = [(shard.host, structure) for shard in shards for structure in shard.structures]
     if len(commands) != len(assigned):
         raise RuntimeError("Each assigned structure needs one generation command.")

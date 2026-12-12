@@ -16,7 +16,7 @@ from rfproteina.disease.hotspot_preview import Card, Evidence, HotspotPreview, v
 from rfproteina.disease.hotspot_sources import Citation, ProteinSearch, SearchCoverage
 from rfproteina.disease.hotspots import HotspotPatch
 from rfproteina.disease.structures import StructureOption, structure_selector
-from rfproteina.disease.ui import BrowserSession, OptionPanel, _render_hotspot_cards
+from rfproteina.disease.ui import BrowserSession, OptionPanel, _render_hotspot_cards, render_inference
 
 _REFERENCE = Path(__file__).parent / "fixtures" / "hotspot_preview" / "1YCR.cif.gz"
 
@@ -60,7 +60,10 @@ def test_stale_evidence_retries_before_freezing_valid_browser_picks(tmp_path, mo
             f"hotspot_pick_use_{b}": ["yes"], f"hotspot_pick_{b}": [pick],
         }
         if len(attempts) == 1:
-            return {**fields, f"hotspot_site_{a}": [stale], f"hotspot_pick_{a}": [stale_pick]}
+            return {
+                **fields, "generations_per_structure": ["7"],
+                f"hotspot_site_{a}": [stale], f"hotspot_pick_{a}": [stale_pick],
+            }
         assert not preview._stop.is_set()
         rejected_card = page.partition(f'data-hotspot-selector="{a}"')[2].partition("</article>")[0]
         assert "input file changed" in rejected_card
@@ -68,13 +71,15 @@ def test_stale_evidence_retries_before_freezing_valid_browser_picks(tmp_path, mo
         assert stale not in rejected_card and stale_pick not in rejected_card
         assert f'value="{valid}" checked' in page
         assert pick in page and 'name="local_workers_custom" min="1" step="1" value="7"' in page
+        retry_count = re.search(r'<input\b[^>]*\bname="generations_per_structure"[^>]*>', page)
+        assert retry_count is not None and 'value="7"' in retry_count[0]
         assert not list(tmp_path.glob("*.job.json"))
         return fields
 
-    accepted, _, model, workers, choices, _ = OptionPanel(exchange).confirm_inference(
-        2, preview=preview, modified="checkpoint.pt",
-    )
+    panel = OptionPanel(exchange)
+    accepted, _, model, workers, choices, _ = panel.confirm_inference(2, preview=preview, modified="checkpoint.pt")
     assert accepted and model == "original" and workers.local == 7 and len(attempts) == 2
+    assert panel.generations_per_structure == 7
     assert set(choices) == {b}
     _, evidence = validate_choices(targets[1], paths[1], preview.snapshot()[b], choices[b])
     assert {item.source for item in evidence} == {"Marked in file", "Picked in 3D viewer"}
@@ -111,6 +116,86 @@ def test_retry_preserves_a_same_card_draft_and_its_explicit_opt_in(tmp_path, mon
     assert len(pages) == 2 and accepted
     assert set(choices) == ({selector} if use_draft else set())
     assert not list(tmp_path.glob("*.job.json"))
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_model_choice_follows_inference_confirmation(confirmed):
+    html = render_inference(2, confirmed=confirmed)
+    controls = html.split('name="accept"', 1)[1].split('name="generate_with"', 1)[0]
+    assert "<h3>Generate with</h3>" in controls
+    assert "<details" not in controls and "<output" not in controls
+    assert 'name="generate_with" value="original"' in html
+    assert 'name="generate_with" value="modified"' in html
+    assert 'type="checkbox" name="accept"' not in html
+    assert "Run inference on" not in html
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_each_structure_has_a_labelled_count_outside_the_replaceable_evidence(manual):
+    cards = [Card(chain, "shared-id", chain) for chain in ("A", "B")]
+    page = render_inference(2, hotspot_cards=cards, hotspots="example" if manual else None, generations_per_structure=7)
+    assert 'type="hidden" name="accept" value="count"' in page
+    assert page.count('<input type="text" id="generation-count-') == 2
+    assert len(re.findall(r'<input [^>]*name="generations_per_structure"', page)) == 1
+    for index, card in enumerate(cards, 1):
+        article = page.partition(f'data-hotspot-selector="{card.selector}"')[2].partition("</article>")[0]
+        field_id = f"generation-count-{index}"
+        assert f'id="structure-title-{index}">shared-id · Chain {card.requested_chain}</h3>' in article
+        assert f'for="{field_id}">Generations per structure</label>' in article
+        assert f'aria-labelledby="{field_id}-label structure-title-{index}"' in article
+        assert f'aria-describedby="{field_id}-note"' in article
+        assert 'value="7" required' in article
+        assert "Linked across all 2 structures. 0 skips all." in article
+        assert article.index(f'id="{field_id}"') < article.index("<details") < article.index("data-hotspot-evidence")
+
+
+@pytest.mark.parametrize("value", ["0", "000"])
+def test_zero_keeps_downloads_without_applying_any_draft(value):
+    panel = OptionPanel(lambda _: {
+        "accept": ["count"], "generations_per_structure": [value], "hotspot_pick_use_unavailable": ["yes"],
+    })
+    accepted, start, _, _, choices, without = panel.confirm_inference(2, confirmed=True)
+    assert not accepted and not start and not choices and not without
+    assert panel.generations_per_structure == 0
+
+
+@pytest.mark.parametrize("values", [None, [""], ["-1"], ["1.5"], ["2", "3"]])
+def test_count_confirmation_requires_one_valid_value(values):
+    posted = {"accept": ["count"]}
+    if values is not None:
+        posted["generations_per_structure"] = values
+    with pytest.raises(ValueError, match="zero or a positive whole number"):
+        OptionPanel(lambda _: posted).confirm_inference(2)
+
+
+def test_count_confirmation_preserves_a_positive_count():
+    panel = OptionPanel(lambda _: {"accept": ["count"], "generations_per_structure": ["4"]})
+    assert panel.confirm_inference(2)[:2] == (True, True)
+    assert panel.generations_per_structure == 4
+
+
+@pytest.mark.parametrize("posted_count, expected", [(None, 1), ("7", 7)], ids=["default", "changed"])
+def test_inference_confirmation_accepts_generations_per_structure(posted_count, expected):
+    def exchange(page):
+        field = re.search(r'<input\b[^>]*\bname="generations_per_structure"[^>]*>', page)
+        assert field is not None
+        assert 'inputmode="numeric"' in field[0] and 'value="1"' in field[0]
+        fields = {"accept": ["yes"]}
+        if posted_count is not None:
+            fields["generations_per_structure"] = [posted_count]
+        return fields
+
+    panel = OptionPanel(exchange)
+    accepted, start, _, _, _, _ = panel.confirm_inference(2)
+    assert accepted and start
+    assert panel.generations_per_structure == expected
+
+
+@pytest.mark.parametrize("posted_count", [[""], ["0"], ["-1"], ["1.5"], ["2", "3"]])
+def test_inference_confirmation_rejects_invalid_generations_per_structure(posted_count):
+    panel = OptionPanel(lambda page: {"accept": ["yes"], "generations_per_structure": posted_count})
+    with pytest.raises(ValueError, match="Generations per structure must be a positive whole number"):
+        panel.confirm_inference(2)
 
 
 def test_batch_markup_offers_only_one_complete_study_choice_and_starts_unchecked():

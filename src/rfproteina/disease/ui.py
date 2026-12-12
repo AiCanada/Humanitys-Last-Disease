@@ -481,6 +481,13 @@ form.landing > :not(h1):not(.page-actions-top) { grid-column: 1 / -1; }
 .file-picks button.file-pick[aria-pressed="true"] { outline: 2px solid #0b6e4f; }
 .hotspot-card { border: 1px solid #c6d0d8; border-radius: 8px; margin: 10px 0; padding: 10px 14px; }
 .hotspot-card h3, .hotspot-card p { margin: 5px 0; }
+.structure-count { display: flex; flex-wrap: wrap; gap: .4rem .7rem; align-items: center;
+  margin: .55rem 0; padding: .55rem .75rem; border-radius: 7px; background: #edf4fa; }
+.structure-count label { font-weight: 600; color: #1b425e; font-size: .9rem; }
+.structure-count input[type=text] { width: 6.5rem; margin: 0; text-align: right;
+  font-size: 1rem; font-variant-numeric: tabular-nums; background: white; }
+.structure-count small { color: #455d6c; font-size: .8rem; }
+.structure-count:focus-within { box-shadow: inset 0 0 0 2px #4782ab; }
 .hotspot-evidence li { margin-bottom: 8px; }
 .hotspot-retry { border-left: 3px solid #9b451f; padding: 6px 10px; background: #fff3e9; }
 input[name="hotspot_none"] { margin-top: 9px; }
@@ -528,21 +535,37 @@ _PAGE_SCRIPT = """
       updateCount();
     });
   });
-  // The confirm page uses the named disease while its tick is set. While the
-  // tick is clear, the matching-names menu is the choice. The inference page
-  // has the same tick name and no menu, so both have to be present.
-  var acceptDisease = form.querySelector('input[name="accept"]');
+  // Only the disease confirmation page has a matching-names menu.
+  var accept = form.querySelector('input[name="accept"]');
   var diseaseChoice = form.querySelector(".disease-choice");
   function syncDiseaseChoice() {
-    if (!acceptDisease || !diseaseChoice) return;
-    var useNamed = acceptDisease.checked;
+    if (!accept || !diseaseChoice) return;
+    var useNamed = accept.checked;
     diseaseChoice.hidden = useNamed;
     var menu = diseaseChoice.querySelector("select");
     if (menu) menu.disabled = useNamed;
   }
-  if (acceptDisease && diseaseChoice) {
-    acceptDisease.addEventListener("change", syncDiseaseChoice);
+  if (accept && diseaseChoice) {
+    accept.addEventListener("change", syncDiseaseChoice);
     syncDiseaseChoice();
+  }
+  var generationsPerStructure = form.querySelector('input[name="generations_per_structure"]');
+  if (generationsPerStructure) {
+    // Each card displays the same setting. Only the first field has a name
+    // so the form still posts exactly one value, even in the comparison grid.
+    var countFields = form.querySelectorAll("[data-generation-count]");
+    function syncGenerationCount(source) {
+      countFields.forEach(function (input) {
+        if (input.value !== source.value) input.value = source.value;
+      });
+    }
+    countFields.forEach(function (input) {
+      input.disabled = false;
+      input.addEventListener("input", function () { syncGenerationCount(input); });
+      input.addEventListener("change", function () { syncGenerationCount(input); });
+    });
+    syncGenerationCount(generationsPerStructure);
+    window.addEventListener("pageshow", function () { syncGenerationCount(generationsPerStructure); });
   }
   var notice = document.querySelector(".notice");
   var diseaseBox = form.querySelector('input[name="disease"]');
@@ -797,6 +820,23 @@ _PAGE_SCRIPT = """
       event.preventDefault();
       return;
     }
+    var all = form.querySelectorAll("button[type=submit]");
+    var action = all.length ? all[all.length - 1] : null;
+    var pressed = event.submitter;
+    if (!pressed || pressed.tagName !== "BUTTON") {
+      pressed = action;
+    } else if (pressed.getAttribute("name") === "__nav" && document.activeElement !== pressed) {
+      // Enter in a field activates the first submit. Return, Restart, Back, and
+      // Forward are those buttons. The page action is the last one.
+      pressed = action || pressed;
+    }
+    // Keyboard submission can reach Continue through a formnovalidate button.
+    var activeCount = generationsPerStructure && Array.from(countFields).includes(document.activeElement) ?
+      document.activeElement : generationsPerStructure;
+    if (activeCount && pressed === action && !activeCount.reportValidity()) {
+      event.preventDefault();
+      return;
+    }
     submitting = true;
     if (recommendButton) recommendButton.disabled = true;
     if (delayNotice) delayNotice.hidden = true;
@@ -804,15 +844,6 @@ _PAGE_SCRIPT = """
     if (!activePoll) {
       window.clearTimeout(timer);
       watch();
-    }
-    var all = form.querySelectorAll("button[type=submit]");
-    var pressed = event.submitter;
-    if (!pressed || pressed.tagName !== "BUTTON") {
-      pressed = all.length ? all[all.length - 1] : null;
-    } else if (pressed.getAttribute("name") === "__nav" && document.activeElement !== pressed) {
-      // Enter in a field activates the first submit. Return, Restart, Back, and
-      // Forward are those buttons. The page action is the last one.
-      pressed = all.length ? all[all.length - 1] : pressed;
     }
     for (var i = 0; i < all.length; i++) {
       // The pressed button keeps its enabled state on purpose: a disabled control is
@@ -1434,6 +1465,7 @@ class OptionPanel:
         self._posted_question = ""
         #: Ticked earlier search or research replies, in page order.
         self._posted_replies: tuple[str, ...] = ()
+        self.generations_per_structure = 1
         #: Structures noted before the browser session exists. Shown on the finished page.
         self._pending_structures: list[StructureTrio] = []
         #: Every saved key, with the model it is sent with. The first secret is ``_api_keys``.
@@ -1984,13 +2016,12 @@ class OptionPanel:
 
         One page, so every answer comes back together. ``modified`` is the
         modified checkpoint this run found; without one the page offers the
-        original model alone. ``confirmed`` is the first page's tick, which
-        answers the inference question here instead of skipping this page.
-
-        Continue starts generation. A second tick box used to ask that, sitting
-        directly above the button that already did it, so the two answers are
-        one answer: clearing the inference box stops here, and continuing runs.
+        original model alone. Both confirmation paths use the same count.
+        Zero keeps the downloads without starting inference. A positive count
+        is available as ``generations_per_structure`` after confirmation.
         """
+        self.generations_per_structure = 1
+        generations_per_structure = 1
         token = secrets.token_hex(12) if preview is not None else ""
         if preview is not None and self._exchange is None:
             if self._session is None:
@@ -2012,6 +2043,7 @@ class OptionPanel:
                         hosts=hosts,
                         local_workers=local_workers,
                         remote_workers=remote_workers,
+                        generations_per_structure=generations_per_structure,
                         hotspots=hotspots,
                         hotspot_cards=cards.values() if cards is not None else None,
                         hotspot_token=token,
@@ -2029,6 +2061,23 @@ class OptionPanel:
                 )
                 if not accepted:
                     return False, False, model, workers, {}, set()
+                # Older form submissions used an affirmative checkbox and
+                # could omit the count. A count-driven form must supply it.
+                by_count = fields.get("accept") == ["count"]
+                default_count = [] if by_count else [str(generations_per_structure)]
+                submitted_count = fields.get("generations_per_structure", default_count)
+                raw_count = submitted_count[0].strip() if len(submitted_count) == 1 else ""
+                if by_count and raw_count and not raw_count.strip("0"):
+                    self.generations_per_structure = 0
+                    return False, False, model, workers, {}, set()
+                try:
+                    generations_per_structure = int(raw_count) if raw_count.isascii() and raw_count.isdecimal() else 0
+                except ValueError:
+                    generations_per_structure = 0
+                if generations_per_structure < 1:
+                    if by_count:
+                        raise ValueError("Generations per structure must be zero or a positive whole number.")
+                    raise ValueError("Generations per structure must be a positive whole number.")
                 without = set(fields.get("hotspot_none", ()))
                 choices = {
                     name.removeprefix("hotspot_site_"): tuple(values)
@@ -2080,6 +2129,7 @@ class OptionPanel:
                     }
                     retry = _InferenceRetry(exc, model, workers, choices, kept, opted_in, without, declined)
                     continue
+                self.generations_per_structure = generations_per_structure
                 return True, True, model, workers, choices, without
             raise RuntimeError("Confirmation retry did not finish.")
         finally:
@@ -3885,6 +3935,7 @@ def render_inference(
     hosts: str | None = None,
     local_workers: int | None = None,
     remote_workers: int | None = None,
+    generations_per_structure: int = 1,
     hotspots: str | None = None,
     hotspot_cards: Iterable[Card] | None = None,
     hotspot_token: str = "",
@@ -3925,28 +3976,16 @@ def render_inference(
             retry_note = _render_hotspot_retry(retry.error)
     local_choice, local_custom = _worker_choice(local_workers)
     remote_choice, remote_custom = _worker_choice(remote_workers)
-    # ``confirmed`` is the first page's tick. It answers the inference question
-    # rather than skipping this page, because the model is chosen here and
-    # generation is started here: skipping it did both silently.
-    if confirmed:
-        opening = (
-            f"Inference confirmed for {count} downloaded structure(s). Continue writes the job "
-            "files, prints the generation commands, and starts them, on this machine and on "
-            "every machine named on the first page."
-        )
-        asked = '<input type="hidden" name="accept" value="yes">'
-        closing = "The downloads are kept whether or not generation starts."
-    else:
-        opening = (
-            f"{count} structure(s) were downloaded. Keep the box ticked and Continue writes the "
-            "job files, prints the generation commands, and starts them, on this machine and on "
-            "every machine named on the first page."
-        )
-        asked = (
-            '<label><input type="checkbox" name="accept" value="yes" checked>\n'
-            f"Run inference on {count} downloaded structure(s)</label>"
-        )
-        closing = "Clear the box to stop here. The downloads are kept either way."
+    downloaded = f'{count} downloaded {"structure" if count == 1 else "structures"}'
+    opening = (
+        ("Inference confirmed for " if confirmed else "Review ") + downloaded + ". "
+        "With a positive count, Continue writes the job files, prints the generation commands, "
+        "and starts them on the selected machines."
+    )
+    count_help = (
+        "The count fields are linked. Editing one updates all structures. "
+        if count > 1 else ""
+    ) + "Enter 0 to keep the downloads without starting inference."
     note = (
         f"Modified Low Toxic loads {_esc(modified)}."
         if ready
@@ -3963,7 +4002,13 @@ def render_inference(
     if cards is not None:
         hotspot_section = _render_hotspot_cards(
             cards, hotspot_token, revision=hotspot_revision, manual=bool(hotspots), retry=retry,
+            generations_per_structure=generations_per_structure,
         )
+    # A form without a preview has no structure IDs. Keep the fields in
+    # download order and give each one a visible numbered label.
+    counts = "" if cards else "".join(
+        _render_structure_count(index, count, generations_per_structure, numbered=True) for index in range(count)
+    )
     confirmation_field = (
         f'<input type="hidden" name="{_CONFIRMATION_FIELD}" value="{_esc(confirmation_nonce)}">'
         if confirmation_nonce is not None else ""
@@ -3974,10 +4019,10 @@ def render_inference(
 {retry_note}
 <p class="hint">{opening}</p>
 {hotspot_note}
-<div class="ticks">
-{asked}
+<input type="hidden" name="accept" value="count">
 {confirmation_field}
-</div>
+<p class="hint">{count_help}</p>
+{counts}
 <h3>Generate with</h3>
 <div class="ticks">
 <label><input type="radio" name="generate_with" value="original"{_on(model == "original")}>
@@ -3987,13 +4032,11 @@ Modified Low Toxic</label>
 </div>
 <p class="hint">{note} One model generates: every structure goes through the model
 picked here, and the designs say which one in the report beside them.</p>
-<p class="hint">{closing}</p>
 </section>
 {hotspot_section}
 <section class="panel-machines">
 <h2>Machines</h2>
-<p class="hint">{_esc(_where_summary(hosts))} Continue starts generation, so this is
-the last page these two can be changed on.</p>
+<p class="hint">{_esc(_where_summary(hosts))} This is the last page where you can change worker limits.</p>
 <div class="row workers">
 <label class="field">
 <span class="caption">Local workers (structures to bind, locally)</span>
@@ -4058,11 +4101,29 @@ def _render_hotspot_retry(error: HotspotSelectionError) -> str:
     )
 
 
+def _render_structure_count(index: int, total: int, value: int, *, numbered: bool = False) -> str:
+    """Render an editable view of the one count shared by the downloaded structures."""
+    field = f"generation-count-{index + 1}"
+    submit = ' name="generations_per_structure"' if index == 0 else " disabled"
+    label = f"Structure {index + 1} · " if numbered else ""
+    heading = "" if numbered else f" structure-title-{index + 1}"
+    note = f"Linked across all {total} structures. 0 skips all." if total > 1 else "0 skips inference."
+    return f'''<div class="structure-count">
+<label id="{field}-label" for="{field}">{label}Generations per structure</label>
+<input type="text" id="{field}"{submit} data-generation-count inputmode="numeric" pattern="[0-9]+"
+  value="{_esc(value)}" required autocomplete="off" title="Enter zero or a positive whole number"
+  aria-labelledby="{field}-label{heading}" aria-describedby="{field}-note">
+<small id="{field}-note">{note}</small>
+</div>'''
+
+
 def _render_hotspot_cards(
     cards: Iterable[Card], token: str, *, revision: int, manual: bool, retry: _InferenceRetry | None = None,
+    generations_per_structure: int = 1,
 ) -> str:
+    cards = tuple(cards)
     rows = []
-    for card in cards:
+    for index, card in enumerate(cards):
         selector = _esc(card.selector)
         draft = retry.picks.get(card.selector, "") if retry else ""
         chosen = retry.choices.get(card.selector, ()) if retry else ()
@@ -4083,8 +4144,9 @@ def _render_hotspot_cards(
         )
         retry_note = _render_hotspot_retry(retry.error) if retry and retry.error.selector == card.selector else ""
         rows.append(f'''<article class="hotspot-card" data-hotspot-selector="{selector}">
-<h3>{_esc(card.structure_id)} · Chain {_esc(card.requested_chain)}</h3>
+<h3 id="structure-title-{index + 1}">{_esc(card.structure_id)} · Chain {_esc(card.requested_chain)}</h3>
 {retry_note}
+{_render_structure_count(index, len(cards), generations_per_structure)}
 {picker}
 {decline_field}
 <div data-hotspot-evidence>{_render_hotspot_evidence(card, manual=manual, selected=chosen)}</div>

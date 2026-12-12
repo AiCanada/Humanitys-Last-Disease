@@ -74,7 +74,7 @@ function evidenceFragment(document, card, initial) {
 }
 
 function harness({sections = {A: "a https://example.org/study", B: "b"}, revision = "0", ignoreAbort = false,
-  recommendations = true} = {}) {
+  recommendations = true, formFields = {}, countFields = [], submitButtons = []} = {}) {
   const navigation = [];
   const requests = [];
   const timers = new Map();
@@ -114,7 +114,9 @@ function harness({sections = {A: "a https://example.org/study", B: "b"}, revisio
     getAttribute: key => key === "data-hotspot-preview" ? sectionToken : revision,
   } : null;
   const form = {...events(), getAttribute: key => key === "data-step" ? "3" : null,
-    querySelector: selector => selector === "[data-hotspot-preview]" ? panel : null, querySelectorAll: () => [],
+    querySelector: selector => selector === "[data-hotspot-preview]" ? panel : formFields[selector] ?? null,
+    querySelectorAll: selector => selector === "button[type=submit]" ? submitButtons :
+      selector === "[data-generation-count]" ? countFields : [],
   };
   document.querySelector = selector => selector === "form" ? form : null;
   let id = 0;
@@ -149,6 +151,79 @@ function harness({sections = {A: "a https://example.org/study", B: "b"}, revisio
   return {requests, timers, navigation, document, form, window, fragments, cards, indicators, delayNotice,
     recommend, recommendationStatus, setChecked, tick, answer};
 }
+
+function confirmationPage() {
+  const accept = {type: "hidden", name: "accept", value: "count"};
+  const countFields = Array.from({length: 3}, (_, index) => ({
+    ...events(), type: "text", name: index ? "" : "generations_per_structure", value: index ? "" : "1", disabled: index > 0,
+    reportValidity() { return this.disabled || /^[0-9]+$/.test(this.value); },
+  }));
+  const navigation = {tagName: "BUTTON", disabled: false, getAttribute: name => name === "name" ? "__nav" : null};
+  const action = {tagName: "BUTTON", textContent: "Continue", disabled: false, setAttribute() {}};
+  const page = harness({sections: {}, countFields, submitButtons: [navigation, action], formFields: {
+    'input[name="accept"]': accept, 'input[name="generations_per_structure"]': countFields[0],
+  }});
+  const submitted = () => [accept, ...countFields].filter(field => field.name && !field.disabled)
+    .map(field => [field.name, field.value]);
+  function edit(index, value, event) {
+    const input = countFields[index];
+    page.document.activeElement = input;
+    input.value = value;
+    input.emit(event, {target: input, currentTarget: input});
+  }
+  return {page, countFields, submitted, edit, navigation, action};
+}
+
+test("all count fields reflect edits and only one count is submitted", () => {
+  const {page, countFields, edit, submitted} = confirmationPage();
+  assert.deepEqual(countFields.map(field => field.value), ["1", "1", "1"]);
+  for (const [index, value, event] of [[0, "7", "input"], [2, "0", "change"], [1, "3", "input"], [0, "4", "change"]]) {
+    edit(index, value, event);
+    assert.deepEqual(countFields.map(field => field.value), [value, value, value]);
+    assert.ok(countFields.every(field => !field.disabled));
+    assert.deepEqual(submitted(), [["accept", "count"], ["generations_per_structure", value]]);
+  }
+  countFields[0].value = "6";
+  page.window.emit("pageshow", {persisted: false});
+  assert.deepEqual(countFields.map(field => field.value), ["6", "6", "6"]);
+});
+
+test("implicit Continue from a linked field validates the shared count before processing", () => {
+  const {page, edit, navigation, action, submitted} = confirmationPage();
+  edit(1, "", "input");
+  let prevented = false;
+  const implicitSubmit = {submitter: navigation, preventDefault() { prevented = true; }};
+  page.form.emit("submit", implicitSubmit);
+  assert.equal(prevented, true);
+  assert.equal(navigation.disabled, false);
+  assert.equal(action.textContent, "Continue");
+
+  edit(1, "7", "input");
+  prevented = false;
+  page.form.emit("submit", implicitSubmit);
+  assert.equal(prevented, false);
+  assert.equal(navigation.disabled, true);
+  assert.equal(action.textContent, "Processing");
+  assert.deepEqual(submitted(), [["accept", "count"], ["generations_per_structure", "7"]]);
+});
+
+test("Continue checks the primary field without input focus and accepts a shared zero", () => {
+  const {page, edit, navigation, action, submitted} = confirmationPage();
+  function submit() {
+    page.document.activeElement = null;
+    let prevented = false;
+    page.form.emit("submit", {preventDefault() { prevented = true; }});
+    return prevented;
+  }
+  edit(2, "-1", "change");
+  assert.equal(submit(), true);
+  assert.equal(navigation.disabled, false);
+  assert.equal(action.textContent, "Continue");
+  edit(2, "0", "change");
+  assert.equal(submit(), false);
+  assert.deepEqual(submitted(), [["accept", "count"], ["generations_per_structure", "0"]]);
+  assert.equal(action.textContent, "Processing");
+});
 
 test("unchanged, foreign, and absent previews only request progress", async () => {
   const page = harness({revision: "2"});
