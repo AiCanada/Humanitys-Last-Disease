@@ -9,6 +9,8 @@ from einops import rearrange
 from jaxtyping import Float
 from opt_einsum import contract as einsum
 
+from rfproteina.utils.verbosity import cuequivariance_import_warnings
+
 # from rfproteina import SHOULD_USE_CUEQUIVARIANCE
 # from rfproteina.utils.activation_checkpointing import activation_checkpointing
 
@@ -34,7 +36,8 @@ SHOULD_USE_CUEQUIVARIANCE = _disable_env not in ("true", "1", "yes")
 
 if SHOULD_USE_CUEQUIVARIANCE:
     try:
-        import cuequivariance_torch as cuet
+        with cuequivariance_import_warnings():
+            import cuequivariance_torch as cuet
     except ImportError:
         SHOULD_USE_CUEQUIVARIANCE = False
         logging.getLogger(__name__).info("cuequivariance-torch not installed — using vanilla triangle ops")

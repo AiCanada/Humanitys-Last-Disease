@@ -26,6 +26,8 @@ from biotite.structure import AtomArray, spread_residue_wise
 import rfproteina.utils.standard_annotations  # noqa: F401
 from rfproteina.conditions import C_CENTROID, C_CRDGRP, C_IDXGRP, C_INTCRD, SEQUENCE_PROBABILITY_CONDITIONS
 from rfproteina.datapipes.bonds import (
+    MAX_REASONABLE_BOND_LENGTH_ANGSTROM,
+    SOURCE_PEPTIDE_GAP,
     get_bond_distances,
     get_polymerization_atom_masks,
     get_polymerization_atom_names,
@@ -37,7 +39,6 @@ from rfproteina.utils.token_encoding import build_atom37_slots
 
 logger = logging.getLogger(__name__)
 
-_MAX_REASONABLE_BOND_LENGTH_ANGSTROM = 4.0
 _MAX_REASONABLE_POLYMER_BOND_LENGTH_ANGSTROM = 2.0
 
 
@@ -182,7 +183,7 @@ def check_bond_length_violations(aa: AtomArray) -> list[InvariantViolation]:
         if entry_atom:
             incoming |= residue & (aa.atom_name == entry_atom)
     polymer = inter_residue & ((outgoing[atom1] & incoming[atom2]) | (incoming[atom1] & outgoing[atom2]))
-    limits = np.where(polymer, _MAX_REASONABLE_POLYMER_BOND_LENGTH_ANGSTROM, _MAX_REASONABLE_BOND_LENGTH_ANGSTROM)
+    limits = np.where(polymer, _MAX_REASONABLE_POLYMER_BOND_LENGTH_ANGSTROM, MAX_REASONABLE_BOND_LENGTH_ANGSTROM)
     too_long = measured & (distances > limits)
     if not too_long.any():
         return []
@@ -201,7 +202,7 @@ def check_bond_length_violations(aa: AtomArray) -> list[InvariantViolation]:
             message=(
                 f"{count} bond(s) exceed the polymerization limit of "
                 f"{_MAX_REASONABLE_POLYMER_BOND_LENGTH_ANGSTROM:.1f} Å "
-                f"or general limit of {_MAX_REASONABLE_BOND_LENGTH_ANGSTROM:.1f} Å; "
+                f"or general limit of {MAX_REASONABLE_BOND_LENGTH_ANGSTROM:.1f} Å; "
                 f"maximum length is {distances[too_long].max():.2f} Å. "
                 f"First {len(details)}: {'; '.join(details)}. "
                 "Check source coordinates and residue numbering; "
@@ -956,6 +957,7 @@ def find_index_group_res_id_gaps(aa: AtomArray) -> list[str]:
     instance_starts = np.flatnonzero(instances[1:] != instances[:-1]) + 1
     all_starts = np.union1d(all_starts, instance_starts)
     atomized = S_ATM.mask(aa, default="generate")
+    source_gaps = getattr(aa, SOURCE_PEPTIDE_GAP, None)
     present: dict[tuple[str, str, int], set[int]] = {}
     previous: dict[tuple[str, str], tuple[int, int]] = {}
     jumps = []
@@ -970,6 +972,9 @@ def find_index_group_res_id_gaps(aa: AtomArray) -> list[str]:
         last = previous.get(chain)
         previous[chain] = (group, res_id)
         if last is not None and last[0] == group and res_id > last[1] + 1:
+            # Only the exact offset introduced for a verified peptide break is intentional.
+            if source_gaps is not None and source_gaps[start] == res_id - last[1] - 1:
+                continue
             jumps.append((chain, group, last[1], res_id, positions))
     messages = []
     for (label, instance), group, left, right, positions in jumps:

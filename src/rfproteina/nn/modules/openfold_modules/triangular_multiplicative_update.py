@@ -25,14 +25,16 @@ from torch.fx.experimental.symbolic_shapes import has_static_value
 
 from rfproteina.nn.modules.openfold_modules.primitives import LayerNorm, Linear
 from rfproteina.nn.modules.openfold_modules.tensor_utils import permute_final_dims
+from rfproteina.utils.verbosity import cuequivariance_import_warnings
 
 try:
-    import cuequivariance_ops_torch
-    from cuequivariance_ops_torch import (
-        triangle_multiplicative_update,
-        triangle_multiplicative_update_inference_shape_is_supported,
-        triangle_multiplicative_update_training_shape_is_supported,
-    )
+    with cuequivariance_import_warnings():
+        import cuequivariance_ops_torch
+        from cuequivariance_ops_torch import (
+            triangle_multiplicative_update,
+            triangle_multiplicative_update_inference_shape_is_supported,
+            triangle_multiplicative_update_training_shape_is_supported,
+        )
 
     # A failed Triton import leaves stub functions and records the traceback here.
     _CUEQ_UNAVAILABLE = getattr(cuequivariance_ops_torch, "IMPORT_EXCEPTION", None)

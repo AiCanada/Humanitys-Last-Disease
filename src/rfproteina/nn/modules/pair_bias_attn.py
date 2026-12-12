@@ -35,6 +35,7 @@ from rfproteina.nn.modules.adaptive_ln_scale import (
 )
 from rfproteina.nn.modules.norm import make_norm
 from rfproteina.utils.common import default, exists
+from rfproteina.utils.verbosity import cuequivariance_import_warnings
 
 # Large negative value for masking (not -inf to avoid gradient issues)
 NEG_INF = -1e4
@@ -57,8 +58,9 @@ def sdpa_training_context() -> Iterator[None]:
 # Try to import cuequivariance for fused attention; import the ops module explicitly since the
 # torch wrapper can import even when the compiled extension (e.g., libnvrtc.so) fails to load.
 try:
-    import cuequivariance_ops_torch  # noqa: F401
-    from cuequivariance_torch import attention_pair_bias as cuet_attention_pair_bias
+    with cuequivariance_import_warnings():
+        import cuequivariance_ops_torch  # noqa: F401
+        from cuequivariance_torch import attention_pair_bias as cuet_attention_pair_bias
 
     CUET_AVAILABLE = True
 except (ImportError, OSError):

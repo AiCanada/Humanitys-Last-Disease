@@ -102,6 +102,14 @@ two things in one pass:
 `res_id` in `contig` and in `conditions:` selections resolves against your **original** input
 numbering, the mmCIF `label_seq_id`, before `contig` renumbers the output. Expandable segments
 have no original `res_id`, so select them by `res_name` instead.
+
+For raw mmCIF inputs, two consecutive labels can straddle a break in a protein
+chain. The loader warns and preserves a gap in the assembled numbering when
+the resolved C–N distance exceeds 4 Å, the author numbers skip positions, and
+the file has no explicit bond between those atoms. The gap uses the number of
+skipped author positions, up to the size of the source chain. Larger jumps
+still fail bond validation. This keeps the original sequence and coordinates
+and adds no residues to the target. Annotated CIF inputs keep their authored bonds.
 ```
 
 ```{note}

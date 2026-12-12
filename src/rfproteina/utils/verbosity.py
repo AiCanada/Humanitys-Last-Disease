@@ -51,6 +51,28 @@ class LightningTipFilter(logging.Filter):
         )
 
 
+@contextmanager
+def cuequivariance_import_warnings() -> Iterator[None]:
+    """Isolate the TorchScript deprecation emitted by cuEquivariance's ensure_dims decorator."""
+    # triangle_attention installs simplefilter("once") before scripting the helper,
+    # overriding earlier filters. Inspect the notices after restoring caller policy.
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            yield
+    finally:
+        for notice in caught:
+            if (
+                notice.category is FutureWarning
+                and notice.filename.replace("\\", "/").endswith("torch/jit/_script.py")
+                and str(notice.message)
+                == "`torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`."
+            ):
+                continue
+            warnings.warn_explicit(
+                notice.message, notice.category, notice.filename, notice.lineno, source=notice.source
+            )
+
+
 def _filter_routine_warnings(action: str) -> None:
     """Choose visibility for routine notices while retaining actionable warnings."""
     warnings.filterwarnings(action, category=DeprecationWarning)

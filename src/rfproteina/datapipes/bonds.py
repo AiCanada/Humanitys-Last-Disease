@@ -28,6 +28,10 @@ from rfproteina.encoding import GLYCAN_NAMES, NCAA_NAMES
 
 logger = logging.getLogger(__name__)
 
+MAX_REASONABLE_BOND_LENGTH_ANGSTROM = 4.0
+# Number of skipped author positions before a residue at a verified source break.
+SOURCE_PEPTIDE_GAP = "_source_peptide_gap"
+
 _UNKNOWN_RES_BY_TOKEN_TYPE = {
     TokenType.PROTEIN: UNKNOWN_AA,
     TokenType.NCAA: UNKNOWN_AA,

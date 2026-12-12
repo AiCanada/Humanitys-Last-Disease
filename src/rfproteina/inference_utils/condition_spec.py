@@ -19,13 +19,19 @@ from typing import Any
 
 import numpy as np
 import yaml
+from atomworks.enums import ChainType
 from atomworks.io.config import PrepareConfig
 from atomworks.io.parser import parse, parse_atom_array
 from atomworks.io.transforms.atom_array import add_id_and_entity_annotations, add_iid_annotations
+from atomworks.io.transforms.categories import category_to_dict
 from atomworks.io.utils.annotator import ensure_annotations
 from atomworks.io.utils.atom_array_plus import AtomArrayPlus, as_atom_array_plus, concatenate_atom_array_plus
+from atomworks.io.utils.bonds import get_struct_conn_bonds
 from atomworks.io.utils.io_utils import to_cif_file
+from atomworks.io.utils.selection import get_residue_starts
 from atomworks.ml.conditions import C_CRD, C_IDX, ConditionBase
+from biotite.structure import BondType
+from biotite.structure.io.pdbx import BinaryCIFBlock, CIFBlock
 
 from rfproteina.conditions import C_CATH, C_CENTROID, C_CRDGRP, C_IDXGRP, C_INTCRD
 from rfproteina.conditions_reporting import (
@@ -35,6 +41,7 @@ from rfproteina.conditions_reporting import (
     summarize_conditions,
     sync_index_groups,
 )
+from rfproteina.datapipes.bonds import MAX_REASONABLE_BOND_LENGTH_ANGSTROM, SOURCE_PEPTIDE_GAP, get_bond_distances
 from rfproteina.inference_utils.contig_spec import apply_contig
 from rfproteina.transforms.utils.conditioning_utils import (
     separate_coordinate_groups,
@@ -180,6 +187,87 @@ def _validate_structure_file_suffix(path: Path) -> None:
         )
 
 
+def _mark_source_peptide_gaps(arr: AtomArrayPlus, block: CIFBlock | BinaryCIFBlock) -> None:
+    """Remove only inferred peptide links corroborated as breaks by the deposited author numbering."""
+    if arr.bonds is None or "auth_seq_id" not in block["atom_site"]:
+        return
+    left, right, order = arr.bonds.as_array().T
+    distance = get_bond_distances(arr)
+    # Require a separation beyond even the general bond limit. A stretched peptide
+    # or an author numbering jump alone still goes through normal validation.
+    candidates = np.flatnonzero(
+        (order == BondType.SINGLE)
+        & (arr.chain_type[left] == ChainType.POLYPEPTIDE_L)
+        & (arr.chain_id[left] == arr.chain_id[right])
+        & (arr.res_id[left] + 1 == arr.res_id[right])
+        & (arr.atom_name[left] == "C")
+        & (arr.atom_name[right] == "N")
+        & (arr.occupancy[left] > 0)
+        & (arr.occupancy[right] > 0)
+        & np.isfinite(distance)
+        & (distance > MAX_REASONABLE_BOND_LENGTH_ANGSTROM)
+    )
+    if not len(candidates):
+        return
+
+    declared = get_struct_conn_bonds(
+        arr,
+        category_to_dict(block, "struct_conn"),
+        add_bond_types=RCSB_WITH_METALS.add_bond_types_from_struct_conn,
+        distance_policy="keep",
+    )
+    # RCSB preparation rebuilds incomplete residues and drops auth_seq_id. Read
+    # the original table only for suspect links, requiring unambiguous numbers.
+    site = block["atom_site"]
+    chains, labels, authors = (site[key].as_array(str) for key in ("label_asym_id", "label_seq_id", "auth_seq_id"))
+
+    def author_id(i: int) -> int:
+        (value,) = np.unique(authors[(chains == arr.chain_id[i]) & (labels == str(arr.res_id[i]))])
+        return int(value)
+
+    starts = get_residue_starts(arr)
+    gaps = np.zeros(len(arr), dtype=np.int64)
+    for k in candidates:
+        i, j = int(left[k]), int(right[k])
+        if j in declared.get_bonds(i)[0]:
+            continue
+        try:
+            before, after = author_id(i), author_id(j)
+        except ValueError:
+            continue
+        gap = after - before - 1
+        # Author IDs can be arbitrary. Never expand an offset larger than the
+        # entire source polymer into virtual residues in the bond featurizer.
+        if not 0 < gap <= np.count_nonzero(arr.chain_id[starts] == arr.chain_id[i]):
+            continue
+        arr.bonds.remove_bond(i, j)
+        gaps[starts[np.searchsorted(starts, j, side="right") - 1]] = gap
+        logger.warning(
+            f"Preserving peptide break on chain {arr.chain_id[i]} between labels {arr.res_id[i]} and "
+            f"{arr.res_id[j]} (author {before} to {after}, C-N {distance[k]:.2f} Å)."
+        )
+    if gaps.any():
+        arr.set_annotation(SOURCE_PEPTIDE_GAP, gaps)
+
+
+def _restore_source_peptide_gaps(arr: AtomArrayPlus, original_res_id: np.ndarray) -> None:
+    """Keep retained breaks open when parse_atom_array infers bonds again after contig assembly."""
+    gaps = getattr(arr, SOURCE_PEPTIDE_GAP, None)
+    if gaps is None:
+        return
+    # A crop or an inserted segment can remove either neighbor. Sentinels may
+    # also inherit annotations from their anchor, so require both original labels.
+    for start in np.flatnonzero(gaps):
+        if (
+            start == 0
+            or arr.chain_id[start - 1] != arr.chain_id[start]
+            or original_res_id[start - 1] + 1 != original_res_id[start]
+        ):
+            gaps[start] = 0
+            continue
+        arr.res_id[start:] += gaps[start] * (arr.chain_id[start:] == arr.chain_id[start])
+
+
 def load_condition_spec_inputs(paths: list[str | PathLike], *, as_annotated_cif: bool = False) -> AtomArrayPlus:
     """Parse and combine one or more structure files into a single AtomArrayPlus (§4.2).
     Loads the asymmetric unit only (``build_assembly=None``).
@@ -197,7 +285,9 @@ def load_condition_spec_inputs(paths: list[str | PathLike], *, as_annotated_cif:
       ValueError: If any input isn't a CIF/BCIF file, or if `chain_id` collides
         across multiple input files.
     """
-    config = (ANNOTATED_CIF if as_annotated_cif else RCSB_WITH_METALS).replace(build_assembly=None)
+    config = (ANNOTATED_CIF if as_annotated_cif else RCSB_WITH_METALS).replace(
+        build_assembly=None, keep_cif_block=not as_annotated_cif
+    )
 
     arrays: list[AtomArrayPlus] = []
     for raw_path in paths:
@@ -205,7 +295,9 @@ def load_condition_spec_inputs(paths: list[str | PathLike], *, as_annotated_cif:
         _validate_structure_file_suffix(path)
         with _NATIVE_CCD_LOCK:
             result = parse(path, config=config)
-        arr = as_atom_array_plus(result["asym_unit"][0])
+            arr = as_atom_array_plus(result["asym_unit"][0])
+            if not as_annotated_cif:
+                _mark_source_peptide_gaps(arr, result["cif_block"])
         if "transformation_id" not in arr.get_annotation_categories():
             # The asymmetric unit has exactly one copy per chain_id/res_id by construction
             arr.set_annotation("transformation_id", np.full(arr.array_length(), "1", dtype=str))
@@ -227,6 +319,10 @@ def load_condition_spec_inputs(paths: list[str | PathLike], *, as_annotated_cif:
                 )
             seen_chain_ids[chain_id] = str(raw_path)
 
+    if any(SOURCE_PEPTIDE_GAP in a.get_annotation_categories() for a in arrays):
+        for a in arrays:
+            if SOURCE_PEPTIDE_GAP not in a.get_annotation_categories():
+                a.set_annotation(SOURCE_PEPTIDE_GAP, np.zeros(len(a), dtype=np.int64))
     combined = concatenate_atom_array_plus(
         separate_coordinate_groups(arrays),
         on_annotation_mismatch_policy="raise",
@@ -535,6 +631,7 @@ def build_annotated_atom_array_from_condition_spec(
     else:
         original_res_id = atom_array.res_id.astype(np.int64).copy()
 
+    _restore_source_peptide_gaps(atom_array, original_res_id)
     conditions = spec.get("conditions")
     if conditions:
         _apply_conditions(atom_array, conditions, original_res_id)
