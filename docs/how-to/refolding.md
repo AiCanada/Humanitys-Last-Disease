@@ -16,6 +16,49 @@ For occasional refolds when a local runtime is unavailable, the hosted AlphaFold
 has its own terms and usage limits. Its results can be filed at the same paths as local
 predictions. [Hosted server guide](af3-server.md)
 
+## H.U.M.A.N post-generation binder screens
+
+For finished protein and peptide binders, the H.U.M.A.N browser, CLI and MCP screening
+picker recommend ESMFold2 (`esmfold2`), Boltz-2 with MSA (`boltz2_msa`) and OpenDDE
+v2 (`opendde`) when each has its required inputs. The generated complex must have
+a recorded chain of interest and at least one protein target chain. The picker can
+screen a single candidate or a whole run. Each predictor can be deselected.
+
+| Screen | Runtime and alignment inputs |
+| --- | --- |
+| ESMFold2 | Local ESMFold2 environment and model under `DATA_PATH/esmfold2`, configurable with `ESMFOLD2_PYTHON` and `ESMFOLD2_MODEL_DIR`. Runs on CPU in float32 with a single sequence per chain. |
+| Boltz-2 with MSA | Local Boltz-2 executable and weights, configurable with `HLD_BOLTZ_EXECUTABLE` and `BOLTZ_CACHE`. Requires an alignment with a homolog for each target chain. |
+| OpenDDE v2 | Local OpenDDE executable, v2 checkpoint and CUDA, configurable with `OPENDDE_BIN` and `OPENDDE_CHECKPOINT`. Uses local target alignments and can use a query-only alignment for the designed binder. |
+
+Place local target A3Ms in the finished run at `msa/<design stem>/<chain>.a3m` or
+`msa/<SHA-256 of the chain sequence>.a3m`. Repeated targets can also use sequence-keyed
+alignments in `HLD_REFOLD_MSA_DIR` or the checkout's local `disease_runs/msa_cache/`.
+Each alignment's query must match the generated target sequence.
+
+By default, a missing local target alignment leaves the Boltz-2 result untested.
+With `HLD_BOLTZ_MSA_SERVER=1`, a missing target alignment switches the whole complex
+to server mode. Boltz-2 requests remote alignments for the binder and all targets,
+including chains with local alignments. If every target has a local alignment, the
+screen uses local inputs even with this setting enabled.
+
+Each predictor writes its own receipt and prediction artifacts under the run's
+`binder_refolds/` directory. A scored design records ipSAE in both directions,
+global ipTM and target-aligned binder Cα RMSD in ångströms. The campaign criterion
+requires minimum directional ipSAE ≥ 0.50, global ipTM ≥ 0.50 and pose RMSD < 2.2 Å
+on that predictor. Incomplete predictions report a blocker.
+
+The terminal, browser and MCP show the two-of-three result for each design, alongside
+the vote from each predictor. Two passing predictors establish a pass. Two failing
+predictors establish a fail. A split decision with the third predictor untested stays
+unresolved. The pass rate uses every design in the displayed selection, including
+unresolved designs.
+
+The summary uses one screening snapshot and matches the input structure hash, binder
+chain and target chains across scored receipts. Saved `screen.json` files with those
+receipts can show the same summary when reopened, without running the predictors again.
+
+Read a finished run from the terminal with `human refold-summary RUN_DIRECTORY`.
+
 ## Set up the oracle
 
 Refolding needs a structure prediction **oracle**, which runs in a separate runtime from

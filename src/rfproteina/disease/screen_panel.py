@@ -349,10 +349,14 @@ def run(
     *,
     on_line: Callable[[str], None] | None = None,
     include_performance: bool = False,
+    refold_summary: dict | None = None,
 ) -> list[dict]:
     """Evaluate the selected methods serially. Every skipped input or failed provider retains its own result."""
+    from rfproteina.disease import binder_refold_summary, binder_refolds
     from rfproteina.disease.mcp_api import _redact, _verdict
 
+    if refold_summary is not None:
+        refold_summary.clear()
     kind, candidate = context(directory, candidate_key)
     example = (candidate.example_id or "") if candidate else None
     evidence = screen_inventory.Evidence(directory, example, kind=kind)
@@ -367,10 +371,19 @@ def run(
         for choice in selected_choices
     ]
     structures = screen_physical.Structures(directory, candidate.structure if candidate else None)
+    refold_candidates = ()
+    if refold_summary is not None and any(key in binder_refolds.METHODS for key in selected):
+        # Generation can add or remove files while the selected predictors run.
+        refold_candidates = (candidate.example_id or candidate.label,) if candidate else tuple(
+            item.example_id or item.label for item in structures.candidates
+        )
+    refolds = {}
     for choice, result in zip(selected_choices, results, strict=True):
         key = choice.method.key
         if not choice.applicable:
             result.update(status="inapplicable", reason=choice.reason)
+            if key in binder_refolds.METHODS:
+                refolds[key] = {"method": key, "status": "untested", "samples": [], "blocker": choice.reason}
             if on_line is not None:
                 on_line(f"Skipped {choice.method.label}. {choice.reason}")
             continue
@@ -414,6 +427,10 @@ def run(
         elif key in screen_physical.METHODS:
             report = structures.measure(key)
             measurement = _redact(report)
+        elif key in binder_refolds.METHODS:
+            report = binder_refolds.screen_run(directory, key, example=example)
+            refolds[key] = report
+            measurement = _redact(report)
         else:
             try:
                 report = _measure(directory, kind, key, candidate, structures)
@@ -429,4 +446,8 @@ def run(
         result.update(status=status, measurement=measurement)
         if on_line is not None:
             on_line(f"Finished {choice.method.label} ({status}).")
+    if refold_summary is not None and refolds:
+        combined = binder_refold_summary.summarize(refolds, candidates=refold_candidates)
+        if combined is not None:
+            refold_summary.update(_redact(combined))
     return results

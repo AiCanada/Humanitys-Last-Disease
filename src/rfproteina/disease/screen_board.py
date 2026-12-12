@@ -48,6 +48,7 @@ from rfproteina.disease.mcp_api import (
     _microsomal_clearance_view,
     _molprobity_view,
     _peptide_rbc_view,
+    _redact,
 )
 from rfproteina.disease.modality import HALF_LIFE_PHRASES, TRIAGE_MOTIFS, component_label
 from rfproteina.disease.oligo import (
@@ -100,8 +101,6 @@ _SNAPSHOT_SENTENCES = {
 
 
 def _snapshot_text(value: object) -> str:
-    from rfproteina.disease.mcp_api import _redact
-
     if isinstance(value, str):
         return " ".join(str(_redact(value[:512])).split())
     if isinstance(value, float | int) and not isinstance(value, bool):
@@ -1653,11 +1652,16 @@ _TRACK = "#e2e9ef"
 _RULE = "#b7c3ce"
 
 
+def screen_line_html(line: str) -> str:
+    """Render a terminal record with browser disclosure rules."""
+    return f"<p>{_esc(_redact(line))}</p>"
+
+
 def render_closing(lines: Sequence[str], screens: Sequence[Mapping[str, object]]) -> str:
     """The Panel closed section. Screens become tabs. Other sentences stay visible."""
     parts = ['<section class="screen-board-page"><h2>Panel closed</h2>']
     if not screens:
-        parts.append("".join(f"<p>{_esc(line)}</p>" for line in lines))
+        parts.append("".join(screen_line_html(line) for line in lines))
         parts.append("</section>")
         return "".join(parts)
     technical = [line for line in lines if _screen_sentence(line)]
@@ -1672,16 +1676,47 @@ def render_closing(lines: Sequence[str], screens: Sequence[Mapping[str, object]]
     for index, report in enumerate(screens):
         parts.append(_board(index, report))
     if other:
-        parts.append("".join(f"<p>{_esc(line)}</p>" for line in other))
+        parts.append("".join(screen_line_html(line) for line in other))
     if technical:
-        rows = "".join(f"<p>{_esc(line)}</p>" for line in technical)
+        rows = "".join(screen_line_html(line) for line in technical)
         parts.append(f"<details><summary>Technical record</summary>{rows}</details>")
     parts.append(_script())
     parts.append("</section>")
     return "".join(parts)
 
 
+def refold_summary_html(summary: Mapping, candidate_id: str | None = None, *, saved: bool = False) -> str:
+    from rfproteina.disease.binder_refold_summary import METHODS, format_counts
+
+    samples = [row for row in summary["samples"] if candidate_id is None or row["example_id"] == candidate_id]
+    if not samples:
+        return ""
+    passed = sum(sample["status"] == "pass" for sample in samples)
+    failed = sum(sample["status"] == "fail" for sample in samples)
+    unresolved = len(samples) - passed - failed
+    rows = []
+    for sample in samples:
+        votes = "".join(f'<td>{_esc(sample["votes"][key].capitalize())}</td>' for key in METHODS)
+        status = sample["status"].capitalize()
+        if sample.get("blocker") == "conflicting_design_identity":
+            status += " (design file or chain assignments differ)"
+        rows.append(
+            f'<tr><th scope="row">{_esc(_redact(sample["example_id"]))}</th>'
+            f'<td>{_esc(status)}</td>{votes}</tr>'
+        )
+    title = "Saved two-of-three binder refold results" if saved else "Two-of-three binder refold results"
+    return (
+        f'<section class="results-tools"><h2>{title}</h2>'
+        f'<p>{format_counts(passed, failed, unresolved)}</p>'
+        '<table><thead><tr><th scope="col">Design</th><th scope="col">Two of three</th>'
+        '<th scope="col">ESMFold2</th><th scope="col">Boltz-2 with MSA</th><th scope="col">OpenDDE</th>'
+        '</tr></thead><tbody>' + "".join(rows) + '</tbody></table></section>'
+    )
+
+
 def _board(index: int, report: Mapping[str, object]) -> str:
+    from rfproteina.disease.binder_refold_summary import from_screen
+
     screen = report.get("screen")
     if not isinstance(screen, dict):
         return "<p>This screen could not be drawn.</p>"
@@ -1708,8 +1743,10 @@ def _board(index: int, report: Mapping[str, object]) -> str:
         )
         panels.append(_panel(axis, label, record, prefix))
     states.extend(_untabbed_states(screen, shown, declared))
+    refolds = from_screen(screen)
     return (
         f'<article class="axis-board"><h3>{_esc(title)}</h3>'
+        f'{refold_summary_html(refolds, saved=True) if refolds is not None else ""}'
         f"{_summary(screen, prefix)}"
         f"{_status_grid(states)}"
         f"{''.join(tabs)}"

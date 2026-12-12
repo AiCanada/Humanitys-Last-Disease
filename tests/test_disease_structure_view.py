@@ -452,3 +452,51 @@ def test_structures_are_kept_when_the_archive_copy_fails(
     assert skipped == []
     assert skipped_trios == []
     assert calls["n"] == 1
+
+
+def test_browser_chooses_screens_only_for_finished_runs_with_samples(tmp_path, monkeypatch, capsys):
+    from rfproteina.disease import cli
+    from rfproteina.disease.dispatch import GenerationRequest, RunResult
+    from rfproteina.disease.lookup import Disease
+    from rfproteina.disease.structures import StructureOption
+
+    ready, _ = _prepare(tmp_path, "gene_1EGF_A")
+    failed, _ = _prepare(tmp_path, "gene_2EGF_A")
+    empty = tmp_path / "gene_3EGF_A"
+    (empty / "inference_samples").mkdir(parents=True)
+    (empty / "inference_samples" / "unfinished_generated.cif").touch()
+    results, requests, options = [], [], []
+    for output in (empty, failed, ready):
+        argv = ["rfd4-generate", f"out_dir={output}"]
+        requests.append(GenerationRequest(
+            host="local", argv=argv, local_input=output.with_suffix(".yaml"),
+            remote_input=output.name + ".yaml", remote_out_dir=output.name,
+        ))
+        results.append(RunResult(host="local", argv=argv, returncode=int(output == failed)))
+        options.append(StructureOption(
+            group="gene", accession="P00000", entry_id=output.name.split("_")[1],
+            chain="A", title="fixture", predicted=False, source="fixture",
+        ))
+
+    events, validation_runs = [], []
+
+    def choose(directory, kind):
+        assert "Generation complete for 1EGF chain A." in capsys.readouterr().out
+        events.append(("choose", directory))
+        return ("ca_rmsd",)
+
+    def record(directory, kind, option, **kwargs):
+        assert kwargs["screen_selection"] == "explicit"
+        assert kwargs["screen_methods"] == ("ca_rmsd",)
+        events.append(("screen", directory))
+
+    monkeypatch.setattr(cli, "_record_screen", record)
+    monkeypatch.setattr(cli, "write_research_traces", lambda directory, **kwargs: events.append(("trace", directory)))
+    monkeypatch.setattr(cli, "save_generation", lambda root, directory, **kwargs: directory)
+    lines, _, _ = cli._save_finished_generations(
+        results, requests, options, tmp_path, Disease(name="Fixture", disease_id="MONDO_0000000"), "protein",
+        choose_screens=choose, validation_runs=validation_runs,
+    )
+    assert events == [("trace", empty), ("choose", ready), ("screen", ready), ("trace", ready)]
+    assert validation_runs == [ready]
+    assert any("Screening skipped for 3EGF" in line for line in lines)

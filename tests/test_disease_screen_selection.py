@@ -44,7 +44,8 @@ def finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_coverage_has_a_unique_selection_for_every_active_method() -> None:
     # The catalogue added 12 to the prior 86. Only six of the seven retired methods
     # were still registered at the time (AbLang2 was already absent).
-    assert len(screen_selection.METHOD_IDS) == len(set(screen_selection.METHOD_IDS)) == 92
+    assert len(screen_selection.METHOD_IDS) == len(set(screen_selection.METHOD_IDS)) == 95
+    assert {"esmfold2", "boltz2_msa", "opendde"}.issubset(screen_selection.NATIVE_IDS)
     assert "cellgemma" in screen_selection.NATIVE_IDS
     assert "toxscan_fingerprint_ames" in screen_selection.METHOD_IDS
     assert "canagliflozin_pbpk" in screen_selection.NATIVE_IDS
@@ -65,6 +66,41 @@ def test_coverage_has_a_unique_selection_for_every_active_method() -> None:
         set(screen_selection.NATIVE_IDS) | screen_inventory.BY_KEY.keys()
     ) - retired
     assert retired.isdisjoint(screen_selection.NATIVE_IDS)
+
+
+def test_binder_refolds_default_to_applicable_installed_methods_and_can_be_cleared(tmp_path, monkeypatch):
+    methods = ("esmfold2", "boltz2_msa", "opendde")
+    providers = screen_selection.binder_refolds
+    installed = dict.fromkeys(methods, True)
+    monkeypatch.setattr(providers, "installed", installed.__getitem__)
+    assert screen_selection.installations(set(methods)) == installed
+
+    def missing_input(directory, example, *, method):
+        assert directory == tmp_path and method in methods
+        return "Requires a generated protein complex." if example == "monomer" else None
+
+    monkeypatch.setattr(providers, "missing_input", missing_input)
+    choices = screen_selection.plan(tmp_path, "protein", example="binder", available=installed)
+    assert screen_selection.select(choices, "recommended") == methods
+    assert screen_selection.select(choices, "explicit", ["opendde"]) == ("opendde",)
+    assert screen_selection.select(choices, "explicit", []) == ()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(screen_selection, "installations", lambda: installed)
+
+        def clear_screens(page):
+            assert all(f'value="{key}" data-recommended checked' in page for key in methods)
+            return {}
+
+        assert OptionPanel(clear_screens).choose_screens(tmp_path, "protein") == ()
+
+    installed["boltz2_msa"] = False
+    choices = screen_selection.plan(tmp_path, "protein", available=installed)
+    assert screen_selection.select(choices, "recommended") == ("esmfold2", "opendde")
+    for kind, example in (("ligand", None), ("protein", "monomer")):
+        choices = screen_selection.plan(tmp_path, kind, example=example, available=installed)
+        assert all(not choice.applicable for choice in choices)
+        assert screen_selection.select(choices, "recommended") == ()
 
 
 def test_canagliflozin_control_requires_run_level_nomination_and_installation(tmp_path):

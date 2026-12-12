@@ -225,6 +225,23 @@ def test_the_walk_does_not_descend_into_the_designs(tmp_path):
     assert not (decoy / "screen.json").exists()
 
 
+def test_predictor_artifacts_do_not_hide_sibling_runs(tmp_path, monkeypatch):
+    first = finished_run(tmp_path, "gene_1ABC_1")
+    second = finished_run(tmp_path, "gene_2DEF_1")
+    attempt = first / "binder_refolds" / "esmfold2" / "candidate" / "attempt"
+    attempt.mkdir(parents=True)
+    monkeypatch.setattr("rfproteina.disease.screen._SCREEN_WALK_CAP", 3)
+
+    assert generation_directories(tmp_path) == [first, second]
+
+
+def test_exact_run_limit_allows_trailing_non_generation_directories(tmp_path):
+    run = finished_run(tmp_path)
+    (tmp_path / "notes").mkdir()
+
+    assert generation_directories(tmp_path, limit=1) == [run]
+
+
 def test_a_truncated_search_says_so_and_does_not_report_success(tmp_path, monkeypatch, capsys):
     """Stopping early must never read as having found everything.
 

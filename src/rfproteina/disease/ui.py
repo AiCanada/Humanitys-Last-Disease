@@ -119,7 +119,12 @@ from rfproteina.disease.results_actions import RETRIEVE_AF3 as RESULTS_AF3_IMPOR
 from rfproteina.disease.results_actions import RETRIEVE_AF3C as RESULTS_AF3C
 from rfproteina.disease.results_compare import looks_like_pdb
 from rfproteina.disease.screen import SCREEN_LISTING_PREFIX, _canonical_kind, screen_reports_for_directory
-from rfproteina.disease.screen_board import catalogue_snapshot_html, render_closing
+from rfproteina.disease.screen_board import (
+    catalogue_snapshot_html,
+    refold_summary_html,
+    render_closing,
+    screen_line_html,
+)
 from rfproteina.disease.screen_selection import PROTEIN
 from rfproteina.disease.screen_selection import Choice as ScreenChoice
 from rfproteina.disease.secondary_structure import secondary_structure_view
@@ -423,7 +428,7 @@ label.prior-reply input { width: 1rem; height: 1rem; margin-top: 2px; accent-col
    counter: nothing here sets appearance: none, so stepping already works
    without script, and a +/- pair of our own would only be another thing that
    can disagree with the field it is meant to be driving. */
-label.field.counter input[type=number] { width: 7rem; }
+label.field.counter input { width: 7rem; }
 ul.campaign { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
 ul.campaign label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer;
   padding: 7px 9px; border: 1px solid #d5dee6; border-radius: 7px; background: #f8fafb;
@@ -1653,6 +1658,7 @@ class OptionPanel:
                     machine_search=machine_search,
                     out_file_search=out_file_search,
                     selected_out_file=selected_out_file,
+                    include_saved_results=file_steps > 0,
                 )
             )
             log().info("option panel submitted: %s", redact_fields(fields))
@@ -2012,7 +2018,7 @@ class OptionPanel:
 
         choices = screen_selection.plan(directory, kind)
         body = _scientific_screen_panel(choices, None, [], kind=kind, submit_button=False)
-        page = _page(f"Choose screens for {directory.name}", body, "Continue with selected screens", restart=False)
+        page = _page(f"Generation complete for {directory.name}", body, "Continue with selected screens", restart=False)
         fields = self._show(page, len(self._answers))
         return screen_selection.select(choices, "explicit", fields.get(SCREENING_FIELD, ()))
 
@@ -2442,6 +2448,7 @@ class BrowserSession:
         self._validation_report: dict[str, str] = {}
         self._screen_method_selection: tuple[str, ...] | None = None
         self._screen_method_results: list[dict] = []
+        self._screen_refold_summary: dict = {}
         self._toxscan_request: dict | None = None
         self._screen_scope_version = 0
         self._shutdown = False
@@ -2778,6 +2785,7 @@ class BrowserSession:
         self._toxscan_request = None
         self._screen_method_selection = None
         self._screen_method_results.clear()
+        self._screen_refold_summary.clear()
 
     @staticmethod
     def _posted_screen_methods(fields: Sequence[str]) -> tuple[str, ...]:
@@ -2855,8 +2863,10 @@ class BrowserSession:
                     completed += 1
                 self.note_progress(completed, len(methods), label, SCREENING_ACTION)
 
+            summary = {}
             results = screen_panel.run(
                 directories[0], candidate_key, "explicit", methods, on_line=progress, include_performance=True,
+                refold_summary=summary,
             )
             if not results:
                 message = "No scientific screens selected."
@@ -2882,6 +2892,7 @@ class BrowserSession:
                     return "Screening finished for the previous scope. Review the current selections."
                 self._screen_method_selection = methods
                 self._screen_method_results = results
+                self._screen_refold_summary = summary
             return message + (" Catalogue results were saved with this run." if recorded_at else "")
 
         field_prefix = f"{VALIDATION_FIELD}="
@@ -3062,6 +3073,7 @@ class BrowserSession:
             validation_report = dict(self._validation_report)
             method_selection = self._screen_method_selection
             method_results = list(self._screen_method_results)
+            refold_summary = dict(self._screen_refold_summary)
             scope_version = self._screen_scope_version
             toxscan_request = self._toxscan_request
         structures = render_structure_views(catalog)
@@ -3092,9 +3104,12 @@ class BrowserSession:
                     directory=included[0], candidate_id=(candidate.example_id or "") if candidate else None,
                     toxscan_request=toxscan_request,
                 )
+                if refold_summary:
+                    validation += refold_summary_html(refold_summary)
                 if validation_only:
                     validation += _saved_catalogue_snapshot(
                         included[0], (candidate.example_id or "") if candidate else None,
+                        include_refolds=not refold_summary,
                     )
             elif len(included) == 1:
                 for result_row in method_results:
@@ -3389,6 +3404,7 @@ def render_options(
     machine_search: str = "",
     out_file_search: str = "",
     selected_out_file: str = "",
+    include_saved_results: bool = True,
 ) -> str:
     """The control panel: dropdowns for fixed choices and tick boxes for the switches.
 
@@ -3438,6 +3454,10 @@ def render_options(
     # would otherwise leave a `generations` directory in every folder visited.
     # `save_generation` creates the archive when a generation is actually saved.
     shown_archive = display_directory(str(generation_archive_root(form.out_dir)))
+    # The live setup form only reads previous reports after an explicit file search or folder click.
+    history = _screen_readout(form.out_dir) if include_saved_results else ""
+    if history:
+        history = f"<details><summary>Saved results from previous runs</summary>{history}</details>"
     stored_models = load_model_choices()
     labels = dict(_PROVIDER_LABELS)
     key_rows = slots or {}
@@ -3479,7 +3499,7 @@ Confirm inference without another prompt (useful for uploaded targets)</label>
 <select name="binder_kind">
 {_select_options(((kind, kind) for kind in BINDER_KINDS), form.binder_kind)}
 </select>
-<span>Which liability axes the request marks clear.</span>
+<span>Choose the type of binder to generate.</span>
 </label>
 <label class="field">Modified checkpoint
 <input type="text" name="modified_ckpt" value="{_esc(form.modified_ckpt or "")}">
@@ -3585,7 +3605,7 @@ one of them.</span>
 <input type="text" name="generation_archive" value="{_esc(shown_archive)}" readonly>
 <span>Finished generations are saved here by disease name, then target, for later search or training.</span>
 </label>
-{_output_file_browser(form.out_dir, out_file_search, selected_out_file)}
+{history}{_output_file_browser(form.out_dir, out_file_search, selected_out_file)}
 {kept_structures}</section>
 </div>
 </div>
@@ -5744,7 +5764,7 @@ def _screen_readout(directory: str) -> str:
         if not own:
             continue
         where = f'<p class="screen-where">{_esc(label)}</p>' if label else ""
-        body = where + "".join(f"<p>{_esc(line)}</p>" for line in own)
+        body = where + "".join(screen_line_html(line) for line in own)
         blocks.append(f'<div class="screen-readout">{body}</div>')
     for line in listing:
         blocks.append(f'<div class="screen-readout screen-listing"><p>{_esc(line)}</p></div>')
@@ -5758,7 +5778,7 @@ def _output_file_browser(directory: str, query: str, selected: str) -> str:
     rows = list_output_entries(directory, query)
     hint = _output_files_hint(directory, rows, query, selected)
     buttons = _output_file_buttons(rows, selected)
-    return f"""{_screen_readout(directory)}<label class="field">Search output files
+    return f"""<label class="field">Search output files
 <input type="text" name="out_file_search" value="{_esc(query)}">
 <span>Part of a file or folder name in the output directory. Click a row to select it.</span>
 </label>
@@ -6291,8 +6311,9 @@ def _screen_performance_text(performance: Mapping, *, method_label: str = "") ->
     )
 
 
-def _saved_catalogue_snapshot(directory: Path, candidate_id: str | None) -> str:
+def _saved_catalogue_snapshot(directory: Path, candidate_id: str | None, *, include_refolds: bool = True) -> str:
     """Read only the selected run's bounded saved screen when it is reopened."""
+    from rfproteina.disease.binder_refold_summary import from_screen
     from rfproteina.disease.catalogue_screen import InputError, local_file
     from rfproteina.disease.ligand_inputs import read_regular
     from rfproteina.disease.mcp_api import _SCREEN_JSON_MAX
@@ -6304,7 +6325,10 @@ def _saved_catalogue_snapshot(directory: Path, candidate_id: str | None) -> str:
         return ""
     if not isinstance(saved, dict) or not isinstance(saved.get("call"), str):
         return ""
-    return catalogue_snapshot_html(saved, candidate_id)
+    rendered = catalogue_snapshot_html(saved, candidate_id)
+    if include_refolds and (summary := from_screen(saved)) is not None:
+        rendered += refold_summary_html(summary, candidate_id, saved=True)
+    return rendered
 
 
 def _scientific_result_detail(outcome: dict, *, previous_inputs: bool = False, method_label: str = "") -> str:

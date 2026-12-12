@@ -9,6 +9,43 @@ import pytest
 from rfproteina.disease import immuscope_study, screen_board, screen_panel, screen_selection, ui
 
 
+def test_new_generation_setup_keeps_saved_reports_closed_and_has_no_screen_choices(tmp_path, monkeypatch):
+    from rfproteina.disease.cli import build_parser
+
+    monkeypatch.setattr(ui, "load_key_slots", lambda: {})
+    monkeypatch.setattr(ui, "load_model_choices", lambda: {})
+    monkeypatch.setattr(ui, "discover_remote_machines", lambda _: ())
+    reads = []
+
+    def saved_reports(directory):
+        reads.append(directory)
+        return [("old-run", ["Previous verdict"])]
+
+    monkeypatch.setattr(ui, "screen_reports_for_directory", saved_reports)
+    pages = []
+
+    def submit(page):
+        pages.append(page)
+        fields = {"disease": ["Fixture"], "binder_kind": ["protein"], "out_dir": [str(tmp_path)]}
+        if len(pages) == 1:
+            assert not reads
+            fields["__action"] = ["search-files"]
+        return fields
+
+    ui.OptionPanel(submit).collect(["--ui", "--out-dir", str(tmp_path)], build_parser())
+    setup, browsing = pages
+    assert "Previous verdict" not in setup
+    assert len(reads) == 1
+    history = re.search(r"<details><summary>Saved results from previous runs</summary>(.*?)</details>", browsing, re.S)
+    assert history and "Previous verdict" in history[1]
+    assert browsing.count("Previous verdict") == 1
+
+    for page in (setup, browsing, ui.render_inference(1)):
+        assert f'name="{ui.SCREENING_FIELD}"' not in page
+        assert f'name="{ui.VALIDATION_FIELD}"' not in page
+        assert "Post-generation screening" not in page
+
+
 def test_imported_observations_display_literal_values_with_their_own_labels_and_units():
     def row(endpoint, value, **kwargs):
         return {"candidate_id": "sample <A>", "endpoint": endpoint, "value": value, **kwargs}
@@ -179,6 +216,7 @@ def test_reference_is_scoped_and_separate_from_both_selection_forms(tmp_path, mo
 
     panel = ui.OptionPanel(submit)
     assert panel.choose_screens(tmp_path, kind) == ("ligand_caco2",)
+    assert f"Generation complete for {tmp_path.name}" in pages[0]
     session = ui.BrowserSession(opener=lambda _: None)
     session.note_validation_runs((tmp_path,))
     pages.append(session.done_page())
@@ -247,8 +285,9 @@ def test_result_shows_the_evidence_requested_at_execution_after_a_model_change(t
                 "interpretation": "Original conditions & controls", "significance": "Original assay & stakes",
                 "source": "https://example.org/older?a=1&b=2"}
 
-    def run(directory, candidate, mode, methods, *, on_line, include_performance):
+    def run(directory, candidate, mode, methods, *, on_line, include_performance, refold_summary):
         assert directory == tmp_path and candidate is None and mode == "explicit" and methods == (method.key,)
+        assert refold_summary == {}
         assert callable(on_line) and include_performance is True
         return [{"id": method.key, "status": "reported", "measurement": {"reading": 10}, "performance": original}]
 

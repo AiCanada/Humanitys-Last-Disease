@@ -26,8 +26,8 @@ when the CIF names disulfide partners, and the Bjellqvist 1994 isoelectric
 point and net charge at pH 7.4. Those numbers do not clear an axis. Each
 generated CIF is stored in ``samples``. The top-level sequence, chemical, and
 interface fields are the first CIF, not a summary that can hide a later
-failure. This module does not start a refolding oracle, a network predictor, or
-a cure claim.
+failure. The post-generation picker can also run configured protein-complex
+refolds and record a separate structural measurement for each predictor.
 """
 
 from __future__ import annotations
@@ -114,6 +114,7 @@ _SKIP_SCREEN_WALK = frozenset(
         "__pycache__",
         "node_modules",
         ".grok",
+        "binder_refolds",
         "inference_samples",
         "inference_metrics",
         "evaluation_samples",
@@ -819,6 +820,15 @@ def screen_generation(
         selection_record["structure_measurements"] = {
             key: structures.measure(key) for key in selected if key in active and key in screen_physical.METHODS
         }
+        from rfproteina.disease import binder_refold_summary, binder_refolds
+
+        selection_record["structure_measurements"].update({
+            key: binder_refolds.screen_run(output_dir, key, example=screen_candidate)
+            for key in selected if key in active and key in binder_refolds.METHODS
+        })
+        summary = binder_refold_summary.from_screen(record)
+        if summary is not None:
+            selection_record["binder_refold_summary"] = summary
     text = scrubbed_json(record)
     # A re-screen overwrites the file outright, so the verdict it replaced left
     # no trace: a table dropped in afterwards could turn axis_hit into
@@ -1312,11 +1322,35 @@ def measured_contact_ms(screen: Mapping[str, object]) -> float | None:
 
 
 def format_screen_lines(entry_id: str, chain: str, screen: Mapping[str, object]) -> list[str]:
-    """Terminal lines for one screen. An empty axis list omits that sentence."""
-    lines = [_call_line(f"Screen {entry_id} chain {chain}", screen)]
+    """Terminal lines for a newly completed or saved screen."""
+    opening = f"Screen {entry_id} chain {chain}" if entry_id and chain else "Screen"
+    lines = [_call_line(opening, screen)]
     measured = _measured_line(entry_id, chain, screen)
     if measured is not None:
         lines.append(measured)
+    lines.extend(format_refold_summary_lines(screen))
+    return lines
+
+
+def format_refold_summary_lines(screen: Mapping[str, object]) -> list[str]:
+    """Render one snapshot of predictor votes using the original per-design receipts."""
+    from rfproteina.disease.binder_refold_summary import format_counts, from_screen
+
+    summary = from_screen(screen)
+    if summary is None:
+        return []
+    counts = summary["counts"]
+    totals = format_counts(counts["pass"], counts["fail"], counts["unresolved"])
+    lines = [f"Two-of-three binder screen | {totals}"]
+    for sample in summary["samples"]:
+        votes = sample["votes"]
+        conflict = sample.get("blocker") == "conflicting_design_identity"
+        note = " (conflicting structure or chain identity)" if conflict else ""
+        lines.append(
+            f"  {json.dumps(scrub_for_upload(sample['example_id']))}  {sample['status']}{note}  | "
+            f"ESMFold2 {votes['esmfold2']}, Boltz-2 with MSA {votes['boltz2_msa']}, "
+            f"OpenDDE {votes['opendde']}"
+        )
     return lines
 
 
@@ -1377,7 +1411,7 @@ def format_screen_lines_for_directory(directory: Path, screen: Mapping[str, obje
     between a named entry and an unnamed one.
     """
     entry, chain = _names_for_directory(directory)
-    lines = format_screen_lines(entry, chain, screen) if entry and chain else _unnamed_lines(screen)
+    lines = format_screen_lines(entry, chain, screen)
     return [scrub_for_upload(line) for line in lines]
 
 
@@ -1721,10 +1755,11 @@ def generation_directories(
     found: list[Path] = []
     try:
         for current, filenames in walk_for_screens(directory, prepared=prepared):
+            if not _screenable_directory(current, filenames, prepared):
+                continue
             if len(found) >= cap:
                 raise ScreenWalkTruncatedError(found, cap)
-            if _screenable_directory(current, filenames, prepared):
-                found.append(current)
+            found.append(current)
     except ScreenWalkTruncatedError as stopped:
         # Carry what was found so far, so a caller can screen it and still say
         # that the search was cut short.
@@ -1760,15 +1795,6 @@ def label_for(directory: Path, current: Path) -> str:
 def _ignore_screen_walk(_error: OSError) -> None:
     """Skip a directory the screen list cannot open."""
     return
-
-
-def _unnamed_lines(screen: Mapping[str, object]) -> list[str]:
-    """The same sentences when the folder does not name an entry and chain."""
-    lines = [_call_line("Screen", screen)]
-    measured = _measured_line("", "", screen)
-    if measured is not None:
-        lines.append(measured)
-    return lines
 
 
 def _call_line(opening: str, screen: Mapping[str, object]) -> str:
@@ -1869,8 +1895,7 @@ def _names_for_directory(directory: Path) -> tuple[str, str]:
         # The canonical shape, correct by construction even when the entry does
         # not look like a PDB id.
         return parts[-2], parts[-1]
-    # Anything else is not named rather than named wrongly; _unnamed_lines
-    # reports the measurements without claiming an entry or a chain.
+    # The formatter can report the measurements without an entry or chain.
     return "", ""
 
 

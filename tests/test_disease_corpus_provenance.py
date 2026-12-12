@@ -32,6 +32,7 @@ def _slugs_the_package_names() -> set[str]:
     """
     from rfproteina.disease import (
         badapple2,
+        binder_refolds,
         canagliflozin,
         catalogue_methods,
         cellprofiler_stain,
@@ -88,6 +89,7 @@ def _slugs_the_package_names() -> set[str]:
 
     return {
         *catalogue_methods.BY_KEY,
+        *binder_refolds.METHODS,
         badapple2.METHOD,
         canagliflozin.METHOD,
         toxscan.METHOD,
@@ -144,6 +146,16 @@ def test_every_model_the_package_names_declares_its_corpus():
     """A model that can put a number on a record must say what it was fitted on."""
     missing = _slugs_the_package_names() - set(cp.TRAINED_ON)
     assert missing == set(), f"these models produce numbers with no corpus declared: {sorted(missing)}"
+
+
+@pytest.mark.parametrize("model", ["esmfold2", "boltz2_msa", "opendde"])
+def test_refolds_report_shared_structural_training_data_and_unknown_target_overlap(model):
+    record = cp.declare(model, against="generated_binder_pose")
+    assert "wwPDB-structures" in cp.trained_on(model).corpora
+    assert record["overlap"] == cp.STRUCTURAL_TRAINING_OVERLAP_UNVERIFIED
+    assert record["overlap_against"] == "generated_binder_pose"
+    assert "https://" in record["declared_from"]
+    assert "training splits" in record["caveat"]
 
 
 def test_the_registry_declares_no_model_the_package_does_not_have():

@@ -209,6 +209,10 @@ software version recorded by the person who produced the file.
 
 ### Refolding and conformational dynamics
 
+H.U.M.A.N selects ESMFold2, Boltz-2 with MSA and OpenDDE by default for compatible finished protein
+and peptide binder complexes. The picker checks the local runtime and alignment inputs for each screen.
+[Post-generation binder screens](docs/how-to/refolding.md#human-post-generation-binder-screens)
+
 | Model | Licence and scope | Cite when reporting results |
 | --- | --- | --- |
 | AlphaFold 2 | Apache-2.0 for the code and CC BY 4.0 for the model parameters. [DeepMind release and attribution](https://github.com/google-deepmind/alphafold#licence-and-disclaimer) | [Jumper et al., AlphaFold (2021)](https://doi.org/10.1038/s41586-021-03819-2). Include [Evans et al., AlphaFold-Multimer](https://doi.org/10.1101/2021.10.04.463034) for multimer predictions. |

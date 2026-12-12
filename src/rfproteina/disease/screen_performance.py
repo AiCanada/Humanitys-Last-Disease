@@ -140,6 +140,27 @@ def for_method(key: str, operation: str, *, installed: bool = True) -> dict[str,
 
 
 _METHODS = {
+    "esmfold2": Evidence(
+        "not_verified",
+        "The project has no experimental success rate for binders selected by this ESMFold2 screen.",
+        "Check whether ESMFold2 puts the binder in the same position when the target structures are aligned.",
+        basis="ESMFold2 compares a newly predicted complex with the generated design.",
+        significance="A similar pose gives a reason to test the proposed binding site in the lab.",
+    ),
+    "boltz2_msa": Evidence(
+        "not_verified",
+        "The fraction of Boltz-2 predictions with alignments that bind in an experiment is unverified here.",
+        "Read the Boltz-2 pose alongside the alignment used to predict this complex.",
+        basis="This Boltz-2 prediction uses a multiple sequence alignment and the generated pose as the comparison.",
+        significance="If the predicted position shifts, the proposed contact site needs experimental confirmation.",
+    ),
+    "opendde": Evidence(
+        "not_verified",
+        "The project has no experimental calibration for OpenDDE pose agreement in these designs.",
+        "Inspect where OpenDDE places the binder on the target and how far that is from the design.",
+        basis="This comparison uses the complex predicted by OpenDDE for the proposed binding partners.",
+        significance="A different predicted position leaves the intended binding site uncertain.",
+    ),
     "cellgemma": Evidence(
         "published_benchmark",
         "For treatments left out of the study's training examples, the pattern-match score was 0.56 on Tahoe and 0.28 "

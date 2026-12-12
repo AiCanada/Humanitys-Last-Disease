@@ -1361,6 +1361,30 @@ _SUPPLEMENTAL_MODEL_SCHEMAS = {
 #: together. The wire shape lives here rather than beside those constants
 #: because declaring it must not import the package: that import takes about
 #: fifty seconds, and tool discovery has to answer at once.
+_BINDER_REFOLD_SUMMARY_SCHEMA = {
+    "type": "object",
+    "description": "Counts and per-design decisions for the two-of-three binder refold criterion.",
+    "properties": {
+        "counts": {
+            "type": "object", "required": ["pass", "fail", "unresolved"],
+            "properties": {key: {"type": "integer", "minimum": 0} for key in ("pass", "fail", "unresolved")},
+        },
+        "samples": {"type": "array", "items": {
+            "type": "object", "required": ["example_id", "status", "votes"],
+            "properties": {
+                "example_id": {"type": "string"},
+                "status": {"enum": ["pass", "fail", "unresolved"]},
+                "votes": {
+                    "type": "object", "required": ["esmfold2", "boltz2_msa", "opendde"],
+                    "additionalProperties": {"enum": ["pass", "fail", "untested"]},
+                },
+            },
+        }},
+    },
+    "required": ["counts", "samples"],
+}
+
+
 _VERDICT_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
@@ -1516,6 +1540,7 @@ _VERDICT_SCHEMA: dict[str, object] = {
             "type": "object",
             "description": "Chosen, attempted and inapplicable methods and their prepared measurements.",
             "properties": {
+                "binder_refold_summary": _BINDER_REFOLD_SUMMARY_SCHEMA,
                 "prepared_measurements": {"type": "object", "properties": _PREPARED_MEASUREMENT_SCHEMAS},
             },
         },
@@ -2125,7 +2150,7 @@ _TOOLS: tuple[dict[str, object], ...] = (
                 "screen_methods": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
                 "screen_candidate": {
                     "type": "string", "minLength": 1, "maxLength": 256,
-                    "description": "Named candidate ID for explicitly selected catalogue methods.",
+                    "description": "Named candidate ID for explicitly selected catalogue methods or binder refolds.",
                 },
                 "binder_kind": {
                     "type": "string",
@@ -2484,7 +2509,8 @@ _TOOLS: tuple[dict[str, object], ...] = (
     {
         "name": "run_selected_screens",
         "description": "Run selected supplemental screening methods serially on existing candidate inputs. "
-        "Returns individual results and reasons for skipped methods. CellGemma can attach control files "
+        "Returns individual results, reasons for skipped methods and the two-of-three result for binder refolds. "
+        "CellGemma can attach control files "
         "and update its run manifest. Set save_history to keep a catalogue receipt for this scope.",
         "inputSchema": {"type": "object", "properties": {
             **_SCREENING_SCOPE, "selection": {"type": "string", "enum": ["recommended", "all_installed"]},
@@ -2502,6 +2528,7 @@ _TOOLS: tuple[dict[str, object], ...] = (
         "outputSchema": {"type": "object", "properties": {
             "program": {"type": "string"}, "directory": {"type": "string"},
             "candidate_id": {"type": ["string", "null"]},
+            "binder_refold_summary": _BINDER_REFOLD_SUMMARY_SCHEMA,
             "history_recorded_at": {
                 "type": ["string", "null"], "format": "date-time",
                 "description": "UTC receipt timestamp. Null if the selection had no catalogue results.",

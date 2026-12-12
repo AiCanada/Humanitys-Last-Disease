@@ -112,6 +112,7 @@ from rfproteina.disease.screen import (
     ScreenWalkTruncatedError,
     base_name,
     designed_chain,
+    format_refold_summary_lines,
     format_screen_lines,
     format_screen_lines_for_directory,
     generation_directories,
@@ -249,7 +250,8 @@ def _print_structures(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="human", epilog="Inspect generation and screening progress with human campaign-status --help."
+        prog="human",
+        epilog="Inspect progress with human campaign-status or read saved binder votes with human refold-summary.",
     )
     parser.add_argument("--catalog", type=Path, help="Local disease catalog JSON. Skips the disease search.")
     search_mode = parser.add_mutually_exclusive_group()
@@ -505,7 +507,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--screen-candidate", metavar="ID",
-        help="Scope explicitly selected catalogue methods to this named candidate. The disease verdict covers the run.",
+        help="Scope explicit catalogue methods or binder refolds to one candidate. The disease verdict covers the run.",
     )
     mode.add_argument(
         "--screen",
@@ -731,6 +733,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _read_refold_summary(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="human refold-summary", description="Read two-of-three binder results from a saved screening run."
+    )
+    parser.add_argument("directory", type=Path, help="Finished run directory containing screen.json")
+    directory = parser.parse_args(argv).directory
+    try:
+        saved = read_screen(directory)
+    except (OSError, ValueError, RecursionError):
+        print("Could not read a valid screen.json in the run directory.", file=sys.stderr)
+        return 1
+    if saved is None:
+        print("No screen.json found in the run directory.", file=sys.stderr)
+        return 1
+    lines = format_refold_summary_lines(saved)
+    if not lines:
+        print("This screen.json contains no binder refold selection or measurements.", file=sys.stderr)
+        return 1
+    print("\n".join(lines))
+    return 0
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -753,6 +777,8 @@ def main(
         from rfproteina.disease.campaign_status import main as campaign_status_main
 
         return campaign_status_main(supplied[1:])
+    if supplied[:1] == ["refold-summary"]:
+        return _read_refold_summary(supplied[1:])
     preview_requested = "--preview-hotspots" in supplied
     output = sys.stdout
 
@@ -1666,6 +1692,7 @@ def _run(
     for result in results:
         quoted = " ".join(shlex.quote(part) for part in result.argv)
         print(f"{result.host} exit {result.returncode}: {quoted}")
+    validation_runs: list[Path] | None = [] if panel.browser_open() else None
     lines, screens, trios = _save_finished_generations(
         results,
         requests,
@@ -1687,9 +1714,10 @@ def _run(
         screen_selection=args.screen_selection or ("explicit" if args.screen_methods else "recommended"),
         screen_methods=args.screen_methods or (),
         screen_candidate=args.screen_candidate,
+        validation_runs=validation_runs,
         choose_screens=(
             panel.choose_screens
-            if panel.browser_open() and not (args.screen_selection or args.screen_methods)
+            if validation_runs is not None and not (args.screen_selection or args.screen_methods)
             else None
         ),
         disease_query=query,
@@ -1704,14 +1732,8 @@ def _run(
     )
     panel.note_closing(lines, screens)
     panel.note_structures(trios)
-    if panel.browser_open() and len(results) == len(requests):
-        panel.note_validation_runs(
-            [
-                directory
-                for result, request in zip(results, requests, strict=True)
-                if result.returncode == 0 and (directory := _output_dir(request)) is not None and directory.is_dir()
-            ]
-        )
+    if validation_runs is not None:
+        panel.note_validation_runs(validation_runs)
     if any(result.returncode != 0 for result in results):
         print("Generation failed.")
         return 1
@@ -2150,6 +2172,7 @@ def _save_finished_generations(
     screen_methods: Sequence[str] = (),
     screen_candidate: str | None = None,
     choose_screens: Callable[[Path, str], Sequence[str]] | None = None,
+    validation_runs: list[Path] | None = None,
     disease_query: str = "",
     focus: BiologicalFocus | None = None,
     search: SearchTrace | None = None,
@@ -2181,22 +2204,34 @@ def _save_finished_generations(
         if output_dir is None or option is None:
             print("Generation archive skipped: a finished request has no target.")
             continue
-        if stage_tables:
-            # Before the screen, not after: the screen reads what is on disk
-            # when it runs.
-            _stage_screen_tables(output_dir, disease.name, option.accession)
-        methods = choose_screens(output_dir, binder_kind) if choose_screens is not None else screen_methods
-        screen = _record_screen(
-            output_dir,
-            binder_kind,
-            option,
-            proteome=proteome,
-            read_json=reader,
-            limits=limits,
-            screen_selection="explicit" if choose_screens is not None else screen_selection,
-            screen_methods=methods,
-            screen_candidate=screen_candidate,
-        )
+        # A successful process may have produced only metrics. Both browser pages
+        # need a generated sample, while the archive and trace retain every success.
+        interactive = choose_screens is not None or validation_runs is not None
+        screen = None
+        if interactive and not _has_generated_sample(output_dir):
+            message = f"Screening skipped for {option.entry_id} chain {option.chain}. No generated structures found."
+            print(message)
+            lines.append(message)
+        else:
+            if validation_runs is not None:
+                validation_runs.append(output_dir)
+            if stage_tables:
+                _stage_screen_tables(output_dir, disease.name, option.accession)
+            methods = screen_methods
+            if choose_screens is not None:
+                print(f"Generation complete for {option.entry_id} chain {option.chain}. Choose screens in the browser.")
+                methods = choose_screens(output_dir, binder_kind)
+            screen = _record_screen(
+                output_dir,
+                binder_kind,
+                option,
+                proteome=proteome,
+                read_json=reader,
+                limits=limits,
+                screen_selection="explicit" if choose_screens is not None else screen_selection,
+                screen_methods=methods,
+                screen_candidate=screen_candidate,
+            )
         trios.extend(structure_trios(output_dir, entry_id=option.entry_id, chain=option.chain))
         write_research_traces(
             output_dir,
@@ -2236,6 +2271,20 @@ def _save_finished_generations(
             if follow_up:
                 lines.extend(_record_follow_up(output_dir, screen))
     return lines, screens, trios
+
+
+def _has_generated_sample(output_dir: Path) -> bool:
+    try:
+        samples = sample_cifs(output_dir)
+    except OSError:
+        return False
+    for path in samples.values():
+        try:
+            if path.stat().st_size:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _condition_spec(output_dir: Path) -> Path:

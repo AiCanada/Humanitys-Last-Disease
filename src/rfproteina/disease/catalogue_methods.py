@@ -32,10 +32,14 @@ BY_KEY = {screen.key: screen for screen in SCREENS}
 
 
 def validate_candidate_selection(candidate: str | None, mode: str | None, methods: Sequence[str]) -> None:
-    """A saved run verdict has run-wide axes. Only its catalogue results accept this selector."""
+    """Only explicit catalogue methods and binder refolds accept a candidate selector."""
+    from rfproteina.disease.binder_refold_summary import METHODS as REFOLD_METHODS
+
     if candidate is None:
         return
     if not isinstance(candidate, str) or not candidate.strip() or len(candidate) > 256:
         raise ValueError("Supply a nonempty candidate ID of at most 256 characters.")
-    if mode not in (None, "explicit") or not methods or not set(methods) <= BY_KEY.keys():
-        raise ValueError("--screen-candidate requires explicit catalogue methods selected with --screen-method.")
+    if mode not in (None, "explicit") or not methods or not set(methods) <= BY_KEY.keys() | set(REFOLD_METHODS):
+        raise ValueError(
+            "--screen-candidate requires explicit catalogue methods or binder refolds selected with --screen-method."
+        )

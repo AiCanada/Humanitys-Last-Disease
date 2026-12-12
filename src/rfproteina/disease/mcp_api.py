@@ -1379,7 +1379,13 @@ def _screening_panel(name: str, arguments: Mapping[str, object], *, on_line: Pro
     save_history = arguments.get("save_history", False)
     if not isinstance(save_history, bool):
         raise ValueError("save_history must be a boolean.")
-    rows = screen_panel.run(path, candidate, mode, methods, on_line=on_line, include_performance=include_performance)
+    summary = {}
+    rows = screen_panel.run(
+        path, candidate, mode, methods, on_line=on_line, include_performance=include_performance,
+        refold_summary=summary,
+    )
+    if summary:
+        result["binder_refold_summary"] = summary
     if save_history:
         try:
             result["history_recorded_at"] = catalogue_history.save(path, candidate, rows)
@@ -1951,7 +1957,7 @@ def _without_held_back(payload: Mapping[str, object]) -> dict[str, object]:
         else:
             del record[name]
     if "method_selection" in record:
-        record["method_selection"] = _method_selection_view(record["method_selection"])
+        record["method_selection"] = _method_selection_view(record["method_selection"], payload)
     # EPA httk has only a nested, typed report. Refuse a stray raw copy.
     record.pop("epa_httk", None)
     return record
@@ -2138,11 +2144,18 @@ def _p2rank_view(value: object) -> dict:
     return result
 
 
-def _method_selection_view(value: object) -> object:
+def _method_selection_view(value: object, screen: Mapping) -> object:
     """Keep both saved-record paths within each prepared screen's output schema."""
-    if not isinstance(value, Mapping) or "prepared_measurements" not in value:
+    from rfproteina.disease import binder_refold_summary
+
+    if not isinstance(value, Mapping):
         return value
     selection = dict(value)
+    selection.pop("binder_refold_summary", None)
+    if (summary := binder_refold_summary.from_screen(screen)) is not None:
+        selection["binder_refold_summary"] = summary
+    if "prepared_measurements" not in selection:
+        return selection
     prepared = selection.pop("prepared_measurements")
     if isinstance(prepared, Mapping):
         from rfproteina.disease.mcp_cellgemma import project_cellgemma
@@ -2351,7 +2364,7 @@ def _verdict(payload: Mapping[str, object], *, include_record: bool) -> dict[str
         if name in _SUPPLEMENTAL_MODEL_VIEWS:
             value = _SUPPLEMENTAL_MODEL_VIEWS[name](value)
         if name == "method_selection":
-            value = _method_selection_view(value)
+            value = _method_selection_view(value, payload)
         if name in _PROVENANCE_BLOCKS:
             value = _provenance(value, name, malformed)
         view[name] = _redact(value)

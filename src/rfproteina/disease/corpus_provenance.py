@@ -38,6 +38,9 @@ matching strings:
 ``public_corpus_unaligned``
     A large public corpus with no known per-item overlap with the thing being
     scored.
+``structural_training_overlap_unverified``
+    The predictors share structural training sources. Membership of the
+    evaluated target, complex or a related structure has not been audited.
 ``private_corpus_overlap_unknown``
     Training rows are not public, so independence for a different assay or
     dataset cannot be verified.
@@ -81,6 +84,7 @@ BENCHMARK_LABEL_CORPUS_SIBLING = "benchmark_label_corpus_sibling"
 BENCHMARK_LABEL_CORPUS_UNMODELLED = "benchmark_label_corpus_unmodelled"
 #: A large public corpus with no known per-item overlap with what is scored.
 PUBLIC_CORPUS_UNALIGNED = "public_corpus_unaligned"
+STRUCTURAL_TRAINING_OVERLAP_UNVERIFIED = "structural_training_overlap_unverified"
 #: A private corpus whose per-item overlap cannot be verified.
 PRIVATE_CORPUS_OVERLAP_UNKNOWN = "private_corpus_overlap_unknown"
 #: Labels are computed rather than measured.
@@ -103,6 +107,7 @@ OVERLAP_KINDS = frozenset(
         BENCHMARK_LABEL_CORPUS_SIBLING,
         BENCHMARK_LABEL_CORPUS_UNMODELLED,
         PUBLIC_CORPUS_UNALIGNED,
+        STRUCTURAL_TRAINING_OVERLAP_UNVERIFIED,
         PRIVATE_CORPUS_OVERLAP_UNKNOWN,
         SIMULATED_LABELS,
         FITTED_IN_REPO,
@@ -236,6 +241,29 @@ TOXSCAN_LABELS = (
 
 
 CORPORA: dict[str, Corpus] = {
+    "wwPDB-structures": Corpus(
+        name="Protein Data Bank experimental structures", publisher="Worldwide Protein Data Bank",
+        locator="https://www.wwpdb.org/", read_from="The three structure predictors report using PDB entries. "
+        "Their documentation gives model-specific filtering and dates.",
+    ),
+    "AlphaFold-DB": Corpus(
+        name="AlphaFold Protein Structure Database", publisher="EMBL-EBI and Google DeepMind",
+        locator="https://alphafold.ebi.ac.uk/", read_from="Biohub reports using filtered AFDB structures. "
+        "The OpenDDE v2 technical report lists Swiss-Prot structures from AFDB.",
+    ),
+    "Boltz2-structure-supplements": Corpus(
+        name="Boltz-2 structure distillation and molecular dynamics ensembles", publisher="Boltz-2 authors",
+        locator="https://doi.org/10.1101/2025.06.14.659707",
+        read_from="Appendix A.1 describes AlphaFold2 and Boltz-1 predictions and the ATLAS, MISATO and "
+        "mdCATH simulation sets.",
+    ),
+    "OpenDDE-v2-structure-supplements": Corpus(
+        name="OpenDDE v2 supplementary structural and sequence data", publisher="Aureka AI Research",
+        locator="https://github.com/aurekaresearch/OpenDDE/blob/main/assets/OpenDDE_v2.pdf",
+        read_from="Training details and Table 4 list AFDB multimer, Teddymer, MGnify monomers, "
+        "disordered motifs, SAbDab and in-house antibody-antigen data. Individual training rows "
+        "for the co-folding checkpoint have not been matched to this campaign.",
+    ),
     "Tox21-interference-deposits": Corpus(
         name="Tox21 fluorescence and firefly luciferase counterscreens", publisher="Tox21 / NCATS",
         locator="https://tripod.nih.gov/pubdata/ruili-chapter.pdf",
@@ -665,6 +693,28 @@ CORPORA: dict[str, Corpus] = {
 #: declaration join on a key that exists on disk rather than on a second name
 #: invented here.
 TRAINED_ON: dict[str, TrainedOn] = {
+    "esmfold2": TrainedOn(
+        model="esmfold2", corpora=("wwPDB-structures", "AlphaFold-DB"),
+        role="ESMFold2 predicts the structure of a protein complex from its sequences.",
+        declared_from="Biohub ESMFold2 model card, Training Data and Model Variants, read 2026-12-11. "
+        "It reports a September 2021 cutoff. https://huggingface.co/biohub/ESMFold2",
+        unaligned_kind=STRUCTURAL_TRAINING_OVERLAP_UNVERIFIED,
+    ),
+    "boltz2_msa": TrainedOn(
+        model="boltz2_msa", corpora=("wwPDB-structures", "Boltz2-structure-supplements"),
+        role="Boltz-2's structure model refolds the complex using sequence alignments.",
+        declared_from="Passaro et al., Boltz-2, Appendix A.1, read 2026-12-11. The structural training "
+        "cutoff was June 1, 2023. https://doi.org/10.1101/2025.06.14.659707",
+        unaligned_kind=STRUCTURAL_TRAINING_OVERLAP_UNVERIFIED,
+    ),
+    "opendde": TrainedOn(
+        model="opendde", corpora=("wwPDB-structures", "AlphaFold-DB", "OpenDDE-v2-structure-supplements"),
+        role="OpenDDE v2 predicts complex structures using the co-folding checkpoint.",
+        declared_from="OpenDDE v2 technical report, Training Details and Table 4, read 2026-12-11. "
+        "Its experimental structure cutoff was June 30, 2025. "
+        "https://github.com/aurekaresearch/OpenDDE/blob/main/assets/OpenDDE_v2.pdf",
+        unaligned_kind=STRUCTURAL_TRAINING_OVERLAP_UNVERIFIED,
+    ),
     "tox21_interference": TrainedOn(
         "tox21_interference", ("Tox21-interference-deposits",),
         "Look up each tested sample's outcome and original replicate readings.",
@@ -1188,6 +1238,10 @@ OVERLAP_CAVEAT: dict[str, str] = {
         "but the model has no head for it, so there is no number at risk here."
     ),
     PUBLIC_CORPUS_UNALIGNED: ("A public corpus with no known per-item overlap with the quantity being scored."),
+    STRUCTURAL_TRAINING_OVERLAP_UNVERIFIED: (
+        "The three refolding models share PDB training data. Exact overlap across training splits and "
+        "with this target or interface is unverified."
+    ),
     PRIVATE_CORPUS_OVERLAP_UNKNOWN: (
         "The model uses non-public training rows, so per-item overlap and independence cannot be verified."
     ),

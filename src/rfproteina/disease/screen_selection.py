@@ -15,6 +15,7 @@ from pathlib import Path
 
 from rfproteina.disease import (
     badapple2,
+    binder_refolds,
     canagliflozin,
     catalogue_methods,
     cellprofiler_runtime,
@@ -327,6 +328,18 @@ METHODS = (
         "Review Ramachandran angles, side-chain rotamers and all-atom clashes in the whole coordinate model.",
     ),
     Method(
+        "esmfold2", "ESMFold2 binder refold", PROTEIN, (), "CPU complex prediction in float32",
+        "Check whether ESMFold2 reproduces the generated binder pose on its target.",
+    ),
+    Method(
+        "boltz2_msa", "Boltz-2 binder refold with MSA", PROTEIN, (), "GPU complex prediction with alignments",
+        "Check whether Boltz-2 reproduces the generated complex using a multiple sequence alignment.",
+    ),
+    Method(
+        "opendde", "OpenDDE binder refold", PROTEIN, (), "GPU complex prediction",
+        "Compare the OpenDDE prediction with the generated position of the binder on its target.",
+    ),
+    Method(
         "protein_sol",
         "Protein-Sol result reader",
         PROTEIN,
@@ -395,6 +408,9 @@ _PURPOSES = {
     "sequence_diversity": "Count distinct designed chains before choosing replicate samples for a bench panel.",
 }
 _REQUIREMENTS = {
+    "esmfold2": "Requires the configured ESMFold2 refolding runtime.",
+    "boltz2_msa": "Requires the configured Boltz-2 refolding runtime and alignment inputs.",
+    "opendde": "Requires the configured OpenDDE refolding runtime.",
     cellprofiler_stain.METHOD_ID: "Requires Pillow, NumPy and the pinned CellProfiler image on a local Docker engine.",
     "ligand_alerts": "Requires RDKit's molecular descriptors and FilterCatalog support.",
     "aggrescan3d": "Requires the Aggrescan3D executable on the service path.",
@@ -567,6 +583,7 @@ def installations(keys: set[str] | None = None) -> dict[str, bool]:
 
     probes = {
         **{screen.key: screen.installed for screen in catalogue_methods.SCREENS},
+        **{key: lambda key=key: binder_refolds.installed(key) for key in binder_refolds.METHODS},
         cellprofiler_stain.METHOD_ID: lambda: _modules("PIL.Image", "numpy") and cellprofiler_runtime.installed(),
         pksim.METHOD_ID: lambda: _modules("rdkit") and pksim_runtime.installed(),
         canagliflozin.METHOD_ID: canagliflozin.installed,
@@ -663,6 +680,12 @@ def _input_requirement(directory: Path, method: Method, kind: str, example: str 
         return "Select this screen for the whole run."
     if example == "":
         return "Choose a candidate whose input file can be identified."
+    if method.key in binder_refolds.METHODS:
+        blocker = binder_refolds.missing_input(directory, example, method=method.key)
+        if blocker and blocker.isidentifier():
+            detail = blocker.replace("_", " ").replace("msa", "MSA")
+            return detail[0].upper() + detail[1:] + "."
+        return blocker
     inputs = method.inputs
     if method.key == openantigens.METHOD_ID:
         return None  # The archived run or job can identify the target without a separate nomination.
