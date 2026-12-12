@@ -48,7 +48,17 @@ Each structure is then ranked by LLM/Bot for Binding
 
 **Choosing screens for a finished candidate.** The picker recommends installed methods using the candidate’s inputs, the available model assets and the expected workload. Choose individual methods or select all installed screens. The results give a reason for each skipped method. MCP clients can inspect recommendations and catalogue citations with `plan_screening`, then use `run_selected_screens` with `save_history` to keep a receipt. `read_screening_history` reopens the latest saved result for each catalogue method, including CellGemma’s control and checkpoint provenance. [Screen selection guide](docs/reference/screen-inputs.md#choose-scientific-screens-for-a-finished-candidate) · [MCP tools](reports/01-mcp-integration-layer.md#mcp-tools)
 
-Structure and binder visual presentation after generation
+**Viewing structures.** Results open in **Ribbons** mode. Magenta ribbons show helices, blue arrows show sheet strands and thin gray tubes show coils. Use **Ribbons and atoms** or **Atoms** for a closer look. Choose **Structure role** to distinguish partners, or use **Full screen** to enlarge one view. The preview also has a **Show protein ribbons** checkbox.
+
+**Comparing downloads.** Choose **Show all structures** to see every download together. Up to six views stay interactive. Select **Activate 3D view** on a snapshot to restore its camera and picks. **Single structure** keeps the last active view open.
+
+**Confirming inference.** Each structure card has a **Generations per structure** field under its structure ID and chain. The fields share one count across the run. Editing any field updates all of them. Enter **0** and choose **Continue** to keep all downloads without starting inference. With a positive count, **Continue** starts the run.
+
+Each card explains the current recommendation or why the batch skips that structure. **Generate without hotspots** stays above the viewer, beside **Show protein ribbons** when ribbons are available.
+
+**Editing recommendations.** Click **Select recommended hotspots** to select ready sites across cards. **Clear recommended hotspots** reverses that batch and preserves manual choices. Late recommendations wait for another click. Each card also has its own site toggle when a recommendation is available. **Edit recommended locations in 3D** moves a fully matched site into that card’s draft. Click individual atoms to add or remove them, or use **Clear picked atoms** and **Undo**. Check **Use picked atoms for this structure** to apply your draft.
+
+Inspect a residue to see whether its assignment came from the file or a P-SEA estimate. Missing coordinates break the ribbon. Regions without a usable assignment remain visible as atoms.
 
 OUTPUT=Target Binder, identifying promising candidates for experimental validation and potentially therapeutic development.
 

@@ -897,6 +897,183 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
     applyBonds(model, payload.component_bonds);
   }
 
+  // Sweep a rounded profile along each continuous, visible protein trace. The
+  // mesh lives outside the model so atom highlighting never breaks the ribbon.
+  const add = (a, b) => ({x: a.x + b.x, y: a.y + b.y, z: a.z + b.z});
+  const mul = (a, k) => ({x: a.x * k, y: a.y * k, z: a.z * k});
+  const sub = (a, b) => add(a, mul(b, -1));
+  const mix = (a, b, u) => add(mul(a, 1 - u), mul(b, u));
+  const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+  const cross = (a, b) => ({
+    x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x
+  });
+  function unit(v, fallback) {
+    const length = Math.sqrt(dot(v, v));
+    return length > 1e-6 ? mul(v, 1 / length) : fallback;
+  }
+  function perpendicular(v, axis) {
+    return unit(sub(v, mul(axis, dot(v, axis))));
+  }
+  function traceFrames(trace) {
+    const last = trace.length - 1;
+    for (const [i, point] of trace.entries()) {
+      const prev = trace[Math.max(i - 1, 0)].atom, next = trace[Math.min(i + 1, last)].atom;
+      // Dampen the alternating pleat of a strand, preserving the helix radius.
+      const smoothing = point.code === "E" ? 0.46 : point.code === "H" ? 0.10 : 0.25;
+      point.center = i && i < last ? mix(point.atom, mix(prev, next, 0.5), smoothing) : point.atom;
+      const bend = cross(sub(point.atom, prev), sub(next, point.atom));
+      point.guide = unit(bend);
+      if (point.code === "E") {
+        const carbon = point.members.find(a => a.atom === "C");
+        const oxygen = point.members.find(a => a.atom === "O");
+        if (carbon && oxygen) point.guide = unit(sub(oxygen, carbon), point.guide);
+      }
+    }
+    for (const [i, point] of trace.entries()) {
+      const prev = trace[Math.max(0, i - 1)], next = trace[Math.min(last, i + 1)];
+      const delta = sub(next.center, prev.center);
+      const axis = unit(delta, unit(sub(next.atom, point.atom), {x: 1, y: 0, z: 0}));
+      point.velocity = mul(delta, i && i < last ? (point.code === "H" ? 0.71 : 0.5) : 1);
+      const guide = point.guide || prev.guide || next.guide;
+      const carried = i && perpendicular(prev.width, axis);
+      let width = guide && perpendicular(guide, axis);
+      if (width && carried && dot(width, carried) < 0) width = mul(width, -1);
+      point.width = width || carried || unit(cross(axis, Math.abs(axis.x) < 0.8
+        ? {x: 1, y: 0, z: 0} : {x: 0, y: 1, z: 0}));
+    }
+  }
+  function section(a, b, u, arrow) {
+    // Cubic Hermite interpolation with a continuous tangent at each residue.
+    const ease = u * u * (3 - 2 * u);
+    const p = add(mix(a.center, b.center, ease),
+      add(mul(a.velocity, u * (1 - u) ** 2), mul(b.velocity, u * u * (u - 1))));
+    const t = unit(add(mul(sub(b.center, a.center), 6 * u * (1 - u)),
+      add(mul(a.velocity, (1 - u) * (1 - 3 * u)), mul(b.velocity, u * (3 * u - 2)))),
+      unit(sub(b.atom, a.atom)));
+    const w = perpendicular(mix(a.width, b.width, u), t) || perpendicular(a.width, t) ||
+      unit(cross(t, Math.abs(t.x) < 0.8 ? {x: 1, y: 0, z: 0} : {x: 0, y: 1, z: 0}));
+    const n = cross(t, w);
+    let width = a.radius + (b.radius - a.radius) * ease;
+    if (arrow) {
+      // Flare at the shoulder, then taper towards the C-terminal end.
+      width = u < 0.2 ? a.radius + (1.95 - a.radius) * u / 0.2 : 1.95 + (b.radius - 1.95) * (u - 0.2) / 0.8;
+    }
+    const depth = Math.min(width, a.depth + (b.depth - a.depth) * ease);
+    return {p, t, w, n, width, depth};
+  }
+  const rim = Array.from({length: 12}, (_, i) => {
+    const theta = (i + 0.5) * Math.PI / 6;
+    return [Math.cos(theta), Math.sin(theta)];
+  });
+  function addRing(mesh, frame, cap = 0) {
+    const {p, t, w, n, width, depth} = frame;
+    for (const [x, y] of rim) {
+      const side = x * depth + Math.sign(x) * (width - depth);
+      mesh.vertexArr.push(add(p, add(mul(w, side), mul(n, y * depth))));
+      mesh.normalArr.push(cap ? mul(t, cap) : add(mul(w, x), mul(n, y)));
+    }
+  }
+  function addCap(mesh, frame, direction) {
+    const start = mesh.vertexArr.length;
+    addRing(mesh, frame, direction);
+    for (let i = 1; i < rim.length - 1; i++) {
+      const j = start + i;
+      if (direction > 0) mesh.faceArr.push(start, j, j + 1);
+      else mesh.faceArr.push(start, j + 1, j);
+    }
+  }
+  function drawRibbons(viewer, model, data, options = {}) {
+    if (!viewer.addShape || !viewer.removeShape) return null;
+    const visible = options.visibleAtoms && new Set(options.visibleAtoms);
+    const groups = observedGroups(model, data.secondary_residues, false,
+      atom => records.has(atom) && (!visible || visible.has(atom)));
+    // The assignment covers the whole residue, including unobserved sites.
+    // The residue index only covers finite coordinates with positive occupancy.
+    const unobserved = new Set(options.visibleAtoms?.filter(atom => records.has(atom)));
+    const traces = [];
+    let trace = [];
+    for (const group of groups) {
+      for (const member of group.members) unobserved.delete(member);
+      const {atom, modelId, chain, number} = group;
+      // A navigator may use a side-chain atom as a fallback. Never use one
+      // as a backbone coordinate, or substitute an unselected alternate.
+      if (atom.serial !== group.anchor || atom.atom !== "CA" || (atom.elem && atom.elem !== "C")) continue;
+      const prev = trace[trace.length - 1];
+      if (prev) {
+        const d = sub(atom, prev.atom), distance2 = dot(d, d);
+        if (prev.modelId !== modelId || prev.chain !== chain || prev.number + 1 !== number ||
+            distance2 < 2.5 ** 2 || distance2 > 4.5 ** 2) trace = [];
+      }
+      if (!trace.length) traces.push(trace);
+      const {code, color} = records.get(atom);
+      trace.push({...group, code, color: options.colorMode === "role" ? options.roleColor(atom) : color,
+        radius: code === "H" ? 1.26 : code === "E" ? 1.14 : 0.31,
+        depth: code === "H" ? 0.23 : code === "E" ? 0.19 : 0.31});
+    }
+    const shapes = [], atoms = new Set(), meshes = new Map();
+    function remove() {
+      while (shapes.length) viewer.removeShape(shapes.pop());
+    }
+    function flush(color, mesh) {
+      const shape = viewer.addShape({color, opacity: options.opacity ?? 1});
+      shapes.push(shape);
+      shape.addCustom(mesh);
+      shape.finalize();
+    }
+    // Keep each batch below the WebGL 16-bit index limit. Share draws across
+    // chains of a color but never share faces between disconnected spans.
+    const steps = groups.length > 3000 ? 4 : groups.length > 1000 ? 6 : 10;
+    try {
+      for (const span of traces) {
+        if (span.length < 2) continue;
+        traceFrames(span);
+        for (const [i, point] of span.entries()) {
+          for (const atom of point.members) atoms.add(atom);
+          if (point.code === "E" && span[i + 1]?.code !== "E" && span[i - 1]?.code === "E") {
+            point.tip = true;
+            point.radius = 0.11;
+          }
+        }
+        let previous, lastMesh;
+        for (let i = 1; i < span.length; i++) {
+          const a = span[i - 1], b = span[i];
+          for (let j = 1; j <= steps; j++) {
+            const color = b.tip || j <= steps / 2 ? a.color : b.color;
+            let mesh = meshes.get(color);
+            if (mesh && mesh.vertexArr.length > 60000) {
+              flush(color, mesh);
+              mesh = null;
+            }
+            if (!mesh) {
+              mesh = {vertexArr: [], normalArr: [], faceArr: []};
+              meshes.set(color, mesh);
+            }
+            if (!previous) {
+              previous = section(a, b, 0, b.tip);
+              addCap(mesh, previous, -1);
+            }
+            if (lastMesh !== mesh) addRing(mesh, previous);
+            const start = mesh.vertexArr.length - rim.length;
+            previous = section(a, b, j / steps, b.tip);
+            addRing(mesh, previous);
+            for (let k = 0; k < rim.length; k++) {
+              const left = start + k, right = start + (k + 1) % rim.length;
+              mesh.faceArr.push(left, right, left + rim.length, right, right + rim.length, left + rim.length);
+            }
+            lastMesh = mesh;
+          }
+        }
+        addCap(lastMesh, previous, 1);
+      }
+      for (const [color, mesh] of meshes) flush(color, mesh);
+    } catch (error) {
+      remove();
+      console.warn("Ribbon rendering unavailable. Showing atoms.", error);
+      return null;
+    }
+    return shapes.length ? {atoms, unobserved, remove} : null;
+  }
+
   function frameIndex(payload) {
     if (payload.coordinate_models === undefined && payload.coordinate_model_atoms === undefined) return null;
     if (frameIndexes.has(payload)) return frameIndexes.get(payload);
@@ -959,7 +1136,8 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
   }
 
   window.rfSecondaryStructure = {
-    apply, applyView, addModel, displayId, modelIds: payload => Array.from(frameIndex(payload)?.keys() || []),
+    apply, applyView, addModel, drawRibbons, displayId,
+    modelIds: payload => Array.from(frameIndex(payload)?.keys() || []),
     residues, navigator, describe, get: atom => records.get(atom) || null,
     component: atom => components.get(atom)?.group || null,
     addLabel(viewer, atom) {

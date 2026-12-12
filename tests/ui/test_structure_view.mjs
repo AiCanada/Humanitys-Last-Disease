@@ -19,16 +19,27 @@ function element(value = "") {
     addEventListener(event, callback) { this[event] = callback; }};
 }
 
-function viewer() {
+function viewer(atomsFor) {
   return {
-    models: [], labels: [], fits: 0,
-    clear() { this.models = []; },
+    models: [], labels: [], shapes: [], fits: 0,
+    clear() { this.models = []; this.shapes = []; },
+    addShape(style) {
+      const shape = {style, addCustom(mesh) { this.mesh = mesh; }, finalize() { this.ready = true; }};
+      this.shapes.push(shape);
+      return shape;
+    },
+    removeShape(shape) {
+      assert.ok(this.shapes.includes(shape));
+      this.shapes.splice(this.shapes.indexOf(shape), 1);
+    },
+    setViewStyle(style) { this.viewStyle = style; },
     addModel(text) {
       const chains = text.endsWith("absent\n") ? ["A", "A", "L", "A"] : ["A", "B", "L", "A"];
       const model = {text, atoms: chains.map((lchain, serial) => ({
         atom: "CA", elem: "C", resn: "ALA", resi: 4, lchain, bonds: [0], serial, x: serial, y: 0, z: 0,
         altLoc: serial === 3 ? "B" : "",
       })), selectedAtoms() { return this.atoms; }};
+      if (atomsFor) model.atoms = atomsFor(text);
       this.models.push(model);
       return model;
     },
@@ -47,21 +58,25 @@ function viewer() {
   };
 }
 
-function start(payloadFor = (_token, payload) => payload) {
+function start(payloadFor = (_token, payload) => payload, atomsFor) {
   const stages = new Map();
   const viewers = new Map();
   const byId = new Map();
   for (const name of names) {
-    const fields = new Map(["status", "hover", "detail", "reset", "models"].map(key => [".atom-" + key, element()]));
+    const fields = new Map(["status", "hover", "detail", "reset", "models", "full"].map(key => [".atom-" + key, element()]));
     const controls = {"[data-secondary-position]": element("0"), "[data-secondary-value]": element()};
     fields.set("[data-secondary-navigator]", {...element(), hidden: true, querySelector: selector => controls[selector]});
-    const stage = {parentNode: {querySelector: key => fields.get(key)}, name, fields};
+    const figure = {...element(), querySelector: key => fields.get(key),
+      async requestFullscreen() { document.fullscreenElement = this; this.fullscreenchange(); }};
+    const stage = {parentNode: figure, name, fields};
     stages.set(name, stage);
     byId.set("atom-" + name, stage);
   }
   const picker = element("0"), colorMode = element("role");
   byId.set("atom-sample", picker);
   byId.set("atom-color-mode", colorMode);
+  const representation = element("ribbons");
+  byId.set("atom-representation", representation);
   const catalog = [0, 1].map(index => ({
     sample: String(index), title: "test", disease_token: "d" + index, complex_token: "c" + index,
     target_chains: ["B"], binder_chains: ["A"], disease_chains: ["B"],
@@ -70,7 +85,13 @@ function start(payloadFor = (_token, payload) => payload) {
   }));
   byId.set("atom-catalog", {textContent: JSON.stringify(catalog)});
   const legends = {"[data-role-colors]": [element()], "[data-secondary-colors]": [element()]};
-  const document = {getElementById: id => byId.get(id), querySelector: () => element(),
+  const document = {fullscreenEnabled: true,
+    async exitFullscreen() {
+      const figure = this.fullscreenElement;
+      this.fullscreenElement = null;
+      figure.fullscreenchange();
+    },
+    getElementById: id => byId.get(id), querySelector: () => element(),
     querySelectorAll: key => legends[key], createElement: () => element()};
   const requests = new Map();
   function fetch(path) {
@@ -85,7 +106,7 @@ function start(payloadFor = (_token, payload) => payload) {
       }),
     })));
   }
-  const $3Dmol = {createViewer(stage) { const instance = viewer(); viewers.set(stage.name, instance); return instance; },
+  const $3Dmol = {createViewer(stage) { const instance = viewer(atomsFor); viewers.set(stage.name, instance); return instance; },
     getColorFromStyle(atom, style) {
       assert.ok(style.colorscheme);
       return {getHex: () => style.colorscheme === "Jmol" ? 0xff0d0d : 0xa9a9a9};
@@ -93,8 +114,153 @@ function start(payloadFor = (_token, payload) => payload) {
   const window = {$3Dmol, addEventListener() {}};
   runInNewContext(secondaryScript, {window, document});
   runInNewContext(script, {window, document, $3Dmol, fetch});
-  return {stages, viewers, requests, picker, colorMode, legends};
+  return {stages, viewers, requests, picker, colorMode, legends, representation};
 }
+
+function traceAtoms() {
+  return ["A", "B"].flatMap((lchain, index) => Array.from("HHHHHHCCEEEE", (code, i) => ({
+    lchain, code, serial: i + 12 * index, resi: i + 1, atom: "CA", elem: "C", altLoc: "", bonds: [],
+    x: i * 3.7, y: index * 20, z: 0,
+  })));
+}
+function tracePayload(token) {
+  const atoms = traceAtoms();
+  return {cif: token, secondary_structure: atoms.map(a => [a.serial, a.serial, a.code, 0, 0]),
+    secondary_residues: atoms.map(a => [a.serial, "1", a.lchain, a.resi, [a.serial, a.serial]])};
+}
+
+test("all seven panes draw only their own ribbons and restore the original atoms without refetching", async () => {
+  const {viewers, requests, picker, colorMode, representation} = start(tracePayload, traceAtoms);
+  colorMode.value = "secondary";
+  requests.forEach(resolve => resolve());
+  await settle();
+  for (const [name, pane] of viewers) {
+    const retrieved = name.startsWith("af");
+    assert.equal(pane.shapes.length, retrieved ? 6 : 3, name);
+    assert.equal(pane.shapes.filter(s => s.style.opacity < 1).length, retrieved ? 3 : 0);
+    for (const shape of pane.shapes) {
+      assert.ok(shape.ready);
+      const {vertexArr, normalArr, faceArr} = shape.mesh;
+      assert.equal(vertexArr.length, normalArr.length);
+      assert.ok(normalArr.every(v => Math.abs(Math.hypot(v.x, v.y, v.z) - 1) < 1e-6));
+      assert.ok(faceArr.length && faceArr.every(i => i >= 0 && i < vertexArr.length));
+      assert.ok(vertexArr.every(v => [v.x, v.y, v.z].every(Number.isFinite)));
+      if (name === "binder") assert.ok(vertexArr.every(v => v.y < 5));
+      if (name === "disease") assert.ok(vertexArr.every(v => v.y > 15));
+      for (let i = 0; i < faceArr.length; i += 3) {
+        const y = faceArr.slice(i, i + 3).map(j => vertexArr[j].y);
+        assert.ok(Math.max(...y) - Math.min(...y) < 5, "no face crosses between chains");
+      }
+    }
+  }
+  const pane = viewers.get("binder"), atom = pane.models[0].atoms[0];
+  assert.ok(atom.style.clicksphere);
+  atom.click(atom);
+  assert.equal(pane._atomPin, atom);
+  const shapes = pane.shapes.slice();
+  const width = shape => Math.max(...shape.mesh.vertexArr.map(v => Math.hypot(v.y, v.z)));
+  const sheet = shapes.find(shape => shape.style.color === palette.E);
+  assert.ok(width(sheet) > 1.8, "strand arrow flares before tapering");
+  assert.ok(width(shapes.find(shape => shape.style.color === palette.H)) > 1.1);
+  assert.ok(width(shapes.find(shape => shape.style.color === 0x687886)) < 0.9);
+  representation.value = "both";
+  representation.change();
+  assert.ok(atom.style.stick && atom.style.sphere);
+  assert.equal(pane.shapes.length, 3);
+  assert.ok(pane.shapes.every(s => !shapes.includes(s)));
+  colorMode.value = "role";
+  colorMode.change();
+  assert.deepEqual(pane.shapes.map(s => s.style.color), [0xa9a9a9]);
+  representation.value = "atoms";
+  representation.change();
+  assert.equal(pane.shapes.length, 0);
+  assert.equal(atom.style.sphere.colorscheme, "darkgreenCarbon");
+  assert.equal(pane._atomPin, atom);
+  assert.equal(pane.fits, 1);
+  assert.equal(requests.size, 6);
+  representation.value = "ribbons";
+  representation.change();
+  assert.equal(pane.shapes.length, 1);
+  picker.value = "1";
+  picker.change();
+  assert.equal(pane.shapes.length, 0);
+});
+
+test("traces break at numbering gaps, missing anchors, model boundaries and coordinate jumps", () => {
+  const window = {};
+  runInNewContext(secondaryScript, {window});
+  const secondary = window.rfSecondaryStructure;
+  for (const reason of ["number", "missing", "model", "jump", "hidden", "not CA"]) {
+    const pane = viewer(traceAtoms), model = pane.addModel("trace");
+    const data = tracePayload("trace");
+    const visibleAtoms = model.atoms.slice(0, 3);
+    if (reason === "number") data.secondary_residues[1][3] = 99;
+    if (reason === "missing") data.secondary_residues[1][0] = 32;
+    if (reason === "model") data.secondary_residues[1][1] = "2";
+    if (reason === "jump") model.atoms[1].x = 20;
+    if (reason === "hidden") visibleAtoms.splice(1, 1);
+    if (reason === "not CA") model.atoms[1].atom = "N";
+    secondary.applyView(model, data);
+    assert.equal(secondary.drawRibbons(pane, model, data, {visibleAtoms}), null, reason);
+    assert.equal(pane.shapes.length, 0);
+  }
+});
+
+test("full screen adds shading to just the enlarged view and preserves camera and pins", async () => {
+  const {stages, viewers, requests} = start(tracePayload, traceAtoms);
+  requests.forEach(resolve => resolve());
+  await settle();
+  const pane = viewers.get("binder"), atom = pane.models[0].atoms[0];
+  const button = stages.get("binder").fields.get(".atom-full");
+  atom.click(atom);
+  button.click();
+  assert.equal(button.textContent, "Exit full screen");
+  assert.equal(pane.viewStyle.style, "ambientOcclusion");
+  assert.equal(viewers.get("complex").viewStyle, undefined);
+  button.click();
+  assert.equal(button.textContent, "Full screen");
+  assert.equal(pane.viewStyle.style, undefined);
+  assert.equal(pane._atomPin, atom);
+  assert.equal(pane.fits, 1);
+});
+
+test("zero-occupancy sites do not float beside ribbons, but the atomic view preserves them", async () => {
+  const {viewers, representation, requests} = start(token => {
+    const data = tracePayload(token);
+    data.secondary_residues.splice(1, 1);
+    return data;
+  }, traceAtoms);
+  requests.forEach(resolve => resolve());
+  await settle();
+  const [isolated, unobserved, observed] = viewers.get("binder").models[0].atoms;
+  assert.ok(isolated.style.sphere);
+  assert.equal(Object.keys(unobserved.style).length, 0);
+  assert.ok(observed.style.clicksphere);
+  representation.value = "atoms";
+  representation.change();
+  assert.ok(unobserved.style.sphere);
+});
+
+test("a large continuous trace splits into bounded meshes with a seamless join", () => {
+  const window = {};
+  runInNewContext(secondaryScript, {window});
+  const secondary = window.rfSecondaryStructure;
+  const pane = viewer(() => Array.from({length: 660}, (_, serial) => ({
+    serial, x: 3.8 * serial, y: 0, z: 0, lchain: "A", atom: "CA", elem: "C",
+  })));
+  const model = pane.addModel("long");
+  const data = {secondary_structure: [[0, 659, "C", 1, 0]],
+    secondary_residues: model.atoms.map((a, i) => [i, "1", "A", i + 1, [i, i]])};
+  secondary.applyView(model, data);
+  const layer = secondary.drawRibbons(pane, model, data);
+  assert.equal(pane.shapes.length, 2);
+  const [first, last] = pane.shapes.map(s => s.mesh);
+  assert.ok(first.vertexArr.length < 64000);
+  assert.ok(first.faceArr.every(i => i < first.vertexArr.length));
+  assert.deepEqual(first.vertexArr.slice(-12), last.vertexArr.slice(0, 12));
+  layer.remove();
+  assert.equal(pane.shapes.length, 0);
+});
 
 test("all result panes color their own model's residues while preserving camera and atom visibility", async () => {
   const {stages, viewers, requests, colorMode, legends} = start();

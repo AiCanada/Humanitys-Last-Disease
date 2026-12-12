@@ -68,9 +68,12 @@ export function applyStyle(viewer, data, preset, options = {}) {
   else viewer.setBackgroundColor(colors.background);
   viewer.removeAllSurfaces();
   viewer.setStyle({}, {});
-  const cartoon = (color) => ({ cartoon: { color } });
+  // Keep width automatic so 3Dmol narrows coils and tapers strand tips.
+  const cartoon = (color) => ({
+    cartoon: { color, style: "oval", thickness: 0.3, arrows: true },
+  });
   const peptide = {
-    cartoon: { color: colors.peptide },
+    ...cartoon(colors.peptide),
     stick: { radius: 0.17, colorscheme: "orangeCarbon" },
   };
   const surface = (chains, opacity) =>

@@ -118,6 +118,19 @@ def test_retry_preserves_a_same_card_draft_and_its_explicit_opt_in(tmp_path, mon
     assert not list(tmp_path.glob("*.job.json"))
 
 
+@pytest.mark.parametrize("manual", [False, True])
+def test_hotspot_exclusion_shares_the_top_ribbon_controls_and_remains_available_when_closed(manual):
+    cards = [Card(chain, "fixture", chain) for chain in ("A", "B")]
+    html = _render_hotspot_cards(cards, "token", revision=0, manual=manual)
+    assert html.count('name="hotspot_none"') == len(cards)
+    for card in cards:
+        article = html.partition(f'data-hotspot-selector="{card.selector}"')[2].partition("</article>")[0]
+        strip = article.partition('<div class="hotspot-picker-display">')[2].partition("</div>")[0]
+        assert f'name="hotspot_none" value="{card.selector}"> Generate without hotspots' in strip
+        assert 'data-picker-ribbons' in strip and 'Show protein ribbons' in strip
+        assert article.index('name="hotspot_none"') < article.index("<details") < article.index("data-hotspot-evidence")
+
+
 @pytest.mark.parametrize("confirmed", [False, True])
 def test_model_choice_follows_inference_confirmation(confirmed):
     html = render_inference(2, confirmed=confirmed)
@@ -224,10 +237,28 @@ def test_batch_markup_offers_only_one_complete_study_choice_and_starts_unchecked
     assert len(marked) == 1 and f'value="{eligible.evidence[1].choice_id}"' in marked[0]
     assert 'type="checkbox"' in marked[0] and " checked" not in marked[0]
     assert re.search(r'<button type="button"[^>]*data-hotspot-select-recommended', html)
+    assert 'data-hotspot-select-recommended aria-pressed="false"' in html
+    assert "data-hotspot-clear-recommended hidden" in html
+    assert 'data-picker-show-all aria-pressed="false">Show all structures (4)' in html
+    assert html.count("data-picker-evidence-toggle") == len(cards)
+    assert html.count("data-hotspot-card-status") == len(cards)
+    assert html.count('data-hotspot-outcome="recommended"') == 1
+    assert 'data-hotspot-outcome="choose_site"' in html
+    assert 'data-hotspot-outcome="incomplete"' in html
+    editable = re.findall(r'data-hotspot-edit="([^"]+)" data-edit-recommended', html)
+    assert [json.loads(unescape(site)) for site in editable] == [{
+        "sha256": eligible.sha256,
+        "chain": "B",
+        "choice": eligible.evidence[1].choice_id,
+        "positions": [{"label_seq_id": 1, "label_atom_ids": ["CA"]}],
+    }]
     assert cards[1].recommendation["reason"] in html and cards[2].recommendation["reason"] in html
     manual = _render_hotspot_cards(cards, "token", revision=4, manual=True)
     assert "data-hotspot-recommended" not in manual and "data-hotspot-select-recommended" not in manual
     assert "data-hotspot-declined" not in manual
+    assert "data-hotspot-outcome" not in manual and "data-hotspot-card-status" not in manual
+    assert "data-hotspot-edit" not in manual and "data-picker-edit-recommended" not in manual
+    assert "data-picker-show-all" in manual
 
 
 def test_primary_reference_marks_only_the_first_matching_link_on_a_review_card():
@@ -247,6 +278,7 @@ def test_primary_reference_marks_only_the_first_matching_link_on_a_review_card()
     assert "Archive record</a> · <small>Primary reference</small>" in html
     assert html.count("data-citation-review") == 2
     assert "data-hotspot-recommended" not in html and "data-hotspot-choice" not in html
+    assert "data-picker-show-all" not in html and "data-hotspot-edit" not in html
     unmarked = _render_hotspot_cards([replace(card, primary_reference=None)], "token", revision=1, manual=False)
     assert "Primary reference" not in unmarked and unmarked.count("data-citation-review") == 2
 
@@ -318,11 +350,14 @@ def test_declined_choice_survives_correction_only_on_the_card_that_issued_it(tmp
             # An opted-in picker with no draft forces a recoverable correction.
             return {
                 "accept": ["yes"], f"hotspot_pick_use_{b}": ["yes"],
+                "hotspot_none": [a],
                 f"hotspot_declined_{a}": [f"{declined} {other} unknown"],
                 f"hotspot_declined_{b}": [declined],
             }
         assert f'name="hotspot_declined_{a}" data-hotspot-declined value="{declined}"' in page
         assert f'name="hotspot_declined_{b}" data-hotspot-declined value=""' in page
+        assert f'name="hotspot_none" value="{a}" checked' in page
+        assert f'name="hotspot_none" value="{b}" checked' not in page
         return {"accept": ["yes"]}
 
     accepted, _, _, _, choices, _ = OptionPanel(exchange).confirm_inference(2, preview=preview)

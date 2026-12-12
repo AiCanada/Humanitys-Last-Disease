@@ -488,9 +488,13 @@ form.landing > :not(h1):not(.page-actions-top) { grid-column: 1 / -1; }
   font-size: 1rem; font-variant-numeric: tabular-nums; background: white; }
 .structure-count small { color: #455d6c; font-size: .8rem; }
 .structure-count:focus-within { box-shadow: inset 0 0 0 2px #4782ab; }
+.hotspot-card .site-status { padding: .45rem .65rem; border-radius: 5px; background: #edf2f6;
+  font-size: .88rem; font-weight: 500; color: #344b5b; }
+.site-status[data-state="selected"] { color: #13583e; background: #e2f5eb; }
+.site-status[data-state="ready"] { color: #194c74; background: #e4f2ff; }
+.site-status[data-state="protected"] { color: #704816; background: #fff3df; }
 .hotspot-evidence li { margin-bottom: 8px; }
 .hotspot-retry { border-left: 3px solid #9b451f; padding: 6px 10px; background: #fff3e9; }
-input[name="hotspot_none"] { margin-top: 9px; }
 button.llm-add, button.llm-remove { margin: 0; padding: 3px 8px; border-radius: 6px;
   font-size: 11px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
 #run-status { margin: 8px 0 12px; }
@@ -639,36 +643,158 @@ _PAGE_SCRIPT = """
   var hotspotToken = hotspotPanel && hotspotPanel.getAttribute("data-hotspot-preview");
   var delayNotice = hotspotPanel && hotspotPanel.querySelector("[data-hotspot-delay]");
   var recommendButton = hotspotPanel && hotspotPanel.querySelector("[data-hotspot-select-recommended]");
+  var clearRecommendations = hotspotPanel && hotspotPanel.querySelector("[data-hotspot-clear-recommended]");
   var recommendationStatus = hotspotPanel && hotspotPanel.querySelector("[data-hotspot-recommendation-status]");
   var usedRecommendations = false;
+  var batchSelections = new Map();
+  var cardStates = new Map();
+  var counts = {ready: 0, selected: 0, protected: 0, pending: 0, unavailable: 0};
   var failedPolls = 0;
   var initialRevision = hotspotPanel && hotspotPanel.getAttribute("data-hotspot-revision");
   var hotspotRevision = digits(initialRevision) ? Number(initialRevision) : -1;
-  function availableRecommendation(card) {
-    var choice = card.querySelector("[data-hotspot-recommended]");
-    if (!choice || choice.checked || choice.disabled) return null;
+  function recommendationState(card, choice) {
     var without = card.querySelector('input[name="hotspot_none"]');
     var draft = card.querySelector("[data-picker-value]");
     var declined = card.querySelector("[data-hotspot-declined]");
-    if (!without || without.checked || !draft || draft.value || !declined ||
-        card.querySelector("[data-hotspot-choice]:checked")) return null;
-    return declined.value.split(" ").includes(choice.value) ? null : choice;
+    if (!without || !draft || !declined) return "unavailable";
+    if (without.checked || draft.value || (choice && declined.value.split(" ").includes(choice.value))) {
+      return "protected";
+    }
+    if (choice && choice.checked) return "selected";
+    if (card.querySelector("[data-hotspot-choice]:checked")) return "protected";
+    if (choice && !choice.disabled) return "ready";
+    return card.querySelector("[data-hotspot-pending]") ? "pending" : "unavailable";
   }
+  // Explain the card's current decision even when the evidence panel is folded.
+  // The evidence provider is still the only source of a recommendation.
+  function recommendationNote(card, state) {
+    if (state === "ready") return "Recommendation ready. No site selected yet.";
+    if (state === "pending") return "Checking the evidence for this structure.";
+    if (state === "selected") {
+      return batchSelections.has(card) ? "Recommended site selected with the batch." :
+        "Recommended site selected individually. Clearing the batch keeps it.";
+    }
+    if (state === "protected") {
+      if (card.querySelector('input[name="hotspot_none"]').checked) {
+        return "Without hotspots. Batch selection will skip this structure.";
+      }
+      var picked = card.querySelector("[data-picker-value]").value;
+      var checked = card.querySelector("[data-hotspot-choice]:checked");
+      if (picked) {
+        var applied = card.querySelector("[data-picker-use]")?.checked;
+        if (applied) return checked ? "3D picks and a site selected." : "3D picks selected.";
+        return checked ? "Site selected. Your 3D edits are still a draft." :
+          "3D draft saved on this page. Check Use picked atoms to apply it.";
+      }
+      return checked ? "Manual selection preserved. Batch selection will skip this structure." :
+        "Recommendation declined. Select it individually to restore it.";
+    }
+    var outcome = card.querySelector("[data-hotspot-outcome]")?.getAttribute("data-hotspot-outcome");
+    if (outcome === "choose_site") return "Several sites qualify. Review the choices for this structure.";
+    if (outcome === "incomplete") return "Evidence incomplete. No automatic recommendation.";
+    if (outcome === "review_only") return "Evidence available for review only.";
+    return "No eligible recommendation for this structure.";
+  }
+  // Evidence may replace its controls. Keep only a choice ID and the state
+  // for each card so editing a draft never scans the other cards.
+  function refreshRecommendation(card) {
+    var choice = card.querySelector("[data-hotspot-recommended]");
+    var toggle = card.querySelector("[data-picker-toggle-recommended]");
+    if (toggle) {
+      toggle.hidden = !choice || choice.disabled;
+      var selected = Boolean(choice && choice.checked);
+      if (toggle.getAttribute("aria-pressed") !== String(selected)) {
+        toggle.setAttribute("aria-pressed", String(selected));
+        toggle.textContent = selected ? "Clear recommended site" : "Select recommended site";
+      }
+    }
+    var state = recommendationState(card, choice);
+    var previous = cardStates.get(card);
+    var id = choice && choice.value;
+    if (previous) counts[previous.state]--;
+    counts[state]++;
+    var changed = previous && state !== "selected" && state !== "protected" &&
+      (previous.changed || (previous.state === "selected" && previous.id !== id));
+    cardStates.set(card, {state: state, id: id, changed: Boolean(changed)});
+    if (state !== "selected" || batchSelections.get(card) !== id) batchSelections.delete(card);
+    var note = card.querySelector("[data-hotspot-card-status]");
+    if (note) {
+      var text = (changed ? "The previous selection is no longer available. " : "") +
+        recommendationNote(card, state);
+      if (note.textContent !== text) note.textContent = text;
+      if (!previous || state !== previous.state) note.setAttribute("data-state", state);
+      note.hidden = false;
+    }
+    return state === "ready" && (!previous || previous.state !== "ready" || previous.id !== id);
+  }
+  function describeRecommendations(message) {
+    var active = batchSelections.size > 0;
+    var mixed = active && counts.ready > 0;
+    var label = mixed ? "Select additional recommendations" :
+      active ? "Clear recommended hotspots" : "Select recommended hotspots";
+    if (recommendButton.textContent !== label) {
+      recommendButton.setAttribute("aria-pressed", mixed ? "mixed" : String(active));
+      recommendButton.textContent = label;
+      if (clearRecommendations) clearRecommendations.hidden = !mixed;
+    }
+    var text = (message ? message + " " : "") + counts.ready + " ready · " +
+      counts.selected + " already selected · " + counts.protected + " protected · " +
+      counts.pending + " pending · " + counts.unavailable + " unavailable";
+    if (recommendationStatus.textContent !== text) recommendationStatus.textContent = text;
+    recommendButton.disabled = !active && !counts.ready;
+  }
+  if (recommendButton) {
+    hotspotPanel.querySelectorAll("[data-hotspot-selector]").forEach(function (card) {
+      refreshRecommendation(card);
+      var toggle = card.querySelector("[data-picker-toggle-recommended]");
+      if (toggle) toggle.addEventListener("click", function () {
+        // Keep a single submitted checkbox, even when the evidence is folded.
+        var choice = card.querySelector("[data-hotspot-recommended]");
+        if (!submitting && !leaving && choice && !choice.disabled) choice.click();
+      });
+    });
+    describeRecommendations();
+    hotspotPanel.addEventListener("hotspot-picks-changed", function (event) {
+      var card = event.target.closest("[data-hotspot-selector]");
+      if (!card || submitting || leaving) return;
+      refreshRecommendation(card);
+      describeRecommendations();
+    });
+  }
+  function clearBatch() {
+    if (submitting || leaving || !batchSelections.size) return;
+    var count = 0;
+    batchSelections.forEach(function (id, card) {
+      var choice = card.querySelector("[data-hotspot-recommended]");
+      if (choice && choice.value === id && !choice.disabled && recommendationState(card, choice) === "selected") {
+        choice.checked = false;
+        count++;
+      }
+      refreshRecommendation(card);
+    });
+    batchSelections.clear();
+    describeRecommendations("Cleared " + count + (count === 1 ? " recommendation." : " recommendations."));
+    recommendButton.focus();
+  }
+  if (clearRecommendations) clearRecommendations.addEventListener("click", clearBatch);
   if (recommendButton) recommendButton.addEventListener("click", function () {
-    if (submitting || leaving) return;
+    if (submitting || leaving || recommendButton.disabled) return;
+    if (batchSelections.size && !counts.ready) return clearBatch();
     var cards = hotspotPanel.querySelectorAll("[data-hotspot-selector]");
     var count = 0;
     cards.forEach(function (card) {
-      var choice = availableRecommendation(card);
-      if (choice) {
+      var choice = card.querySelector("[data-hotspot-recommended]");
+      if (recommendationState(card, choice) === "ready") {
         choice.checked = true;
+        batchSelections.set(card, choice.value);
         count++;
       }
+      refreshRecommendation(card);
     });
     usedRecommendations = true;
-    recommendationStatus.textContent = count ?
+    describeRecommendations(count ?
       "Selected recommendations on " + count + " of " + cards.length + (cards.length === 1 ? " card." : " cards.") :
-      "No additional recommendations are available for selection.";
+      "No additional recommendations are available for selection.");
   });
   if (hotspotPanel) hotspotPanel.addEventListener("change", function (event) {
     var input = event.target;
@@ -685,6 +811,14 @@ _PAGE_SCRIPT = """
         else declined.add(input.value);
         field.value = Array.from(declined).join(" ");
       }
+    }
+    if (recommendButton && (input.name === "hotspot_none" || input.hasAttribute("data-hotspot-choice") ||
+        input.hasAttribute("data-picker-use"))) {
+      // Later manual decisions take ownership even if the user subsequently
+      // returns the checkbox to its original value.
+      batchSelections.delete(card);
+      refreshRecommendation(card);
+      describeRecommendations();
     }
   });
   async function readPollJSON(path, controller) {
@@ -718,7 +852,6 @@ _PAGE_SCRIPT = """
       if (markup === evidence.hotspotMarkup) return;
       evidence.hotspotMarkup = markup;
       if (markup === evidence.innerHTML) return;
-      var before = usedRecommendations && availableRecommendation(card);
       var controls = "[data-hotspot-choice], [data-citation-review]";
       var previous = Array.from(evidence.querySelectorAll(controls));
       var selected = new Set(previous.filter(function (input) { return input.checked; })
@@ -727,6 +860,7 @@ _PAGE_SCRIPT = """
       var focusValue = previous.includes(focused) ? focused.value : null;
       var focusLink = focused && focused.tagName === "A" ? focused.href : null;
       var focusInspection = focused && focused.getAttribute("data-hotspot-highlight");
+      var focusEdit = focused && focused.getAttribute("data-hotspot-edit");
       evidence.innerHTML = markup;
       evidence.querySelectorAll(controls).forEach(function (input) {
         var keys = [input.value];
@@ -748,15 +882,18 @@ _PAGE_SCRIPT = """
         });
         if (inspection) inspection.focus({preventScroll: true});
       }
-      if (usedRecommendations) {
-        var after = availableRecommendation(card);
-        if (after && (!before || before.value !== after.value)) newRecommendation = true;
+      if (focusEdit) {
+        var edit = Array.from(evidence.querySelectorAll("[data-hotspot-edit]")).find(function (button) {
+          return button.getAttribute("data-hotspot-edit") === focusEdit;
+        });
+        if (edit) edit.focus({preventScroll: true});
       }
+      if (recommendButton && refreshRecommendation(card)) newRecommendation = true;
     });
     hotspotRevision = snapshot.revision;
-    if (newRecommendation) {
-      recommendationStatus.textContent =
-        "New recommendations are available. Use Select recommended hotspots again to apply them.";
+    if (recommendButton) {
+      describeRecommendations(usedRecommendations && newRecommendation ?
+        "New recommendations are available. Click again to apply them." : "");
     }
   }
   var activePoll = null;
@@ -839,6 +976,7 @@ _PAGE_SCRIPT = """
     }
     submitting = true;
     if (recommendButton) recommendButton.disabled = true;
+    if (clearRecommendations) clearRecommendations.disabled = true;
     if (delayNotice) delayNotice.hidden = true;
     if (activePoll && activePoll.evidence) activePoll.controller.abort();
     if (!activePoll) {
@@ -2027,7 +2165,7 @@ class OptionPanel:
             if self._session is None:
                 self._session = BrowserSession()
                 self._flush_structures()
-            self._session.set_hotspot_preview(preview, token, bool(hotspots))
+            self._session.set_hotspot_preview(preview, token, manual_hotspots=hotspots or None)
         if preview is not None:
             preview.start()
         try:
@@ -2100,11 +2238,12 @@ class OptionPanel:
                             )
                         preview.validate_evidence_choices(choices)
                     if picked:
-                        if preview is None or hotspots:
+                        if preview is None:
                             raise ViewerSelectionError(
-                                next(iter(picked)), "3D hotspot picks cannot be combined with the manual list.",
+                                next(iter(picked)), "There is no current hotspot viewer.",
                             )
-                        for selector, ids in preview.apply_viewer_choices(picked).items():
+                        edits = preview.apply_viewer_choices(picked, manual_hotspots=hotspots or None)
+                        for selector, ids in edits.items():
                             choices[selector] = (*choices.get(selector, ()), *ids)
                 except HotspotSelectionError as exc:
                     if attempt + 1 == self.MAX_REFUSED:
@@ -2206,10 +2345,11 @@ class OptionPanel:
 class _HotspotPage:
     """Evidence response cache owned by one confirmation, shared by its tabs."""
 
-    def __init__(self, model: HotspotPreview, token: str, manual: bool) -> None:
+    def __init__(self, model: HotspotPreview, token: str, manual: bool, manual_hotspots: str | None) -> None:
         self.model = model
         self.token = token
-        self.manual = manual
+        self.manual = manual or bool(manual_hotspots)
+        self.manual_hotspots = manual_hotspots
         self._lock = threading.Lock()
         self._revision = -1
         self._cards: dict[str, tuple[Card, str]] = {}
@@ -2480,9 +2620,12 @@ class BrowserSession:
                 reported["hotspots"] = {"token": preview.token, "revision": preview.model.revision}
         return reported
 
-    def set_hotspot_preview(self, preview: HotspotPreview | None, token: str = "", manual: bool = False) -> None:
+    def set_hotspot_preview(
+        self, preview: HotspotPreview | None, token: str = "", manual: bool = False,
+        *, manual_hotspots: str | None = None,
+    ) -> None:
         with self._lock:
-            self._hotspot_preview = None if preview is None else _HotspotPage(preview, token, manual)
+            self._hotspot_preview = None if preview is None else _HotspotPage(preview, token, manual, manual_hotspots)
 
     def hotspot_evidence(self, token: str) -> bytes | None:
         """Return a complete evidence snapshot only while its confirmation is active."""
@@ -2501,7 +2644,10 @@ class BrowserSession:
             preview = self._hotspot_preview
         if preview is None or token != preview.token:
             return None
-        payload = preview.model.viewer_payload(selector, allow_picks=not preview.manual)
+        payload = preview.model.viewer_payload(
+            selector, allow_picks=not preview.manual or bool(preview.manual_hotspots),
+            manual_hotspots=preview.manual_hotspots,
+        )
         with self._lock:
             return payload if self._hotspot_preview is preview else None
 
@@ -4138,8 +4284,13 @@ def _render_hotspot_cards(
             f'<input type="hidden" name="hotspot_declined_{selector}" data-hotspot-declined '
             f'value="{_esc(retained_declines)}">'
         )
+        site_actions = "" if manual else (
+            '<p class="site-status" data-hotspot-card-status hidden></p>'
+            '<button type="button" class="nav" data-picker-toggle-recommended hidden>Select recommended site</button>'
+            '<button type="button" class="nav" data-picker-edit-recommended>Edit recommended locations in 3D</button>'
+        )
         picker = render_hotspot_picker(
-            card.selector, token, manual=manual, draft=draft,
+            card.selector, token, manual=manual, draft=draft, without=without,
             use_draft=retry is not None and card.selector in retry.opted_in,
         )
         retry_note = _render_hotspot_retry(retry.error) if retry and retry.error.selector == card.selector else ""
@@ -4147,34 +4298,48 @@ def _render_hotspot_cards(
 <h3 id="structure-title-{index + 1}">{_esc(card.structure_id)} · Chain {_esc(card.requested_chain)}</h3>
 {retry_note}
 {_render_structure_count(index, len(cards), generations_per_structure)}
+{site_actions}
 {picker}
 {decline_field}
+<button type="button" class="nav" data-picker-evidence-toggle aria-expanded="true" hidden>Evidence and sites</button>
 <div data-hotspot-evidence>{_render_hotspot_evidence(card, manual=manual, selected=chosen)}</div>
-<label><input type="checkbox" name="hotspot_none" value="{selector}"{_on(without)}> Generate without hotspots</label>
 </article>''')
     instructions = (
-        "Your manually entered hotspots are kept unless you choose Generate without hotspots."
+        "Your typed hotspots are used unless you apply an edited 3D selection or choose Generate without hotspots."
         if manual else "Every suggestion starts unchecked. You can continue without waiting for the search."
     )
     action = "" if manual else (
-        '<button type="button" class="nav" data-hotspot-select-recommended>Select recommended hotspots</button>'
-        '<p class="hint">Selects the recommended site on each eligible card. '
-        'Cards with a selection or a 3D draft keep your choices. '
-        'You can use it again as evidence arrives.</p>'
-        '<p class="hint" role="status" data-hotspot-recommendation-status></p>'
+        '<button type="button" class="nav" data-hotspot-select-recommended aria-pressed="false">'
+        'Select recommended hotspots</button>'
+        ' <button type="button" class="nav" data-hotspot-clear-recommended hidden>Clear recommended hotspots</button>'
+        '<p class="hint" role="status" aria-atomic="true" data-hotspot-recommendation-status></p>'
+        '<p class="hint">Select ready recommendations, then click again to clear them. '
+        'Manual choices, 3D drafts and declined sites stay protected. New recommendations wait for your click.</p>'
     )
+    compare = (
+        '<button type="button" class="nav" data-picker-show-all aria-pressed="false">'
+        f'Show all structures ({len(rows)})</button>'
+        '<span class="hint" data-picker-loading role="status"></span>'
+    ) if len(rows) > 1 else ""
     return f'''<section data-hotspot-preview="{_esc(token)}" data-hotspot-revision="{_esc(revision)}">
 <h2>Hotspots</h2><p class="hint">{instructions}</p>
+{compare}
 {action}
 <div role="status">
 <p class="hint" data-hotspot-delay hidden>Evidence updates are delayed. Retrying automatically.</p>
 </div>
-{''.join(rows)}</section>'''
+<div class="hotspot-downloads">{''.join(rows)}</div></section>'''
 
 
 def _render_hotspot_evidence(card: Card, *, manual: bool, selected: tuple[str, ...] = ()) -> str:
     chain = f" · Resolved label chain {_esc(card.chain)}" if card.chain and card.chain != card.requested_chain else ""
-    html = [f'<p aria-live="polite"><strong>{_esc(card.status)}</strong>{chain} · {_esc(card.explanation)}</p>']
+    pending = " data-hotspot-pending" if card.status == "Searching" else ""
+    recommendation = card.recommendation
+    outcome = "" if manual else f' data-hotspot-outcome="{_esc(recommendation["state"])}"'
+    html = [
+        f'<p aria-live="polite"{pending}{outcome}><strong>{_esc(card.status)}</strong>'
+        f'{chain} · {_esc(card.explanation)}</p>'
+    ]
     if card.coordinate_partner_check and card.chain:
         detail = card.coordinate_partner_check.explanation(card.chain)
         if card.coordinate_partner_check.state == "absent" and any(i.reference_interface for i in card.evidence):
@@ -4242,7 +4407,6 @@ def _render_hotspot_evidence(card: Card, *, manual: bool, selected: tuple[str, .
                     f'{card.pdbe_record_count} retrieved</p>')
     if card.sha256 and card.status != "Searching" and not card.reading_recommendations:
         html.append('<p class="hint">No paper could be suggested for this download from the available sources.</p>')
-    recommendation = card.recommendation
     if not manual and (
         recommendation["state"] == "choose_site"
         or (recommendation["state"] in {"none", "review_only"} and card.status == "Choices available")
@@ -4345,6 +4509,22 @@ def _render_hotspot_evidence(card: Card, *, manual: bool, selected: tuple[str, .
                 f'<label><input type="checkbox" data-hotspot-choice name="hotspot_site_{_esc(card.selector)}"'
                 f'{marker} autocomplete="off" value="{_esc(item.choice_id)}"{disabled}{checked}> {label}</label>'
             )
+            if not manual and item.patch and card.chain and card.sha256:
+                locations = {
+                    "sha256": card.sha256, "chain": card.chain, "choice": item.choice_id,
+                    "positions": [
+                        {"label_seq_id": number, "label_atom_ids": list(names)}
+                        for number, names in item.patch.residues
+                    ],
+                }
+                encoded = _esc(json.dumps(locations, separators=(",", ":")))
+                edit_marker = " data-edit-recommended" if recommended else ""
+                html.append(
+                    f'<button type="button" class="nav" data-hotspot-edit="{encoded}"{edit_marker}>'
+                    'Edit locations in 3D</button>'
+                    '<p class="hint">Moves the full site into the editable draft. Remove individual locations, '
+                    'clear all or add more. Check Use picked atoms to apply the draft.</p>'
+                )
         html.append("</li>")
     html.append("</ul>")
     return "".join(html)

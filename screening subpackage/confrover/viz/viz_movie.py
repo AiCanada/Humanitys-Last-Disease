@@ -15,6 +15,10 @@ without matplotlib and without a GL context -- which matters, because this has
 to work over SSH on a rented box with no display -- and it gives the cloud the
 depth-cued glow a stack of hairlines cannot.
 
+When a single conformer is on screen, a depth-tested ribbon uses the same
+secondary-structure assignment and segment colours as the interactive page.
+With no assignment the original trace remains available.
+
 Up to three movements, over one continuous turntable:
 
   A  the ensemble accumulates, one conformer at a time, on the anchor segment
@@ -37,11 +41,16 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
-
+import viz_dssp as dssp
 import viz_geometry as geo
 import viz_payload as pay
+import viz_ribbon
+
+if TYPE_CHECKING:
+    from viz_ensembles import Ensemble
 
 #: The dark-mode categorical tokens from ``template.html``, in slot order. The
 #: film is always on the dark ground, so only that set is needed. Duplicated
@@ -60,7 +69,7 @@ def _rgb(hexstr: str) -> tuple[float, float, float]:
     return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
 
 
-def _sample_segments(pts, colors, n_sub):
+def _sample_segments(pts: np.ndarray, colors: np.ndarray, n_sub: int) -> tuple[np.ndarray, np.ndarray]:
     """Every Ca-Ca segment, resampled to ``n_sub`` points with lerped colour."""
     a, b = pts[:, :-1, :], pts[:, 1:, :]
     ca_, cb = colors[:-1], colors[1:]
@@ -73,9 +82,12 @@ def _sample_segments(pts, colors, n_sub):
 class Movie:
     """One ensemble, one turntable, three movements."""
 
-    def __init__(self, ens, *, regions=None, anchor=None,
-                 width=1600, height=900, fps=30, revolutions=2.0,
-                 build_frames=240, invert_frames=270, max_play_frames=2500):
+    def __init__(
+        self, ens: Ensemble, *, regions: str | None = None, anchor: str | None = None,
+        ss: str | None = None, assign_ss: bool = True, ss_votes: int = 120,
+        width: int = 1600, height: int = 900, fps: int = 30, revolutions: float = 2.0,
+        build_frames: int = 240, invert_frames: int = 270, max_play_frames: int = 2500,
+    ) -> None:
         ca = np.asarray(ens.ca, dtype=np.float64)
         named, sel, anchor, base = pay.resolve_segments(ca, regions, anchor)
         self.base = base
@@ -87,6 +99,13 @@ class Movie:
 
         hue = pay.hue_per_residue(named, self.nres)
         self.colors = np.array([_rgb(CAT_DARK[h]) for h in hue])
+        # The combined page/movie export already computed the consensus. A
+        # movie-only export must respect the same vote count and opt-out.
+        if assign_ss and ss is None and getattr(ens, "backbone", None) is not None:
+            ss = dssp.consensus(ens.backbone, n_vote=ss_votes)["ss"]
+        self.ss = ss if assign_ss else None
+        if self.ss is not None and (len(self.ss) != self.nres or set(self.ss) - set("HEC")):
+            raise ValueError("Expected one H, E or C per residue in the movie.")
 
         # Movement C swaps the anchor onto the biggest other body. With no other
         # body there is nothing to invert to, so the movement is dropped rather
@@ -147,7 +166,7 @@ class Movie:
         self.gain = 1.0
 
     # -- geometry ---------------------------------------------------------
-    def posed(self, morph, upto=None):
+    def posed(self, morph: float, upto: int | None = None) -> np.ndarray:
         pts = self.base if upto is None else self.base[:upto]
         if morph <= 0:
             return pts
@@ -155,7 +174,7 @@ class Movie:
         rm = _from_rotvec(self.rotvec[:k] * morph)
         return np.einsum("kij,krj->kri", rm, pts) + (self.td2[:k] * morph)[:, None, :]
 
-    def framing(self, morph):
+    def framing(self, morph: float) -> tuple[np.ndarray, float]:
         """Centre and scale from the whole ensemble at this morph, never the
         visible subset -- otherwise the build-up drags the camera around."""
         flat = self.posed(morph).reshape(-1, 3)
@@ -163,7 +182,7 @@ class Movie:
         r = np.percentile(np.linalg.norm(flat - c, axis=1), 99.4)
         return c, (min(self.W, self.H) * 0.44) / max(r, 1e-6)
 
-    def zoom(self, f):
+    def zoom(self, f: int) -> float:
         """Scale multiplier for the movement at frame ``f``.
 
         The flip-book is pushed in, because one backbone inside a frame sized
@@ -177,7 +196,7 @@ class Movie:
         if play == 0 or near <= far:
             return far
 
-        def ease(x):
+        def ease(x: float) -> float:
             x = min(1.0, max(0.0, x))
             return x * x * (3 - 2 * x)
 
@@ -191,7 +210,7 @@ class Movie:
             return near + (far - near) * ease((f - (build + play - ramp)) / ramp)
         return far
 
-    def schedule(self, f):
+    def schedule(self, f: int) -> tuple[int, float, int | None]:
         """(conformers drawn, morph toward the inverted anchor, solo index)."""
         build, play, invert = self.phase
         if f < build:
@@ -214,7 +233,10 @@ class Movie:
         return self.n, u * u * (3 - 2 * u), None
 
     # -- raster -----------------------------------------------------------
-    def _splat(self, acc, xy, z, rgb, weight, zmin, zspan):
+    def _splat(
+        self, acc: np.ndarray, xy: np.ndarray, z: np.ndarray, rgb: np.ndarray,
+        weight: float, zmin: float, zspan: float,
+    ) -> None:
         w_, h_ = self.W, self.H
         x, y = xy[:, 0], xy[:, 1]
         ok = (x >= 0) & (x < w_ - 1) & (y >= 0) & (y < h_ - 1)
@@ -233,8 +255,7 @@ class Movie:
             for ch in range(3):
                 acc[:, ch] += np.bincount(idx, weights=ww * rgb[:, ch], minlength=n)
 
-    def accumulate(self, f):
-        vis, morph, hi = self.schedule(f)
+    def _camera(self, f: int, morph: float) -> tuple[np.ndarray, np.ndarray, float]:
         theta = 2 * np.pi * self.revs * f / max(1, self.total)
         tilt = np.deg2rad(17 - 9 * (0.5 - 0.5 * np.cos(2 * np.pi * f / max(1, self.total))))
         ct, st = np.cos(theta), np.sin(theta)
@@ -243,7 +264,11 @@ class Movie:
              @ np.array([[ct, 0, st], [0, 1, 0], [-st, 0, ct]]))
 
         centre, scale = self.framing(morph)
-        scale *= self.zoom(f)
+        return m, centre, scale * self.zoom(f)
+
+    def accumulate(self, f: int) -> np.ndarray:
+        vis, morph, hi = self.schedule(f)
+        m, centre, scale = self._camera(f, morph)
         # The depth cue is measured against the whole ensemble's z range, not
         # the current subset's, so a solo model is shaded on the same scale as
         # the cloud and does not flicker in brightness as it turns.
@@ -281,7 +306,7 @@ class Movie:
                     self._splat(acc, hxy, hv[:, 2], hc, self.gain * 5.0, zmin, zspan)
         return acc
 
-    def calibrate(self, verbose=True):
+    def calibrate(self, verbose: bool = True) -> None:
         """Set exposure from a real frame instead of a guessed constant.
 
         Anchor on the 75th percentile of *lit* pixels, not on a high percentile
@@ -294,6 +319,9 @@ class Movie:
         density statistics come from a pushed-in frame and every wide shot in
         the clip renders about twice as bright as intended.
         """
+        if self.ss and self.n == 1:
+            # This turntable has no density pass. Ribbon lighting is fixed.
+            return
         build, play, invert = self.phase
         probe = build + play + 5 if invert else max(0, build - 30)
         acc = self.accumulate(min(probe, self.total - 1))
@@ -304,7 +332,12 @@ class Movie:
         if verbose:
             print(f"  exposure: {lit.size:,} lit px, p75={p:.4g} -> gain={self.gain:.4g}")
 
-    def frame(self, f):
+    def frame(self, f: int) -> np.ndarray:
+        _, morph, solo = self.schedule(f)
+        if self.ss and (solo is not None or self.n == 1):
+            rotation, centre, scale = self._camera(f, morph)
+            return viz_ribbon.draw(self.base[solo or 0] - centre, self.ss, self.colors,
+                                   rotation, scale, self.W, self.H, BG)
         img = self.accumulate(f).reshape(self.H, self.W, 3)
         img = 1.0 - np.exp(-2.2 * img)
         img = np.clip(img, 0, 1) ** (1 / 1.12)
@@ -367,8 +400,10 @@ def ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def render(ens, out: Path, *, regions=None, anchor=None, width=1600,
-           height=900, fps=30, crf=19, progress=True, **kw) -> Path:
+def render(
+    ens: Ensemble, out: Path, *, regions: str | None = None, anchor: str | None = None,
+    width: int = 1600, height: int = 900, fps: int = 30, crf: int = 19, progress: bool = True, **kw,
+) -> Path:
     """Write the movie. Returns the path."""
     m = Movie(ens, regions=regions, anchor=anchor,
               width=width, height=height, fps=fps, **kw)

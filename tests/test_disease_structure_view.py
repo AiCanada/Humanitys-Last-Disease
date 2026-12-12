@@ -290,6 +290,10 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
     assert "Reset view" in section
     assert '<option value="secondary">Protein secondary structure</option>' in section
     assert 'id="atom-color-mode"' in section
+    assert 'id="atom-representation"><option value="ribbons">Ribbons</option>' in section
+    assert '<option value="both">Ribbons and atoms</option>' in section
+    assert '<option value="atoms">Atoms</option>' in section
+    assert section.index('value="secondary"') < section.index('value="role"')
     assert "#a9a9a9" in section
     assert "#006400" in section
     assert "#ffa500" in section

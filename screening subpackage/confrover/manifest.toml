@@ -129,6 +129,8 @@ path = "viz"
 entry_point = "visualize_ensemble.py"
 movie_maker = "viz_movie.py"
 template = "template.html"
+# These counts and digest describe the original import. The local movie
+# renderer now also uses viz_ribbon.py for shaded single-conformer frames.
 files = 10
 bytes = 125440
 tree_sha256 = "04567932de149f8cadbe2b8947254113ae49bd50d56c6c68b3f0783c4fafd65a"

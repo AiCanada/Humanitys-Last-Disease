@@ -40,16 +40,17 @@ function evidenceFragment(document, card, initial) {
       children = html.split(" ").filter(Boolean).map(token => {
         const [value, alias] = token.split("|");
         const link = value.startsWith("https://");
-        const inspect = value.startsWith("inspect-");
-        const marker = inspect ? "data-hotspot-highlight" :
+        const inspect = value.startsWith("inspect-"), edit = value.startsWith("edit-");
+        const marker = edit ? "data-hotspot-edit" : inspect ? "data-hotspot-highlight" :
           value.startsWith("review-") ? "data-citation-review" : "data-hotspot-choice";
         return {
-          tagName: link ? "A" : inspect ? "BUTTON" : "INPUT", value, href: link ? value : "", checked: false,
+          tagName: link ? "A" : inspect || edit ? "BUTTON" : "INPUT", value, href: link ? value : "", checked: false,
           disabled: false,
           hasAttribute: attr => !link && (attr === marker || (attr === "data-review-aliases" && Boolean(alias))
             || (attr === "data-hotspot-recommended" && value.startsWith("study-"))),
           getAttribute: attr => attr === "data-review-aliases" ? alias :
-            attr === "data-hotspot-highlight" && inspect ? value : null,
+            (edit || inspect) && attr === marker ? value : null,
+          click() { card.setChecked(this, !this.checked); },
           closest: selector => selector === "[data-hotspot-selector]" ? card : null,
           focus(options) { this.focusOptions = options; document.activeElement = this; },
         };
@@ -60,7 +61,7 @@ function evidenceFragment(document, card, initial) {
     querySelectorAll(selector) {
       if (selector === "a[href]") return children.filter(node => node.tagName === "A");
       const markers = selector.split(",").map(part => {
-        const match = /^\[(data-hotspot-choice|data-hotspot-recommended|data-citation-review|data-hotspot-highlight)\](:checked)?$/.exec(part.trim());
+        const match = /^\[(data-hotspot-choice|data-hotspot-recommended|data-citation-review|data-hotspot-highlight|data-hotspot-edit)\](:checked)?$/.exec(part.trim());
         assert.ok(match, `unsupported fixture selector ${part}`);
         return {attribute: match[1], checkedOnly: Boolean(match[2])};
       });
@@ -84,9 +85,18 @@ function harness({sections = {A: "a https://example.org/study", B: "b"}, revisio
   const cards = new Map();
   for (const [selector, initial] of Object.entries(sections)) {
     const card = {
+      setChecked,
+      status: {hidden: true, setAttribute(name, value) { this[name] = value; }},
+      use: {checked: false, hasAttribute: attr => attr === "data-picker-use", closest: () => card},
+      toggle: {...events(), getAttribute(name) { return this[name]; }, setAttribute(name, value) { this[name] = value; }},
       getAttribute: key => key === "data-hotspot-selector" ? selector : null,
       querySelector(key) {
         if (key === "[data-hotspot-evidence]") return evidence;
+        if (key === "[data-hotspot-card-status]") return this.status;
+        if (key === "[data-hotspot-outcome]") return {getAttribute: () => evidence.innerHTML};
+        if (key === "[data-picker-use]") return this.use;
+        if (key === "[data-picker-toggle-recommended]") return this.toggle;
+        if (key === "[data-hotspot-pending]") return evidence.innerHTML === "pending" ? {} : null;
         if (key === 'input[name="hotspot_none"]') return this.without;
         if (key === "[data-picker-value]") return this.draft;
         if (key === "[data-hotspot-declined]") return this.declined;
@@ -102,10 +112,12 @@ function harness({sections = {A: "a https://example.org/study", B: "b"}, revisio
     cards.set(selector, card);
   }
   const delayNotice = {hidden: true};
-  const recommend = recommendations ? {...events(), disabled: false} : null;
+  const recommend = recommendations ? {...events(), disabled: false,
+    setAttribute(name, value) { this[name] = value; }, focus() { document.activeElement = this; }} : null;
+  const clear = recommendations ? {...events(), hidden: true, disabled: false} : null;
   const recommendationStatus = {textContent: ""};
   const panelControls = new Map([["[data-hotspot-delay]", delayNotice], ["[data-hotspot-select-recommended]", recommend],
-    ["[data-hotspot-recommendation-status]", recommendationStatus]]);
+    ["[data-hotspot-clear-recommended]", clear], ["[data-hotspot-recommendation-status]", recommendationStatus]]);
   const panel = cards.size ? {...events(), querySelectorAll: key => {
     assert.equal(key, "[data-hotspot-selector]");
     return Array.from(cards.values());
@@ -149,7 +161,12 @@ function harness({sections = {A: "a https://example.org/study", B: "b"}, revisio
     panel.emit("change", {target});
   }
   return {requests, timers, navigation, document, form, window, fragments, cards, indicators, delayNotice,
-    recommend, recommendationStatus, setChecked, tick, answer};
+    recommend, clear, recommendationStatus, setChecked, tick, answer,
+    draft(id, value) {
+      const card = cards.get(id);
+      card.draft.value = value;
+      panel.emit("hotspot-picks-changed", {target: {closest: () => card}});
+    }};
 }
 
 function confirmationPage() {
@@ -297,7 +314,7 @@ test("an inspection button retains focus across a refresh only while its inspect
   assert.equal(page.document.activeElement, null, "a changed or different-card inspection does not inherit focus");
 });
 
-test("one explicit action selects verified recommendations across untouched cards and preserves other decisions", () => {
+test("one click selects ready cards, another clears only those selections, and clicking again restores them", () => {
   const page = harness({sections: {
     A: "study-a file-a review-a", B: "file-b review-b", C: "study-c", D: "study-d",
     E: "study-e file-e", F: "study-f", G: "study-g", H: "study-h", I: "study-i",
@@ -322,9 +339,139 @@ test("one explicit action selects verified recommendations across untouched card
   assert.equal(card("A").querySelector("[data-citation-review]").checked, true);
   assert.equal(card("C").without.checked, true);
   assert.equal(card("D").draft.value, "retained-view|42");
+  assert.equal(page.recommend["aria-pressed"], "true");
+  assert.equal(page.recommend.textContent, "Clear recommended hotspots");
   page.recommend.emit("click");
-  assert.deepEqual(selected(), ["study-a", "file-e", "study-h"], "repeated activation is idempotent");
-  assert.match(page.recommendationStatus.textContent, /no additional/i);
+  assert.deepEqual(selected(), ["file-e"]);
+  assert.equal(page.recommend["aria-pressed"], "false");
+  assert.equal(page.recommend.textContent, "Select recommended hotspots");
+  assert.match(page.recommendationStatus.textContent, /cleared 2 recommendations/i);
+  assert.equal(card("A").querySelector("[data-citation-review]").checked, true);
+  assert.equal(card("C").without.checked, true);
+  assert.equal(card("D").draft.value, "retained-view|42");
+  assert.equal(card("I").declined.value, "study-i");
+  page.recommend.emit("click");
+  assert.deepEqual(selected(), ["study-a", "file-e", "study-h"]);
+});
+
+test("per-card controls track the current site while folded and preserve edit focus after refresh", async () => {
+  const page = harness({sections: {A: "study-a edit-a", B: "pending"}});
+  const a = page.cards.get("A"), b = page.cards.get("B");
+  assert.equal(b.toggle.hidden, true);
+  page.recommend.emit("click");
+  assert.equal(a.toggle["aria-pressed"], "true");
+  a.toggle.emit("click");
+  assert.equal(a.querySelector("[data-hotspot-recommended]").checked, false);
+  assert.equal(a.toggle["aria-pressed"], "false");
+  assert.equal(page.recommend["aria-pressed"], "false");
+  const old = a.querySelector("[data-hotspot-edit]");
+  old.focus();
+  await page.answer("/progress", progress(1));
+  await page.answer(evidencePath, snapshot(1, {A: "study-a edit-a file", B: "study-b"}));
+  assert.notEqual(page.document.activeElement, old);
+  assert.equal(page.document.activeElement, a.querySelector("[data-hotspot-edit]"));
+  assert.equal(b.toggle.hidden, false);
+  a.toggle.emit("click");
+  assert.equal(a.querySelector("[data-hotspot-recommended]").checked, true);
+  assert.equal(a.toggle.textContent, "Clear recommended site");
+  assert.equal(a.declined.value, "");
+  assert.equal(b.toggle["aria-pressed"], "false");
+});
+
+test("a card explains pending, ambiguous, incomplete and review-only outcomes and protects opt-outs", async () => {
+  const page = harness({sections: {A: "pending", B: "choose_site", C: "incomplete", D: "review_only"}});
+  const note = id => page.cards.get(id).status.textContent;
+  assert.equal(page.recommend.disabled, true);
+  assert.match(note("A"), /Checking/);
+  assert.match(note("B"), /Several sites/);
+  assert.match(note("C"), /incomplete/);
+  assert.match(note("D"), /review only/);
+  await page.answer("/progress", progress(1));
+  await page.answer(evidencePath, snapshot(1, {A: "study-a", B: "choose_site", C: "incomplete", D: "review_only"}));
+  const card = page.cards.get("A");
+  assert.equal(page.recommend.disabled, false);
+  assert.match(note("A"), /ready/);
+  page.recommend.emit("click");
+  assert.match(note("A"), /with the batch/);
+  assert.equal(page.recommend.disabled, false, "clear remains available");
+  page.setChecked(card.without, true);
+  assert.match(note("A"), /Without hotspots/);
+  page.setChecked(card.without, false);
+  card.toggle.emit("click");
+  assert.match(note("A"), /individually/);
+  card.toggle.emit("click");
+  assert.match(note("A"), /declined/);
+  page.draft("A", "draft|2,4");
+  assert.match(note("A"), /3D draft/);
+  page.setChecked(card.use, true);
+  assert.match(note("A"), /3D picks selected/);
+});
+
+test("live counts separate existing choices, pending cards and unavailable recommendations", async () => {
+  const page = harness({sections: {A: "study-a", B: "pending", C: "file-c", D: "study-d", E: "study-e"}});
+  const study = id => page.cards.get(id).querySelector("[data-hotspot-recommended]");
+  page.setChecked(study("D"), true);
+  page.draft("E", "view|7");
+  assert.match(page.recommendationStatus.textContent, /1 ready .* 1 already selected .* 1 protected .* 1 pending .* 1 unavailable/);
+  page.recommend.emit("click");
+  assert.equal(study("A").checked, true);
+  assert.equal(study("E").checked, false);
+  await page.answer("/progress", progress(1));
+  await page.answer(evidencePath, snapshot(1,
+    {A: "review-a study-a", B: "study-b", C: "file-c", D: "study-d", E: "study-e"}));
+  assert.equal(study("B").checked, false);
+  assert.match(page.recommendationStatus.textContent, /1 ready .* 2 already selected .* 1 protected .* 0 pending/);
+  assert.equal(page.recommend["aria-pressed"], "mixed");
+  assert.equal(page.recommend.textContent, "Select additional recommendations");
+  assert.equal(page.clear.hidden, false);
+  page.clear.emit("click");
+  assert.equal(page.clear.hidden, true);
+  assert.equal(study("A").checked, false);
+  assert.equal(study("D").checked, true);
+  assert.equal(study("B").checked, false);
+  assert.equal(page.document.activeElement, page.recommend);
+});
+
+test("an explicit extra batch is reversible without losing later checkbox edits or 3D drafts", async () => {
+  const page = harness({sections: {A: "study-a", B: "pending", C: "study-c", D: "study-d", E: "study-e"}});
+  const study = id => page.cards.get(id).querySelector("[data-hotspot-recommended]");
+  page.recommend.emit("click");
+  page.setChecked(study("C"), false);
+  page.setChecked(study("C"), true);
+  page.draft("D", "edited|1,4");
+  page.setChecked(page.cards.get("E").without, true);
+  await page.answer("/progress", progress(1));
+  await page.answer(evidencePath, snapshot(1,
+    {A: "review-a study-a", B: "study-b", C: "study-c review-c", D: "study-d", E: "study-e"}));
+  page.recommend.emit("click");
+  assert.equal(study("B").checked, true);
+  assert.equal(page.recommend["aria-pressed"], "true");
+  page.recommend.emit("click");
+  assert.equal(study("A").checked, false);
+  assert.equal(study("B").checked, false);
+  assert.equal(study("C").checked, true);
+  assert.equal(study("D").checked, true);
+  assert.equal(page.cards.get("D").draft.value, "edited|1,4");
+  assert.equal(page.cards.get("E").without.checked, true);
+  assert.equal(study("E").checked, false);
+});
+
+test("clearing recommendations never clears a replacement choice or runs during submission", async () => {
+  const page = harness({sections: {A: "study-a", B: "study-b"}});
+  page.recommend.emit("click");
+  await page.answer("/progress", progress(1));
+  await page.answer(evidencePath, snapshot(1, {A: "study-replacement", B: "study-b"}));
+  const replacement = page.cards.get("A").querySelector("[data-hotspot-recommended]");
+  assert.equal(replacement.checked, false);
+  assert.match(page.cards.get("A").status.textContent, /previous selection is no longer available/);
+  page.setChecked(replacement, true);
+  assert.doesNotMatch(page.cards.get("A").status.textContent, /previous selection/);
+  page.form.emit("submit");
+  assert.ok(page.clear.disabled && page.recommend.disabled);
+  page.recommend.emit("click");
+  page.clear.emit("click");
+  assert.equal(replacement.checked, true);
+  assert.equal(page.cards.get("B").querySelector("[data-hotspot-recommended]").checked, true);
 });
 
 test("late evidence requires a new activation and a refreshed choice remembers a manual deselection", async () => {

@@ -56,15 +56,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import viz_ensembles as ensembles      # noqa: E402
-import viz_page as page                # noqa: E402
-import viz_payload as payload          # noqa: E402
+import viz_ensembles as ensembles
+import viz_page as page
+import viz_payload as payload
 
 #: Above this the page is still correct but slow to open and awkward to mail.
 BIG_PAGE_MB = 12.0
 
 
-def main(argv=None) -> int:
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("source",
@@ -138,6 +138,8 @@ def main(argv=None) -> int:
         out = movie.render(ens, args.out / f"{stem}.mp4", regions=args.regions,
                            anchor=args.anchor, width=args.width, height=args.height,
                            fps=args.fps, crf=args.crf,
+                           ss=None if args.no_page else pay["meta"]["ss"],
+                           assign_ss=not args.no_ss, ss_votes=args.ss_votes,
                            max_play_frames=args.max_play_frames)
         print(f"wrote {out}  {out.stat().st_size / 1e6:.2f} MB")
 

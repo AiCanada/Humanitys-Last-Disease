@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from html import escape
 
+from rfproteina.disease.secondary_structure import SECONDARY_STRUCTURE_LEGEND, SECONDARY_STRUCTURE_SCRIPT
+
 PICKER_STYLE = """
 .hotspot-picker { margin: 0.7rem 0; padding: 0.6rem 0.8rem; border: 1px solid #ccd8e2;
   border-radius: 8px; background: #f7fafc; }
@@ -12,9 +14,30 @@ PICKER_STYLE = """
 .hotspot-picker-summary { display: inline-block; margin-left: 0.45rem; padding: 0.1rem 0.35rem; border-radius: 5px;
   background: #e7f0f7; color: #314959; font-size: 0.85rem; font-weight: 600; }
 .hotspot-picker-summary[hidden] { display: none; }
-.hotspot-picker-stage { position: relative; height: clamp(280px, 49vh, 500px); overflow: hidden;
+.hotspot-picker-stage { position: relative; height: clamp(280px, 56vh, 620px); overflow: hidden;
   margin: 0.6rem 0; border: 1px solid #ccd8e2; border-radius: 7px; background: #fff; touch-action: none; }
 .hotspot-picker-mount { position: absolute; inset: 0; }
+.hotspot-picker-snapshot { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; margin: 0;
+  border: 0; background: white; color: #18455d; cursor: pointer; }
+.hotspot-picker-snapshot canvas { width: 100%; height: calc(100% - 2rem); object-fit: contain; display: block; }
+[data-picker-loading] { margin-left: .6rem; }
+[data-picker-grid] .hotspot-downloads { display: grid; align-items: start; gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
+[data-picker-grid] .hotspot-card { min-width: 0; margin: 0; padding: 10px; overflow-wrap: anywhere; }
+[data-picker-grid] .hotspot-picker { padding: .5rem; }
+[data-picker-grid] .hotspot-picker-stage { height: clamp(255px, 41vh, 435px); }
+.hotspot-picker-list { max-height: 12rem; overflow: auto; }
+.hotspot-card:not(:has([data-edit-recommended])) [data-picker-edit-recommended] { display: none; }
+.hotspot-card button[data-picker-toggle-recommended][aria-pressed="true"],
+button[data-hotspot-select-recommended][aria-pressed="true"],
+button[data-picker-show-all][aria-pressed="true"] { color: white; background: #155877; }
+.hotspot-picker-display, .hotspot-picker-legend { display: flex; flex-wrap: wrap; gap: .35rem 1rem;
+  align-items: center; color: #364857; font-size: .85rem; }
+.hotspot-picker-display { margin-top: .5rem; }
+.hotspot-picker-display label[hidden], .hotspot-picker-legend[hidden] { display: none; }
+.hotspot-picker-display label { display: inline-flex; align-items: center; gap: .4rem; margin: 0;
+  font-weight: 600; color: #18455d; cursor: pointer; }
+.hotspot-picker-display input { margin: 0; width: 1rem; height: 1rem; accent-color: #176b9a; }
 .hotspot-picker-tools, .hotspot-picker-list { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
 .hotspot-picker .hotspot-picker-tools[hidden], .hotspot-picker .hotspot-picker-list[hidden],
 .hotspot-picker .hotspot-picker-use[hidden], .hotspot-picker .hotspot-picker-granularity[hidden],
@@ -33,18 +56,18 @@ PICKER_STYLE = """
 
 
 def render_hotspot_picker(
-    selector: str, token: str, *, manual: bool, draft: str = "", use_draft: bool = False,
+    selector: str, token: str, *, manual: bool, draft: str = "", use_draft: bool = False, without: bool = False,
 ) -> str:
     key = escape(selector, quote=True)
     endpoint = f"/structure/hotspot/{escape(token, quote=True)}/{key}"
     mode = "view" if manual else "pick"
-    label = "View 3D atoms" if manual else "View 3D atoms and pick hotspots"
-    draft = "" if manual else draft
+    label = "View 3D atoms and manual hotspots" if manual else "View 3D atoms and pick hotspots"
     serials = draft.partition("|")[2]
     count = len(serials.split(",")) if serials else 0
     retained = count > 0
     opt_in_visibility = "" if retained else " hidden"
     checked = " checked" if retained and use_draft else ""
+    without_checked = " checked" if without else ""
     disabled = "" if retained else " disabled"
     badge = ""
     if retained:
@@ -56,9 +79,15 @@ def render_hotspot_picker(
         if retained else "Open to load the downloaded CIF."
     )
     return f"""
+<div class="hotspot-picker-display">
+  <label><input type="checkbox" name="hotspot_none" value="{key}"{without_checked}> Generate without hotspots</label>
+  <label data-picker-display hidden><input type="checkbox" data-picker-ribbons autocomplete="off" checked>
+    Show protein ribbons</label>
+</div>
 <details class="hotspot-picker" data-hotspot-picker="{endpoint}" data-hotspot-picker-mode="{mode}">
   <summary>{label}<span class="hotspot-picker-summary" data-picker-summary{opt_in_visibility}>{badge}</span></summary>
   <p class="hotspot-picker-help">Drag to rotate and scroll to zoom.</p>
+  <div class="hotspot-picker-legend" data-picker-legend hidden>{SECONDARY_STRUCTURE_LEGEND}</div>
   <div class="hotspot-picker-stage" role="img" aria-label="3D view of the downloaded CIF" hidden></div>
   <p class="hotspot-picker-status" role="status" data-picker-status>{status}</p>
   <p class="hotspot-picker-status" role="status" data-picker-inspection hidden></p>
@@ -68,7 +97,7 @@ def render_hotspot_picker(
     <label class="hotspot-picker-granularity" data-picker-granularity-label hidden>Click action
       <select data-picker-granularity>
         <option value="atom">Atom</option><option value="residue">Residue</option><option value="area">Area</option>
-        <option value="inspect">Inspect</option>
+        <option value="inspect">Inspect / set hotspots</option>
       </select>
     </label>
     <label class="hotspot-picker-radius" data-picker-radius-label hidden>Area radius
@@ -84,6 +113,9 @@ def render_hotspot_picker(
       </select>
     </label>
     <button type="button" data-picker-reset>Reset view</button>
+    <button type="button" data-picker-set hidden disabled>Set hotspot</button>
+    <button type="button" data-picker-add hidden disabled>Add additional hotspots</button>
+    <button type="button" data-picker-remove hidden disabled>Remove selected hotspots</button>
     <button type="button" data-picker-focus hidden disabled>Focus picks</button>
     <button type="button" data-picker-undo hidden disabled>Undo</button>
     <button type="button" data-picker-clear disabled>Clear picked atoms</button>
@@ -98,22 +130,30 @@ def render_hotspot_picker(
 """
 
 
-PICKER_SCRIPT = r"""
+PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
 (function () {
   const libraryUrl = "/viewer/3dmol.js";
+  const secondary = window.rfSecondaryStructure;
   const contextStyle = {stick: {radius: 0.10, color: "#97a5b4"}, sphere: {scale: 0.22, color: "#97a5b4"}};
   const eligibleStyle = {stick: {radius: 0.13, color: "#3381aa"}, sphere: {scale: 0.32, color: "#3381aa"}};
+  const ribbonContext = {stick: {radius: 0.05, color: "#c5d0da"}, sphere: {scale: 0.10, color: "#c5d0da"}};
+  const ribbonEligible = {stick: {radius: 0.09, color: "#5097bb"}, sphere: {scale: 0.23, color: "#5097bb"}};
   const pickedStyle = {stick: {radius: 0.13, color: "#ea781c"}, sphere: {scale: 0.52, color: "#ea781c"}};
   const inspectedStyle = {stick: {radius: 0.10, color: "#7b4aa8"}, sphere: {scale: 0.36, color: "#7b4aa8"}};
   const evidenceStyle = {stick: {radius: 0.16, color: "#14765d"}, sphere: {scale: 0.44, color: "#14765d"}};
   // Preview changes only color. Changing sphere sizes would change the atom
   // hit by 3Dmol's raycast between hovering and clicking.
   const addStyle = {stick: {radius: 0.13, color: "#16815e"}, sphere: {scale: 0.32, color: "#16815e"}};
+  const ribbonAdd = {stick: {radius: 0.09, color: "#16815e"}, sphere: {scale: 0.23, color: "#16815e"}};
   const removeStyle = {stick: {radius: 0.13, color: "#a23b58"}, sphere: {scale: 0.52, color: "#a23b58"}};
   let loadingLibrary;
-  let active, mount, viewer;
-  let offscreenContextCanvas = null;
-  let hasScene = false;
+  let active, comparing = false;
+  const panes = [], slots = [], pendingLoads = new Set();
+  const maxViewers = 6;
+  let runningLoads = 0, clock = 0;
+  const compare = document.querySelector?.("[data-picker-show-all]");
+  const panel = compare?.closest("[data-hotspot-preview]");
+  const loadingStatus = panel?.querySelector("[data-picker-loading]");
   const hex64 = /^[0-9a-f]{64}$/;
   const serialPattern = /^(0|[1-9][0-9]*)$/;
   const loadTimeoutMs = 25000;
@@ -145,54 +185,84 @@ PICKER_SCRIPT = r"""
     return loadingLibrary;
   }
 
-  function acquireViewer(stage) {
-    // 3Dmol sets up listeners and observers on its container once. Move that
-    // same container between cards instead of changing it or allocating more
-    // WebGL contexts as structures are opened.
-    if (!mount) {
-      mount = document.createElement("div");
-      mount.className = "hotspot-picker-mount";
-      mount.addEventListener("webglcontextlost", handleContextLoss, true);
+  function acquireSlot(pane, stage) {
+    // Reuse the mount as well as the renderer. The vendor installs its
+    // pointer handlers and resize observers on the original mount.
+    let slot = slots.find(candidate => !candidate.owner);
+    if (!slot && slots.length >= maxViewers) {
+      // Background downloads must not park the structure currently being edited.
+      slot = slots.filter(candidate => candidate.owner !== active)
+        .reduce((a, b) => a.used < b.used ? a : b);
+      slot.owner.park();
     }
-    stage.appendChild(mount);
-    if (!viewer) {
+    if (!slot) {
+      const mount = document.createElement("div");
+      mount.className = "hotspot-picker-mount";
+      slot = {mount, hasScene: false, offscreen: null};
+      slot.lost = event => {
+        event.preventDefault();
+        slot.owner?.contextLost();
+      };
+      mount.addEventListener("webglcontextlost", slot.lost, true);
+      slots.push(slot);
+    }
+    stage.appendChild(slot.mount);
+    if (!slot.viewer) {
       try {
-        viewer = window.$3Dmol.createViewer(mount, {
-          backgroundColor: "white", antialias: true, hoverDuration: 160,
+        slot.viewer = window.$3Dmol.createViewer(slot.mount, {
+          backgroundColor: "white", antialias: true, hoverDuration: 55,
         });
       } finally {
-        if (!viewer) mount.replaceChildren();
+        if (!slot.viewer) slot.mount.remove();
       }
     }
-    if (!viewer) throw new Error("3D graphics are unavailable in this browser.");
-    return viewer;
+    if (!slot.viewer) throw new Error("3D graphics are unavailable in this browser.");
+    slot.owner = pane;
+    slot.used = ++clock;
+    return slot;
   }
 
-  function handleContextLoss(event) {
-    event.preventDefault();
-    if (active) active.contextLost();
-  }
-
-  function resizeViewer() {
+  function resizeSlot(slot) {
+    const viewer = slot.viewer;
     viewer.resize();
     // The vendor may draw into an OffscreenCanvas and blit to the DOM canvas.
     // Events from the offscreen render target do not reach our mounted element.
     const canvas = viewer.getRenderer?.()?.getContext?.()?.canvas;
     const offscreen = canvas && canvas !== viewer.getCanvas?.() ? canvas : null;
-    if (offscreen === offscreenContextCanvas) return;
-    offscreenContextCanvas?.removeEventListener("webglcontextlost", handleContextLoss);
-    offscreenContextCanvas = offscreen;
-    offscreenContextCanvas?.addEventListener("webglcontextlost", handleContextLoss);
+    if (offscreen === slot.offscreen) return;
+    slot.offscreen?.removeEventListener("webglcontextlost", slot.lost);
+    slot.offscreen = offscreen;
+    offscreen?.addEventListener("webglcontextlost", slot.lost);
   }
 
-  function clearScene() {
-    if (!hasScene) return;
+  function clearScene(slot) {
+    if (!slot.hasScene) return;
+    const viewer = slot.viewer;
     try {
       viewer.setHover(null);
     } finally {
       viewer.removeAllShapes();
       viewer.removeAllModels();
-      hasScene = false;
+      slot.hasScene = false;
+    }
+  }
+
+  function pumpLoads() {
+    // Let interactions run between successive parses. A bad file must not
+    // hold up every other download or start an unbounded burst of fetches.
+    while (comparing && pendingLoads.size && runningLoads < 2) {
+      const pane = pendingLoads.values().next().value;
+      pendingLoads.delete(pane);
+      if (!pane.details.open) continue;
+      runningLoads++;
+      Promise.resolve(pane.load()).finally(() => {
+        runningLoads--;
+        requestAnimationFrame(pumpLoads);
+      });
+    }
+    if (loadingStatus) {
+      const left = pendingLoads.size + runningLoads;
+      loadingStatus.textContent = comparing && left ? "Loading " + left + " remaining…" : "";
     }
   }
 
@@ -239,21 +309,29 @@ PICKER_SCRIPT = r"""
 
   function siteSerials(rows, site) {
     if (!Array.isArray(site.positions) || !site.positions.length) return null;
-    const serials = new Set();
+    // Index the requested labels once. A complete site should only need
+    // one pass over the rendered rows, even when it spans many positions.
+    const requested = new Map();
+    let count = 0;
     for (const position of site.positions) {
       if (!position || !Number.isSafeInteger(position.label_seq_id) || !Array.isArray(position.label_atom_ids) ||
           !position.label_atom_ids.length) return null;
-      const names = new Set(position.label_atom_ids);
-      const seen = new Set();
-      for (const [serial, number, name, , , , , chain] of rows.values()) {
-        if (chain !== site.chain || number !== position.label_seq_id || !names.has(name)) continue;
-        if (seen.has(name)) return null;
-        seen.add(name);
-        serials.add(serial);
+      const names = requested.get(position.label_seq_id) || new Map();
+      for (const name of position.label_atom_ids) {
+        if (!names.has(name)) count++;
+        names.set(name, false);
       }
-      if (names.size !== seen.size) return null;
+      requested.set(position.label_seq_id, names);
     }
-    return serials;
+    const serials = new Set();
+    for (const [serial, number, name, , , , , chain] of rows.values()) {
+      const names = requested.get(number);
+      if (chain !== site.chain || !names?.has(name)) continue;
+      if (names.get(name)) return null;
+      names.set(name, true);
+      serials.add(serial);
+    }
+    return serials.size === count ? serials : null;
   }
 
   function describeAtom(atom, labelRow) {
@@ -270,20 +348,28 @@ PICKER_SCRIPT = r"""
     // including its offset past skipped TER records. The deposited atom ID is a separate field.
     const row = Number.isSafeInteger(atom.serial) && atom.serial >= 0 && atom.serial < Number.MAX_SAFE_INTEGER ?
       " · Atom-table row " + (atom.serial + 1) : "";
+    const assignment = secondary.describe(atom);
     return "Atom " + name + " · Chain " + chain + " · Residue " + residue +
-      " · Element " + (element && element.toUpperCase() !== "X" ? element : "unknown") + row;
+      " · Element " + (element && element.toUpperCase() !== "X" ? element : "unknown") + row +
+      (assignment ? " · " + assignment : "");
   }
 
   function wire(details) {
     const card = details.closest("[data-hotspot-selector]");
     if (!card) return;
     const stage = details.querySelector(".hotspot-picker-stage");
+    const display = card.querySelector("[data-picker-display]");
+    const showRibbons = card.querySelector("[data-picker-ribbons]");
+    const legend = details.querySelector("[data-picker-legend]");
     const help = details.querySelector(".hotspot-picker-help");
     const status = details.querySelector("[data-picker-status]");
     const inspection = details.querySelector("[data-picker-inspection]");
     const evidenceStatus = details.querySelector("[data-picker-evidence]");
     const inspectionRadius = details.querySelector("[data-picker-inspection-radius]");
     const inspectionRadiusLabel = details.querySelector("[data-picker-inspection-radius-label]");
+    const setHotspot = details.querySelector("[data-picker-set]");
+    const addHotspots = details.querySelector("[data-picker-add]");
+    const removeHotspots = details.querySelector("[data-picker-remove]");
     const summary = details.querySelector("[data-picker-summary]");
     const retry = details.querySelector("[data-picker-retry]");
     const list = details.querySelector("[data-picker-list]");
@@ -313,32 +399,92 @@ PICKER_SCRIPT = r"""
     let press = null;
     let inspected = null;
     let inspectionRegion = null;
+    let modelAtoms = [], inspectionSerials = [];
+    let ribbonModel = null, ribbonData = null, ribbons = null;
+    const viewMarks = new Set();
+    let viewNotice = "";
+    let editingManualList = false, clearedManualList = false;
     let interactionMode = null;
-    let identity = null, viewId = null, savedView = null, request = null, rendered = false;
+    let identity = null, viewId = null, savedView = null, savedSlab = null, request = null, rendered = false;
     let binding = 0;
-    const pane = {details: details, release: release, contextLost: contextLost};
+    let slot, viewer, snapshot, pendingEdit, opened = false;
+    const evidence = card.querySelector("[data-hotspot-evidence]");
+    const evidenceToggle = card.querySelector("[data-picker-evidence-toggle]");
+    const pane = {details, contextLost, park, load, open, setLayout, ensureLive};
+    panes.push(pane);
+    let hydrating = false, baseDirty = true, repaintTicket = null, fastPaint = false;
+    let markers = [], previewMarkers = [], markersDirty = true;
+    const atomBySerial = new Map();
+    const pickButtons = new Map();
 
-    function ownsViewer() { return active === pane && rendered; }
+    function ownsViewer() { return rendered && slot?.owner === pane; }
+
+    function setLayout() {
+      if (evidenceToggle && evidence) {
+        evidence.hidden = comparing;
+        evidenceToggle.hidden = !comparing;
+        evidenceToggle.setAttribute("aria-expanded", String(!evidence.hidden));
+      }
+      if (ownsViewer()) resizeSlot(slot);
+    }
+
+    function touchViewer() {
+      if (!ownsViewer()) return;
+      slot.used = ++clock;
+      active = pane;
+    }
 
     function eligibleAtom(atom) { return eligible.has(atom.serial); }
-    function pickedAtom(atom) { return picked.has(atom.serial); }
+    function positionedAtom(atom) {
+      return Number.isFinite(atom.x) && Number.isFinite(atom.y) && Number.isFinite(atom.z);
+    }
+    function pickedAtom(atom) { return (viewId ? picked : viewMarks).has(atom.serial); }
     function previewAtom(atom) { return hovered.has(atom.serial); }
     function evidenceAtom(atom) { return highlighted.has(atom.serial); }
 
     function clearInspection(repaint) {
       if (!inspected) return;
-      if (repaint) {
-        if (inspectionRegion) viewer.removeShape(inspectionRegion);
-        const style = pickedAtom(inspected) ? pickedStyle : evidenceAtom(inspected) ? evidenceStyle :
-          eligibleAtom(inspected) ? eligibleStyle : contextStyle;
-        viewer.setStyle({predicate: atom => atom === inspected}, style);
-      }
+      if (repaint && inspectionRegion) viewer.removeShape(inspectionRegion);
+      markersDirty = true;
       inspectionRegion = null;
       inspectionRadius.value = "0";
       inspectionRadiusLabel.hidden = true;
       inspected = null;
+      inspectionSerials = [];
+      updateHotspotButtons();
       inspection.hidden = true;
       inspection.textContent = "";
+    }
+
+    function updateHotspotButtons() {
+      const selected = viewId ? picked : viewMarks;
+      const show = interactionMode === "inspect";
+      setHotspot.hidden = addHotspots.hidden = removeHotspots.hidden = !show;
+      const canAdd = inspectionSerials.some(serial => !selected.has(serial));
+      setHotspot.disabled = selected.size !== 0 || !canAdd;
+      addHotspots.disabled = selected.size === 0 || !canAdd;
+      removeHotspots.disabled = !inspectionSerials.some(serial => selected.has(serial));
+    }
+
+    function updateViewMarks() {
+      markersDirty = true;
+      const count = viewMarks.size;
+      status.textContent = count ? count + (count === 1 ? " atom marked" : " atoms marked") +
+        " in this view. " + viewNotice : viewNotice;
+      updateHotspotButtons();
+      paintAtoms();
+    }
+
+    function editInspectedHotspots(button) {
+      if (button.disabled || !ownsViewer() || !details.open || interactionMode !== "inspect") return;
+      const selected = viewId ? picked : viewMarks;
+      if (viewId) rememberPicks();
+      for (const serial of inspectionSerials) {
+        if (button === removeHotspots) selected.delete(serial);
+        else selected.add(serial);
+      }
+      if (viewId) updateDraft(true);
+      else updateViewMarks();
     }
 
     function showInspectionRegion() {
@@ -346,19 +492,28 @@ PICKER_SCRIPT = r"""
       if (inspectionRegion) viewer.removeShape(inspectionRegion);
       inspectionRegion = null;
       const radius = Number(inspectionRadius.value);
-      if ([2, 4, 6, 8].includes(radius)) {
+      const hasRadius = [2, 4, 6, 8].includes(radius);
+      inspectionSerials = [];
+      if (viewId && eligibleAtom(inspected)) {
+        inspectionSerials = hasRadius ? eligibleInRadius(inspected.serial, radius) : [inspected.serial];
+      } else if (!viewId) {
+        inspectionSerials = hasRadius ? modelAtoms.filter(atom =>
+          (atom.x - inspected.x) ** 2 + (atom.y - inspected.y) ** 2 + (atom.z - inspected.z) ** 2 <= radius ** 2
+        ).map(atom => atom.serial) : [inspected.serial];
+      }
+      updateHotspotButtons();
+      if (hasRadius) {
         const {x, y, z} = inspected;
         inspectionRegion = viewer.addSphere({
           center: {x, y, z}, radius, color: "#7b4aa8", opacity: 0.18, clickable: false,
         });
+        if (fastPaint) inspectionRegion.globj(viewer.modelGroup);
       }
-      viewer.render();
+      paintAtoms();
     }
 
-    function updateSummary() {
+    function updateSummary(count = parseDraft(value.value)?.serials.size || 0) {
       if (!summary) return;
-      const draft = parseDraft(value.value);
-      const count = draft ? draft.serials.size : 0;
       summary.hidden = !count;
       const decision = use.checked && !use.disabled ? "Opted in" : "Draft";
       summary.textContent = count ? count + (count === 1 ? " atom" : " atoms") + " picked · " + decision : "";
@@ -367,8 +522,12 @@ PICKER_SCRIPT = r"""
     function updateMode() {
       const mode = interactionMode;
       radiusLabel.hidden = mode !== "area";
+      updateHotspotButtons();
       if (mode === "inspect") {
-        help.textContent = "Drag to rotate and scroll to zoom. Click any atom to inspect it. Click it again to clear.";
+        help.textContent = "Drag to rotate and scroll to zoom. Click an atom and choose a region. " +
+          "Set the first hotspot, then add or remove atoms in the selected region." +
+          (viewId ? " Hotspots must be on the eligible chain." : " Marks are local to this view.") +
+          (editingManualList ? " Check Use picked atoms to apply your edits to the typed list." : "");
         return;
       }
       const instruction = mode === "area" ? "Click a blue atom to select within " + radius.value +
@@ -388,8 +547,12 @@ PICKER_SCRIPT = r"""
         return Array.from(eligible.keys()).filter(function (key) { return eligible.get(key)[1] === residue; });
       }
       if (granularity.value !== "area") return [serial];
+      return eligibleInRadius(serial, Number(radius.value));
+    }
+
+    function eligibleInRadius(serial, distance) {
       const center = eligible.get(serial);
-      const cutoff = Number(radius.value) ** 2;
+      const cutoff = distance ** 2;
       const nearby = [];
       for (const [key, point] of eligible) {
         const distanceSquared = (point[4] - center[4]) ** 2 + (point[5] - center[5]) ** 2 + (point[6] - center[6]) ** 2;
@@ -398,17 +561,106 @@ PICKER_SCRIPT = r"""
       return nearby;
     }
 
-    function rememberPicks() {
-      history.push(new Set(picked));
+    function rememberPicks(moved = null) {
+      history.push({picks: new Set(picked), moved});
       if (history.length > 32) history.shift();
     }
 
-    function paintAtoms() {
-      if (!ownsViewer()) return;
-      viewer.setStyle({predicate: eligibleAtom}, eligibleStyle);
-      if (highlighted.size) viewer.setStyle({predicate: evidenceAtom}, evidenceStyle);
-      if (picked.size) viewer.setStyle({predicate: pickedAtom}, pickedStyle);
-      if (hovered.size) viewer.setStyle({predicate: previewAtom}, hoverRemoves ? removeStyle : addStyle);
+    function updateRibbons() {
+      // Ribbons are a separate layer. Keep atom selection, inspection shapes and the camera intact.
+      ribbons?.remove();
+      ribbons = null;
+      if (showRibbons.checked) {
+        ribbons = secondary.drawRibbons(viewer, ribbonModel, ribbonData, {colorMode: "secondary"});
+      }
+      display.hidden = showRibbons.checked && !ribbons;
+      legend.hidden = !ribbons;
+      baseDirty = true;
+    }
+
+    function paintContext() {
+      viewer.setStyle({}, contextStyle);
+      if (ribbons) viewer.setStyle({predicate: atom => ribbons.atoms.has(atom)}, ribbonContext);
+    }
+
+    function paintSelection(predicate, style, thinStyle) {
+      viewer.setStyle({predicate}, style);
+      if (ribbons) viewer.setStyle({predicate: atom => predicate(atom) && ribbons.atoms.has(atom)}, thinStyle);
+    }
+
+    function removeMarkers(layer) {
+      while (layer.length) layer.pop().removegl(viewer.modelGroup);
+    }
+
+    function addMarkers(layer, serials, style) {
+      // Independent, non-pickable meshes keep the original hit surface stable.
+      // Cap each batch because GLShape updates its bounds on every sphere.
+      let shape, count = 0;
+      const color = style.sphere.color;
+      for (const serial of serials) {
+        const atom = atomBySerial.get(serial);
+        if (!atom) continue;
+        if (count++ % 128 === 0) {
+          shape = new window.$3Dmol.GLShape({color, clickable: false});
+          layer.push(shape);
+        }
+        // Draw previews just above any evidence or selection already shown.
+        // The overlays are non-pickable so this never changes the hit target.
+        let radius = ribbonModel.getRadiusFromStyle(atom, style.sphere);
+        if (highlighted.has(serial)) {
+          radius = Math.max(radius, ribbonModel.getRadiusFromStyle(atom, evidenceStyle.sphere));
+        }
+        radius += layer === previewMarkers ? 0.075 : 0.035;
+        shape.addSphere({center: {x: atom.x, y: atom.y, z: atom.z}, radius, color});
+      }
+    }
+
+    function paintMarkers() {
+      if (markersDirty) {
+        removeMarkers(markers);
+        const selected = viewId ? picked : viewMarks;
+        addMarkers(markers, inspected ? Array.from(selected).filter(id => id !== inspected.serial) : selected,
+          pickedStyle);
+        if (inspected) addMarkers(markers, [inspected.serial], inspectedStyle);
+        for (const shape of markers) shape.globj(viewer.modelGroup);
+        markersDirty = false;
+      }
+      removeMarkers(previewMarkers);
+      if (hovered.size) {
+        addMarkers(previewMarkers, hovered, hoverRemoves ? removeStyle : addStyle);
+        for (const shape of previewMarkers) shape.globj(viewer.modelGroup);
+      }
+      viewer.show();
+    }
+
+    function paintAtoms(rebuild = false) {
+      if (!ownsViewer() || hydrating) return;
+      if (baseDirty || !fastPaint) {
+        paintContext();
+        if (viewId) paintSelection(eligibleAtom, eligibleStyle, ribbonEligible);
+        if (highlighted.size) viewer.setStyle({predicate: evidenceAtom}, evidenceStyle);
+        baseDirty = false;
+        rebuild = true;
+      }
+      if (fastPaint) {
+        if (rebuild) viewer.render();
+        if (!repaintTicket) {
+          const ticket = {};
+          repaintTicket = ticket;
+          requestAnimationFrame(() => {
+            if (!ownsViewer() || ticket !== repaintTicket) return;
+            repaintTicket = null;
+            paintMarkers();
+          });
+        }
+        return;
+      }
+      // Compatibility with renderers that only implement model styles.
+      if (picked.size || viewMarks.size) viewer.setStyle({predicate: pickedAtom}, pickedStyle);
+      if (hovered.size) {
+        if (hoverRemoves) viewer.setStyle({predicate: previewAtom}, removeStyle);
+        else paintSelection(previewAtom, addStyle, ribbonAdd);
+      }
       if (inspected) viewer.setStyle({predicate: atom => atom === inspected}, inspectedStyle);
       viewer.render();
     }
@@ -474,12 +726,18 @@ PICKER_SCRIPT = r"""
       paintAtoms();
     }
 
-    function updateDraft() {
+    function updateDraft(edited = false) {
+      markersDirty = true;
       clearAreaPreview(false);
       const ordered = Array.from(picked, function (serial) { return [serial, eligible.get(serial)]; });
       ordered.sort(function (a, b) { return a[1][1] - b[1][1] || a[1][2].localeCompare(b[1][2]); });
-      list.replaceChildren();
+      const buttons = [];
+      for (const serial of pickButtons.keys()) if (!picked.has(serial)) pickButtons.delete(serial);
       for (const [serial, row] of ordered) {
+        if (pickButtons.has(serial)) {
+          buttons.push(pickButtons.get(serial));
+          continue;
+        }
         const caption = row[3] + " " + row[1] + " · " + row[2];
         const item = document.createElement("li");
         const remove = document.createElement("button");
@@ -489,35 +747,60 @@ PICKER_SCRIPT = r"""
         remove.addEventListener("click", function () {
           rememberPicks();
           picked.delete(serial);
-          updateDraft();
+          updateDraft(true);
           const next = list.querySelector("button");
           (next || details.querySelector("summary")).focus();
         });
         item.appendChild(remove);
-        list.appendChild(item);
+        pickButtons.set(serial, item);
+        buttons.push(item);
       }
+      // Leave unchanged controls (and keyboard focus) in the document.
+      if (list.insertBefore) {
+        for (const child of Array.from(list.children)) {
+          if (!picked.has(child.pickSerial)) child.remove();
+        }
+        buttons.forEach((item, index) => {
+          item.pickSerial = ordered[index][0];
+          if (list.children[index] !== item) list.insertBefore(item, list.children[index] || null);
+        });
+      } else list.replaceChildren(...buttons);
       const count = ordered.length;
       list.hidden = !count;
       clear.disabled = use.disabled = focus.disabled = !count;
       undo.disabled = !history.length;
       if (!count) use.checked = false;
+      if (edited && editingManualList && none) {
+        if (!count || clearedManualList) none.checked = !count;
+        clearedManualList = !count;
+      }
       value.value = count ? viewId + "|" + Array.from(picked).sort(function (a, b) { return a - b; }).join(",") : "";
       status.textContent = count ? count + (count === 1 ? " atom picked." : " atoms picked.") : "No atoms picked.";
-      updateSummary();
+      updateSummary(count);
+      if (edited) notifyDraft();
+      updateHotspotButtons();
       paintAtoms();
+    }
+
+    function notifyDraft() {
+      details.dispatchEvent?.(new Event("hotspot-picks-changed", {bubbles: true}));
     }
 
     function frame(selection) {
       if (!ownsViewer()) return;
       resetHover();
-      resizeViewer();
-      viewer.zoomTo(selection);
-      viewer.zoom(0.80, 0);
-      viewer.render();
+      resizeSlot(slot);
+      // An empty 3Dmol selection includes the loose bounds of the custom meshes.
+      // Fit the observed atoms, leaving a margin for the edges of the ribbons.
+      const full = !selection.predicate;
+      viewer.zoomTo(full ? {predicate: positionedAtom} : selection);
+      const aspect = stage.clientWidth / stage.clientHeight || 1;
+      viewer.zoom((full && ribbons ? 0.92 : 0.80) * Math.min(1, aspect), 0);
+      if (!fastPaint) viewer.render();
     }
 
     function clearHighlight() {
-      if (highlighted.size && ownsViewer()) viewer.setStyle({predicate: evidenceAtom}, contextStyle);
+      if (highlighted.size) baseDirty = true;
       highlighted = new Set();
       evidenceStatus.hidden = true;
       evidenceStatus.textContent = "";
@@ -537,6 +820,7 @@ PICKER_SCRIPT = r"""
         return;
       }
       highlighted = serials;
+      baseDirty = true;
       paintAtoms();
       if (focusEvidence || !savedView) frame({predicate: evidenceAtom});
       focusEvidence = false;
@@ -551,7 +835,7 @@ PICKER_SCRIPT = r"""
       evidenceSite = null;
       clearHighlight();
       paintAtoms();
-      frame(interactionMode === "inspect" ? {} : {predicate: eligibleAtom});
+      frame(ribbons || interactionMode === "inspect" ? {} : {predicate: eligibleAtom});
     }
 
     function changeMode() {
@@ -569,19 +853,20 @@ PICKER_SCRIPT = r"""
       const modeBinding = ++binding;
       function current() { return ownsViewer() && details.open && binding === modeBinding; }
       if (mode === "inspect") {
-        viewer.setClickable({predicate: atom => Number.isFinite(atom.x) && Number.isFinite(atom.y) &&
-          Number.isFinite(atom.z)}, true, function (atom, _viewer, event) {
+        viewer.setClickable({predicate: positionedAtom}, true, function (atom, _viewer, event) {
           if (!current() || !finishPress(event)) return;
           const previous = inspected;
           clearInspection(true);
           if (atom !== previous) {
             inspected = atom;
-            viewer.setStyle({predicate: candidate => candidate === atom}, inspectedStyle);
+            markersDirty = true;
             inspection.textContent = describeAtom(atom, eligible.get(atom.serial) || inspectionRows.get(atom.serial));
             inspection.hidden = false;
             inspectionRadiusLabel.hidden = false;
+            showInspectionRegion();
+            return;
           }
-          viewer.render();
+          paintAtoms();
         });
       } else {
         viewer.setClickable({predicate: eligibleAtom}, true, function (atom, _viewer, event) {
@@ -594,7 +879,7 @@ PICKER_SCRIPT = r"""
             if (remove) picked.delete(serial);
             else picked.add(serial);
           }
-          updateDraft();
+          updateDraft(true);
         });
         if (mode === "area") {
           viewer.setHoverable({predicate: eligibleAtom}, true, function (atom) {
@@ -605,56 +890,82 @@ PICKER_SCRIPT = r"""
         }
       }
       updateMode();
-      viewer.render();
+      paintAtoms(true);
     }
 
     function discardDraft() {
       picked.clear();
+      pickButtons.clear();
       history.length = 0;
       list.replaceChildren();
       list.hidden = true;
       value.value = "";
       use.checked = false;
       use.disabled = true;
-      updateSummary();
+      updateSummary(0);
+      notifyDraft();
     }
 
     function draw(data) {
-      const token = canPick && hex64.test(data.sha256) && hex64.test(data.view_id) ? data.view_id : null;
+      // A typed list becomes editable only when every original atom maps to this verified CIF.
+      const seed = !canPick && Array.isArray(data.manual_serials) && data.manual_serials.length ?
+        new Set(data.manual_serials) : null;
+      const token = (canPick || seed) && hex64.test(data.sha256) && hex64.test(data.view_id) ? data.view_id : null;
       const nextIdentity = hex64.test(data.sha256) ? data.sha256 + "|" + (token || "") : null;
       const draft = parseDraft(value.value);
       const stale = Boolean(value.value && (!draft || draft.id !== token ||
         (identity !== null && nextIdentity !== identity)));
       if (!nextIdentity || nextIdentity !== identity) {
-        savedView = null;
+        savedView = savedSlab = null;
+        showRibbons.checked = true;
         history.length = 0;
+        viewMarks.clear();
+        clearedManualList = false;
       }
       if (stale) discardDraft();
       identity = nextIdentity;
 
       stage.hidden = false;
-      const created = acquireViewer(stage);
-      resizeViewer();
+      stage.setAttribute("role", "img");
+      slot = acquireSlot(pane, stage);
+      viewer = slot.viewer;
+      resizeSlot(slot);
       // If a lost context prevented the prior teardown, don't attach another
       // structure until the old scene is cleared on the usable renderer.
-      clearScene();
-      rendered = hasScene = true;
-      const model = created.addModel(data.cif, "cif", {doAssembly: false, altLoc: "*"});
+      clearScene(slot);
+      rendered = slot.hasScene = true;
+      hydrating = true;
+      const model = viewer.addModel(data.cif, "cif", {doAssembly: false, altLoc: "*"});
       const atoms = model.selectedAtoms({});
       if (!atoms.length) throw new Error("No atoms could be drawn from this CIF.");
-      viewer.setStyle({}, contextStyle);
+      modelAtoms = atoms;
+      for (const atom of atoms) atomBySerial.set(atom.serial, atom);
+      const proto = window.$3Dmol.GLShape?.prototype;
+      fastPaint = Boolean(proto?.globj && proto.removegl && proto.addSphere && viewer.modelGroup &&
+        model.getRadiusFromStyle && viewer.show && window.requestAnimationFrame);
+      secondary.applyView(model, data);
+      ribbonModel = model;
+      ribbonData = {secondary_residues: data.secondary_residues};
+      updateRibbons();
       displayedDigest = data.sha256;
       inspectionRows = Array.isArray(data.inspection_atoms) ? matchAtoms(data.inspection_atoms, atoms) || new Map() :
         new Map();
       const matched = token ? matchAtoms(data.atoms, atoms) : null;
-      const usable = Boolean(matched && matched.size);
+      const validSeed = seed && seed.size === data.manual_serials.length && matched &&
+        Array.from(seed).every(serial => matched.has(serial));
+      const usable = Boolean(matched && matched.size && (canPick || validSeed));
       eligible = usable ? matched : new Map();
       viewId = usable ? token : null;
+      if (validSeed && !editingManualList) granularity.value = "inspect";
+      editingManualList = Boolean(validSeed);
       const cannotRestore = !stale && draft && !Array.from(draft.serials).every(function (serial) {
         return eligible.has(serial);
       });
       if (cannotRestore || !usable) discardDraft();
-      else picked = !stale && draft ? draft.serials : new Set();
+      if (usable) {
+        picked = !stale && !cannotRestore && draft ? draft.serials :
+          new Set(editingManualList && !none?.checked ? seed : []);
+      }
 
       optIn.hidden = focus.hidden = undo.hidden = clear.hidden = granularityLabel.hidden = !usable;
       if (!usable) radiusLabel.hidden = true;
@@ -662,18 +973,23 @@ PICKER_SCRIPT = r"""
       if (eligible.size) {
         updateDraft();
         if (stale || cannotRestore) {
-          status.textContent = "The previous selection expired. Pick atoms again to apply them.";
+          status.textContent = editingManualList ? "The previous edit expired. The verified typed hotspots are shown." :
+            "The previous selection expired. Pick atoms again to apply them.";
         }
       } else {
         const notice = typeof data.notice === "string" && data.notice ? data.notice :
           "This structure is available to view, but not to pick for generation.";
-        status.textContent = !canPick ? "The manual hotspot entry is active. This view does not change it." :
-          token ? "The rendered atoms did not match the verified snapshot. This view is read-only." : notice;
+        viewNotice = token ? "The rendered atoms did not match the verified snapshot. This view is read-only." : notice;
+        updateViewMarks();
       }
       tools.hidden = false;
+      hydrating = false;
+      paintAtoms(true);
       if (savedView) {
+        // 3Dmol's camera array omits the clipping planes. A close-up on
+        // another card must not slice through the restored model.
+        if (savedSlab) viewer.setSlab?.(savedSlab.near, savedSlab.far);
         viewer.setView(savedView);
-        viewer.render();
       }
       if (evidenceSite) highlightEvidence();
       else if (!savedView) resetView();
@@ -682,27 +998,46 @@ PICKER_SCRIPT = r"""
     function saveAndClearModel() {
       if (!ownsViewer()) return;
       rendered = false;
+      hydrating = false;
+      repaintTicket = null;
+      markersDirty = baseDirty = true;
+      removeMarkers(markers);
+      removeMarkers(previewMarkers);
+      atomBySerial.clear();
       binding++;
       interactionMode = null;
       clearInspection(false);
+      modelAtoms = [];
+      eligible = new Map();
+      // clearScene releases all shapes at once, including the ribbon meshes.
+      ribbons = ribbonModel = ribbonData = null;
       clearHighlight();
       inspectionRows = new Map();
       displayedDigest = null;
       clearAreaPreview(false);
       try {
         const camera = viewer.getView();
-        if (Array.isArray(camera) && camera.length === 8 && camera.every(Number.isFinite)) savedView = camera;
+        const slab = viewer.getSlab?.();
+        if (Array.isArray(camera) && camera.length === 8 && camera.every(Number.isFinite)) {
+          savedView = camera.slice();
+          savedSlab = Number.isFinite(slab?.near) && Number.isFinite(slab?.far) ?
+            {near: slab.near, far: slab.far} : null;
+        }
       } catch (_) {
         // A lost context can invalidate the current camera. Keep the last usable view.
       }
       try {
-        clearScene();
+        clearScene(slot);
       } catch (_) {
         // Leave hasScene set until the next draw has successfully removed the model.
       }
     }
 
     function release() {
+      pendingLoads.delete(pane);
+      pendingEdit = null;
+      snapshot?.remove();
+      snapshot = null;
       if (request) {
         const pending = request;
         request = null;
@@ -712,7 +1047,47 @@ PICKER_SCRIPT = r"""
       pointerInside = false;
       cancelPress();
       saveAndClearModel();
+      if (slot) {
+        slot.owner = null;
+        slot.mount.remove();
+        slot = viewer = null;
+      }
       stage.hidden = true;
+      display.hidden = legend.hidden = true;
+      tools.hidden = list.hidden = true;
+    }
+
+    function park() {
+      // Keep every structure visible without exceeding browser context limits.
+      // Reopening a snapshot always revalidates the file and the draft.
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "hotspot-picker-snapshot";
+      const image = document.createElement("canvas");
+      const source = viewer.getCanvas();
+      const scale = Math.min(1, 900 / Math.max(1, source.width, source.height));
+      image.width = Math.round(source.width * scale);
+      image.height = Math.round(source.height * scale);
+      const context = image.getContext("2d");
+      if (context && image.width && image.height) {
+        viewer.show();
+        context.drawImage(source, 0, 0, image.width, image.height);
+        button.appendChild(image);
+      }
+      const caption = document.createElement("span");
+      caption.textContent = "Activate 3D view";
+      button.appendChild(caption);
+      release();
+      snapshot = button;
+      // An image role would hide the activation button from assistive technology.
+      stage.setAttribute("role", "group");
+      stage.appendChild(button);
+      stage.hidden = false;
+      button.addEventListener("click", () => {
+        if (snapshot !== button || !details.open) return;
+        active = pane;
+        load();
+      });
     }
 
     function unavailable(message) {
@@ -728,15 +1103,52 @@ PICKER_SCRIPT = r"""
       if (ownsViewer()) unavailable("The browser interrupted the 3D view. Retry to reopen it.");
     }
 
+    function ensureLive() {
+      if (!ownsViewer() && !request) load();
+    }
+
+    function editLocations() {
+      const {choice, site, checked} = pendingEdit;
+      pendingEdit = null;
+      // Never transfer a partial match, a refreshed choice or an unchecked
+      // decision that changed while the structure was loading.
+      const valid = ownsViewer() && viewId && displayedDigest === site.sha256 &&
+        card.contains(choice) && choice.value === site.choice && !choice.disabled && choice.checked === checked;
+      const serials = valid && siteSerials(eligible, site);
+      if (!serials?.size) {
+        status.textContent = "This site could not be matched in full to editable atoms. The site was left unchanged.";
+        return;
+      }
+      touchViewer();
+      if (checked) {
+        choice.checked = false;
+        choice.dispatchEvent(new Event("change", {bubbles: true}));
+      }
+      rememberPicks(checked ? choice.value : null);
+      for (const serial of serials) picked.add(serial);
+      evidenceSite = null;
+      clearHighlight();
+      clearInspection(true);
+      granularity.value = "atom";
+      changeMode();
+      updateDraft(true);
+      status.textContent += " Click atoms to add or remove them." +
+        (use.checked ? "" : " Check Use picked atoms to apply these edits.");
+    }
+
     function load() {
-      if (!details.open || active !== pane || request) return;
+      if (!details.open || (!comparing && active !== pane) || request) return;
+      pendingLoads.delete(pane);
+      snapshot?.remove();
+      snapshot = null;
       saveAndClearModel();
+      display.hidden = legend.hidden = true;
       status.textContent = "Loading downloaded CIF…";
       tools.hidden = true;
       retry.hidden = true;
       const ticket = {abort: new AbortController()};
       request = ticket;
-      function current() { return active === pane && details.open && request === ticket; }
+      function current() { return (comparing || active === pane) && details.open && request === ticket; }
       ticket.timer = setTimeout(function () {
         if (current()) unavailable("The downloaded CIF view did not finish loading.");
       }, loadTimeoutMs);
@@ -745,13 +1157,14 @@ PICKER_SCRIPT = r"""
           if (!response.ok) throw new Error("The downloaded CIF is unavailable.");
           return response.json();
         });
-      Promise.all([library(), loading]).then(function (result) {
+      return Promise.all([library(), loading]).then(function (result) {
         if (!current()) return;
         const data = result[1];
         if (!data || typeof data.cif !== "string" || !data.cif.trim() || !Array.isArray(data.atoms)) {
           throw new Error("The downloaded CIF view could not be read.");
         }
         draw(data);
+        if (pendingEdit) editLocations();
       }).catch(function (error) {
         if (current()) unavailable(error.message || "The downloaded CIF view could not be loaded.");
       }).finally(function () {
@@ -762,16 +1175,23 @@ PICKER_SCRIPT = r"""
 
     function open() {
       if (!details.open) {
-        if (active === pane) {
-          release();
-          active = null;
-        }
+        if (opened) release();
+        if (active === pane) active = null;
+        opened = false;
         return;
       }
-      if (active === pane) return;
-      if (active) {
-        active.release();
+      if (opened) return;
+      opened = true;
+      if (comparing) {
+        if (!active) active = pane;
+        pendingLoads.add(pane);
+        status.textContent = "Waiting for 3D view…";
+        pumpLoads();
+        return;
+      }
+      if (active && active !== pane) {
         active.details.open = false;
+        active.open();
       }
       active = pane;
       load();
@@ -780,6 +1200,21 @@ PICKER_SCRIPT = r"""
     // Evidence markup can be replaced while a literature search is in progress.
     // Delegate within this card so a refreshed row opens only its own CIF.
     card.addEventListener("click", function (event) {
+      const edit = event.target.closest?.("[data-hotspot-edit]");
+      if (edit?.dataset.hotspotEdit && card.contains(edit) && canPick) {
+        const choice = edit.closest("li")?.querySelector("[data-hotspot-choice]");
+        let site;
+        try { site = JSON.parse(edit.dataset.hotspotEdit); } catch (_) { return; }
+        if (!choice || choice.disabled || !site || choice.value !== site.choice || !hex64.test(site.sha256) ||
+            typeof site.chain !== "string" || !Array.isArray(site.positions)) return;
+        pendingEdit = {site, choice, checked: choice.checked};
+        details.open = true;
+        details.querySelector("summary").focus();
+        if (!opened) open();
+        else if (ownsViewer()) editLocations();
+        else ensureLive();
+        return;
+      }
       const button = event.target.closest?.("[data-hotspot-highlight]");
       if (!button || !card.contains(button)) return;
       let site;
@@ -790,7 +1225,7 @@ PICKER_SCRIPT = r"""
       focusEvidence = true;
       details.open = true;
       details.querySelector("summary").focus();
-      if (active !== pane) open();
+      if (!opened) open();
       else if (ownsViewer() && displayedDigest === site.sha256 && siteSerials(inspectionRows, site)) {
         highlightEvidence();
       } else {
@@ -800,7 +1235,30 @@ PICKER_SCRIPT = r"""
       }
     });
     details.addEventListener("toggle", open);
+    card.addEventListener("change", function (event) {
+      // Undo owns the checkbox only until a subsequent manual decision.
+      // Keep IDs in history because polling can replace the evidence nodes.
+      const input = event.target;
+      if (input !== none && !input.hasAttribute("data-hotspot-choice")) return;
+      for (const step of history) {
+        if (input === none || step.moved === input.value) step.moved = null;
+      }
+    });
+    card.querySelector("[data-picker-edit-recommended]")?.addEventListener("click", () => {
+      card.querySelector("[data-edit-recommended]")?.click();
+    });
+    evidenceToggle?.addEventListener("click", function () {
+      evidence.hidden = !evidence.hidden;
+      evidenceToggle.setAttribute("aria-expanded", String(!evidence.hidden));
+    });
+    details.addEventListener("focusin", touchViewer);
+    stage.addEventListener("pointerdown", touchViewer);
     retry.addEventListener("click", load);
+    showRibbons.addEventListener("change", function () {
+      if (!ownsViewer()) return;
+      updateRibbons();
+      paintAtoms();
+    });
     stage.addEventListener("pointerenter", function () {
       // A queued vendor hover may have fired after pointerleave. Clear its
       // native hit too, so re-entering on the same atom still shows a preview.
@@ -814,21 +1272,31 @@ PICKER_SCRIPT = r"""
     stage.addEventListener("contextmenu", cancelPress, true);
     stage.addEventListener("wheel", cancelPress, {passive: true});
     details.querySelector("[data-picker-reset]").addEventListener("click", resetView);
+    for (const button of [setHotspot, addHotspots, removeHotspots]) {
+      button.addEventListener("click", function () { editInspectedHotspots(button); });
+    }
     inspectionRadius.addEventListener("change", showInspectionRegion);
     focus.addEventListener("click", function () { if (picked.size) frame({predicate: pickedAtom}); });
     granularity.addEventListener("change", changeMode);
     radius.addEventListener("change", updateMode);
     undo.addEventListener("click", function () {
       if (!history.length) return;
-      picked = history.pop();
-      updateDraft();
+      const previous = history.pop();
+      picked = previous.picks;
+      const choice = previous.moved && Array.from(card.querySelectorAll("[data-hotspot-choice]"))
+        .find(input => input.value === previous.moved);
+      if (choice && !choice.checked && !choice.disabled && !none?.checked) {
+        choice.checked = true;
+        choice.dispatchEvent(new Event("change", {bubbles: true}));
+      }
+      updateDraft(true);
       if (undo.disabled) granularity.focus();
     });
     clear.addEventListener("click", function () {
       if (!picked.size) return;
       rememberPicks();
       picked.clear();
-      updateDraft();
+      updateDraft(true);
       undo.focus();
     });
     use.addEventListener("change", function () {
@@ -836,6 +1304,7 @@ PICKER_SCRIPT = r"""
       updateSummary();
     });
     if (none) none.addEventListener("change", function () {
+      clearedManualList = false;
       if (none.checked) use.checked = false;
       updateSummary();
     });
@@ -844,5 +1313,20 @@ PICKER_SCRIPT = r"""
   }
 
   document.querySelectorAll("details[data-hotspot-picker]").forEach(wire);
+  compare?.addEventListener("click", function () {
+    comparing = !comparing;
+    compare.setAttribute("aria-pressed", String(comparing));
+    compare.textContent = comparing ? "Single structure" : "Show all structures (" + panes.length + ")";
+    panel.toggleAttribute("data-picker-grid", comparing);
+    pendingLoads.clear();
+    if (!comparing && !active) active = panes.find(p => p.details.open);
+    for (const pane of panes) {
+      pane.setLayout();
+      pane.details.open = comparing || active === pane;
+      pane.open();
+    }
+    if (!comparing && active) active.ensureLive();
+    pumpLoads();
+  });
 }());
 """

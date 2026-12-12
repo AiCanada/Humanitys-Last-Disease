@@ -8,9 +8,10 @@ import math
 import re
 import secrets
 import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 
@@ -26,8 +27,15 @@ from rfproteina.disease.hotspot_partners import (
     coordinate_partners,
     deposited_assemblies,
 )
-from rfproteina.disease.hotspots import PPI_BINDER_KINDS, HotspotPatch, resolve_hotspots, resolve_study_atoms
+from rfproteina.disease.hotspots import (
+    PPI_BINDER_KINDS,
+    HotspotPatch,
+    parse_hotspots,
+    resolve_hotspots,
+    resolve_study_atoms,
+)
 from rfproteina.disease.logs import log
+from rfproteina.disease.secondary_structure import secondary_structure_view
 from rfproteina.disease.structures import StructureOption, structure_selector
 
 if TYPE_CHECKING:
@@ -44,6 +52,8 @@ _REFERENCE_SOURCE = "Reference-complex interface"
 _SELECTABLE_STUDY_SOURCES = frozenset({_STUDY_SOURCE, _REFERENCE_SOURCE})
 _STUDY_REVIEW = "Study needs review"
 _PUBLICATION_WORKERS = 3
+_DISPLAY_CACHE_ENTRIES = 8
+_DISPLAY_ENTRY_BYTES = 1024 * 1024
 _REOPEN_VIEW = "the 3D view is no longer current for this structure. Reopen the viewer to pick atoms."
 
 
@@ -265,6 +275,26 @@ class _ViewManifest:
     span: tuple[int, int]
     atoms: tuple[_ViewerAtom, ...]
     study: Evidence | None = None
+    manual_hotspots: str | None = None
+    manual_serials: tuple[int, ...] = ()
+
+    @classmethod
+    def for_local(cls, local: _Local, manual_hotspots: str | None, binder_kind: str, text: str) -> _ViewManifest | None:
+        if local.span is None or local.card.chain is None or not (atoms := _pickable_atoms(local)):
+            return None
+        serials = ()
+        if manual_hotspots is not None:
+            request = parse_hotspots(manual_hotspots, binder_kind)
+            patch = resolve_hotspots(local.path, local.card.chain, *local.span, request, source_text=text)
+            by_label = {(row[1], row[2]): row[0] for row in atoms}
+            # Refuse the whole edit if even one original atom is ambiguous or missing from the viewer.
+            serials = tuple(sorted(by_label[n, atom] for n, names in patch.residues for atom in names))
+            if not serials:
+                return None
+        return cls(
+            secrets.token_hex(32), local.card, local.span, atoms,
+            manual_hotspots=manual_hotspots, manual_serials=serials,
+        )
 
     @classmethod
     def for_observed_site(cls, card: Card) -> _ViewManifest | None:
@@ -936,6 +966,30 @@ def _deposited_primary(members: list[_Local]) -> sources.DepositedPrimary | None
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
+@dataclass(slots=True)
+class _ViewerAnnotations:
+    """Share only display metadata between cards showing the same bytes."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    encoded: bytes | None = None
+
+    def read(self, text: str) -> dict[str, object]:
+        # One parser per digest. Other structures and page polling remain independent.
+        with self.lock:
+            if self.encoded is not None:
+                return json.loads(self.encoded)
+            view = secondary_structure_view(text)
+            # Picks refer to the original rows. Never use a normalized CIF or a split model.
+            keys = ("secondary_structure", "secondary_residues", "component_residues")
+            data = {} if "cif" in view else {key: view[key] for key in keys if view.get(key)}
+            # A serialized snapshot bounds retained memory and gives each response
+            # its own mutable lists. Large previews still render normally.
+            encoded = json.dumps(data, separators=(",", ":")).encode("utf-8")
+            if len(encoded) <= _DISPLAY_ENTRY_BYTES:
+                self.encoded = encoded
+            return data
+
+
 class HotspotPreview:
     """An in-memory preview. Stopping a page never waits for its public requests."""
 
@@ -952,6 +1006,7 @@ class HotspotPreview:
         # progress polling do not need to wait for that read or verification.
         self._viewer_locks = {}
         self._viewer_manifests: dict[str, _ViewManifest] = {}
+        self._viewer_annotations: OrderedDict[str, _ViewerAnnotations] = OrderedDict()
         for row, path in self._inputs:
             key = structure_selector(row)
             self._cards[key] = Card(key, row.entry_id, row.chain)
@@ -971,16 +1026,18 @@ class HotspotPreview:
         with self._lock:
             return self._revision, dict(self._cards)
 
-    def viewer_payload(self, selector: str, *, allow_picks: bool = True) -> dict[str, object] | None:
+    def viewer_payload(
+        self, selector: str, *, allow_picks: bool = True, manual_hotspots: str | None = None,
+    ) -> dict[str, object] | None:
         """Serve downloaded text with an authoritative, per-view atom manifest."""
         source = self._viewer_inputs.get(selector)
         if source is None:
             return None
         with self._viewer_locks[selector]:
-            return self._viewer_payload(selector, source, allow_picks=allow_picks)
+            return self._viewer_payload(selector, source, allow_picks=allow_picks, manual_hotspots=manual_hotspots)
 
     def _viewer_payload(
-        self, selector: str, source: tuple[StructureOption, Path], *, allow_picks: bool,
+        self, selector: str, source: tuple[StructureOption, Path], *, allow_picks: bool, manual_hotspots: str | None,
     ) -> dict[str, object] | None:
         if self._stop.is_set():
             return None
@@ -1002,25 +1059,42 @@ class HotspotPreview:
             current = self._cards[selector]
             inspection = current.inspection_atoms if current.sha256 == digest else ()
             if manifest and (not allow_picks or not supports_picks or manifest.card.sha256 != digest
+                             or manifest.manual_hotspots != manual_hotspots
                              or not manifest.matches_evidence(current)):
                 del self._viewer_manifests[selector]
                 manifest = None
+            annotations = self._viewer_annotations.get(digest)
+            if annotations is None:
+                annotations = self._viewer_annotations[digest] = _ViewerAnnotations()
+                if len(self._viewer_annotations) > _DISPLAY_CACHE_ENTRIES:
+                    self._viewer_annotations.popitem(last=False)
+            else:
+                self._viewer_annotations.move_to_end(digest)
         payload: dict[str, object] = {"cif": text, "sha256": digest, "atoms": [], "view_id": None}
+        with suppress(ImportError, ValueError, RuntimeError):
+            payload.update(annotations.read(text))
         if inspection:
             payload["inspection_atoms"] = [list(row) for row in inspection]
         if not allow_picks:
             return {**payload, "notice": "View only while using the manual hotspot list."}
         if not supports_picks:
             return {**payload, "notice": "View only. Hotspots apply to protein and peptide binder jobs."}
-        if manifest is None and inspection:
+        if manual_hotspots is not None and (
+            len(self._viewer_inputs) != 1
+            or not sources.permits_selection_source(option.source, option.entry_id, predicted=option.predicted)
+        ):
+            return {**payload, "notice": "The manual hotspot list requires one verified target."}
+        if manifest is None and inspection and manual_hotspots is None:
             manifest = _ViewManifest.for_observed_site(current)
         if manifest is None:
             with suppress(ValueError, KeyError, IndexError, TypeError, ImportError):
                 card = Card(selector, option.entry_id, option.chain)
                 local = _local(card, option, path, self._binder_kind, viewer_bytes=raw)
-                if isinstance(local, _Local) and local.span is not None and (atoms := _pickable_atoms(local)):
-                    manifest = _ViewManifest(secrets.token_hex(32), local.card, local.span, atoms)
+                if isinstance(local, _Local):
+                    manifest = _ViewManifest.for_local(local, manual_hotspots, self._binder_kind, text)
             if manifest is None:
+                if manual_hotspots is not None:
+                    return {**payload, "notice": "The complete manual list could not be matched to this view."}
                 return {
                     **payload, "notice": "View only. This file and chain do not have a verified reference for picking.",
                 }
@@ -1031,11 +1105,14 @@ class HotspotPreview:
         return {
             **payload,
             "atoms": [list(row) for row in manifest.atoms],
+            **({"manual_serials": list(manifest.manual_serials)} if manual_hotspots is not None else {}),
             "view_id": manifest.view_id,
             "notice": "Rotate and zoom to your area, then click highlighted-chain atoms to add or remove them.",
         }
 
-    def apply_viewer_choices(self, posted: dict[str, str]) -> dict[str, tuple[str, ...]]:
+    def apply_viewer_choices(
+        self, posted: dict[str, str], *, manual_hotspots: str | None = None,
+    ) -> dict[str, tuple[str, ...]]:
         """Validate all opt-ins before attaching any viewer evidence to the preview."""
         checked: dict[str, tuple[_ViewManifest, Evidence]] = {}
         for selector, payload in posted.items():
@@ -1053,6 +1130,7 @@ class HotspotPreview:
                 manifest = self._viewer_manifests.get(selector)
             if (
                 manifest is None
+                or manifest.manual_hotspots != manual_hotspots
                 or not _HASH.fullmatch(view_id)
                 or not secrets.compare_digest(view_id, manifest.view_id)
             ):
@@ -1087,6 +1165,7 @@ class HotspotPreview:
                 # evidence before publishing and retire its viewer capabilities.
                 self._stop.set()
                 self._viewer_manifests.clear()
+                self._viewer_annotations.clear()
             for selector, (manifest, evidence) in checked.items():
                 verified = manifest.card
                 current = self._cards[selector]
@@ -1179,6 +1258,7 @@ class HotspotPreview:
     def stop(self) -> None:
         with self._lock:
             self._stop.set()
+            self._viewer_annotations.clear()
 
     def _update(self, card: Card, *, expected: Card | None = None) -> None:
         with self._lock:

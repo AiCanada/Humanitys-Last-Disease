@@ -83,6 +83,11 @@ alone: no GL context, so it works over SSH on a box with no display. Minutes to
 an hour, and opt-in for that reason. Needs `pip install 'rbase[viz]'` for the
 encoder.
 
+Single-conformer frames show shaded helix ribbons, strand arrows and coil tubes
+using the same consensus assignment as the interactive page. Overlapping
+conformers keep the density view. With a Cα-only input or `--no_ss`, the movie
+shows the original trace.
+
 Above `--max_play_frames` (2500 by default) the flip-book strides evenly across
 the ensemble rather than truncating to its first frames, and says so — half a
 sampled ensemble is a picture of the ensemble; its first half is a picture of
@@ -120,7 +125,8 @@ cannot support:
 | `viz_payload.py` | segments, statistics, the quantised coordinates |
 | `viz_page.py` | payload + template → one HTML file |
 | `template.html` | the viewer |
-| `viz_movie.py` | the numpy splat renderer |
+| `viz_movie.py` | movie timing, camera, density rendering and encoding |
+| `viz_ribbon.py` | shaded ribbons for individual conformers |
 
 `tests/dpf/test_visual_output.py` covers all of it.
 

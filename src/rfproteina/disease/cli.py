@@ -1557,7 +1557,9 @@ def _run(
             panel.note_closing([message])
             return 2
         cards = preview.snapshot()
-        if hotspots and structure_selector(selected[0]) in without_hotspots:
+        if hotspots and (
+            structure_selector(selected[0]) in without_hotspots or structure_selector(selected[0]) in hotspot_choices
+        ):
             hotspots = ()
     else:
         confirmed = _inference_confirmed(args.confirm_inference, len(written), read_line)

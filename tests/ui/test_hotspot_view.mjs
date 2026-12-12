@@ -7,8 +7,10 @@ import {runInNewContext} from "node:vm";
 import {gunzipSync} from "node:zlib";
 
 const source = readFileSync(new URL("../../src/rfproteina/disease/hotspot_view.py", import.meta.url), "utf8");
-const script = /^PICKER_SCRIPT = r"""\r?\n([\s\S]*?)^"""/m.exec(source)?.[1];
-assert.ok(script, "find the production browser script");
+const shared = readFileSync(new URL("../../src/rfproteina/disease/secondary_structure.py", import.meta.url), "utf8");
+const secondaryScript = /^SECONDARY_STRUCTURE_SCRIPT = r"""\r?\n([\s\S]*?)^"""/m.exec(shared)?.[1];
+const script = /^PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT \+ r"""\r?\n([\s\S]*?)^"""/m.exec(source)?.[1];
+assert.ok(secondaryScript && script, "find the production browser scripts");
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 class Element {
@@ -78,26 +80,48 @@ class Element {
 
   focus() {}
   setAttribute() {}
+  dispatchEvent(event) { this.emit(event.type); }
+  getContext() { return {drawImage: () => { this.copied = true; }}; }
 }
 
 function makeCard(name, mode = "pick") {
   const detail = new Element("details", {dataset: {hotspotPicker: `/${name}`, hotspotPickerMode: mode}});
   const card = new Element();
+  card.querySelectorAll = selector => card.children.flatMap(item => item.selectors.get(selector) || []);
   const none = new Element("input");
   detail.closest = () => card;
   card.selectors.set('input[name="hotspot_none"]', none);
+  card.selectors.set("[data-picker-display]", new Element("label", {hidden: true}));
+  card.selectors.set("[data-picker-ribbons]", new Element("input", {checked: true}));
   const stage = new Element("div", {hidden: true});
   for (const [selector, element] of [
     [".hotspot-picker-stage", stage], [".hotspot-picker-help", new Element("p")], ["summary", new Element("summary")],
     ...["status", "summary", "list", "preview", "inspection", "evidence", "tools", "opt-in", "granularity-label", "radius-label", "value",
-      "inspection-radius-label", "focus", "undo", "clear", "use", "reset", "retry"].map(key => [
+      "inspection-radius-label", "set", "add", "remove", "focus", "undo", "clear", "use", "reset", "retry"].map(key => [
       `[data-picker-${key}]`, new Element("div", {hidden: key !== "status", disabled: true}),
     ]),
     ["[data-picker-granularity]", new Element("select", {value: "atom"})],
+    ["[data-picker-legend]", new Element("div")],
     ["[data-picker-radius]", new Element("select", {value: "4"})],
     ["[data-picker-inspection-radius]", new Element("select", {value: "0"})],
   ]) detail.selectors.set(selector, element);
-  return {detail, stage, none, control: key => detail.querySelector(`[data-picker-${key}]`),
+  return {detail, stage, none, control: key => card.querySelector(`[data-picker-${key}]`) ??
+      detail.querySelector(`[data-picker-${key}]`),
+    editSite(site, checked = true) {
+      const item = new Element("li");
+      const choice = item.appendChild(new Element("input", {value: site.choice, checked}));
+      choice.hasAttribute = key => key === "data-hotspot-choice";
+      choice.toggle = () => {
+        choice.checked = !choice.checked;
+        card.emit("change", {target: choice});
+      };
+      item.selectors.set("[data-hotspot-choice]", choice);
+      const button = item.appendChild(new Element("button", {dataset: {hotspotEdit: JSON.stringify(site)}}));
+      card.appendChild(item);
+      button.closest = selector => selector === "li" ? item : button;
+      card.emit("click", {target: button});
+      return choice;
+    },
     inspectSite(site) {
       const button = new Element("button", {dataset: {hotspotHighlight: JSON.stringify(site)}});
       card.appendChild(button);
@@ -130,11 +154,16 @@ function harness(...cards) {
   const viewers = [];
   const timers = new Set();
   const view = () => [0, 0, 0, 1, 0, 0, 0, 1];
+  const compare = new Element("button");
+  const panel = new Element();
+  panel.toggleAttribute = (_, enabled) => { panel.grid = enabled; };
+  compare.closest = () => panel;
   const document = {createElement: tag => new Element(tag), createDocumentFragment: () => new Element(),
+    querySelector: selector => selector === "[data-picker-show-all]" ? compare : null,
     head: new Element("head"), querySelectorAll: () => cards.map(card => card.detail)};
 
   const context = {
-    document, AbortController, queueMicrotask, requestAnimationFrame: callback => setTimeout(callback, 0),
+    document, Event, AbortController, queueMicrotask, requestAnimationFrame: callback => setImmediate(callback),
     setTimeout(callback, delay) { const timer = {callback, delay}; timers.add(timer); return timer; },
     clearTimeout(timer) { timers.delete(timer); },
     fetch(path, options) {
@@ -143,7 +172,7 @@ function harness(...cards) {
       return new Promise((resolve, reject) => requests.push({path, options, resolve, reject}));
     },
     $3Dmol: {createViewer(mount) {
-      const canvas = new Element("canvas");
+      const canvas = new Element("canvas", {width: 1600, height: 1200});
       mount.appendChild(canvas);
       const viewer = {
         mount, canvas, rendererCanvas: canvas, displayed: [], styles: [], shapes: new Set(), camera: view(),
@@ -155,13 +184,18 @@ function harness(...cards) {
         },
         removeAllModels() { this.modelName = null; this.displayed = []; this.clickable = this.hoverable = null; },
         addSphere(sphere) { this.shapes.add(sphere); return sphere; },
+        addShape(style) {
+          const shape = {style, addCustom(mesh) { this.mesh = mesh; }, finalize() { this.ready = true; }};
+          this.shapes.add(shape);
+          return shape;
+        },
         removeShape(sphere) { this.shapes.delete(sphere); },
         removeAllShapes() { this.shapes.clear(); }, removeAllLabels() {}, removeAllSurfaces() {},
         getCanvas() { return this.canvas; },
         getRenderer() { return {getContext: () => ({canvas: this.rendererCanvas})}; },
         getView() { return [...this.camera]; },
         setView(camera) { this.camera = [...camera]; },
-        render() {}, resize() {}, zoom() {},
+        render() {}, resize() {}, zoom() {}, show() {},
         zoomTo(selection) { this.framed = this.displayed.filter(selection.predicate ?? (() => true)).map(a => a.serial); },
         setStyle(selection, style) {
           const atoms = this.displayed.filter(selection.predicate ?? (() => true));
@@ -196,9 +230,10 @@ function harness(...cards) {
     }},
   };
   context.window = context;
+  runInNewContext(secondaryScript, context, {filename: "secondary_structure.py#SECONDARY_STRUCTURE_SCRIPT"});
   runInNewContext(script, context, {filename: "hotspot_view.py#PICKER_SCRIPT"});
   return {
-    requests, viewers,
+    requests, viewers, compare, panel,
     async open(card) { card.detail.open = true; await settle(); },
     expire() {
       const timer = timers.values().next().value;
@@ -214,6 +249,178 @@ function harness(...cards) {
     },
   };
 }
+
+test("the grid shows all downloads, bounds simultaneous requests and reuses graphics contexts", async () => {
+  const ids = Array.from("abcdef12"), cards = ids.map(id => makeCard(id));
+  const mock = harness(...cards);
+  mock.compare.emit("click");
+  assert.equal(mock.panel.grid, true);
+  assert.equal(mock.requests.length, 2);
+  for (const [i, id] of ids.entries()) {
+    assert.ok(mock.requests.length <= i + 2);
+    assert.equal(mock.requests[i].path, "/" + id);
+    await mock.answer(mock.requests[i], fixture(id));
+    await settle();
+    if (i === 0) {
+      mock.viewers[0].camera[0] = 19;
+      mock.viewers[0].pick(2);
+    }
+    if (i === 1) cards[1].detail.emit("focusin");
+  }
+  assert.equal(mock.viewers.length, 6);
+  assert.ok(cards.every(card => card.detail.open && !card.stage.hidden));
+  const snapshots = cards.filter(card => card.stage.children[0]?.className === "hotspot-picker-snapshot");
+  assert.equal(snapshots.length, 2);
+  assert.ok(!snapshots.includes(cards[1]), "background loads keep the focused pane live");
+  assert.ok(snapshots.every(card => card.stage.children[0].children[0].copied));
+  const button = cards[0].stage.children[0];
+  assert.equal(button.className, "hotspot-picker-snapshot");
+  button.emit("click");
+  assert.equal(mock.requests.at(-1).path, "/a");
+  await mock.answer(mock.requests.at(-1), fixture("a"));
+  const viewer = mock.viewers.find(v => v.mount.parentNode === cards[0].stage);
+  assert.equal(viewer.camera[0], 19);
+  assert.equal(cards[0].control("value").value, "a".repeat(64) + "|2");
+  assert.equal(mock.viewers.length, 6);
+  viewer.pick(4);
+  assert.ok(cards.slice(1).every(card => !card.control("value").value));
+  mock.compare.emit("click");
+  assert.equal(mock.panel.grid, false);
+  assert.deepEqual(cards.filter(card => card.detail.open), [cards[0]]);
+  assert.equal(cards[0].control("value").value, "a".repeat(64) + "|2,4");
+});
+
+test("leaving comparison cancels other queued downloads and ignores responses from closed cards", async () => {
+  const [a, b, c] = ["a", "b", "c"].map(id => makeCard(id));
+  const mock = harness(a, b, c);
+  mock.compare.emit("click");
+  mock.compare.emit("click");
+  assert.equal(mock.requests[1].options.signal.aborted, true);
+  await mock.answer(mock.requests[1], fixture("b"));
+  await mock.answer(mock.requests[0], fixture("a"));
+  assert.equal(mock.requests.length, 2);
+  assert.equal(mock.viewers.length, 1);
+  assert.equal(mock.viewers[0].modelName, fixture("a").data.cif);
+});
+
+const editable = {choice: "study", sha256: "d".repeat(64), chain: "B",
+  positions: [{label_seq_id: 5, label_atom_ids: ["CA", "N"]}]};
+
+test("a complete site moves to a draft with independent additions, removals, clear and undo", async () => {
+  const card = makeCard("a");
+  const mock = harness(card);
+  const choice = card.editSite(editable);
+  assert.equal(choice.checked, true, "the original stays selected until mapping succeeds");
+  await mock.answer(mock.requests[0], fixture("a"));
+  const draft = () => card.control("value").value.split("|")[1];
+  assert.equal(choice.checked, false);
+  assert.equal(draft(), "0,2");
+  assert.equal(card.control("use").checked, false);
+  mock.viewers[0].pick(0);
+  mock.viewers[0].pick(5);
+  assert.equal(draft(), "2,5");
+  card.control("clear").emit("click");
+  assert.equal(draft(), undefined);
+  for (const expected of ["2,5", "2", "0,2", undefined]) {
+    card.control("undo").emit("click");
+    assert.equal(draft(), expected);
+  }
+  assert.equal(choice.checked, true, "undo restores the original site decision");
+  mock.viewers[0].pick(6);
+  card.editSite(editable, false);
+  assert.equal(draft(), "0,2,6", "existing picks survive adding a whole site");
+});
+
+test("undoing a transfer never reselects a site the user later turned off", async () => {
+  const card = makeCard("a");
+  const mock = harness(card);
+  const choice = card.editSite(editable);
+  await mock.answer(mock.requests[0], fixture("a"));
+  assert.equal(choice.checked, false);
+  choice.toggle();
+  choice.toggle();
+  card.control("undo").emit("click");
+  assert.equal(card.control("value").value, "");
+  assert.equal(choice.checked, false);
+});
+
+test("an incomplete, changed or stale mapping never transfers a partial site", async () => {
+  for (const mode of ["partial", "stale", "unchecked"]) {
+    const card = makeCard("a");
+    const mock = harness(card);
+    const choice = card.editSite(mode === "partial" ? {...editable, positions: [
+      ...editable.positions, {label_seq_id: 400, label_atom_ids: ["CA"]},
+    ]} : editable);
+    if (mode === "unchecked") choice.checked = false;
+    await mock.answer(mock.requests[0], fixture("a", mode === "stale" ? {sha256: "e".repeat(64)} : {}));
+    assert.equal(choice.checked, mode !== "unchecked");
+    assert.equal(card.control("value").value, "");
+    assert.match(card.control("status").textContent, /unchanged/);
+  }
+});
+
+test("ribbon display preserves picks, camera and inspection while switching views and cards", async () => {
+  const a = makeCard("a"), b = makeCard("b", "view");
+  const mock = harness(a, b);
+  const rendered = Array.from({length: 6}, (_, serial) => ({
+    atom: "CA", resi: serial + 1, lchain: "B", chain: "B", elem: "C", resn: "ALA", serial,
+    x: serial * 3.5, y: serial % 2, z: serial % 3,
+  }));
+  const {data} = fixture("a", {
+    atoms: rendered.map(atom => [atom.serial, atom.resi, atom.atom, atom.resn, atom.x, atom.y, atom.z, atom.lchain]),
+    secondary_structure: [[0, 0, "E", 0, 1], [1, 4, "E", 0, 0], [5, 5, "E", 0, 2]],
+    secondary_residues: rendered.map(atom => [atom.serial, "1", atom.lchain, atom.resi, [atom.serial, atom.serial]]),
+  });
+  await mock.open(a);
+  await mock.answer(mock.requests.at(-1), {data, rendered});
+  const viewer = mock.viewers[0], checkbox = a.control("ribbons");
+  const toggle = () => { checkbox.checked = !checkbox.checked; checkbox.emit("change"); };
+  assert.equal(a.control("display").hidden, false);
+  assert.equal(checkbox.checked, true);
+  const ribbonCount = viewer.shapes.size;
+  assert.ok(ribbonCount > 0);
+  for (const shape of viewer.shapes) {
+    assert.ok(shape.ready && shape.mesh.faceArr.length > 0);
+    assert.equal(shape.style.color, 0x0072b2);
+  }
+  const scale = rendered[0].style.sphere.scale;
+  viewer.pick(1);
+  const mode = a.control("granularity");
+  mode.value = "inspect";
+  mode.emit("change");
+  viewer.pick(2);
+  assert.match(a.control("inspection").textContent, /E · Sheet strand \(CIF annotation\)/);
+  const radius = a.control("inspection-radius");
+  radius.value = "4";
+  radius.emit("change");
+  assert.equal(viewer.shapes.size, ribbonCount + 1);
+  viewer.camera[0] = 11;
+  toggle();
+  assert.equal(a.control("legend").hidden, true);
+  assert.equal(a.control("display").hidden, false);
+  assert.equal(viewer.shapes.size, 1, "inspection sphere stays visible");
+  assert.ok(rendered[0].style.sphere.scale > scale);
+  toggle();
+  assert.equal(a.control("legend").hidden, false);
+  assert.equal(viewer.shapes.size, ribbonCount + 1);
+  assert.equal(rendered[0].style.sphere.scale, scale);
+  assert.equal(rendered[1].style.sphere.color, "#ea781c");
+  assert.equal(rendered[2].style.sphere.color, "#7b4aa8");
+  assert.equal(viewer.camera[0], 11);
+  assert.equal(a.control("value").value, data.view_id + "|1");
+  toggle();
+  await mock.open(b);
+  await mock.answer(mock.requests.at(-1), fixture("b"));
+  assert.equal(b.control("display").hidden, true, "no ribbon control for unassigned atoms");
+  assert.equal(viewer.shapes.size, 0);
+  await mock.open(a);
+  await mock.answer(mock.requests.at(-1), {data, rendered});
+  assert.equal(a.control("display").hidden, false);
+  assert.equal(checkbox.checked, false);
+  assert.equal(viewer.shapes.size, 0);
+  toggle();
+  assert.equal(viewer.shapes.size, ribbonCount);
+});
 
 test("Area hover previews the exact change without editing or opting in", async () => {
   const card = makeCard("a");
@@ -422,6 +629,202 @@ test("a manual-only card can inspect an atom without changing the manual selecti
   assert.equal(card.control("opt-in").hidden, true);
   assert.equal(card.control("use").disabled, true);
   assert.equal(card.control("value").value, "");
+});
+
+test("verified typed hotspots can be extended, applied, and cleared without restoring the old entries", async () => {
+  const card = makeCard("a", "view");
+  const model = fixture("a", {manual_serials: [0, 2]});
+  const mock = harness(card);
+  await mock.open(card);
+  await mock.answer(mock.requests.at(-1), model);
+  const viewer = mock.viewers[0];
+  const value = card.control("value");
+  const use = card.control("use");
+  assert.equal(card.control("granularity").value, "inspect");
+  assert.equal(value.value, model.data.view_id + "|0,2");
+  assert.equal(use.disabled, false);
+  assert.equal(use.checked, false);
+  viewer.pick(4);
+  assert.equal(card.control("add").disabled, false);
+  card.control("add").emit("click");
+  assert.equal(value.value, model.data.view_id + "|0,2,4");
+  use.checked = true;
+  use.emit("change");
+  assert.equal(card.none.checked, false);
+  assert.equal(use.checked, true);
+
+  card.detail.open = false;
+  await settle();
+  await mock.open(card);
+  await mock.answer(mock.requests.at(-1), model);
+  assert.equal(value.value, model.data.view_id + "|0,2,4");
+  assert.equal(use.checked, true, "reopening preserves the earlier opt-in");
+  viewer.pick(0);
+  const radius = card.control("inspection-radius");
+  radius.value = "4";
+  radius.emit("change");
+  card.control("remove").emit("click");
+  assert.equal(value.value, "");
+  assert.equal(use.checked, false);
+  assert.equal(card.none.checked, true);
+  card.detail.open = false;
+  await settle();
+  await mock.open(card);
+  await mock.answer(mock.requests.at(-1), model);
+  assert.equal(value.value, "", "an intentionally empty selection is distinct from the original seed");
+  assert.equal(card.none.checked, true);
+});
+
+test("manual additions retain every atom beyond the undo history limit", async () => {
+  const card = makeCard("a", "view");
+  const model = fixture("a", {manual_serials: [0]});
+  const template = model.rendered[0];
+  const serials = Array.from({length: 64}, (_, index) => index);
+  model.data.atoms = serials.map(i => [i, i + 1, template.atom, template.resn, i, 0, 0, template.lchain]);
+  model.rendered = serials.map(i => ({...template, serial: i, resi: i + 1, x: i}));
+  const mock = harness(card);
+  await mock.open(card);
+  await mock.answer(mock.requests[0], model);
+  for (const serial of serials.slice(1)) {
+    mock.viewers[0].pick(serial);
+    card.control("add").emit("click");
+  }
+  assert.equal(card.control("value").value, model.data.view_id + "|" + serials.join(","));
+  card.control("undo").emit("click");
+  assert.equal(card.control("value").value, model.data.view_id + "|" + serials.slice(0, -1).join(","));
+});
+
+for (const [reason, overrides] of [
+  ["an unknown atom", {manual_serials: [0, 999]}],
+  ["a missing eligibility manifest", {manual_serials: [0], atoms: []}],
+]) {
+  test("typed entries with " + reason + " stay inspection-only", async () => {
+    const card = makeCard("a", "view");
+    const mock = harness(card);
+    await mock.open(card);
+    await mock.answer(mock.requests[0], fixture("a", overrides));
+    const viewer = mock.viewers[0];
+    viewer.pick(4);
+    assert.equal(card.control("inspection").hidden, false);
+    assert.equal(card.control("opt-in").hidden, true);
+    assert.equal(card.control("use").disabled, true);
+    assert.equal(card.control("value").value, "");
+  });
+}
+
+test("manual atom and region actions edit the verified draft and reset preserves it", async () => {
+  const card = makeCard("a");
+  const mock = harness(card);
+  await mock.open(card);
+  const model = fixture("a");
+  await mock.answer(mock.requests[0], model);
+  const viewer = mock.viewers[0];
+  const action = card.control("granularity");
+  action.value = "inspect";
+  action.emit("change");
+  const radius = card.control("inspection-radius");
+  const encoded = serials => model.data.view_id + "|" + serials;
+  const click = key => {
+    const button = card.control(key);
+    assert.equal(button.hidden, false, key + " is visible");
+    assert.equal(button.disabled, false, key + " is available");
+    button.emit("click");
+  };
+
+  viewer.pick(6);
+  click("set");
+  assert.equal(card.control("value").value, encoded("6"));
+  viewer.pick(0);
+  radius.value = "4";
+  radius.emit("change");
+  click("add");
+  assert.equal(card.control("value").value, encoded("0,2,4,6"),
+    "the region includes its boundary and only eligible atoms");
+  if (!card.control("add").disabled) card.control("add").emit("click");
+  assert.equal(card.control("value").value, encoded("0,2,4,6"), "adding the same region is idempotent");
+  assert.equal(card.control("use").checked, false);
+
+  card.control("reset").emit("click");
+  assert.equal(card.control("inspection").hidden, true);
+  assert.equal(viewer.shapes.size, 0);
+  assert.equal(card.control("value").value, encoded("0,2,4,6"));
+  viewer.pick(4);
+  assert.equal(radius.value, "0");
+  click("remove");
+  assert.equal(card.control("value").value, encoded("0,2,6"), "atom-only removal preserves the other picks");
+  viewer.pick(0);
+  radius.value = "2";
+  radius.emit("change");
+  click("remove");
+  assert.equal(card.control("value").value, encoded("6"), "region removal preserves the distant atom");
+  viewer.pick(7);
+  assert.ok(card.control("add").hidden || card.control("add").disabled, "the other chain cannot enter this draft");
+  assert.equal(card.control("value").value, encoded("6"));
+});
+
+test("a manual-only card keeps multiple visual marks across reset without changing the submitted selection", async () => {
+  const card = makeCard("a", "view");
+  const mock = harness(card);
+  await mock.open(card);
+  await mock.answer(mock.requests[0], fixture("a", {atoms: [], view_id: null}));
+  const viewer = mock.viewers[0];
+  viewer.pick(6);
+  assert.equal(card.control("set").disabled, false);
+  card.control("set").emit("click");
+  viewer.pick(4);
+  const radius = card.control("inspection-radius");
+  radius.value = "2";
+  radius.emit("change");
+  assert.equal(card.control("add").disabled, false);
+  card.control("add").emit("click");
+  card.control("reset").emit("click");
+  assert.match(card.control("status").textContent, /\b3 (?:atoms?|hotspots?)\b/i);
+  assert.match(card.control("status").textContent, /view/i);
+  assert.equal(card.control("inspection").hidden, true);
+  assert.equal(viewer.shapes.size, 0);
+  viewer.pick(4);
+  assert.equal(card.control("remove").disabled, false);
+  card.control("remove").emit("click");
+  assert.match(card.control("status").textContent, /\b2 (?:atoms?|hotspots?)\b/i);
+  assert.equal(card.control("value").value, "");
+  assert.equal(card.control("use").disabled, true);
+  assert.equal(card.control("use").checked, false);
+});
+
+test("manual marks belong to one card and one revision of its CIF", async () => {
+  const first = makeCard("a", "view");
+  const other = makeCard("b", "view");
+  const mock = harness(first, other);
+  const model = fixture("a", {atoms: [], view_id: null});
+  const open = async (card, contents) => {
+    await mock.open(card);
+    await mock.answer(mock.requests.at(-1), contents);
+  };
+  await open(first, model);
+  const viewer = mock.viewers[0];
+  viewer.pick(6);
+  first.control("set").emit("click");
+  const queuedClick = viewer.clickable.callback;
+  const oldAtom = viewer.displayed[0];
+  await open(other, fixture("b", {atoms: [], view_id: null}));
+  queuedClick(oldAtom, viewer, {type: "mouseup", target: viewer.canvas, button: 0});
+  first.control("remove").emit("click");
+  assert.ok(first.control("inspection").hidden);
+  assert.doesNotMatch(other.control("status").textContent, /atoms? marked/i);
+
+  await open(first, model);
+  assert.match(first.control("status").textContent, /1 atom marked/i);
+  viewer.pick(6);
+  assert.equal(first.control("remove").disabled, false, "the same marked atom is restored");
+  first.detail.open = false;
+  await settle();
+  const replacement = fixture("a", {sha256: "e".repeat(64), atoms: [], view_id: null});
+  await open(first, replacement);
+  assert.doesNotMatch(first.control("status").textContent, /atoms? marked/i);
+  viewer.pick(6);
+  assert.equal(first.control("remove").disabled, true);
+  assert.equal(first.control("set").disabled, false, "reused serial numbers start unmarked on a new CIF");
+  assert.equal(first.control("value").value, "");
 });
 
 test("an inspection is local to its rendered structure and never becomes a generation pick", async () => {
