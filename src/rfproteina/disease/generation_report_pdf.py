@@ -18,6 +18,7 @@ from reportlab.platypus import (
     CondPageBreak,
     Flowable,
     Frame,
+    Image,
     LongTable,
     NextPageTemplate,
     PageBreak,
@@ -32,6 +33,7 @@ from rfproteina.disease.publish import scrub_for_upload
 if TYPE_CHECKING:
     from rfproteina.disease.generation_benchmarks import Benchmark
     from rfproteina.disease.generation_report_data import GenerationReport, RunReport
+    from rfproteina.disease.generation_report_structures import Backbone, StructurePanel
 
 
 _MARGIN = 47
@@ -54,6 +56,7 @@ _NUMBER = ParagraphStyle("Number", parent=_CELL, alignment=TA_RIGHT)
 _RATE = ParagraphStyle("Rate", parent=_NUMBER, fontName="Helvetica-Bold", textColor=_GREEN)
 _LABEL = ParagraphStyle("Label", parent=_NAME, fontSize=8, leading=10, textColor=_GREEN)
 _RIGHT_LABEL = ParagraphStyle("RightLabel", parent=_LABEL, alignment=TA_RIGHT)
+_SEQUENCE = ParagraphStyle("Sequence", parent=_CELL, fontName="Courier-Bold", fontSize=10, leading=14)
 
 
 def _text(value: object, style: ParagraphStyle = _BODY) -> Paragraph:
@@ -482,6 +485,284 @@ def _measurements(runs: Sequence[RunReport]) -> list[Flowable]:
     return story
 
 
+def _historical_rate(counts: tuple[int, int]) -> str:
+    passed, total = counts
+    return f"{passed}/{total} ({_rate(passed, total)})"
+
+
+def _hotspot_comparison(runs: Sequence[RunReport], benchmarks: Sequence[Benchmark]) -> list[Flowable]:
+    from rfproteina.disease.generation_benchmarks import (
+        DEFAULT_BENCHMARKS,
+        HISTORICAL_HOTSPOT_SCREEN,
+        HISTORICAL_PDL1_CONTACT,
+    )
+
+    story: list[Flowable] = [
+        _text("Screening with and without hotspots", _TITLE),
+        _text(
+            "The saved instructions determine the generation group. Each run shows its generated file count "
+            "and confirmed two-of-three passes. A missing group or an unresolved screen has no pass rate."
+        ),
+    ]
+    groups = {}
+    unknown = []
+    for i, run in enumerate(runs, 1):
+        if run.hotspot_conditioned is None or not run.counts_available:
+            unknown.append(f"{i:02}")
+            continue
+        identity = (run.target, run.entry_id, run.chain)
+        # Unidentified samples must never appear as a matched pair across different runs.
+        key = (*identity, None if all(identity) and run.target != "Local upload" else i)
+        arms = groups.setdefault(key, ([], []))
+        files = run.generated + run.unreadable
+        ref = run.refolds
+        value = f"Run {i:02} · {files:,} file{'s' if files != 1 else ''} · rate unavailable"
+        if files and ref and (ref.passed or ref.failed):
+            value = f"Run {i:02} · {ref.passed}/{files} ({_rate(ref.passed, files)})"
+        arms[run.hotspot_conditioned].append(value)
+    if groups:
+        rows = []
+        for (target, entry, chain, _), (plain, conditioned) in groups.items():
+            for offset in range(max(len(plain), len(conditioned))):
+                rows.append(
+                    (
+                        target or "Unknown",
+                        f"{entry or 'Unknown'} / {chain or '?'}",
+                        plain[offset] if offset < len(plain) else "Unavailable",
+                        conditioned[offset] if offset < len(conditioned) else "Unavailable",
+                    )
+                )
+        story.append(
+            _table(
+                ("Target", "Entry / chain or entity", "Unconditioned", "Hotspot-conditioned"),
+                (80, 94, 172, 172),
+                rows,
+                labels=4,
+            )
+        )
+        if not any(plain and conditioned for plain, conditioned in groups.values()):
+            story.append(
+                _text("No target in these runs has both generation groups. A local comparison is unavailable.", _SMALL)
+            )
+    if unknown:
+        story.append(_text("Generation group unverified for run numbers " + ", ".join(unknown) + ".", _SMALL))
+    if DEFAULT_BENCHMARKS[0] in benchmarks:
+        story.extend(
+            [
+                CondPageBreak(140),
+                _text("Historical screening comparison", _SECTION),
+                _text(
+                    "Initial Boltz-2 screen from the 11 December 2026 comparison report, page 5. "
+                    "These historical pass counts use a different method from the two-of-three benchmark.",
+                    _SMALL,
+                ),
+                _table(
+                    ("Target", "Archive input", "Unconditioned", "Hotspot-conditioned"),
+                    (95, 105, 159, 159),
+                    [
+                        (target, entry, _historical_rate(a), _historical_rate(b))
+                        for target, entry, a, b in HISTORICAL_HOTSPOT_SCREEN
+                    ],
+                    labels=2,
+                ),
+                CondPageBreak(160),
+                _text("PD-L1 contact on the same target construct", _SECTION),
+                _text(
+                    "Historical counts for 5O45, chain A. Both groups were checked at the same designated site.", _SMALL
+                ),
+                _table(
+                    ("Outcome", "Unconditioned", "Hotspot-conditioned"),
+                    (255, 123, 140),
+                    [(outcome, _historical_rate(a), _historical_rate(b)) for outcome, a, b in HISTORICAL_PDL1_CONTACT],
+                ),
+                _text(
+                    "The historical archive has no equivalent two-of-three result for the unconditioned groups.", _SMALL
+                ),
+            ]
+        )
+    return story
+
+
+def _picture(target: tuple[Backbone, ...], binder: tuple[Backbone, ...], width: int, height: int) -> Flowable:
+    from rfproteina.disease.generation_report_images import ribbon_image
+
+    try:
+        png = ribbon_image(target, binder, width, height)
+    except (ValueError, ArithmeticError):
+        png = None
+    if png is None:
+        return _text("No verified coordinates available.", _SMALL)
+    return Image(BytesIO(png), width=width, height=height)
+
+
+def _legend(panel: StructurePanel) -> Paragraph:
+    from rfproteina.disease.generation_report_images import BINDER_COLOR, PALETTE
+
+    labels = {"H": "H · Helix", "E": "E · Sheet strand", "C": "C · Coil"}
+    if any("?" in chain.codes or not chain.codes for chain in (*panel.source, *panel.target, *panel.binder)):
+        labels["?"] = "Unassigned"
+    legend = " &nbsp; &nbsp; ".join(
+        f'<font color="{PALETTE[code]}" size="12">&#9632;</font> {label}' for code, label in labels.items()
+    )
+    if panel.binder:
+        legend += f' &nbsp; &nbsp; <font color="{BINDER_COLOR}" size="12">&#9632;</font> <b>Binder</b>'
+    return Paragraph(f"<b>Protein secondary structure</b> &nbsp; &nbsp; {legend}", _SMALL)
+
+
+def _illustration(panel: StructurePanel) -> Table:
+    def caption(title: str, legend: str) -> Paragraph:
+        return Paragraph(f"<b>{title}</b> &nbsp; / &nbsp; {escape(legend)}", _CELL)
+
+    source_name = "Target" if panel.original else "Target from complex"
+
+    def chain_labels(traces: tuple[Backbone, ...]) -> str:
+        if not traces:
+            return ""
+        names = ", ".join(b.chain for b in traces)
+        return " · " + (names if len(names) <= 12 else f"{len(traces)} chains")
+
+    source_name += chain_labels(panel.source)
+    binder_name = "Designed binder" + chain_labels(panel.binder)
+    both = bool(panel.target and panel.binder)
+    complex_view = (
+        _picture(panel.target, panel.binder, 500, 218)
+        if both
+        else _text("The target and binder could not both be identified in the saved complex.", _SMALL)
+    )
+    return Table(
+        [
+            [caption("Disease structure", source_name), caption("Binder detail", binder_name)],
+            [_picture(panel.source, (), 240, 155), _picture((), panel.binder, 240, 155)],
+            [caption("Bound complex", "Disease structure with binder"), ""],
+            [complex_view, ""],
+        ],
+        colWidths=[_WIDTH / 2] * 2,
+        rowHeights=[24, 163, 24, 226],
+        style=TableStyle(
+            [
+                ("SPAN", (0, 2), (1, 2)),
+                ("SPAN", (0, 3), (1, 3)),
+                ("BACKGROUND", (0, 0), (-1, -1), HexColor("#ffffff")),
+                ("BACKGROUND", (0, 0), (-1, 0), _MINT),
+                ("BACKGROUND", (0, 2), (-1, 2), _MINT),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("ALIGN", (0, 1), (-1, 1), "CENTER"),
+                ("ALIGN", (0, 3), (-1, 3), "CENTER"),
+                ("LINEAFTER", (0, 0), (0, 1), 0.5, _LINE),
+                ("BOX", (0, 0), (-1, -1), 0.5, _LINE),
+            ]
+        ),
+        spaceAfter=7,
+    )
+
+
+class _Residues(Flowable):
+    """A selectable line with a secondary-structure strip registered to the printed letters."""
+
+    def __init__(self, letters: str, codes: str):
+        super().__init__()
+        self.letters = " ".join(letters[n : n + 10] for n in range(0, len(letters), 10))
+        self.codes = codes
+        self.height = 16
+
+    def draw(self) -> None:
+        from rfproteina.disease.generation_report_images import PALETTE
+
+        canvas = self.canv
+        canvas.setFillColor(_INK)
+        canvas.setFont(_SEQUENCE.fontName, _SEQUENCE.fontSize)
+        canvas.drawString(0, 6, self.letters)
+        pitch = canvas.stringWidth("M", _SEQUENCE.fontName, _SEQUENCE.fontSize)
+        for i, code in enumerate(self.codes):
+            if code in PALETTE:
+                canvas.setFillColor(HexColor(PALETTE[code]))
+                canvas.rect((i + i // 10) * pitch, 0, pitch, 2.5, stroke=0, fill=1)
+
+
+def _sequence_table(label: str, backbone: Backbone, sequence: str) -> LongTable:
+    """Keep the actual sequence selectable and the residue ranges separate from its letters."""
+    chain = backbone.chain
+    codes = ""
+    if backbone.numbers == tuple(range(1, len(sequence) + 1)) and len(backbone.codes) == len(sequence):
+        codes = backbone.codes
+    headers = [
+        _text("Residue", _LABEL),
+        _text(
+            f"Binder amino acid sequence   /   Chain {chain}   /   {len(sequence):,} binder residues   /   {label}",
+            _LABEL,
+        ),
+    ]
+    rows = [headers]
+    for start in range(0, len(sequence), 60):
+        part = sequence[start : start + 60]
+        rows.append(
+            [_text(f"{start + 1}\N{EN DASH}{start + len(part)}", _CELL), _Residues(part, codes[start : start + 60])]
+        )
+    return LongTable(
+        rows,
+        colWidths=[81, _WIDTH - 81],
+        repeatRows=1,
+        spaceAfter=6,
+        style=TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), _MINT),
+                ("BACKGROUND", (0, 1), (-1, -1), HexColor("#ffffff")),
+                ("LINEBELOW", (0, 0), (-1, -1), 0.5, _LINE),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]
+        ),
+    )
+
+
+def _illustrated_designs(runs: Sequence[RunReport]) -> list[Flowable]:
+    story: list[Flowable] = []
+    for index, run in enumerate(runs, 1):
+        for panel in run.structures:
+            if story:
+                story.append(PageBreak())
+            label = f"Run {index:02}   /   {panel.label}"
+            title = "   /   ".join(x for x in (run.target, run.entry_id) if x) or "Structures"
+            group = {True: "Hotspot-conditioned", False: "Unconditioned"}.get(run.hotspot_conditioned)
+            subtitle = "   ·   ".join(
+                x for x in (label, f"Chain or entity {run.chain}" if run.chain else "", group) if x
+            )
+            story.extend([_text(title, _TITLE), _text(subtitle, _SUB)])
+            if run.refolds and (votes := run.refolds.sample_votes.get(panel.label)):
+                names = {"esmfold2": "ESMFold2", "boltz2_msa": "Boltz-2", "opendde": "OpenDDE"}
+                story.append(
+                    _text(
+                        "     /     ".join(
+                            f"{names.get(method, method)}  {vote.capitalize()}" for method, vote in votes.items()
+                        ),
+                        _SMALL,
+                    )
+                )
+            story.extend(
+                [
+                    _legend(panel),
+                    _illustration(panel),
+                    _text(
+                        ("Dark blue marks the binder. " if panel.binder else "")
+                        + "Target and sequence colors show secondary structure. Individual views use separate scales.",
+                        _SMALL,
+                    ),
+                ]
+            )
+            sequences = dict(panel.sequences)
+            for backbone in panel.binder:
+                if sequence := sequences.get(backbone.chain):
+                    story.append(_sequence_table(label, backbone, sequence))
+                else:
+                    story.append(_text(f"Binder amino acid sequence unavailable for chain {backbone.chain}.", _SMALL))
+            if not panel.binder:
+                story.append(
+                    _text("Binder amino acid sequence unavailable. The binder chain was not identified.", _SMALL)
+                )
+    return story
+
+
 def render_generation_report_pdf(report: GenerationReport, benchmarks: Sequence[Benchmark]) -> bytes:
     """Return a self-contained PDF without reading inputs or writing to a run directory."""
     buffer = BytesIO()
@@ -495,6 +776,10 @@ def render_generation_report_pdf(report: GenerationReport, benchmarks: Sequence[
     sections = [("GENERATION AND PER-TARGET RESULTS", _overview(report))]
     if benchmarks:
         sections.append(("BENCHMARK COMPARISON", _comparisons(report, benchmarks)))
+    if any(run.structures for run in report.runs):
+        sections.append(("ILLUSTRATED DESIGNS", _illustrated_designs(report.runs)))
+    if any(run.structures or run.hotspot_conditioned is not None for run in report.runs):
+        sections.append(("HOTSPOT CONTACT AND SCREENING SUCCESS", _hotspot_comparison(report.runs, benchmarks)))
     if report.runs:
         sections.append(("SCREENING BY RUN", _details(report.runs)))
     if any(run.readings for run in report.runs):

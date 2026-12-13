@@ -10,7 +10,7 @@ from tests.helpers import PROJECT_ROOT
 
 def test_every_catalogue_method_has_source_backed_json_attribution():
     assert set(catalogue_attribution._ATTRIBUTIONS) == set(catalogue_methods.BY_KEY)
-    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    credits = (PROJECT_ROOT / "CITATIONS.md").read_text(encoding="utf-8")
     for method in catalogue_methods.BY_KEY:
         record = get_catalogue_attribution(method)
         assert record is not None
@@ -21,7 +21,7 @@ def test_every_catalogue_method_has_source_backed_json_attribution():
         assert all(cite["label"] and set(cite) == {"label", "url"} for cite in record["citations"])
         for url in [record["source"], *(cite["url"] for cite in record["citations"])]:
             assert urlsplit(url).scheme == "https" and urlsplit(url).hostname
-            assert url in readme, (method, url)
+            assert url in credits, (method, url)
 
 
 def test_attribution_is_scoped_to_the_actual_asset():

@@ -44,6 +44,22 @@ DEFAULT_BENCHMARKS = (
     ),
 )
 
+# Page 5 of the same comparison. The original screening counts use a different
+# method from the page 1 two-of-three panel, so the two series stay separate.
+HISTORICAL_HOTSPOT_SCREEN = (
+    ("PD-L1", "5O45 A", (5, 31), (23, 70)),
+    ("IL-7R\N{GREEK SMALL LETTER ALPHA}", "3UP1 A", (0, 21), (6, 70)),
+    ("TrkA", "1WWW C", (3, 21), (9, 70)),
+    ("PD-1", "6J14 C", (4, 20), (24, 70)),
+    ("VEGF-A", "4KZN A", (1, 11), (9, 70)),
+)
+HISTORICAL_PDL1_CONTACT = (
+    ("Contact in the generated design", (9, 31), (70, 70)),
+    ("Contact after the initial refold", (22, 31), (65, 70)),
+    ("Contact at both stages", (9, 31), (65, 70)),
+    ("Initial Boltz-2 pass and contact after refolding", (2, 31), (23, 70)),
+)
+
 
 def _text(value: object, field: str, limit: int) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > limit:

@@ -20,7 +20,7 @@ and data under `DATA_PATH`, and the resolver in
 | `mmseqs/mmseqs` | 23.1 MB | [soedinglab/MMseqs2](https://github.com/soedinglab/MMseqs2), commit `6b89b5ca0e0135b6a41fce80add4d17c3f586fb7` | MIT |
 
 Licences and citations for every screening tool, including the ones whose code
-is not here, are in the root [`README.md`](../README.md#screening-tools-licences-and-citations).
+is not here, are in [`CITATIONS.md`](../CITATIONS.md#screening-tools-licences-and-citations).
 
 ## What stays under `DATA_PATH`, and why
 
@@ -111,7 +111,7 @@ Two consequences worth knowing:
 2. Leave weights, examples and databases under `DATA_PATH/<tool>/`.
 3. Add the installer as `install_<tool>.py`, the upstream `LICENSE`, and a
    `manifest.toml` recording upstream URL, version pin, SHA-256 and citation.
-4. Record the licence and citation in the root `README.md`.
+4. Record the licence and citation in [`CITATIONS.md`](../CITATIONS.md).
 
 The folder name contains a space and is therefore **not** an importable Python
 package. That is intentional — nothing here is imported, it is resolved by path.

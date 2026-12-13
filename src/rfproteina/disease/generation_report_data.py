@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rfproteina.disease.binder_refold_summary import METHODS, from_screen
 from rfproteina.disease.generation_run_status import generation_run_status
 from rfproteina.disease.generation_screen_results import ScreenReading, screen_readings
 from rfproteina.disease.publish import scrub_for_upload
-from rfproteina.disease.screen import job_file_for_directory, read_screen
+from rfproteina.disease.screen import job_file_for_directory, read_screen, sample_cifs
 from rfproteina.disease.structures import StructureOption
+
+if TYPE_CHECKING:
+    from rfproteina.disease.generation_report_structures import StructurePanel
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,7 @@ class RefoldReport:
     failed: int
     unresolved: int
     votes: dict[str, tuple[int, int, int]]
+    sample_votes: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -57,6 +63,8 @@ class RunReport:
     screen_call: str = ""
     hit_count: int | None = None
     untested_count: int | None = None
+    structures: tuple[StructurePanel, ...] = field(default=(), repr=False)
+    hotspot_conditioned: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -114,7 +122,7 @@ def _identity(run: RunInput) -> tuple[str, str, str]:
     return target, entry, chain
 
 
-def _refolds(result: Mapping[str, object] | None) -> RefoldReport | None:
+def _refolds(result: Mapping[str, object] | None, sample_order: tuple[str, ...]) -> RefoldReport | None:
     # Use the same verified, selection-aware votes as the offline refold summary.
     # Aggregate screen calls and unrelated pass flags cannot supply votes.
     if not result or not result["samples"]:
@@ -124,7 +132,9 @@ def _refolds(result: Mapping[str, object] | None) -> RefoldReport | None:
         tally = Counter(sample["votes"][method] for sample in result["samples"])
         votes[method] = (tally["pass"], tally["fail"], tally["untested"])
     counts = result["counts"]
-    return RefoldReport(counts["pass"], counts["fail"], counts["unresolved"], votes)
+    by_id = {sample["example_id"]: sample["votes"] for sample in result["samples"]}
+    per_sample = {f"Sample {i}": by_id[name] for i, name in enumerate(sample_order, 1) if name in by_id}
+    return RefoldReport(counts["pass"], counts["fail"], counts["unresolved"], votes, per_sample)
 
 
 def _screen_stamp(path: Path) -> tuple[int, ...] | None:
@@ -133,6 +143,63 @@ def _screen_stamp(path: Path) -> tuple[int, ...] | None:
     except FileNotFoundError:
         return None
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _saved_conditioning(directory: Path) -> bool | None:
+    """Require a consistent saved instruction for every design in this run.
+
+    Contact in a resulting structure cannot establish how the run was requested.
+    Do not infer the comparison group from a folder name or an absent setting.
+    """
+    from rfproteina.disease.provenance import NOT_RECORDED
+    from rfproteina.disease.trace import _spec_fields, _spec_path
+
+    try:
+        path = _spec_path(directory)
+        if path is None or path.is_symlink():
+            return None
+        raw = path.read_bytes()
+        hotspot = _spec_fields(raw.decode("utf-8-sig"))[1]
+        digest = hashlib.sha256(raw).hexdigest()
+        files = {key: p.relative_to(directory).as_posix() for key, p in sample_cifs(directory).items()}
+    except (OSError, ValueError):
+        return None
+    if not files or hotspot in ("", NOT_RECORDED):
+        return None
+    seen = set()
+    for trace in (directory / "research_traces").glob("*.json"):
+        data = _metadata(trace)
+        sample = data.get("example_id")
+        if not isinstance(sample, str) or sample not in files:
+            continue
+        params = data.get("design_parameters")
+        if (
+            sample in seen
+            or data.get("structure_file") != files[sample]
+            or not isinstance(params, dict)
+            or params.get("spec_digest") != digest[:16]
+            or params.get("hotspot") != hotspot
+        ):
+            return None
+        seen.add(sample)
+    if seen != files.keys():
+        return None
+    job = _metadata(job_file_for_directory(directory))
+    selection = job.get("hotspot_selection")
+    if selection is not None and not isinstance(selection, dict):
+        return None
+    if hotspot == "not_set":
+        if "hotspot_conditioning" in job or (selection is not None and selection.get("mode") != "none"):
+            return None
+        return False
+    if (
+        selection
+        and selection.get("mode") in ("manual", "selected")
+        and selection.get("generation_spec_sha256") == digest
+        and job.get("hotspot_conditioning")
+    ):
+        return True
+    return None
 
 
 def _run_report(run: RunInput) -> RunReport:
@@ -163,6 +230,7 @@ def _run_report(run: RunInput) -> RunReport:
     notes = []
     readings = ()
     screen_call = ""
+    sample_order = ()
     hits = untested_count = None
     plan, missing = snapshot["requested_designs"], generation["missing"]
     exclude_screen = status == "failed" or run.screen_status in ("failed", "skipped")
@@ -217,9 +285,24 @@ def _run_report(run: RunInput) -> RunReport:
                     notes.append(f"{untested_count} screening {noun} remained untested.")
             if legacy:
                 notes.append("Saved aggregate only. Individual results cannot be matched to designs.")
+            else:
+                sample_order = tuple(row["example_id"] for row in saved["samples"])
             summary = None if legacy else from_screen(saved)
-            refolds = _refolds(summary)
+            refolds = _refolds(summary, sample_order)
             readings = screen_readings(saved, summary, legacy=legacy)
+    panels = ()
+    conditioned = None
+    if generation["readable"] and not exclude_screen:
+        from rfproteina.disease.generation_report_structures import structure_panels
+
+        panels = structure_panels(directory, identity[1], identity[2], sample_order)
+        if not screening["stale"] and not screening["duplicate_ids"] and not generation["unreadable"]:
+            conditioned = _saved_conditioning(directory)
+        if len(panels) < generation["readable"]:
+            notes.append(
+                f"Structure views available for {len(panels)} of {generation['readable']} readable files. "
+                "Some files lack usable coordinates or chain assignments."
+            )
     return RunReport(
         *identity,
         status,
@@ -235,6 +318,8 @@ def _run_report(run: RunInput) -> RunReport:
         screen_call=screen_call,
         hit_count=hits,
         untested_count=untested_count,
+        structures=panels,
+        hotspot_conditioned=conditioned,
     )
 
 

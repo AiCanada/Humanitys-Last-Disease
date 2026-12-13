@@ -93,6 +93,8 @@ def test_native_trace_and_method_specific_votes_cover_only_the_saved_scope(tmp_p
     votes = run.refolds
     assert (votes.passed, votes.failed, votes.unresolved) == (1, 1, 1)
     assert votes.votes == {first: (1, 1, 1), second: (1, 1, 1), third: (0, 0, 3)}
+    assert votes.sample_votes["Sample 1"] == {first: "pass", second: "pass", third: "untested"}
+    assert votes.sample_votes["Sample 2"][first] == "fail"
     assert any("iptm = 0.6" in row.details and first in row.method for row in run.readings)
     assert any(row.scope == "Sample 3" and row.outcome == "unresolved" for row in run.readings)
 

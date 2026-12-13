@@ -8,6 +8,20 @@ The default is the local PROJECT H.U.M.A.N V0.8888 panel on page 1 of the [compa
 
 The headline measures confirmed two-of-three passes across all generated files, including unreadable files. The comparison page also shows the same passes across all planned attempts when missing outputs change the denominator and the plan is known. The selection rate uses only designs selected for refolding and includes unresolved outcomes. When every outcome is unresolved, the report marks the rate unavailable. Different targets, selections and methods can produce different rates.
 
+## Illustrated designs
+
+Each readable protein design with identified chains has a printable page of 3D ribbon views. **Disease structure** shows the original target when available. A label identifies a target taken from the generated complex instead. **Binder detail** shows the generated binder. **Bound complex** keeps both partners in their saved relative positions and shows the target in lighter shades so the binder stands out. Each view uses the first coordinate model.
+
+The binder appears in dark blue in both **Binder detail** and **Bound complex**. The ribbon shapes follow the program viewer’s secondary structure assignments. On the target and the sequence strip, magenta marks helices (H), lighter blue marks sheet strands (E), gray marks coils (C), and tan marks unassigned regions. Breaks in the coordinates or residue numbering leave gaps in the ribbons.
+
+The residue table shows the saved binder amino acid sequence for each verified binder chain. When the numbered residues cover the full sequence in order, a strip beneath the letters shows the binder’s secondary structure. Long sequences continue onto additional pages. Sample numbers match the screening tables within each run. An unscreened design uses its file-order design number. Missing sequences and unavailable structures are labeled. The PDF contains the sequence text, so check it before sharing.
+
+## Screening with and without hotspots
+
+The comparison lists unconditioned and hotspot-conditioned runs by target, structure entry and chain or entity. Each local rate uses confirmed two-of-three passes divided by generated files. Generation groups require matching records for the saved designs and specification. Missing or contradictory records leave a run unclassified. A missing comparison group is unavailable.
+
+The unchanged default benchmark includes the historical screening and PD-L1 contact tables from page 5 of the [comparison report](../README.pdf). These historical results use the original initial screen. The historical two-of-three benchmark on page 1 has a different definition. Removing the default benchmark omits its historical tables.
+
 ## Screening results
 
 **Screening by run** lists the target, recorded selection, predictor outcomes and any gaps. **Additional screening metrics** follows it whenever the run has a usable saved screen. The report has no page limit. It repeats table headings and run numbers on continuation pages.
