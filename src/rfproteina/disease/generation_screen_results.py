@@ -1,0 +1,242 @@
+"""Printable observations from a saved screen, without loading providers or input artifacts."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+
+from rfproteina.disease.binder_refold_summary import METHODS
+from rfproteina.disease.publish import scrub_for_upload
+
+
+@dataclass(frozen=True)
+class ScreenReading:
+    scope: str
+    method: str
+    outcome: str
+    details: tuple[str, ...] = ()
+
+
+# Only result blocks. In particular, choices carry published performance numbers,
+# and the top-level sequence and interface summaries echo the first sample.
+_RUN_BLOCKS = (
+    "refold",
+    "design_diversity",
+    "prodigy_affinity",
+    "vina_pose",
+    "solubility",
+    "protein_sol",
+    "synthesis",
+    "ligand_alerts",
+    "ligand_solubility",
+    "ligand_ames",
+    "ligand_caco2",
+    "ligand_dili",
+    "ligand_microsomal_clearance",
+    "delphi_psr",
+    "molprobity_geometry",
+    "peptide_rbc_evidence",
+    "qupkake",
+    "sygma",
+    "mhc_class_i",
+    "toxicology",
+)
+_AXES = ("sequence_liability", "target_liability", "nucleic_liability")
+_BY_SAMPLE = {
+    "Interface": ("contact_ms", "clash_fraction", "interface_blocker"),
+    "Sequence": ("gravy", "instability_index", "sequence_pass", "sequence_pass_basis", "sequence_blocker"),
+    "Evaluation": ("sequence_identity", "ca_rmsd", "row_blocker"),
+}
+_SOURCES = {
+    "recorded_evidence": "Recorded",
+    "prepared_measurements": "Prepared",
+    "structure_measurements": "Structure",
+}
+_TEXT_KEYS = {"unit", "units", "endpoint", "scale", "basis", "sequence_pass_basis", "classification", "result"}
+_OUTCOMES = ("status", "state", "call", "verdict")
+_CHILDREN = ("samples", "observations", "criteria", "results", "measurements", "predictions", "rows", "readings")
+_NUMERIC_BLOCKS = (
+    "metrics",
+    "values",
+    "cohort",
+    "counts",
+    "summary",
+    "scores",
+    "statistics",
+    "residue_counts",
+    "atom_counts",
+    "residue_composition",
+)
+_PRIVATE = re.compile(
+    r"(?:^|_)(?:id|key|token|password|secret|hash|sha256|path|file|email|seed|credential)(?:_|$)", re.I
+)
+
+
+def _token(value: object, *, unit: bool = False) -> str:
+    """Keep named methods, endpoints, units and blocker codes. Omit free text and paths."""
+    pattern = r"[\w%µ°Å.+()^ -]+(?:/[\w%µ°Å.+()^ -]+)*" if unit else r"[\w.+%() -]+"
+    if not isinstance(value, str) or not 0 < len(value) <= 96 or not re.fullmatch(pattern, value):
+        return ""
+    if ".." in value or scrub_for_upload(value) != value:
+        return ""
+    return value.strip()
+
+
+def _record(value: object) -> Mapping:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _number(value: object) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if type(value) is int and value.bit_length() <= 64:
+        return str(value)
+    if type(value) is float and math.isfinite(value):
+        return str(value) if value == 0.0 else f"{value:.8g}"
+    return ""
+
+
+def _fields(record: Mapping) -> Iterator[str]:
+    """Keep individual values on their own scales. Do not copy provenance or arbitrary text."""
+    for key, value in record.items():
+        if not _token(key) or _PRIVATE.search(key) or key in _OUTCOMES or key == "meets_campaign_thresholds":
+            continue
+        if key in _NUMERIC_BLOCKS and isinstance(value, Mapping):
+            for field, reading in value.items():
+                if _token(field) and not _PRIVATE.search(field) and (number := _number(reading)):
+                    prefix = key + " / " if key in ("residue_counts", "atom_counts", "residue_composition") else ""
+                    yield f"{prefix}{field} = {number}"
+        elif key in _TEXT_KEYS or key.endswith("_unit") or key.endswith("blocker"):
+            if label := _token(value, unit="unit" in key):
+                yield f"{key} = {label}"
+        elif number := _number(value):
+            yield f"{key} = {number}"
+        elif value is None and any(key in keys for keys in _BY_SAMPLE.values()) and not key.endswith("blocker"):
+            yield f"{key} unavailable"
+
+
+def _row(scope: str, method: str, record: Mapping, *, fallback: str = "") -> ScreenReading:
+    outcome = next((word for key in _OUTCOMES if (word := _token(record.get(key)))), "")
+    details = tuple(_fields(record))
+    if not outcome:
+        outcome = fallback
+    if not outcome:
+        if any(k.endswith("blocker") and v for k, v in record.items()):
+            outcome = "untested"
+        elif any(" = " in field for field in details):
+            outcome = "Recorded"
+        else:
+            outcome = "Unavailable"
+    provider = _token(record.get("method"))
+    if provider and provider != method.split(" / ")[-1]:
+        method = f"{method} / {provider}"
+    return ScreenReading(scope, method, outcome, details)
+
+
+def _children(record: Mapping) -> Iterator[tuple[str, object, Mapping]]:
+    for key in _CHILDREN:
+        group = record.get(key)
+        if isinstance(group, list):
+            entries = enumerate(group, 1)
+        elif isinstance(group, Mapping):
+            entries = group.items()
+        else:
+            continue
+        for index, (label, item) in enumerate(entries, 1):
+            if isinstance(item, Mapping):
+                identity = item.get("example_id") or item.get("candidate_id")
+                if key == "samples" and isinstance(label, str):
+                    identity = label
+                yield f"{key} {index}", identity, item
+
+
+def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = False) -> tuple[ScreenReading, ...]:
+    """Number samples in the saved order without disclosing filenames or sequence identifiers."""
+    scope = "Aggregate" if legacy else "Run"
+    samples = [] if legacy else screen["samples"]
+    numbers = {row["example_id"]: f"Sample {i}" for i, row in enumerate(samples, 1)}
+    selection = _record(screen.get("method_selection"))
+    selected = selection.get("selected")
+    skipped = _record(selection.get("skipped"))
+    results = []
+    call = _token(screen.get("call")) or "Unavailable"
+    flags = {
+        k: screen[k]
+        for k in ("ppi_pass", "pre_oracle_pass", "ppi_blocker", "metrics_blocker", "chain_blocker")
+        if k in screen
+    }
+    results.append(ScreenReading(scope, "Screen call", call, tuple(_fields(flags))))
+    states = dict(_record(screen.get("states")))
+    for field, state in (("untested", "untested"), ("hits", "hit")):
+        if isinstance(group := screen.get(field), list):
+            for axis in group:
+                if _token(axis):
+                    states.setdefault(axis, state)
+    for group in _AXES:
+        for key, value in _record(screen.get(group)).items():
+            if _token(key) and isinstance(value, Mapping):
+                results.append(_row(scope, key, value, fallback=_token(states.pop(key, None))))
+    for axis, state in states.items():
+        if _token(axis):
+            results.append(ScreenReading(scope, axis, _token(state) or "Unavailable"))
+
+    for sample in samples:
+        label = numbers[sample["example_id"]]
+        for name, keys in _BY_SAMPLE.items():
+            if block := {k: sample[k] for k in keys if k in sample}:
+                results.append(_row(label, name, block))
+        for key in ("interface_quality", "chemical_liability", "modality_screen", "proteome_offtarget"):
+            if block := _record(sample.get(key)):
+                results.append(_row(label, key, block))
+
+    votes = {row["example_id"]: row for row in summary["samples"]} if summary else {}
+    for identity, row in votes.items():
+        details = []
+        for method, vote in row["votes"].items():
+            reason = _token(row.get("reasons", {}).get(method))
+            details.append(f"{method} = {vote}" + (f" ({reason})" if reason else ""))
+        results.append(ScreenReading(numbers[identity], "Two of three", row["status"], tuple(details)))
+
+    def add_block(key: str, block: Mapping, source: str = "") -> None:
+        name = f"{source} / {key}" if source else key
+        candidate = block.get("candidate_id")
+        label = numbers.get(candidate, "Separate record") if isinstance(candidate, str) else scope
+        results.append(_row(label, name, block))
+        if legacy:
+            return
+        for row_number, identity, item in _children(block):
+            label = numbers.get(identity) if isinstance(identity, str) else None
+            # Only include scores that the existing summary could assign to this vote.
+            if (
+                source == "Structure"
+                and key in METHODS
+                and (not label or votes.get(identity, {}).get("votes", {}).get(key) not in ("pass", "fail"))
+            ):
+                continue
+            if row_number.startswith("samples ") and identity and not label:
+                continue
+            child = _token(item.get("name")) if row_number.startswith("criteria ") else ""
+            results.append(_row(label or row_number, f"{name} / {child}" if child else name, item))
+
+    present = set(_record(screen.get("states")))
+    for key in _RUN_BLOCKS:
+        if block := _record(screen.get(key)):
+            add_block(key, block)
+            present.add(key)
+    for group, source in _SOURCES.items():
+        for key, block in _record(selection.get(group)).items():
+            if not _token(key) or key in skipped or (isinstance(selected, list) and key not in selected):
+                continue
+            if isinstance(block, Mapping):
+                add_block(key, block, source)
+                present.add(key)
+    for key, reason in skipped.items():
+        if _token(key):
+            results.append(ScreenReading(scope, key, "skipped", (_token(reason) or "Reason unavailable",)))
+    if isinstance(selected, list):
+        for key in selected:
+            if _token(key) and key not in present and key not in skipped:
+                results.append(ScreenReading(scope, key, "Selected", ("No separate method record",)))
+    return tuple(results)

@@ -75,7 +75,7 @@ function evidenceFragment(document, card, initial) {
 }
 
 function harness({sections = {A: "a https://example.org/study", B: "b"}, revision = "0", ignoreAbort = false,
-  recommendations = true, formFields = {}, countFields = [], submitButtons = []} = {}) {
+  recommendations = true, formFields = {}, countFields = [], submitButtons = [], reviewGroups = []} = {}) {
   const navigation = [];
   const requests = [];
   const timers = new Map();
@@ -128,6 +128,7 @@ function harness({sections = {A: "a https://example.org/study", B: "b"}, revisio
   const form = {...events(), getAttribute: key => key === "data-step" ? "3" : null,
     querySelector: selector => selector === "[data-hotspot-preview]" ? panel : formFields[selector] ?? null,
     querySelectorAll: selector => selector === "button[type=submit]" ? submitButtons :
+      selector === "[data-longevity-reviews]" ? reviewGroups :
       selector === "[data-generation-count]" ? countFields : [],
   };
   document.querySelector = selector => selector === "form" ? form : null;
@@ -168,6 +169,32 @@ function harness({sections = {A: "a https://example.org/study", B: "b"}, revisio
       panel.emit("hotspot-picks-changed", {target: {closest: () => card}});
     }};
 }
+
+test("longevity reviews follow the selected question and evidence links open the papers", () => {
+  const question = {...events(), value: "both"};
+  const papers = {open: false};
+  const reviewGroups = ["both", "human", "mammal"].map(value => ({
+    value, hidden: false, getAttribute: name => name === "data-longevity-reviews" ? value : null,
+  }));
+  const {form, window} = harness({sections: {}, reviewGroups, formFields: {
+    "[data-longevity-question]": question, "#longevity-papers": papers,
+  }});
+  const visible = () => reviewGroups.filter(group => !group.hidden).map(group => group.value);
+  assert.deepEqual(visible(), ["both"]);
+  question.value = "human";
+  question.emit("change");
+  assert.deepEqual(visible(), ["human"]);
+  question.value = "mammal";
+  window.emit("pageshow", {persisted: true});
+  assert.deepEqual(visible(), ["mammal"]);
+
+  form.emit("click", {target: {closest: () => null}});
+  assert.equal(papers.open, false);
+  const link = {href: "#longevity-study-31204283"};
+  form.emit("click", {target: {closest: selector => selector === "[data-longevity-reviews] a" ? link : null}});
+  assert.equal(papers.open, true);
+  assert.deepEqual(visible(), ["mammal"]);
+});
 
 function confirmationPage() {
   const accept = {type: "hidden", name: "accept", value: "count"};

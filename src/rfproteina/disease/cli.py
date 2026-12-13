@@ -59,6 +59,8 @@ from rfproteina.disease.dispatch import (
 )
 from rfproteina.disease.focus import BiologicalFocus, search_additions, target_text
 from rfproteina.disease.follow_up import follow_up_commands
+from rfproteina.disease.generation_benchmarks import add_benchmark_arguments
+from rfproteina.disease.generation_report_controls import ReportForm
 from rfproteina.disease.grok_bot import GROK_BOT, AskDesktop
 from rfproteina.disease.hotspot_preview import Card, HotspotPreview, input_digest, parse_choices, validate_choices
 from rfproteina.disease.hotspot_sources import permits_selection_source, public_entry_id
@@ -69,9 +71,18 @@ from rfproteina.disease.longevity import (
     LONGEVITY_CONTEXT,
     LONGEVITY_SCOPE_NOTE,
     LONGEVITY_TARGETS,
+    LongevitySearch,
     LongevityTarget,
-    search_longevity_structures,
+    longevity_study_sections,
+    search_longevity_panel,
     structure_hit_label,
+)
+from rfproteina.disease.longevity_recommendations import (
+    REVIEW_EXPLANATION,
+    REVIEW_QUESTIONS,
+    ReviewMatch,
+    ReviewRecommendation,
+    recommend_reviews,
 )
 from rfproteina.disease.lookup import NOT_FOUND_MESSAGE, Disease, DiseaseNotFoundError, confirm_disease, match_diseases
 from rfproteina.disease.publish import (
@@ -222,6 +233,81 @@ def _append_found(
         grouped[row.group].append(row)
 
 
+def _print_listing(text: str) -> None:
+    """Keep redirected Windows terminals usable with Unicode citations and PDB titles."""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or "ascii"
+        print(text.encode(encoding, errors="backslashreplace").decode(encoding))
+
+
+def _print_longevity_reviews(reviews: list[ReviewRecommendation]) -> None:
+    if not reviews:
+        return
+    _print_listing(f"Longevity research recommendations — {REVIEW_QUESTIONS[reviews[0].question]}")
+    _print_listing(REVIEW_EXPLANATION)
+    for match in ReviewMatch:
+        names = [r.target.symbol for r in reviews if r.match == match]
+        if names:
+            _print_listing(f"  {match.value} · {', '.join(names)}")
+    for review in reviews:
+        _print_listing(f"  {review.target.label} — {review.action}")
+        _print_listing(f"    {review.rationale}")
+        for kind, pmids in review.basis.items():
+            _print_listing(f"    {kind.value} · PMID {', '.join(map(str, pmids))}")
+        for pmid, note in review.notes.items():
+            _print_listing(f"    {note} [PMID {pmid}]")
+        for pmid, status in review.sensitivity.items():
+            _print_listing(f"    Without PMID {pmid} — {status.value}")
+
+
+def _print_longevity_studies(targets: Mapping[str, LongevityTarget]) -> None:
+    for heading, studies, comparison in longevity_study_sections(targets):
+        _print_listing(f"  {heading} · {len(studies)}")
+        for study in studies:
+            _print_listing(f"    {study.citation} — {study.finding} PMID {study.pmid} · https://doi.org/{study.doi}")
+            if commentary := study.commentary:
+                _print_listing(
+                    f"      Commentary by {commentary.citation} · PMID {commentary.pmid} · "
+                    f"https://doi.org/{commentary.doi}"
+                )
+        if comparison:
+            _print_listing(f"    Turritopsis dohrnii comparison — {comparison.text} PMID {comparison.pmid}")
+
+
+def _read_longevity_studies(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="human longevity-studies", description="Read the curated longevity studies offline."
+    )
+    parser.add_argument("targets", nargs="*", help="Gene symbols or UniProt accessions, for example KL P02649.")
+    parser.add_argument(
+        "--question", choices=tuple(REVIEW_QUESTIONS), default="both",
+        help="Compare human genetics with mammalian survival (default), or review one of those questions.",
+    )
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--recommendations", action="store_true", help="Show only review questions and evidence.")
+    output.add_argument("--recommendations-json", action="store_true", help="Print review evidence as JSON.")
+    options = parser.parse_args(argv)
+    requested = {name.strip().upper() for name in options.targets}
+    known = {value for target in LONGEVITY_TARGETS for value in (target.symbol, target.accession)}
+    if unknown := requested - known:
+        print(f"Unknown longevity targets: {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
+    selected = {
+        t.accession: t for t in LONGEVITY_TARGETS if not requested or requested.intersection((t.symbol, t.accession))
+    }
+    reviews = recommend_reviews(selected, question=options.question)
+    if options.recommendations_json:
+        print(json.dumps([review.record() for review in reviews], indent=2))
+        return 0
+    _print_listing(LONGEVITY_SCOPE_NOTE)
+    _print_longevity_reviews(reviews)
+    if not options.recommendations:
+        _print_longevity_studies(selected)
+    return 0
+
+
 def _print_structures(
     grouped: dict[str, list[StructureOption]], longevity_targets: Mapping[str, LongevityTarget]
 ) -> list[StructureOption]:
@@ -243,7 +329,7 @@ def _print_structures(
                 mark = " method unknown"
             else:
                 mark = ""
-            print(f"  {number}. {structure_hit_label(row, longevity_targets)}{mark}")
+            _print_listing(f"  {number}. {structure_hit_label(row, longevity_targets)}{mark}")
             number += 1
     return flat
 
@@ -251,7 +337,8 @@ def _print_structures(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="human",
-        epilog="Inspect progress with human campaign-status or read saved binder votes with human refold-summary.",
+        epilog="Read studies offline with human longevity-studies. Inspect progress with human campaign-status "
+        "or read saved binder votes with human refold-summary.",
     )
     parser.add_argument("--catalog", type=Path, help="Local disease catalog JSON. Skips the disease search.")
     search_mode = parser.add_mutually_exclusive_group()
@@ -342,6 +429,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Finished disease checkpoint. Until that file exists, commands use the original release model.",
     )
     parser.add_argument("--out-dir", type=Path, default=Path("disease_runs"))
+    parser.add_argument(
+        "--generation-pdf", action="store_true",
+        help="Save a PDF after generation or --screen. Use human generation-report to export a previous run.",
+    )
+    add_benchmark_arguments(parser)
     parser.add_argument(
         "--download-dir",
         type=Path,
@@ -773,6 +865,12 @@ def main(
     report: Report | None = None,
 ) -> int:
     supplied = sys.argv[1:] if argv is None else argv
+    if supplied[:1] == ["longevity-studies"]:
+        return _read_longevity_studies(supplied[1:])
+    if supplied[:1] == ["generation-report"]:
+        from rfproteina.disease.generation_report import main as report_main
+
+        return report_main(supplied[1:])
     if supplied[:1] == ["campaign-status"]:
         from rfproteina.disease.campaign_status import main as campaign_status_main
 
@@ -1044,6 +1142,7 @@ def _run(
         return index
 
     longevity_records: list[StructureOption] | None = None
+    longevity_result: LongevitySearch | None = None
     while True:
         if selected.longevity_search:
             disease = LONGEVITY_CONTEXT
@@ -1052,7 +1151,16 @@ def _run(
                 if selected.structures_json is not None:
                     longevity_records = _load_records(selected.structures_json, disease.disease_id, post=post, get=get)
                 else:
-                    longevity_records = search_longevity_structures(post=post, get=get, records=entry_records)
+                    try:
+                        longevity_result = search_longevity_panel(
+                            post=post, get=get, records=entry_records,
+                            progress=lambda done, total, label: panel.note_progress(
+                                done, total, label, "Searching RCSB for longevity targets"
+                            ),
+                        )
+                    finally:
+                        panel.clear_download()
+                    longevity_records = longevity_result.rows
             except (OSError, ValueError) as exc:
                 notice = f"Longevity structure lookup failed: {exc}"
                 status = 2
@@ -1071,6 +1179,7 @@ def _run(
             selected = build_parser().parse_args(incoming)
             hotspots = parse_hotspots(selected.hotspots, selected.binder_kind)
             longevity_records = None
+            longevity_result = None
             continue
         query = selected.disease if selected.disease is not None else read_line("Disease name: ")
         if selected.catalog is None:
@@ -1108,22 +1217,27 @@ def _run(
     if chosen_instead:
         disease = chosen_instead[-1]
     args = selected
+    panel.generation_report = ReportForm.initial(args.generation_pdf, args.report_benchmarks)
 
     search_context = ""
     longevity_targets = {}
+    longevity_reviews = []
     if args.longevity_search:
-        source = "Curated human targets searched in RCSB PDB."
-        if args.structures_json is not None:
+        if longevity_result is None:
             source = "Local structure file used instead of a live search."
         else:
-            found_accessions = {row.accession for row in longevity_records or ()}
-            longevity_targets = {
-                target.accession: target for target in LONGEVITY_TARGETS if target.accession in found_accessions
-            }
+            source = longevity_result.summary
+            longevity_targets = longevity_result.targets
+            if longevity_result.warnings:
+                source += " Partial results. " + " ".join(longevity_result.warnings)
         search_context = f"{disease.name}. {source} {LONGEVITY_SCOPE_NOTE}"
-        print(search_context)
-        for target in longevity_targets.values():
-            print(f"  {target.symbol} ({target.accession}) — {target.research}. PMID {target.pmid}")
+        _print_listing(search_context)
+        reviews = recommend_reviews(longevity_targets)
+        _print_longevity_reviews(reviews)
+        longevity_reviews = [review.record() for review in reviews]
+        if report is not None and longevity_reviews:
+            report("longevity_recommendations", longevity_reviews)
+        _print_longevity_studies(longevity_targets)
         log().info("selected structure search protocol %s", disease.disease_id)
     else:
         print(f"Confirmed: {disease.name} ({disease.disease_id})")
@@ -1416,6 +1530,8 @@ def _run(
             comparison = compare_search_options(flat, llm_options, confirmed=program_selected)
             research_report["option_comparison"] = comparison
             research_report["returned_structures"] = returned_structure_records(flat, score_map)
+            if longevity_reviews:
+                research_report["longevity_recommendations"] = longevity_reviews
             # The choose-structures page already saved this list. A flag run has no
             # page, so the comparison report is the other place the list is kept.
             if not (args.out_dir / "returned_structures.json").is_file():
@@ -1693,6 +1809,7 @@ def _run(
         quoted = " ".join(shlex.quote(part) for part in result.argv)
         print(f"{result.host} exit {result.returncode}: {quoted}")
     validation_runs: list[Path] | None = [] if panel.browser_open() else None
+    current_screens: set[Path] = set()
     lines, screens, trios = _save_finished_generations(
         results,
         requests,
@@ -1700,6 +1817,7 @@ def _run(
         args.out_dir,
         disease,
         args.binder_kind,
+        current_screens=current_screens,
         proteome=_resolve_proteome(args),
         read_json=read_json,
         limits=TargetLimits(
@@ -1730,12 +1848,38 @@ def _run(
             longevity=args.longevity_search,
         ),
     )
+    report_failed = False
+    if panel.generation_report.enabled:
+        try:
+            from rfproteina.disease.generation_report import export_report
+            from rfproteina.disease.generation_report_data import RunInput
+
+            runs = []
+            for index, request in enumerate(requests):
+                directory = _output_dir(request)
+                option = _structure_for_archive(directory, ready)
+                status = results[index].returncode if len(results) == len(requests) else None
+                planned = panel.generations_per_structure if args.ui else None
+                issue = "skipped" if status in (None, 0) and directory not in current_screens else None
+                runs.append(RunInput(directory, option, status, planned, screen_status=issue))
+            path, pdf = export_report(disease.name, runs, args.out_dir, panel.generation_report.benchmarks())
+            panel.note_generation_report(path.name, pdf)
+            _print_listing(f"Saved generation report to {path}")
+            lines.append(f"Saved generation report in generation-reports/{path.name}")
+        except (OSError, ValueError, ImportError, RuntimeError) as exc:
+            report_failed = True
+            message = f"Could not export the generation PDF. {exc}"
+            _fail(message)
+            lines.append(message)
     panel.note_closing(lines, screens)
     panel.note_structures(trios)
     if validation_runs is not None:
         panel.note_validation_runs(validation_runs)
     if any(result.returncode != 0 for result in results):
         print("Generation failed.")
+        return 1
+    if report_failed:
+        print("Generation finished. PDF export failed.")
         return 1
     print("Generation finished.")
     return 0
@@ -2173,6 +2317,7 @@ def _save_finished_generations(
     screen_candidate: str | None = None,
     choose_screens: Callable[[Path, str], Sequence[str]] | None = None,
     validation_runs: list[Path] | None = None,
+    current_screens: set[Path] | None = None,
     disease_query: str = "",
     focus: BiologicalFocus | None = None,
     search: SearchTrace | None = None,
@@ -2232,6 +2377,8 @@ def _save_finished_generations(
                 screen_methods=methods,
                 screen_candidate=screen_candidate,
             )
+        if screen is not None and current_screens is not None:
+            current_screens.add(output_dir)
         trios.extend(structure_trios(output_dir, entry_id=option.entry_id, chain=option.chain))
         write_research_traces(
             output_dir,
@@ -2659,7 +2806,7 @@ def _screen_only(
         fold_max=args.plasma_fold_max,
         paralog_identity_max=args.paralog_identity_max,
     )
-    skipped = 0
+    screen_issues: dict[Path, str] = {}
     for run in runs:
         label = label_for(root, run)
         try:
@@ -2672,13 +2819,28 @@ def _screen_only(
             # archive wrote no screens at all, exit 2, and the message named no
             # directory, so nothing said which run was at fault.
             print(f"Screen was not written for {label or display_directory(str(run))}: {exc}")
-            screened = False
-        if not screened:
-            skipped += 1
+            screen_issues[run] = "failed"
+        else:
+            if not screened:
+                screen_issues[run] = "skipped"
+    skipped = len(screen_issues)
     if len(runs) > 1 or skipped:
         # A count, because at two hundred runs the per-directory lines scroll
         # past and the exit code alone does not say how much was skipped.
         print(f"Screened {len(runs) - skipped} of {len(runs)} run(s), skipped {skipped}.")
+    if args.generation_pdf:
+        try:
+            from rfproteina.disease.generation_report import export_report
+            from rfproteina.disease.generation_report_data import RunInput
+
+            # A skipped or failed screen may have left a previous verdict on disk.
+            inputs = [RunInput(run, screen_status=screen_issues.get(run)) for run in runs]
+            title = "Partial directory scan - discovered runs only" if cut_short else None
+            path, _ = export_report(title, inputs, root, args.report_benchmarks)
+            _print_listing(f"Saved generation report to {path}")
+        except (OSError, ValueError, ImportError, RuntimeError) as exc:
+            _fail(f"Could not export the generation PDF. {exc}")
+            return 1
     return 1 if skipped or cut_short else 0
 
 

@@ -101,7 +101,8 @@ def redact_fields(fields: dict[str, list[str]]) -> dict[str, str]:
     cleaned: dict[str, str] = {}
     for name in sorted(fields):
         values = [value for value in fields[name] if value.strip()]
-        if name in _SECRET_FIELDS:
+        # Benchmark sources and labels are free text, logged before the form is validated.
+        if name in _SECRET_FIELDS or name.startswith("benchmark_"):
             cleaned[name] = _REDACTED if values else ""
             continue
         cleaned[name] = ",".join(values)

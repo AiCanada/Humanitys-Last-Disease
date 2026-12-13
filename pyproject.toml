@@ -60,6 +60,7 @@ dependencies = [
     "scipy>=1.13.1",
     "pandas>=2,<3",
     "filelock>=3.12",  # Coordinate metric writers and aggregation across processes.
+    "reportlab>=4.4,<5",  # Local PDF generation reports.
     "pyyaml>=6.0",  # Packaged RFD4 residue vocabulary
     "toolz",
     "fire",
@@ -258,6 +259,7 @@ dev = [
     # stays registered and the CPU lane keeps filtering it, so re-adding the
     # plugin is a one-line change.
     "pytest>=8.2.0,<9",
+    "pypdf>=6,<7",
     "pytest-xdist>=3.6.1,<4",
     "pytest-dotenv>=0.5.2,<1",
     "pytest-cov>=4.1.0,<5",

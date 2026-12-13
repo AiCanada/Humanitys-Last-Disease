@@ -47,6 +47,8 @@ from rfproteina.disease.focus import (
     rank_score,
     row_role,
 )
+from rfproteina.disease.generation_benchmarks import DEFAULT_BENCHMARKS, benchmark_json
+from rfproteina.disease.generation_report_controls import DEFAULT_REPORT_FORM, ReportForm
 from rfproteina.disease.grok_bot import GROK_BOT, GROK_BOT_LABEL, GROK_BOT_MODEL
 from rfproteina.disease.hotspot_preview import (
     Card,
@@ -72,8 +74,17 @@ from rfproteina.disease.longevity import (
     LONGEVITY_SEARCH_ACTION,
     LONGEVITY_SEARCH_LABEL,
     LongevityTarget,
+    longevity_study_sections,
     structure_hit_label,
 )
+from rfproteina.disease.longevity_recommendations import (
+    REVIEW_EXPLANATION,
+    REVIEW_QUESTIONS,
+    ReviewMatch,
+    ReviewRecommendation,
+    recommend_reviews,
+)
+from rfproteina.disease.longevity_studies import LongevityStudy, StudyCommentary
 from rfproteina.disease.lookup import Disease, related_names
 from rfproteina.disease.machines import LOCAL_NAMES, discover_remote_machines, pick_remote_machine
 from rfproteina.disease.research import (
@@ -368,6 +379,27 @@ label.field { display: block; margin: 0 0 9px; font-weight: 600; font-size: 13px
 label.field span, .hint, .llm-saved { display: block; font-weight: 400; color: #52616e;
   font-size: 12px; line-height: 1.3; margin-top: 2px; }
 .hint { margin: 0 0 9px; }
+.longevity-studies { margin-bottom: 12px; overflow-wrap: anywhere; }
+.report-editor { margin: 10px 0 4px; padding: 10px; background: #f2f8f6; border-radius: 6px; }
+.report-editor summary { cursor: pointer; font-weight: 600; }
+.report-editor .benchmark { display: grid; min-width: 0; margin: 12px 0; padding: 10px; gap: 8px;
+  border: 1px solid #9dbeb6; border-radius: 6px; }
+.report-editor textarea, .report-editor input[type=text] { width: 100%; min-width: 0; box-sizing: border-box; }
+.report-editor .benchmark button { justify-self: start; }
+.longevity-studies summary { cursor: pointer; font-weight: 600; }
+.longevity-studies ul { margin: 4px 0 12px; padding-left: 20px; }
+.longevity-studies li { margin-bottom: 8px; line-height: 1.45; max-width: 88ch; }
+.longevity-studies :target { background: #e9f5ef; scroll-margin-top: 5rem; }
+.longevity-studies nav { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0; }
+.longevity-studies h3 a { font-size: 12px; font-weight: normal; margin-left: 12px; }
+.longevity-studies .comparison { max-width: 88ch; margin: 0 0 12px; line-height: 1.45; }
+.longevity-studies .review-target { padding: 7px 0; border-top: 1px solid #d8e3e5; }
+.longevity-studies .review-target summary { font-weight: 400; line-height: 1.5; }
+.longevity-studies .review-target .basis { display: block; font-size: 13px; color: #465a65; margin-left: 17px; }
+.longevity-studies .review-target ul { margin: 8px 0 4px 12px; }
+.longevity-studies .review-target li { margin: 2px 0; }
+.longevity-studies .review-target a { white-space: nowrap; }
+.longevity-studies [data-longevity-question] { width: min(100%, 34rem); margin: 6px 0; }
 [data-screening-methods] p[id^="screen-performance-"] {
   max-width: 85ch; margin-bottom: 1em; font-size: 14px; line-height: 1.5; color: #283e49; }
 .screen-validation { display: block; margin-top: .45em; color: #52616e; }
@@ -515,6 +547,35 @@ _PAGE_SCRIPT = """
 (function () {
   var form = document.querySelector("form");
   if (!form) return;
+  var editor = form.querySelector("[data-report-editor]");
+  if (editor) {
+    var benchmarkList = editor.querySelector("[data-benchmark-list]");
+    var addBenchmark = editor.querySelector("[data-add-benchmark]");
+    editor.addEventListener("click", function (event) {
+      if (event.target === addBenchmark) {
+        var template = editor.querySelector("[data-benchmark-template]");
+        benchmarkList.appendChild(template.content.cloneNode(true));
+        benchmarkList.lastElementChild.querySelector("input").focus();
+      } else if (event.target.hasAttribute("data-remove-benchmark")) {
+        event.target.closest("[data-benchmark]").remove();
+      }
+    });
+  }
+  var reviewQuestion = form.querySelector("[data-longevity-question]");
+  if (reviewQuestion) {
+    function showReviews() {
+      form.querySelectorAll("[data-longevity-reviews]").forEach(function (group) {
+        group.hidden = group.getAttribute("data-longevity-reviews") !== reviewQuestion.value;
+      });
+    }
+    reviewQuestion.addEventListener("change", showReviews);
+    window.addEventListener("pageshow", showReviews);
+    showReviews();
+    form.addEventListener("click", function (event) {
+      var link = event.target.closest && event.target.closest("[data-longevity-reviews] a");
+      if (link) form.querySelector("#longevity-papers").open = true;
+    });
+  }
   var validation = form.querySelector("[data-validation-checks]");
   if (validation) {
     var refreshChecks = validation.querySelector("[data-validation-refresh]");
@@ -1470,7 +1531,7 @@ class WorkerChoice:
 
 @dataclass(frozen=True)
 class _InferenceRetry:
-    error: HotspotSelectionError
+    error: HotspotSelectionError | None
     model: str
     workers: WorkerChoice
     choices: Mapping[str, tuple[str, ...]]
@@ -1528,6 +1589,7 @@ class OptionForm:
     models: tuple[str, ...] = ()
     target: tuple[str, ...] = ()
     longevity_search: bool = False
+    generation_report: ReportForm = DEFAULT_REPORT_FORM
 
 
 def wants_option_ui(incoming: list[str]) -> bool:
@@ -1609,6 +1671,7 @@ class OptionPanel:
         #: Ticked earlier search or research replies, in page order.
         self._posted_replies: tuple[str, ...] = ()
         self.generations_per_structure = 1
+        self.generation_report = ReportForm.initial()
         #: Structures noted before the browser session exists. Shown on the finished page.
         self._pending_structures: list[StructureTrio] = []
         #: Every saved key, with the model it is sent with. The first secret is ``_api_keys``.
@@ -2176,6 +2239,7 @@ class OptionPanel:
             preview.start()
         try:
             retry = None
+            report_error = ""
             for attempt in range(self.MAX_REFUSED):
                 confirmation_nonce = secrets.token_hex(16) if self._exchange is None else None
                 revision, cards = preview.snapshot_with_revision() if preview is not None else (-1, None)
@@ -2193,10 +2257,13 @@ class OptionPanel:
                         hotspot_token=token,
                         hotspot_revision=revision,
                         retry=retry,
+                        generation_report=self.generation_report,
+                        report_error=report_error,
                         confirmation_nonce=confirmation_nonce,
                     ),
                     confirmation_nonce=confirmation_nonce,
                 )
+                self.generation_report = self.generation_report.posted(fields)
                 accepted = _checked(fields, "accept")
                 model = generation_model_from_fields(fields, modified=modified)
                 workers = WorkerChoice(
@@ -2222,6 +2289,14 @@ class OptionPanel:
                     if by_count:
                         raise ValueError("Generations per structure must be zero or a positive whole number.")
                     raise ValueError("Generations per structure must be a positive whole number.")
+                report_error = ""
+                if self.generation_report.enabled:
+                    try:
+                        self.generation_report.benchmarks()
+                    except ValueError as exc:
+                        report_error = str(exc)
+                        retry = _inference_draft(fields, model, workers, preview)
+                        continue
                 without = set(fields.get("hotspot_none", ()))
                 choices = {
                     name.removeprefix("hotspot_site_"): tuple(values)
@@ -2256,23 +2331,7 @@ class OptionPanel:
                         raise
                     # Preserve unrelated form choices. A refused evidence choice
                     # must not be checked again on the retry page.
-                    if isinstance(exc, EvidenceSelectionError):
-                        choices.pop(exc.selector, None)
-                    drafts = {
-                        name.removeprefix("hotspot_pick_"): values[0]
-                        for name, values in fields.items()
-                        if name.startswith("hotspot_pick_") and not name.startswith("hotspot_pick_use_")
-                        and len(values) == 1 and values[0]
-                    }
-                    if isinstance(exc, ViewerSelectionError):
-                        drafts.pop(exc.selector, None)
-                    kept = preview.retain_viewer_drafts(drafts) if preview else {}
-                    opted_in = {key for key in kept if fields.get(f"hotspot_pick_use_{key}") == ["yes"]} - without
-                    declined = {
-                        name.removeprefix("hotspot_declined_"): values[0]
-                        for name, values in fields.items() if name.startswith("hotspot_declined_") and len(values) == 1
-                    }
-                    retry = _InferenceRetry(exc, model, workers, choices, kept, opted_in, without, declined)
+                    retry = _inference_draft(fields, model, workers, preview, error=exc)
                     continue
                 self.generations_per_structure = generations_per_structure
                 return True, True, model, workers, choices, without
@@ -2320,6 +2379,11 @@ class OptionPanel:
         """Sentences, and the screens behind them, for the page shown when the panel closes."""
         if self._session is not None:
             self._session.note_closing(lines, screens)
+
+    def note_generation_report(self, filename: str, data: bytes) -> None:
+        """Offer the completed PDF on this run's browser results page."""
+        if self._session is not None:
+            self._session.note_generation_report(filename, data)
 
     def note_structures(self, trios: Sequence[StructureTrio]) -> None:
         """Keep each generated design for the three views on the finished page."""
@@ -2408,6 +2472,7 @@ class BrowserSession:
         self._closed = False
         self._sealed = False
         self._closing: list[str] = []
+        self._generation_reports: dict[str, tuple[str, bytes]] = {}
         #: The last results-page action's sentence. Replaced, never appended.
         #: NOT ``_result``, which is this session's threading.Event: naming it
         #: that shadowed the Event and broke ``submit`` on ``_result.clear()``.
@@ -2559,6 +2624,7 @@ class BrowserSession:
         with self._lock:
             self._closing.clear()
             self._screens.clear()
+            self._generation_reports.clear()
             self._structure_generation += 1
             self._files.clear()
             self._file_bytes.clear()
@@ -2714,6 +2780,20 @@ class BrowserSession:
             self._closing.extend(lines)
             if screens:
                 self._screens.extend(screens)
+
+    def note_generation_report(self, filename: str, data: bytes) -> None:
+        """Keep PDF bytes separate from the coordinate and text downloads."""
+        if not data:
+            return
+        stem = Path(filename.replace("\\", "/")).stem
+        safe = _UNSAFE_NAME.sub("_", stem)[:160].strip("._-") or "generation-report"
+        with self._lock:
+            self._generation_reports[secrets.token_hex(16)] = (f"{safe}.pdf", data)
+
+    def generation_report(self, token: str) -> tuple[str, bytes] | None:
+        """Only a token registered in the current run can retrieve a report."""
+        with self._lock:
+            return self._generation_reports.get(token)
 
     def note_result(self, sentence: str) -> None:
         """The outcome of the last results-page button, replacing the one before.
@@ -3058,6 +3138,7 @@ class BrowserSession:
                 return _shutdown_page()
             lines = list(self._closing)
             screens = list(self._screens)
+            reports = [(token, name) for token, (name, _) in self._generation_reports.items()]
             catalog = list(self._catalog)
             result = self._action_result
             payload = self._payload
@@ -3115,15 +3196,20 @@ class BrowserSession:
                 for result_row in method_results:
                     if result_row["id"] == "toxscan_fingerprint_ames" and result_row["status"] == "complete":
                         validation += _scientific_result_detail(result_row, previous_inputs=True)
-        if not lines and not screens and not structures and not validation:
+        if not lines and not screens and not structures and not validation and not reports:
             return _done_page()
+        downloads = "".join(
+            f'<p><a class="nav results-save" href="/structure/report/{token}" download="{_esc(name)}">'
+            f'Download generation report (PDF) · {_esc(name)}</a></p>'
+            for token, name in reports
+        )
         board = render_closing(lines, screens) if lines or screens else ""
         # In the body, never the actions row: ``_page`` keeps Close as the last
         # submit control, and both the page script's Enter handling and a test
         # depend on that ordering.
         tools = _results_tools(result, payload, payload_name, payload_token, active, action_record) if catalog else ""
         notice = f'<p class="screen-readout">{_esc(result)}</p>' if validation and result and not catalog else ""
-        body = structures + tools + notice + validation + board
+        body = downloads + structures + tools + notice + validation + board
         return _page(PANEL_TITLE, body, "Close", restart=not validation_only)
 
     def close(self) -> None:
@@ -3136,6 +3222,7 @@ class BrowserSession:
             self._closed = True
             self._confirmation_nonce = None
             self._hotspot_preview = None
+            self._generation_reports.clear()
         self._next_ready.set()
         self._result.set()
         self._sent.wait(timeout=5)
@@ -3215,6 +3302,14 @@ class BrowserSession:
                         self._missing()
                         return
                     self._send(json.dumps(view).encode("utf-8"), "application/json")
+                    return
+                if path.startswith("/structure/report/"):
+                    report = session.generation_report(path.removeprefix("/structure/report/"))
+                    if report is None:
+                        self._missing()
+                        return
+                    filename, data = report
+                    self._send(data, "application/pdf", attachment=filename)
                     return
                 if path.startswith("/structure/"):
                     payload = session.structure_bytes(path.removeprefix("/structure/"))
@@ -3359,12 +3454,17 @@ class BrowserSession:
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     return
 
-            def _send(self, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
+            def _send(
+                self, body: bytes, content_type: str = "text/html; charset=utf-8", *, attachment: str = ""
+            ) -> None:
                 # The browser often closes the POST while the terminal is still
                 # writing commands. That disconnect is not a failed run.
                 try:
                     self.send_response(200)
                     self.send_header("Content-Type", content_type)
+                    if attachment:
+                        self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
+                        self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
@@ -3491,6 +3591,7 @@ You can leave the disease field blank.</p>
 Confirm inference without another prompt (useful for uploaded targets)</label>
 </div>
 </div>
+{form.generation_report.html()}
 {carried}</section>
 <section class="panel-binder">
 <h2>Binder and model</h2>
@@ -4093,6 +4194,35 @@ def research_from_fields(
     return names, plan or None
 
 
+def _inference_draft(
+    fields: dict[str, list[str]], model: str, workers: WorkerChoice, preview: HotspotPreview | None,
+    *, error: HotspotSelectionError | None = None,
+) -> _InferenceRetry:
+    """Keep review edits by selector, dropping any selection that failed validation."""
+    without = set(fields.get("hotspot_none", ()))
+    choices = {
+        name.removeprefix("hotspot_site_"): tuple(values)
+        for name, values in fields.items() if name.startswith("hotspot_site_")
+    }
+    if isinstance(error, EvidenceSelectionError):
+        choices.pop(error.selector, None)
+    drafts = {
+        name.removeprefix("hotspot_pick_"): values[0]
+        for name, values in fields.items()
+        if name.startswith("hotspot_pick_") and not name.startswith("hotspot_pick_use_")
+        and len(values) == 1 and values[0]
+    }
+    if isinstance(error, ViewerSelectionError):
+        drafts.pop(error.selector, None)
+    kept = preview.retain_viewer_drafts(drafts) if preview and drafts else {}
+    opted_in = {key for key in kept if fields.get(f"hotspot_pick_use_{key}") == ["yes"]} - without
+    declined = {
+        name.removeprefix("hotspot_declined_"): values[0]
+        for name, values in fields.items() if name.startswith("hotspot_declined_") and len(values) == 1
+    }
+    return _InferenceRetry(error, model, workers, choices, kept, opted_in, without, declined)
+
+
 def render_inference(
     count: int,
     *,
@@ -4108,6 +4238,8 @@ def render_inference(
     hotspot_revision: int = -1,
     retry: _InferenceRetry | None = None,
     confirmation_nonce: str | None = None,
+    generation_report: ReportForm = DEFAULT_REPORT_FORM,
+    report_error: str = "",
 ) -> str:
     """The last decisions before any generation command exists.
 
@@ -4138,7 +4270,7 @@ def render_inference(
         model = retry.model
         local_workers = retry.workers.local
         remote_workers = retry.workers.remote
-        if not any(card.selector == retry.error.selector for card in cards or ()):
+        if retry.error is not None and not any(card.selector == retry.error.selector for card in cards or ()):
             retry_note = _render_hotspot_retry(retry.error)
     local_choice, local_custom = _worker_choice(local_workers)
     remote_choice, remote_custom = _worker_choice(remote_workers)
@@ -4198,6 +4330,7 @@ Modified Low Toxic</label>
 </div>
 <p class="hint">{note} One model generates: every structure goes through the model
 picked here, and the designs say which one in the report beside them.</p>
+{generation_report.html(report_error)}
 </section>
 {hotspot_section}
 <section class="panel-machines">
@@ -4313,7 +4446,8 @@ def _render_hotspot_cards(
             card.selector, token, manual=manual, draft=draft, without=without,
             use_draft=retry is not None and card.selector in retry.opted_in,
         )
-        retry_note = _render_hotspot_retry(retry.error) if retry and retry.error.selector == card.selector else ""
+        error = retry.error if retry else None
+        retry_note = _render_hotspot_retry(error) if error and error.selector == card.selector else ""
         rows.append(f'''<article class="hotspot-card" data-hotspot-selector="{selector}">
 <h3 id="structure-title-{index + 1}">{_esc(card.structure_id)} · Chain {_esc(card.requested_chain)}</h3>
 {retry_note}
@@ -4668,6 +4802,95 @@ _CAMPAIGN_NOTES = {
 }
 
 
+def _longevity_citation_html(paper: LongevityStudy | StudyCommentary) -> str:
+    return (
+        f'<a href="https://pubmed.ncbi.nlm.nih.gov/{paper.pmid}/" target="_blank" '
+        f'rel="noopener noreferrer">{_esc(paper.citation)}</a> · '
+        f'<a href="https://doi.org/{_esc(paper.doi)}" target="_blank" rel="noopener noreferrer">'
+        f"DOI {_esc(paper.doi)}</a>"
+    )
+
+
+def _longevity_review_html(review: ReviewRecommendation) -> str:
+    def link(pmid: int) -> str:
+        return f'<a href="#longevity-study-{pmid}">PMID {pmid}</a>'
+
+    sensitivity = " Omitting one study can change this result." if review.sensitivity else ""
+    parts = [
+        f'<details class="review-target"><summary><strong>{_esc(review.target.label)}</strong> · '
+        f'{_esc(review.action)}<span class="basis">{_esc(review.rationale + sensitivity)}</span></summary><ul>'
+    ]
+    for pmid, note in review.notes.items():
+        parts.append(f"<li>{_esc(note)} {link(pmid)}</li>")
+    for kind, pmids in review.basis.items():
+        parts.append(f"<li>{_esc(kind.value)} · {', '.join(link(pmid) for pmid in pmids)}</li>")
+    for pmid, status in review.sensitivity.items():
+        parts.append(f"<li>Without {link(pmid)} · {_esc(status.value)}</li>")
+    parts.append("</ul></details>")
+    return "".join(parts)
+
+
+def _longevity_recommendations_html(targets: Mapping[str, LongevityTarget]) -> str:
+    parts = [
+        '<details class="longevity-studies"><summary>Longevity research recommendations</summary>',
+        f'<p class="hint">{_esc(REVIEW_EXPLANATION)} Expand a target to see the studies and which '
+        'individual papers change the result when omitted.</p>',
+        '<label>Research question<br><select data-longevity-question>',
+    ]
+    for question, label in REVIEW_QUESTIONS.items():
+        parts.append(f'<option value="{question}">{_esc(label)}</option>')
+    parts.append('</select></label><div aria-live="polite">')
+    for question in REVIEW_QUESTIONS:
+        reviews = recommend_reviews(targets, question=question)
+        hidden = "" if question == "both" else " hidden"
+        parts.append(f'<div data-longevity-reviews="{question}"{hidden}>')
+        for match in ReviewMatch:
+            group = [review for review in reviews if review.match == match]
+            if group:
+                parts.append(f"<h3>{_esc(match.value)} · {len(group)}</h3>")
+                parts.extend(_longevity_review_html(review) for review in group)
+        parts.append("</div>")
+    parts.append("</div></details>")
+    return "".join(parts)
+
+
+def _longevity_studies_html(targets: Mapping[str, LongevityTarget]) -> str:
+    if not targets:
+        return ""
+    html = [
+        _longevity_recommendations_html(targets),
+        '<details class="longevity-studies" id="longevity-papers">'
+        '<summary>Longevity studies for these targets</summary>',
+    ]
+    sections = list(longevity_study_sections(targets))
+    count = sum(len(studies) for _, studies, _ in sections)
+    html.append(f'<p class="hint">{count} primary studies across the matched targets and jellyfish model.</p>')
+    html.append('<nav id="longevity-index" aria-label="Jump to studies by target">')
+    for number, (heading, studies, _) in enumerate(sections, 1):
+        html.append(f'<a href="#longevity-group-{number}">{_esc(heading)} · {len(studies)}</a>')
+    html.append("</nav>")
+    for number, (heading, studies, comparison) in enumerate(sections, 1):
+        html.append(
+            f'<h3 id="longevity-group-{number}">{_esc(heading)}'
+            '<a href="#longevity-index">Back to index</a></h3><ul>'
+        )
+        for study in studies:
+            html.append(
+                f'<li id="longevity-study-{study.pmid}">{_longevity_citation_html(study)}<br>{_esc(study.finding)}'
+            )
+            if study.commentary:
+                html.append(f"<br>Commentary by {_longevity_citation_html(study.commentary)}")
+            html.append("</li>")
+        html.append("</ul>")
+        if comparison:
+            html.append(
+                f'<p class="comparison"><a href="#longevity-study-{comparison.pmid}">'
+                f"<i>Turritopsis dohrnii</i> comparison</a> · {_esc(comparison.text)}</p>"
+            )
+    html.append("</details>")
+    return "".join(html)
+
+
 def render_structures(
     rows: list[StructureOption],
     saved: tuple[str, ...] = (),
@@ -4801,6 +5024,8 @@ All Structure</label>"""
     )
     search = _research_grouped_html(saved)
     rank_label = "Research: All found structures by highest value targets for generation"
+    if matched_targets:
+        rank_label = "Ask selected models to rank structures separately from the longevity studies"
     biological_sort = focus is not None and focus_is_active(focus) and not order
     controls = _structure_view_controls(
         _llm_rank_filter_html(ranking) + _model_filter_html(results),
@@ -4808,6 +5033,8 @@ All Structure</label>"""
         sort="biological" if biological_sort else "listed",
         biological=focus is not None,
     )
+    context = f'<p class="hint">{_esc(search_context)}</p>' if search_context else ""
+    context += _longevity_studies_html(matched_targets)
     review = _ranking_review_html(ranking)
     found = _llm_results_html(results)
     # A search that named nothing and rated nothing still has to say so. The
@@ -4821,15 +5048,6 @@ All Structure</label>"""
             '<p class="hint">Tick a search or research reply to include it. '
             "Type any further question in the box, then press Submit question.</p>\n"
         )
-    studies = ""
-    if matched_targets:
-        items = "".join(
-            f"<li><strong>{_esc(target.symbol)}</strong> ({_esc(target.accession)}) &mdash; "
-            f'<a href="https://pubmed.ncbi.nlm.nih.gov/{target.pmid}/" target="_blank" rel="noopener noreferrer">'
-            f"{_esc(target.research)}</a></li>"
-            for target in matched_targets.values()
-        )
-        studies = f"<details><summary>Longevity studies for these targets</summary><ul>{items}</ul></details>"
     question = _esc(transcript)
     body = f"""
 <section>
@@ -4853,8 +5071,7 @@ find structures the program search missed</button>
 {reply_note}{found}
 {review}
 <h2>Structures</h2>
-{('<p class="hint">' + _esc(search_context) + "</p>") if search_context else ""}
-{studies}
+{context}
 {('<p class="hint">' + _esc(focus_summary(focus)) + "</p>") if focus is not None else ""}
 <p class="hint">You can initiate a binding design campaign against the following targets:
 Click a class to select its structures.</p>
@@ -5390,7 +5607,11 @@ def form_from_fields(fields: dict[str, list[str]]) -> OptionForm:
     choice = _optional_int(_first(fields, "choice"), "Similar-name choice")
     out_dir = _process_path(_first(fields, "out_dir") or "disease_runs")
     remote_dir = _first(fields, "remote_dir") or "disease_runs"
+    report_form = ReportForm.initial().posted(fields)
+    if report_form.enabled:
+        report_form.benchmarks()
     return OptionForm(
+        generation_report=report_form,
         disease=_blank(_first(fields, "disease")),
         catalog=_blank(_first(fields, "catalog")),
         longevity_search=_longevity_from_fields(fields),
@@ -5435,6 +5656,7 @@ def draft_from_fields(fields: dict[str, list[str]]) -> OptionForm:
     """
     kind = _first(fields, "binder_kind")
     return OptionForm(
+        generation_report=ReportForm.initial().posted(fields),
         disease=_blank(_first(fields, "disease")),
         catalog=_blank(_first(fields, "catalog")),
         longevity_search=_longevity_from_fields(fields),
@@ -5835,6 +6057,16 @@ def _output_files_hint(directory: str, rows: tuple[tuple[str, str], ...], query:
 def to_argv(form: OptionForm) -> list[str]:
     """Argv for the same parser the flags use. ``--ui`` keeps the later structure page."""
     argv = ["--ui"]
+    if form.generation_report.enabled:
+        argv.append("--generation-pdf")
+    try:
+        references = form.generation_report.benchmarks()
+    except ValueError:
+        if form.generation_report.enabled:
+            raise
+        references = DEFAULT_BENCHMARKS
+    if references != DEFAULT_BENCHMARKS:
+        argv.extend(["--report-benchmarks-json", benchmark_json(references)])
     if form.longevity_search:
         argv.append("--longevity-search")
     else:
@@ -5897,6 +6129,7 @@ def to_argv(form: OptionForm) -> list[str]:
 
 def _form_from_namespace(args: argparse.Namespace) -> OptionForm:
     return OptionForm(
+        generation_report=ReportForm.initial(args.generation_pdf, args.report_benchmarks),
         disease=args.disease,
         catalog=None if args.catalog is None else str(args.catalog),
         longevity_search=args.longevity_search,

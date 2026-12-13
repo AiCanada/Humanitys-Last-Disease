@@ -10,6 +10,8 @@ import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -264,7 +266,11 @@ def _retry(url: str, attempt: Callable[[], dict], *, attempts: int = 5) -> dict:
     for index in range(attempts):
         try:
             return attempt()
-        except OSError as exc:
+        except HTTPError as exc:
+            if 400 <= exc.code < 500 and exc.code not in {408, 425, 429}:
+                raise
+            last = str(exc)
+        except (OSError, HTTPException) as exc:
             last = str(exc)
         except ValueError as exc:
             message = str(exc)
@@ -481,14 +487,28 @@ def collect_rcsb_options(
     A target-panel search can list just the matched entity while retaining the
     full deposit's campaign classifications.
     """
+    results = ((label, group, post(RCSB_SEARCH_URL, query)) for label, group, query in queries)
+    return rcsb_options_from_results(
+        results, get=get, row_limit=row_limit, records=records, include_companions=include_companions
+    )
+
+
+def rcsb_options_from_results(
+    results: Iterable[tuple[str, str, dict]],
+    *,
+    get: GetJson,
+    row_limit: int,
+    records: dict[str, dict] | None = None,
+    include_companions: bool = True,
+) -> list[StructureOption]:
+    """Resolve search responses in order, sharing deposit metadata across queries."""
     found: list[StructureOption] = []
     seen: set[tuple[str, str, str]] = set()
     # One deposit answers many rows and many accessions. Share the record cache across
     # every query of this call, so each identifier costs one request at most. What the
     # caller already holds starts it off, so a restarted flow reads none of it again.
     cache: dict[str, dict] = dict(records) if records is not None else {}
-    for label, group, query in queries:
-        payload = post(RCSB_SEARCH_URL, query)
+    for label, group, payload in results:
         _add_hits(
             found,
             seen,
@@ -682,7 +702,7 @@ def _load_entry(get: GetJson, entry_id: str, cache: dict[str, dict] | None = Non
         return cache[key]
     try:
         entry = get(entry_url(entry_id))
-    except (OSError, ValueError):
+    except (OSError, ValueError, HTTPException):
         entry = {}
     if cache is not None:
         cache[key] = entry
