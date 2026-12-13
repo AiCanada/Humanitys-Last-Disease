@@ -680,6 +680,15 @@ SECONDARY_STRUCTURE_LEGEND = """
   style="display:inline-block;width:.8em;height:.8em;background:#687886"></i> C · Coil</span>
 """
 
+ATOMIC_DETAIL_LEGEND = """
+<span><i aria-hidden="true"
+  style="display:inline-block;width:.8em;height:.8em;background:#ff8a6c"></i> H · Helix</span>
+<span><i aria-hidden="true"
+  style="display:inline-block;width:.8em;height:.8em;background:#50b9d6"></i> E · Sheet strand</span>
+<span><i aria-hidden="true"
+  style="display:inline-block;width:.8em;height:.8em;background:#2bbabe"></i> C · Coil</span>
+"""
+
 SECONDARY_STRUCTURE_NAVIGATOR = """
 <div data-secondary-navigator hidden>
   <label>Inspect residue or component
@@ -707,6 +716,31 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
     E: {label: "Sheet strand", color: 0x0072b2, ss: "s"},
     C: {label: "Coil", color: 0x687886, ss: "c"}
   };
+  const atomicRibbons = {palette: {H: 0xff8a6c, E: 0x50b9d6, C: 0x2bbabe}, opacity: 1, scale: 1.15};
+  const atomicColors = {C: 0xc6d6e3, N: 0x3989ff, O: 0xff4b4f, S: 0xffbd24};
+  function paintAtomicLayer(viewer, selection, ribbon, highlight, opacity = 1) {
+    function colorfunc(atom) {
+      if (atom.elem === "C" && highlight?.has(atom)) return 0xffc144;
+      return atomicColors[atom.elem] ?? window.$3Dmol.getColorFromStyle(atom, {colorscheme: "Jmol"}).getHex();
+    }
+    const detail = {stick: {radius: 0.21, colorfunc, opacity}, sphere: {radius: 0.47, colorfunc, opacity}};
+    viewer.setStyle(selection, detail);
+    if (ribbon) {
+      // Slim only the atoms covered by a ribbon. Keep pins, ligands and isolated atoms
+      // at full size, and preserve the original pick radius for inspection.
+      viewer.setStyle({...selection, predicate: atom =>
+        ribbon.atoms.has(atom) && !components.has(atom) && !highlight?.has(atom)}, {
+        stick: {radius: 0.075, colorfunc, opacity}, sphere: {radius: 0.17, colorfunc, opacity},
+        clicksphere: {radius: detail.sphere.radius}
+      });
+    }
+    return detail;
+  }
+  function atomicBackground(viewer, stage, enabled) {
+    stage.style.background = enabled ? "radial-gradient(ellipse, #263952, #070e1b)" : "";
+    viewer.setBackgroundColor(enabled ? 0x070e1b : 0xffffff, enabled ? 0 : 1);
+    viewer.setViewStyle(enabled ? {style: "ambientOcclusion", strength: 0.8} : {});
+  }
   const sources = ["CIF annotation", "P-SEA estimate", "PDB annotation"];
   const states = new Map(Object.entries(types).map(([code, type]) => [
     code, sources.map(source => ({code, ...type, source}))
@@ -888,7 +922,8 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
       onInspect(entries[i - 1] || null);
     });
     return {
-      setEntries, clear: () => setEntries([]), select: atom => display(positions.get(atom) || 0)
+      setEntries, clear: () => setEntries([]), select: atom => display(positions.get(atom) || 0),
+      selected: () => entries[Number(position.value) - 1]
     };
   }
   function applyView(model, payload) {
@@ -942,7 +977,7 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
         ? {x: 1, y: 0, z: 0} : {x: 0, y: 1, z: 0}));
     }
   }
-  function section(a, b, u, arrow) {
+  function section(a, b, u, arrow, scale = 1) {
     // Cubic Hermite interpolation with a continuous tangent at each residue.
     const ease = u * u * (3 - 2 * u);
     const p = add(mix(a.center, b.center, ease),
@@ -959,7 +994,7 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
       width = u < 0.2 ? a.radius + (1.95 - a.radius) * u / 0.2 : 1.95 + (b.radius - 1.95) * (u - 0.2) / 0.8;
     }
     const depth = Math.min(width, a.depth + (b.depth - a.depth) * ease);
-    return {p, t, w, n, width, depth};
+    return {p, t, w, n, width: width * scale, depth: depth * scale};
   }
   const rim = Array.from({length: 12}, (_, i) => {
     const theta = (i + 0.5) * Math.PI / 6;
@@ -1006,7 +1041,8 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
       }
       if (!trace.length) traces.push(trace);
       const {code, color} = records.get(atom);
-      trace.push({...group, code, color: options.colorMode === "role" ? options.roleColor(atom) : color,
+      const tint = options.colorMode === "role" ? options.roleColor(atom) : options.palette?.[code] ?? color;
+      trace.push({...group, code, color: tint,
         radius: code === "H" ? 1.26 : code === "E" ? 1.14 : 0.31,
         depth: code === "H" ? 0.23 : code === "E" ? 0.19 : 0.31});
     }
@@ -1049,12 +1085,12 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
               meshes.set(color, mesh);
             }
             if (!previous) {
-              previous = section(a, b, 0, b.tip);
+              previous = section(a, b, 0, b.tip, options.scale);
               addCap(mesh, previous, -1);
             }
             if (lastMesh !== mesh) addRing(mesh, previous);
             const start = mesh.vertexArr.length - rim.length;
-            previous = section(a, b, j / steps, b.tip);
+            previous = section(a, b, j / steps, b.tip, options.scale);
             addRing(mesh, previous);
             for (let k = 0; k < rim.length; k++) {
               const left = start + k, right = start + (k + 1) % rim.length;
@@ -1136,7 +1172,7 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
   }
 
   window.rfSecondaryStructure = {
-    apply, applyView, addModel, drawRibbons, displayId,
+    apply, applyView, addModel, drawRibbons, displayId, paintAtomicLayer, atomicRibbons, atomicBackground,
     modelIds: payload => Array.from(frameIndex(payload)?.keys() || []),
     residues, navigator, describe, get: atom => records.get(atom) || null,
     component: atom => components.get(atom)?.group || null,

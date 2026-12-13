@@ -15,6 +15,7 @@ function element(value = "") {
   return {value, textContent: "", dataset: {}, attributes: {}, children: [],
     appendChild(child) { this.children.push(child); },
     replaceChildren(...children) { this.children = children; },
+    getAttribute(key) { return this.attributes[key] ?? null; },
     setAttribute(key, val) { this.attributes[key] = String(val); },
     addEventListener(event, callback) { this[event] = callback; }};
 }
@@ -33,6 +34,7 @@ function viewer(atomsFor) {
       this.shapes.splice(this.shapes.indexOf(shape), 1);
     },
     setViewStyle(style) { this.viewStyle = style; },
+    setBackgroundColor(color, alpha) { this.background = [color, alpha]; },
     addModel(text) {
       const chains = text.endsWith("absent\n") ? ["A", "A", "L", "A"] : ["A", "B", "L", "A"];
       const model = {text, atoms: chains.map((lchain, serial) => ({
@@ -64,11 +66,15 @@ function start(payloadFor = (_token, payload) => payload, atomsFor) {
   const byId = new Map();
   for (const name of names) {
     const fields = new Map(["status", "hover", "detail", "reset", "models", "full"].map(key => [".atom-" + key, element()]));
+    const detail = element();
+    detail.setAttribute("aria-pressed", "false");
+    fields.set(".atom-atomic-detail", detail);
+    fields.set(".atom-atomic-legend", element());
     const controls = {"[data-secondary-position]": element("0"), "[data-secondary-value]": element()};
     fields.set("[data-secondary-navigator]", {...element(), hidden: true, querySelector: selector => controls[selector]});
     const figure = {...element(), querySelector: key => fields.get(key),
       async requestFullscreen() { document.fullscreenElement = this; this.fullscreenchange(); }};
-    const stage = {parentNode: figure, name, fields};
+    const stage = {parentNode: figure, name, fields, style: {}};
     stages.set(name, stage);
     byId.set("atom-" + name, stage);
   }
@@ -184,6 +190,114 @@ test("all seven panes draw only their own ribbons and restore the original atoms
   picker.value = "1";
   picker.change();
   assert.equal(pane.shapes.length, 0);
+});
+
+test("Alternate Display is local to one pane and restores the display, pin and camera", async () => {
+  const {stages, viewers, requests, representation, colorMode} = start(tracePayload, traceAtoms);
+  const stage = stages.get("binder"), pane = viewers.get("binder");
+  const toggle = stage.fields.get(".atom-atomic-detail"), legend = stage.fields.get(".atom-atomic-legend");
+  const slider = stage.fields.get("[data-secondary-navigator]").querySelector("[data-secondary-position]");
+  assert.equal(toggle.hidden, true);
+  colorMode.value = "secondary";
+  requests.forEach(release => release());
+  await settle();
+  assert.equal(toggle.hidden, false);
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(legend.hidden, true);
+  const [first, second] = pane.models[0].atoms;
+  first.click(first);
+  toggle.click();
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.match(stage.style.background, /radial-gradient/);
+  assert.deepEqual(pane.background, [0x070e1b, 0]);
+  assert.equal(pane.viewStyle.style, "ambientOcclusion");
+  assert.equal(legend.hidden, false);
+  assert.deepEqual(pane.shapes.map(s => s.style.color), [0xff8a6c, 0x2bbabe, 0x50b9d6]);
+  assert.ok(pane.shapes.every(s => s.style.opacity === 1));
+  assert.equal(first.style.sphere.radius, 0.47, "the pinned residue stays full size");
+  assert.equal(second.style.sphere.radius, 0.17, "slimmer atoms leave the backbone readable");
+  assert.equal(second.style.clicksphere.radius, first.style.sphere.radius, "the hit target stays full size");
+  assert.equal(first.style.sphere.colorfunc(first), 0xffc144);
+  assert.equal(second.style.stick.colorfunc(second), 0xc6d6e3);
+  assert.equal(pane.models[0].atoms[12].style.sphere, undefined, "other chains stay hidden");
+  assert.equal(viewers.get("complex").background, undefined);
+  assert.ok(viewers.get("complex").models[0].atoms[0].style.clicksphere);
+  slider.value = "2";
+  slider.input();
+  assert.equal(first.style.sphere.colorfunc(first), 0xc6d6e3);
+  assert.equal(second.style.sphere.colorfunc(second), 0xffc144);
+  assert.equal(first.style.sphere.radius, 0.17);
+  assert.equal(second.style.sphere.radius, 0.47);
+  const full = stage.fields.get(".atom-full");
+  full.click();
+  full.click();
+  assert.equal(pane.viewStyle.style, "ambientOcclusion");
+  toggle.click();
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(legend.hidden, true);
+  assert.equal(stage.style.background, "");
+  assert.deepEqual(pane.background, [0xffffff, 1]);
+  assert.equal(pane.viewStyle.style, undefined);
+  assert.equal(pane._atomPin, second);
+  assert.equal(slider.value, "2");
+  assert.ok(second.style.clicksphere);
+  assert.equal(pane.shapes[0].style.color, palette.H);
+  assert.equal(representation.value, "ribbons");
+  assert.equal(pane.fits, 1);
+  assert.equal(requests.size, 6);
+});
+
+test("Alternate Display works without ribbons and keeps overlays translucent across design changes", async () => {
+  const {stages, viewers, requests, picker, representation} = start();
+  const pane = viewers.get("af2c"), fields = stages.get("af2c").fields;
+  const toggle = fields.get(".atom-atomic-detail");
+  requests.forEach(release => release());
+  await settle();
+  toggle.click();
+  const [own, retrieved] = pane.models;
+  const style = own.atoms[0].style;
+  assert.ok(style.stick && style.sphere);
+  for (const [elem, expected] of [["N", 0x3989ff], ["O", 0xff4b4f], ["S", 0xffbd24]]) {
+    assert.equal(style.stick.colorfunc({elem}), expected);
+  }
+  assert.equal(retrieved.atoms[0].style.stick.opacity, 0.6);
+  assert.equal(fields.get(".atom-atomic-legend").hidden, true);
+  retrieved.atoms[0].click(retrieved.atoms[0]);
+  assert.equal(retrieved.atoms[0].style.stick.colorfunc(retrieved.atoms[0]), 0xffc144);
+  assert.equal(own.atoms[0].style.stick.colorfunc(own.atoms[0]), 0xc6d6e3);
+  picker.value = "1";
+  picker.change();
+  assert.equal(toggle.hidden, true);
+  requests.forEach((release, token) => { if (token.endsWith("1")) release(); });
+  await settle();
+  assert.equal(toggle.hidden, false);
+  assert.equal(pane._atomPin, null);
+  const next = pane.models[0].atoms[0];
+  assert.equal(next.style.stick.colorfunc(next), 0xc6d6e3);
+  representation.value = "atoms";
+  representation.change();
+  assert.equal(next.style.stick.colorfunc(next), 0xc6d6e3);
+  toggle.click();
+  assert.equal(next.style.stick.colorscheme, "darkgreenCarbon");
+  assert.equal(pane.models[1].atoms[0].style.stick.colorscheme, "blueCarbon");
+});
+
+test("alternate ribbons enlarge all three cross sections and leave the overlay translucent", async () => {
+  const {stages, viewers, requests, colorMode} = start(tracePayload, traceAtoms);
+  colorMode.value = "secondary";
+  requests.forEach(release => release());
+  await settle();
+  const pane = viewers.get("af2"), toggle = stages.get("af2").fields.get(".atom-atomic-detail");
+  const widths = () => pane.shapes.filter(s => s.style.opacity === 1)
+    .map(s => Math.max(...s.mesh.vertexArr.map(v => Math.hypot(v.y, v.z))));
+  const initial = widths();
+  assert.equal(initial.length, 3);
+  toggle.click();
+  assert.equal(pane.shapes.filter(s => s.style.opacity === 0.48).length, 3);
+  const enlarged = widths();
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(enlarged[i] / initial[i] - 1.15) < 1e-6);
+  toggle.click();
+  assert.deepEqual(widths(), initial);
 });
 
 test("traces break at numbering gaps, missing anchors, model boundaries and coordinate jumps", () => {

@@ -30,6 +30,7 @@ async function smoke(chrome) {
   const shared = readFileSync(join(root, 'src/rfproteina/disease/secondary_structure.py'), 'utf8');
   const secondaryScript = /^SECONDARY_STRUCTURE_SCRIPT = r"""\r?\n([\s\S]*?)^"""/m.exec(shared)?.[1];
   const legend = /^SECONDARY_STRUCTURE_LEGEND = """\r?\n([\s\S]*?)^"""/m.exec(shared)?.[1];
+  const atomicLegend = /^ATOMIC_DETAIL_LEGEND = """\r?\n([\s\S]*?)^"""/m.exec(shared)?.[1];
   const ui = readFileSync(join(root, 'src/rfproteina/disease/ui.py'), 'utf8');
   const countTemplate = /return f'''(<div class="structure-count">[\s\S]*?<\/div>)'''/.exec(ui)?.[1];
   assert.ok(countTemplate, 'load the production count field');
@@ -37,7 +38,7 @@ async function smoke(chrome) {
   const pageScript = /^_PAGE_SCRIPT = """\r?\n([\s\S]*?)^"""/m.exec(ui)?.[1].replaceAll('\\\\', '\\');
   const css = /^PICKER_STYLE = """\r?\n([\s\S]*?)^"""/m.exec(source)?.[1];
   const template = /^    return f"""\r?\n([\s\S]*?)^"""/m.exec(source)?.[1];
-  assert.ok(pageScript && pickerScript && secondaryScript && legend && css && template,
+  assert.ok(pageScript && pickerScript && secondaryScript && legend && atomicLegend && css && template,
     'load production markup, styles, and scripts');
   const cif = gunzipSync(readFileSync(join(root, 'tests/fixtures/hotspot_preview/1YCR.cif.gz'))).toString('utf8');
   const sha256 = createHash('sha256').update(cif).digest('hex');
@@ -124,7 +125,7 @@ HETATM 4 O O2 . EDO X 1 .  2.05 0.65 0.00 O2 EDO L 17 1
     const values = {endpoint: `/structure/hotspot/smoke/${chain}`, mode: 'pick',
       label: 'View 3D atoms and pick hotspots', opt_in_visibility: ' hidden', badge: '',
       status: 'Open to load the downloaded CIF.', key: chain, checked: '', without_checked: '', disabled: ' disabled',
-      SECONDARY_STRUCTURE_LEGEND: legend, 'escape(draft, quote=True)': ''};
+      SECONDARY_STRUCTURE_LEGEND: legend, ATOMIC_DETAIL_LEGEND: atomicLegend, 'escape(draft, quote=True)': ''};
     const markup = template.replace(/\{([^{}]+)\}/g, (_, key) => {
       assert.ok(Object.hasOwn(values, key), `unexpected Python renderer field ${key}`);
       return values[key];
@@ -427,6 +428,30 @@ HETATM 4 O O2 . EDO X 1 .  2.05 0.65 0.00 O2 EDO L 17 1
     const formValues = () => evalPage(`Array.from(new FormData(document.querySelector('form')).entries())`);
     const confirmedForm = await formValues();
     const confirmedCamera = await evalPage('smokeViewer.getView()');
+    const detail = '[data-picker-atomic]';
+    assert.equal(await readCard('B', detail, 'textContent'), 'Alternate Display');
+    assert.ok(await evalPage(`(() => {
+      const rect = selector => document.querySelector('#cardB ' + selector).getBoundingClientRect();
+      const button = rect('[data-picker-atomic]');
+      return button.width > 0 && button.bottom < rect('.hotspot-picker-stage').top;
+    })()`), 'the display toggle is visible above the structure');
+    assert.equal(await readCard('B', detail, 'type'), 'button');
+    assert.equal(await readCard('B', detail, 'ariaPressed'), 'false');
+    await readCard('B', detail, 'click()');
+    assert.equal(await readCard('B', detail, 'ariaPressed'), 'true');
+    assert.equal(await readCard('B', '[data-picker-atomic-legend]', 'hidden'), false);
+    assert.equal(await readCard('B', '[data-picker-legend]', 'hidden'), true);
+    assert.match(await readCard('B', '.hotspot-picker-mount', 'style.backgroundImage'), /radial-gradient/);
+    assert.ok(await drawnPixels() > 100, 'Alternate Display draws in WebGL');
+    assert.equal(await evalPage('smokeViewer.clickables.length'), allowedB.size);
+    assert.ok(await visibleAtom('B'), 'the highlighted chain still has a visible click target');
+    assert.deepEqual(await formValues(), confirmedForm);
+    assert.deepEqual(await evalPage('smokeViewer.getView()'), confirmedCamera);
+    await readCard('B', detail, 'click()');
+    assert.equal(await readCard('B', detail, 'ariaPressed'), 'false');
+    assert.equal(await readCard('B', '.hotspot-picker-mount', 'style.backgroundImage'), '');
+    assert.equal(await readCard('B', '[data-picker-atomic-legend]', 'hidden'), true);
+    assert.equal(await readCard('B', '[data-picker-legend]', 'hidden'), false);
     const toggleRibbons = () => evalPage(`document.querySelector('#cardB [data-picker-ribbons]').click()`);
     await toggleRibbons();
     assert.equal(await evalPage('smokeViewer.shapes.filter(Boolean).length'), 0);
@@ -442,9 +467,34 @@ HETATM 4 O O2 . EDO X 1 .  2.05 0.65 0.00 O2 EDO L 17 1
       select.value = ${JSON.stringify(mode)};
       select.dispatchEvent(new Event('change', {bubbles: true}));
     })()`);
+    const tooltip = '.hotspot-picker-stage [data-picker-tooltip]';
+    const hoverAtom = async ({x, y}) => {
+      await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+      const label = await waitFor(async () => {
+        if (await readCard('B', tooltip, 'hidden')) return false;
+        return readCard('B', tooltip, 'textContent');
+      }, 'atom details beside the pointer');
+      assert.ok(await evalPage(`(async () => {
+        await new Promise(requestAnimationFrame);
+        const stage = document.querySelector('#cardB .hotspot-picker-stage');
+        const tip = stage.querySelector('[data-picker-tooltip]');
+        const box = stage.getBoundingClientRect(), note = tip.getBoundingClientRect();
+        return note.width > 0 && note.height > 0 && note.left >= box.left && note.right <= box.right &&
+          note.top >= box.top && note.bottom <= box.bottom && getComputedStyle(tip).pointerEvents === 'none' &&
+          document.elementFromPoint(${x}, ${y}) === smokeViewer.getCanvas();
+      })()`), 'tooltip fits inside its viewer and never intercepts the mouse');
+      assert.deepEqual(await formValues(), confirmedForm, 'hover leaves picks and opt-in unchanged');
+      return label;
+    };
+    const leaveStage = async () => {
+      await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 0, y: 0});
+      await waitFor(() => readCard('B', tooltip, 'hidden'), 'atom details hidden on pointer leave');
+    };
     await interactionMode('inspect');
     const partnerPoint = await visibleAtom('A');
     assert.ok(partnerPoint && !allowedB.has(partnerPoint.serial), 'partner chain is visible for inspection');
+    const partnerHover = await hoverAtom(partnerPoint);
+    assert.equal(await readCard('B', '[data-picker-inspection]', 'hidden'), true, 'hover does not pin inspection');
     await click(partnerPoint);
     const partnerInfo = await waitFor(async () => {
       if (await readCard('B', '[data-picker-inspection]', 'hidden')) return false;
@@ -452,12 +502,20 @@ HETATM 4 O O2 . EDO X 1 .  2.05 0.65 0.00 O2 EDO L 17 1
     }, 'inspected partner in the verified complex');
     assert.ok(partnerInfo.includes('Atom ' + partnerPoint.name), partnerInfo);
     assert.match(partnerInfo, /Chain A\b/);
+    assert.equal(partnerHover, partnerInfo, 'hover and click describe the same inspected atom');
+    await leaveStage();
     assert.deepEqual(await formValues(), confirmedForm);
     await interactionMode('atom');
     assert.equal(await readCard('B', '[data-picker-inspection]', 'hidden'), true);
     assert.equal(await evalPage('smokeViewer.clickables.every(atom => atom.lchain === "B")'), true);
     assert.deepEqual(await evalPage('smokeViewer.getView()'), confirmedCamera);
     assert.deepEqual(await formValues(), confirmedForm);
+    const atomPoint = await visibleAtom('B');
+    assert.ok(atomPoint, 'an eligible atom is visible in pick mode');
+    const atomHover = await hoverAtom(atomPoint);
+    assert.ok(atomHover.includes('Atom ' + atomPoint.name), atomHover);
+    assert.match(atomHover, /Chain B\b/);
+    await leaveStage();
     await click(point, 'right');
     await click(point, 'middle');
     assert.equal(await readCard('B', '[data-picker-value]', 'value'), draft, 'camera buttons must not edit the draft');

@@ -332,6 +332,46 @@ def test_study_listing_tolerates_redirected_windows_output(monkeypatch):
     assert all(paper in output for paper in ("Stein & Imai", "Belloy et al.", "Rallis et al."))
 
 
+def test_partial_search_and_citations_survive_back_to_picker(tmp_path, monkeypatch):
+    block_live_calls(monkeypatch)
+    monkeypatch.setenv("RFD4_KEY_DIR", str(tmp_path / "keys"))
+    monkeypatch.setattr(cli.HotspotPreview, "start", lambda self: None)
+    pages, posted, fetched = [], [], []
+
+    def post(url, payload):
+        if payload["query"]["nodes"][0]["parameters"]["value"] == "P42345":
+            posted.append("P42345")
+            raise OSError("target unavailable")
+        return _post(posted)(url, payload)
+
+    def exchange(page):
+        page = page.partition("</form>")[0]
+        pages.append(page)
+        if len(pages) == 1:
+            return {"__action": [LONGEVITY_SEARCH_ACTION], "out_dir": [str(tmp_path)]}
+        if len(pages) in {2, 4}:
+            assert "Partial results" in page and "MTOR lookup failed" in page
+            assert "Satoh et al." in page and "Harrison et al." not in page
+            assert "Longevity research recommendations" in page and "MTOR (P42345)" not in page
+            assert "2 of 19 human targets" in page
+            if len(pages) == 4:
+                assert 'name="pick" value="1" checked' in page
+                return {"__nav": ["forward"], "pick": ["1"]}
+            return {"pick": ["1"]}
+        assert 'name="generate_with"' in page
+        if len(pages) == 3:
+            return {"__nav": ["review_selection"]}
+        assert len(pages) == 5
+        return {}
+
+    code = cli.main(
+        ["--ui"], post=post, get=_get, fetch=lambda row: fetched.append(row.entry_id) or b"data_X\n#\n",
+        exchange=exchange, read_line=refuse_prompt, read_json=lambda _: {},
+    )
+    assert code == 0 and len(pages) == 5
+    assert tuple(posted) == LONGEVITY_ACCESSIONS and fetched == ["4I5I"]
+
+
 def test_longevity_form_action_preserves_intent_and_has_no_disease_prerequisite(monkeypatch):
     monkeypatch.setattr(ui, "load_model_choices", lambda: {})
     html = ui.render_options(ui.OptionForm())

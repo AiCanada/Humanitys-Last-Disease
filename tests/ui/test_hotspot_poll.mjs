@@ -196,6 +196,77 @@ test("longevity reviews follow the selected question and evidence links open the
   assert.deepEqual(visible(), ["mammal"]);
 });
 
+function landingPage({retained, retry} = {}) {
+  const disease = {value: "", reportValidity() { return !this.required || !!this.value; }};
+  const catalog = {...events(), value: ""};
+  const formFields = {
+    'input[name="disease"]': disease, 'input[name="catalog"]': catalog,
+    'input[name="longevity_search"]': retry,
+  };
+  const files = {};
+  for (const name of ["target_structure", "structures_csv"]) {
+    files[name] = {files: []};
+    formFields[`input[type=file][name="${name}"]`] = files[name];
+  }
+  const clear = {checked: false};
+  if (retained) {
+    formFields[`input[type=hidden][name="${retained}"]`] = {value: "retained"};
+    formFields[`input[name="clear_${retained}"]`] = clear;
+  }
+  const button = name => ({tagName: "BUTTON", getAttribute: () => name, setAttribute() {}});
+  const nav = button("__nav"), longevity = button("__action"), action = button(null);
+  const page = harness({sections: {}, formFields, submitButtons: [nav, longevity, action]});
+  return {...page, disease, catalog, files, clear, nav, longevity, action};
+}
+
+test("the landing form accepts new and retained uploads, including replacements after clearing", () => {
+  for (const name of ["target_structure", "structures_csv"]) {
+    const {form, window, disease, files, clear, catalog} = landingPage({retained: name});
+    assert.equal(disease.required, false);
+    clear.checked = true;
+    form.emit("change", {target: clear});
+    assert.equal(disease.required, true);
+    files[name].files = [{}];
+    form.emit("change", {target: files[name]});
+    assert.equal(disease.required, false);
+    catalog.value = "catalog.json";
+    catalog.emit("input");
+    assert.equal(disease.required, true);
+    catalog.value = "";
+    catalog.emit("input");
+    assert.equal(disease.required, false);
+    files[name].files = [];
+    window.emit("pageshow", {persisted: false});
+    assert.equal(disease.required, true);
+  }
+});
+
+test("blank implicit Continue validates the disease while the longevity button bypasses it", () => {
+  const {form, disease, nav, longevity, action} = landingPage();
+  assert.equal(disease.required, true);
+  let prevented = false;
+  form.emit("submit", {submitter: nav, preventDefault() { prevented = true; }});
+  assert.equal(prevented, true);
+  assert.notEqual(action.textContent, "Processing");
+  form.emit("submit", {submitter: longevity, preventDefault() { assert.fail("longevity must accept a blank disease"); }});
+  assert.equal(longevity.textContent, "Processing");
+});
+
+test("an unchanged longevity retry accepts a blank disease, a fresh file switches Continue to imports", () => {
+  const retry = {value: "with_uploads"};
+  const {form, files, disease} = landingPage({retained: "structures_csv", retry});
+  assert.equal(disease.required, false);
+  assert.equal(retry.disabled, false);
+  files.target_structure.files = [{}];
+  form.emit("change", {target: files.target_structure});
+  assert.equal(retry.disabled, true);
+  assert.equal(disease.required, false);
+  files.target_structure.files = [];
+  form.emit("change", {target: files.target_structure});
+  assert.equal(retry.disabled, false);
+  assert.equal(landingPage({retry: {value: "yes"}}).disease.required, false);
+});
+
 function confirmationPage() {
   const accept = {type: "hidden", name: "accept", value: "count"};
   const countFields = Array.from({length: 3}, (_, index) => ({
@@ -363,6 +434,8 @@ test("one click selects ready cards, another clears only those selections, and c
   page.recommend.emit("click");
   assert.deepEqual(selected(), ["study-a", "file-e", "study-h"]);
   assert.match(page.recommendationStatus.textContent, /2 of 9 cards/);
+  assert.match(page.recommendationStatus.textContent, /1 included without hotspots/);
+  assert.match(card("C").status.textContent, /Included in the generation batch/);
   assert.equal(card("A").querySelector("[data-citation-review]").checked, true);
   assert.equal(card("C").without.checked, true);
   assert.equal(card("D").draft.value, "retained-view|42");
@@ -373,6 +446,8 @@ test("one click selects ready cards, another clears only those selections, and c
   assert.equal(page.recommend["aria-pressed"], "false");
   assert.equal(page.recommend.textContent, "Select recommended hotspots");
   assert.match(page.recommendationStatus.textContent, /cleared 2 recommendations/i);
+  assert.match(page.recommendationStatus.textContent, /1 included without hotspots/);
+  assert.match(card("C").status.textContent, /Included in the generation batch/);
   assert.equal(card("A").querySelector("[data-citation-review]").checked, true);
   assert.equal(card("C").without.checked, true);
   assert.equal(card("D").draft.value, "retained-view|42");

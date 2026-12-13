@@ -79,7 +79,7 @@ class Element {
   }
 
   focus() {}
-  setAttribute() {}
+  setAttribute(name, value) { this[name] = String(value); }
   dispatchEvent(event) { this.emit(event.type); }
   getContext() { return {drawImage: () => { this.copied = true; }}; }
 }
@@ -93,15 +93,17 @@ function makeCard(name, mode = "pick") {
   card.selectors.set('input[name="hotspot_none"]', none);
   card.selectors.set("[data-picker-display]", new Element("label", {hidden: true}));
   card.selectors.set("[data-picker-ribbons]", new Element("input", {checked: true}));
+  card.selectors.set("[data-picker-atomic]", new Element("button", {hidden: true}));
   const stage = new Element("div", {hidden: true});
   for (const [selector, element] of [
     [".hotspot-picker-stage", stage], [".hotspot-picker-help", new Element("p")], ["summary", new Element("summary")],
-    ...["status", "summary", "list", "preview", "inspection", "evidence", "tools", "opt-in", "granularity-label", "radius-label", "value",
+    ...["status", "summary", "list", "preview", "tooltip", "inspection", "evidence", "tools", "opt-in", "granularity-label", "radius-label", "value",
       "inspection-radius-label", "set", "add", "remove", "focus", "undo", "clear", "use", "reset", "retry"].map(key => [
       `[data-picker-${key}]`, new Element("div", {hidden: key !== "status", disabled: true}),
     ]),
     ["[data-picker-granularity]", new Element("select", {value: "atom"})],
     ["[data-picker-legend]", new Element("div")],
+    ["[data-picker-atomic-legend]", new Element("div")],
     ["[data-picker-radius]", new Element("select", {value: "4"})],
     ["[data-picker-inspection-radius]", new Element("select", {value: "0"})],
   ]) detail.selectors.set(selector, element);
@@ -195,6 +197,8 @@ function harness(...cards) {
         getRenderer() { return {getContext: () => ({canvas: this.rendererCanvas})}; },
         getView() { return [...this.camera]; },
         setView(camera) { this.camera = [...camera]; },
+        setBackgroundColor(color, alpha) { this.background = {color, alpha}; },
+        setViewStyle(style) { this.shading = style.style; },
         render() {}, resize() {}, zoom() {}, show() {},
         zoomTo(selection) { this.framed = this.displayed.filter(selection.predicate ?? (() => true)).map(a => a.serial); },
         setStyle(selection, style) {
@@ -233,7 +237,7 @@ function harness(...cards) {
   runInNewContext(secondaryScript, context, {filename: "secondary_structure.py#SECONDARY_STRUCTURE_SCRIPT"});
   runInNewContext(script, context, {filename: "hotspot_view.py#PICKER_SCRIPT"});
   return {
-    requests, viewers, compare, panel,
+    requests, viewers, compare, panel, vendor: context.$3Dmol,
     async open(card) { card.detail.open = true; await settle(); },
     expire() {
       const timer = timers.values().next().value;
@@ -395,6 +399,31 @@ test("ribbon display preserves picks, camera and inspection while switching view
   radius.emit("change");
   assert.equal(viewer.shapes.size, ribbonCount + 1);
   viewer.camera[0] = 11;
+  const detail = a.control("atomic");
+  assert.equal(detail["aria-pressed"], "false");
+  detail.emit("click");
+  assert.equal(detail["aria-pressed"], "true");
+  assert.equal(a.control("legend").hidden, true);
+  assert.equal(a.control("atomic-legend").hidden, false);
+  assert.equal(viewer.shapes.size, ribbonCount + 1);
+  const sheet = [...viewer.shapes].find(shape => shape.mesh);
+  assert.equal(sheet.style.color, 0x50b9d6);
+  assert.equal(sheet.style.opacity, 1, "the alternate sheet stays solid behind selectable atoms");
+  assert.equal(rendered[0].style.sphere.color, "#5097bb");
+  assert.equal(rendered[0].style.sphere.scale, scale);
+  assert.equal(rendered[0].style.stick.colorfunc(rendered[0]), 0xc6d6e3);
+  assert.equal(rendered[1].style.sphere.color, "#ea781c");
+  assert.equal(rendered[2].style.sphere.color, "#7b4aa8");
+  assert.equal(viewer.camera[0], 11);
+  assert.equal(a.control("value").value, data.view_id + "|1");
+  toggle();
+  assert.equal(a.control("atomic-legend").hidden, true);
+  assert.equal(viewer.shapes.size, 1);
+  toggle();
+  detail.emit("click");
+  assert.equal(a.control("atomic-legend").hidden, true);
+  assert.equal(a.control("legend").hidden, false);
+  assert.equal([...viewer.shapes].find(shape => shape.mesh).style.color, 0x0072b2);
   toggle();
   assert.equal(a.control("legend").hidden, true);
   assert.equal(a.control("display").hidden, false);
@@ -420,6 +449,203 @@ test("ribbon display preserves picks, camera and inspection while switching view
   assert.equal(viewer.shapes.size, 0);
   toggle();
   assert.equal(viewer.shapes.size, ribbonCount);
+});
+
+test("Alternate Display works without ribbons and follows its preview across renderer reuse", async () => {
+  const a = makeCard("a"), b = makeCard("b");
+  const mock = harness(a, b);
+  const open = async (card, model) => {
+    await mock.open(card);
+    await mock.answer(mock.requests.at(-1), model);
+  };
+  await open(a, fixture("a"));
+  const viewer = mock.viewers[0], detail = a.control("atomic");
+  assert.equal(detail.hidden, false);
+  assert.equal(b.control("atomic").hidden, true);
+  const oxygen = viewer.displayed.at(-1);
+  const original = oxygen.style;
+  detail.emit("click");
+  assert.equal(a.control("atomic-legend").hidden, true);
+  assert.equal(oxygen.style.sphere.colorfunc(oxygen), 0xff4b4f);
+  assert.equal(viewer.shading, "ambientOcclusion");
+  assert.match(viewer.mount.style.background, /radial-gradient/);
+  assert.equal(viewer.background.alpha, 0);
+  assert.equal(mock.requests.length, 1);
+  detail.emit("click");
+  assert.deepEqual(oxygen.style, original);
+  assert.equal(viewer.mount.style.background, "");
+  detail.emit("click");
+  await open(b, fixture("b"));
+  assert.equal(mock.viewers.length, 1);
+  assert.equal(detail.hidden, true);
+  assert.equal(b.control("atomic").hidden, false);
+  assert.equal(b.control("atomic")["aria-pressed"], "false");
+  assert.equal(viewer.mount.style.background, "");
+  assert.deepEqual(viewer.background, {color: 0xffffff, alpha: 1});
+  assert.equal(viewer.shading, undefined);
+  await open(a, fixture("a"));
+  assert.equal(detail["aria-pressed"], "true");
+  assert.match(viewer.mount.style.background, /radial-gradient/);
+  await open(b, fixture("b"));
+  await open(a, fixture("a", {sha256: "f".repeat(64)}));
+  assert.equal(detail["aria-pressed"], "false");
+  assert.equal(viewer.mount.style.background, "");
+});
+
+function gridFixture() {
+  const model = fixture("a");
+  model.rendered = Array.from({length: 256}, (_, serial) => ({
+    serial, resi: serial < 192 ? 1 : 2, atom: "C" + serial, resn: "TST", lchain: "B", elem: "C",
+    x: 2 * (serial % 8) - 10, y: 2 * ((serial >> 3) % 8) - 6, z: 2 * (serial >> 6) - 3,
+  }));
+  model.data.atoms = model.rendered.map(p => [p.serial, p.resi, p.atom, p.resn, p.x, p.y, p.z, p.lchain]);
+  return model;
+}
+
+test("area grid returns exactly the direct-distance selection across cells and negative coordinates", async () => {
+  const card = makeCard("a");
+  const mock = harness(card);
+  const model = gridFixture();
+  await mock.open(card);
+  await mock.answer(mock.requests[0], model);
+  const mode = card.control("granularity");
+  mode.value = "area";
+  mode.emit("change");
+  for (const distance of [2, 3, 4, 5, 6, 8]) {
+    card.control("radius").value = String(distance);
+    for (const serial of [0, 85, 165, 255]) {
+      const p = model.rendered[serial];
+      const expected = model.rendered.filter(q =>
+        (p.x - q.x) ** 2 + (p.y - q.y) ** 2 + (p.z - q.z) ** 2 <= distance ** 2);
+      mock.viewers[0].pick(serial);
+      assert.equal(card.control("value").value, model.data.view_id + "|" + expected.map(q => q.serial).join(","));
+      card.control("clear").emit("click");
+    }
+  }
+});
+
+test("a single edit reuses marker meshes, and drag events draw only the final camera per frame", async () => {
+  const card = makeCard("a");
+  const mock = harness(card);
+  const layers = new Set(), frames = [];
+  let spheres = 0, raycasts = 0;
+  mock.vendor.GLShape = class {
+    points = [];
+    addSphere({center}) { this.points.push(center); spheres++; }
+    globj(group) { group.add(this); }
+    removegl(group) { assert.ok(group.delete(this), "only active meshes are removed"); }
+  };
+  const create = mock.vendor.createViewer;
+  mock.vendor.createViewer = mount => {
+    const viewer = create(mount);
+    const add = viewer.addModel.bind(viewer);
+    return Object.assign(viewer, {
+      modelGroup: layers, isDragging: false,
+      addModel: cif => ({...add(cif), getRadiusFromStyle: () => 0.6}),
+      show() { frames.push(this.camera[0]); },
+      handleHoverSelection() { raycasts++; },
+    });
+  };
+  const model = gridFixture();
+  await mock.open(card);
+  await mock.answer(mock.requests[0], model);
+  const viewer = mock.viewers[0];
+  const mode = card.control("granularity");
+  mode.value = "residue";
+  mode.emit("change");
+  viewer.pick(0);
+  await settle();
+  const count = () => [...layers].reduce((total, layer) => total + layer.points.length, 0);
+  assert.equal(count(), 192);
+  const old = [...layers];
+  spheres = 0;
+  mode.value = "atom";
+  mode.emit("change");
+  viewer.pick(201);
+  await settle();
+  assert.equal(count(), 193);
+  assert.equal(spheres, 1);
+  assert.ok(old.every(layer => layers.has(layer)));
+  viewer.pick(3);
+  await settle();
+  assert.equal(count(), 192);
+  assert.ok(old.some(layer => layers.has(layer)), "deletion retains unaffected batches");
+  card.control("undo").emit("click");
+  await settle();
+  assert.equal(count(), 193);
+  frames.length = 0;
+  viewer.isDragging = true;
+  for (let i = 1; i <= 10; i++) {
+    viewer.camera[0] = i;
+    viewer.show();
+    viewer.handleHoverSelection();
+  }
+  await settle();
+  assert.deepEqual(frames, [10]);
+  assert.equal(raycasts, 0);
+  viewer.isDragging = false;
+  viewer.handleHoverSelection();
+  assert.equal(raycasts, 1);
+  card.detail.open = false;
+  await settle();
+  assert.equal(layers.size, 0, "closing the card releases all marker geometry");
+});
+
+test("mouse hover follows the pointer and matches inspection without changing a draft", async () => {
+  const card = makeCard("a");
+  const mock = harness(card);
+  const model = fixture("a");
+  const contextAtom = {serial: 2148, atom: "C4'", chain: "E", lchain: "E", resn: "DA", resi: 32,
+    elem: "C", x: 5, y: 2, z: 1};
+  model.rendered.push(contextAtom);
+  const expected = "Atom C4' · Chain E · Residue DA 32 · Element C · Atom-table row 2149";
+  const tooltip = card.control("tooltip");
+  Object.assign(card.stage, {clientWidth: 400, clientHeight: 260, clientLeft: 1, clientTop: 1,
+    getBoundingClientRect: () => ({left: 10, top: 20})});
+  Object.assign(tooltip, {offsetWidth: 220, offsetHeight: 48});
+  await mock.open(card);
+  await mock.answer(mock.requests[0], model);
+  const viewer = mock.viewers[0];
+  viewer.pick(0);
+  const draft = card.control("value").value;
+  const mode = card.control("granularity");
+  const mouse = {pointerType: "mouse", clientX: 30, clientY: 55};
+  for (const action of ["atom", "residue", "area", "inspect"]) {
+    mode.value = action;
+    mode.emit("change");
+    card.stage.emit("pointerenter", mouse);
+    viewer.setHover(contextAtom);
+    await settle();
+    assert.equal(tooltip.hidden, false);
+    assert.equal(tooltip.textContent, expected);
+    assert.equal(card.control("inspection").hidden, true);
+    assert.equal(card.control("preview").hidden, true, "a context atom never selects an area");
+    const upperLeft = tooltip.style.transform;
+    card.stage.emit("pointermove", {...mouse, clientX: 404, clientY: 275});
+    await settle();
+    assert.notEqual(tooltip.style.transform, upperLeft);
+    const [x, y] = tooltip.style.transform.match(/-?\d+/g).map(Number);
+    assert.ok(x >= 0 && x + tooltip.offsetWidth <= card.stage.clientWidth);
+    assert.ok(y >= 0 && y + tooltip.offsetHeight <= card.stage.clientHeight);
+    viewer.setHover(null);
+    assert.equal(tooltip.hidden, true);
+    assert.equal(card.control("value").value, draft);
+    assert.equal(card.control("use").checked, false);
+  }
+  viewer.pick(2148);
+  assert.equal(card.control("inspection").textContent, expected);
+  card.stage.emit("pointermove", mouse);
+  viewer.setHover(model.rendered[0]);
+  assert.match(tooltip.textContent, /Atom N · Chain Q \(label B\)/);
+  assert.equal(card.control("inspection").textContent, expected, "hover does not displace pinned details");
+  card.stage.emit("pointerleave", mouse);
+  await settle();
+  assert.equal(tooltip.hidden, true);
+  assert.equal(card.control("inspection").textContent, expected);
+  card.stage.emit("pointerenter", {...mouse, pointerType: "touch"});
+  viewer.setHover(contextAtom);
+  assert.equal(tooltip.hidden, true, "a tap does not leave a floating label");
+  assert.equal(card.control("value").value, draft);
 });
 
 test("Area hover previews the exact change without editing or opting in", async () => {

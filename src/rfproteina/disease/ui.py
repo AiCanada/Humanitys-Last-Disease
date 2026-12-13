@@ -140,6 +140,7 @@ from rfproteina.disease.screen_selection import PROTEIN
 from rfproteina.disease.screen_selection import Choice as ScreenChoice
 from rfproteina.disease.secondary_structure import secondary_structure_view
 from rfproteina.disease.shards import GENERATION_MODELS
+from rfproteina.disease.structure_csv import read_structure_ids
 from rfproteina.disease.structure_view import (
     StructureTrio,
     catalog_entry,
@@ -236,6 +237,10 @@ class StepBackError(Exception):
     def __init__(self, target: int) -> None:
         super().__init__(f"Go back to panel step {target}.")
         self.target = target
+
+
+class ReviewSelectionError(Exception):
+    """Reopen the current run's structure checklist without replaying earlier steps."""
 
 
 class ReturnToStartError(Exception):
@@ -344,6 +349,13 @@ h2 { margin: 0 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em;
   text-transform: uppercase; color: #3d4a57; }
 /* Short fields pair up inside a panel, and drop to one per row below the breakpoint. */
 .row { display: grid; gap: 0 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+/* Keep both file controls level when a caption wraps. Two extra tracks hold
+   a retained filename list and its Clear checkbox after a validation error. */
+.row.uploads { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.uploads > div { display: grid; grid-row: span 5; grid-template-rows: subgrid;
+  min-width: 0; overflow-wrap: anywhere; }
+.uploads label.field { display: grid; grid-row: span 3; grid-template-rows: subgrid; }
+.uploads input[type=file] { display: block; width: 100%; min-width: 0; max-width: 100%; }
 /* Local workers and Remote workers each pair a dropdown with its own custom
    counter. The captions are different lengths -- "Local workers (structures to
    bind, locally)" wraps to a second line in half a panel and "Custom local
@@ -374,6 +386,9 @@ h2 { margin: 0 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em;
 .llm > select { grid-column: 2; grid-row: 2; margin-top: 0; }
 .llm-actions { grid-column: 3; grid-row: 2; display: flex; gap: 6px;
   align-items: center; margin: 0; }
+@media (max-width: 375px) {
+  .panel-api .llm-actions { flex-direction: column; }
+}
 .llm-saved { grid-column: 1; grid-row: 3; margin: 0; }
 label.field { display: block; margin: 0 0 9px; font-weight: 600; font-size: 13px; }
 label.field span, .hint, .llm-saved { display: block; font-weight: 400; color: #52616e;
@@ -472,8 +487,7 @@ button { margin: 4px 0 0; padding: 10px 18px; border: 0; border-radius: 8px;
 button[disabled], button[aria-busy="true"] { background: #5c756c; cursor: progress; }
 /* Back and Forward stay visibly secondary to the step's own action. */
 button.nav { margin-right: 8px; background: #e3e9ef; color: #26323d; }
-/* Every page. The action stays last in the form, and the row places Back,
-   Forward, and that action beside the title. */
+/* The page action stays last in the form, directly below the title visually. */
 form.landing { display: grid; grid-template-columns: 1fr auto; align-items: center;
   column-gap: 12px; }
 form.landing > h1 { grid-column: 1; grid-row: 1; margin: 0 0 12px; }
@@ -492,6 +506,15 @@ form.landing > :not(h1):not(.page-actions-top) { grid-column: 1 / -1; }
 .title-row > h1.wordmark { grid-column: 1; justify-self: start; margin: 0;
   padding: 0; text-align: left; background: none; box-shadow: none; }
 .title-row > .project-name { grid-column: 2; margin: 0; text-align: center; }
+.step-nav { grid-column: 3; justify-self: end; display: flex; gap: 8px; }
+.step-nav button.nav { margin: 0; padding: 7px 12px; font-size: 14px; border: 1px solid #b7c3ce; }
+.step-nav button:enabled:hover { background: #d1e4f4; }
+.step-nav button:focus-visible { outline: 2px solid #126891; outline-offset: 2px; }
+.step-nav button:disabled { background: #edf1f5; color: #596979; border-color: #d0d9e1; cursor: not-allowed; }
+@media (max-width: 900px) {
+  .title-row { grid-template-columns: 1fr; row-gap: 12px; }
+  .title-row > .project-name, .title-row > .step-nav { grid-column: 1; justify-self: start; }
+}
 .wordmark-main, .wordmark-bar, .title-row > .project-name {
   font-family: "Russo One", Impact, Haettenschweiler, sans-serif;
   font-style: normal; font-weight: 400; letter-spacing: 0.02em; line-height: 0.95;
@@ -639,6 +662,27 @@ _PAGE_SCRIPT = """
   }
   var notice = document.querySelector(".notice");
   var diseaseBox = form.querySelector('input[name="disease"]');
+  if (diseaseBox) {
+    var catalog = form.querySelector('input[name="catalog"]');
+    var retry = form.querySelector('input[name="longevity_search"]');
+    function syncDiseaseRequirement() {
+      var uploads = ["target_structure", "structures_csv"];
+      var fresh = uploads.some(function (name) {
+        return form.querySelector('input[type=file][name="' + name + '"]').files.length > 0;
+      });
+      var retained = uploads.some(function (name) {
+        return form.querySelector('input[type=hidden][name="' + name + '"]') &&
+          !form.querySelector('input[name="clear_' + name + '"]').checked;
+      });
+      // A new file starts an import. The dedicated search button can still combine both sources.
+      if (retry) retry.disabled = fresh;
+      diseaseBox.required = Boolean(catalog.value.trim()) || !(fresh || retained || retry);
+    }
+    syncDiseaseRequirement();
+    catalog.addEventListener("input", syncDiseaseRequirement);
+    form.addEventListener("change", syncDiseaseRequirement);
+    window.addEventListener("pageshow", syncDiseaseRequirement);
+  }
   // Only the disease page scrolls to its notice. Other pages keep their own
   // notice lower down, and jumping there hides the new step.
   if (notice && diseaseBox) {
@@ -714,7 +758,7 @@ _PAGE_SCRIPT = """
   var usedRecommendations = false;
   var batchSelections = new Map();
   var cardStates = new Map();
-  var counts = {ready: 0, selected: 0, protected: 0, pending: 0, unavailable: 0};
+  var counts = {ready: 0, selected: 0, without: 0, protected: 0, pending: 0, unavailable: 0};
   var failedPolls = 0;
   var initialRevision = hotspotPanel && hotspotPanel.getAttribute("data-hotspot-revision");
   var hotspotRevision = digits(initialRevision) ? Number(initialRevision) : -1;
@@ -723,7 +767,8 @@ _PAGE_SCRIPT = """
     var draft = card.querySelector("[data-picker-value]");
     var declined = card.querySelector("[data-hotspot-declined]");
     if (!without || !draft || !declined) return "unavailable";
-    if (without.checked || draft.value || (choice && declined.value.split(" ").includes(choice.value))) {
+    if (without.checked) return "without";
+    if (draft.value || (choice && declined.value.split(" ").includes(choice.value))) {
       return "protected";
     }
     if (choice && choice.checked) return "selected";
@@ -740,10 +785,8 @@ _PAGE_SCRIPT = """
       return batchSelections.has(card) ? "Recommended site selected with the batch." :
         "Recommended site selected individually. Clearing the batch keeps it.";
     }
+    if (state === "without") return "Without hotspots. Included in the generation batch.";
     if (state === "protected") {
-      if (card.querySelector('input[name="hotspot_none"]').checked) {
-        return "Without hotspots. Batch selection will skip this structure.";
-      }
       var picked = card.querySelector("[data-picker-value]").value;
       var checked = card.querySelector("[data-hotspot-choice]:checked");
       if (picked) {
@@ -752,7 +795,7 @@ _PAGE_SCRIPT = """
         return checked ? "Site selected. Your 3D edits are still a draft." :
           "3D draft saved on this page. Check Use picked atoms to apply it.";
       }
-      return checked ? "Manual selection preserved. Batch selection will skip this structure." :
+      return checked ? "Included in the generation batch with your manual selection." :
         "Recommendation declined. Select it individually to restore it.";
     }
     var outcome = card.querySelector("[data-hotspot-outcome]")?.getAttribute("data-hotspot-outcome");
@@ -779,7 +822,7 @@ _PAGE_SCRIPT = """
     var id = choice && choice.value;
     if (previous) counts[previous.state]--;
     counts[state]++;
-    var changed = previous && state !== "selected" && state !== "protected" &&
+    var changed = previous && state !== "selected" && state !== "protected" && state !== "without" &&
       (previous.changed || (previous.state === "selected" && previous.id !== id));
     cardStates.set(card, {state: state, id: id, changed: Boolean(changed)});
     if (state !== "selected" || batchSelections.get(card) !== id) batchSelections.delete(card);
@@ -806,6 +849,7 @@ _PAGE_SCRIPT = """
     var text = (message ? message + " " : "") + counts.ready + " ready · " +
       counts.selected + " already selected · " + counts.protected + " protected · " +
       counts.pending + " pending · " + counts.unavailable + " unavailable";
+    if (counts.without) text += " · " + counts.without + " included without hotspots";
     if (recommendationStatus.textContent !== text) recommendationStatus.textContent = text;
     recommendButton.disabled = !active && !counts.ready;
   }
@@ -1036,7 +1080,8 @@ _PAGE_SCRIPT = """
     // Keyboard submission can reach Continue through a formnovalidate button.
     var activeCount = generationsPerStructure && Array.from(countFields).includes(document.activeElement) ?
       document.activeElement : generationsPerStructure;
-    if (activeCount && pressed === action && !activeCount.reportValidity()) {
+    if (pressed === action && ((activeCount && !activeCount.reportValidity()) ||
+        (diseaseBox && !diseaseBox.reportValidity()))) {
       event.preventDefault();
       return;
     }
@@ -1590,6 +1635,13 @@ class OptionForm:
     target: tuple[str, ...] = ()
     longevity_search: bool = False
     generation_report: ReportForm = DEFAULT_REPORT_FORM
+    additional_structures: tuple[str, ...] = ()
+    structures_csv: str | None = None
+
+    @property
+    def target_structures(self) -> tuple[str, ...]:
+        """Retain the original single-file field for callers that pass one path."""
+        return ((self.target_structure,) if self.target_structure else ()) + self.additional_structures
 
 
 def wants_option_ui(incoming: list[str]) -> bool:
@@ -1660,8 +1712,9 @@ class OptionPanel:
         self._ahead: list[dict[str, list[str]]] = []
         #: True once the run has written files, which closes Back and Forward.
         self._sealed = False
-        #: The first page to draw after Return to start. None uses the launch flags.
+        #: The landing draft to show after Back or Return to start.
         self._landing_override: OptionForm | None = None
+        self._review_draft: tuple[int, _InferenceRetry] | None = None
         #: Model ids chosen on the landing page during this run. Empty keeps the env or saved choice.
         self._chat_models: dict[str, str] = {}
         #: Listed models chosen on the research page. None keeps one model per provider.
@@ -1688,10 +1741,6 @@ class OptionPanel:
     def collect(self, incoming: list[str], parser: argparse.ArgumentParser) -> list[str]:
         """Show the option panel and return the argv the rest of the program parses."""
         cleaned = [item for item in incoming if item != "--ui"]
-        if self._landing_override is not None:
-            current = self._landing_override
-            self._landing_override = None
-            return self._until_named(current, "")
         return self._until_named(_form_from_namespace(parser.parse_args(cleaned)), "")
 
     def replace_disease(self, args: argparse.Namespace, notice: str) -> list[str]:
@@ -1707,6 +1756,11 @@ class OptionPanel:
         file_steps = 0
         refused = 0
         while True:
+            # Earlier folder searches and retries can be replayed invisibly.
+            # Only consume the draft when we reach the page being shown again.
+            if self._landing_override is not None and len(self._answers) == len(self._replay):
+                current = self._landing_override
+                self._landing_override = None
             if not notice and self._key_store_error:
                 notice = self._key_store_error
             fields = self.ask(
@@ -1788,9 +1842,14 @@ class OptionPanel:
             refused = 0
             where = ""
             hosts_text = None
-            if form.longevity_search or form.disease or form.catalog:
+            imports_only = not form.catalog and (form.target_structures or form.structures_csv)
+            if form.longevity_search or form.disease or imports_only:
                 return to_argv(form)
             notice = "Enter the scientific or medical name of the disease."
+            if form.catalog:
+                notice += " A catalog needs a disease name."
+            else:
+                notice += " You can also upload structures or a CSV."
             current = form
 
     def confirm_disease(
@@ -1853,6 +1912,7 @@ class OptionPanel:
         focus: BiologicalFocus | None = None,
         search_context: str = "",
         longevity_targets: Mapping[str, LongevityTarget] | None = None,
+        reviewing: set[StructureOption] | None = None,
     ) -> tuple[str, bool, str | None, list[str]]:
         """Structure ticks, plus the model ticks and the question box.
 
@@ -1876,9 +1936,11 @@ class OptionPanel:
                 focus=focus,
                 search_context=search_context,
                 longevity_targets=longevity_targets,
-            )
+                reviewing=reviewing,
+            ),
+            review_forward=reviewing is not None,
         )
-        action = _first(fields, "next") or "download"
+        action = "download" if reviewing is not None else _first(fields, "next") or "download"
         if action not in STRUCTURE_ACTIONS:
             known = ", ".join(STRUCTURE_ACTIONS)
             raise ValueError(f"Unknown structure action {action!r}. Expected one of {known}.")
@@ -2030,7 +2092,10 @@ class OptionPanel:
         self._key_store_error = ""
         print("Saved encrypted API keys for the next run.")
 
-    def ask(self, html: str, *, confirmation_nonce: str | None = None) -> dict[str, list[str]]:
+    def ask(
+        self, html: str, *, confirmation_nonce: str | None = None,
+        review_back: bool = False, review_forward: bool = False,
+    ) -> dict[str, list[str]]:
         """Return the submitted form, replaying an earlier answer after a Back.
 
         Tests pass an exchange and never open a browser. A page the user has
@@ -2045,7 +2110,10 @@ class OptionPanel:
         ahead = index < len(self._ahead) and not self._sealed
         remembered = self._ahead[index] if ahead else None
         fields = self._show(
-            with_nav(html, back=index > 0 and not self._sealed, forward=remembered is not None),
+            with_nav(
+                html, back=index > 0 and not self._sealed, forward=review_forward or remembered is not None,
+                review_back=review_back,
+            ),
             index,
             confirmation_nonce=confirmation_nonce,
         )
@@ -2058,6 +2126,11 @@ class OptionPanel:
             raise ReturnToStartError()
         if move == "fresh":
             raise RestartFreshError()
+        if review_back and move in {"review_selection", "back"}:
+            # A navigation submit also carries the hidden accept field. Never
+            # treat that as confirmation, or keep it for history replay.
+            self._answers.append({})
+            return fields
         if self._sealed:
             move = ""
         if move == "back" and index > 0:
@@ -2186,6 +2259,7 @@ class OptionPanel:
         self._key_store_error = ""
 
     def _unseal(self) -> None:
+        self._review_draft = None
         self._sealed = False
         if self._session is not None:
             self._session.unseal()
@@ -2196,12 +2270,11 @@ class OptionPanel:
             self._session.clear_closing()
 
     def seal(self) -> None:
-        """Stop offering Back, because the run has started writing files.
+        """Stop replaying earlier answers once the run has started writing files.
 
         Going back replays the earlier answers by restarting the run, which would
-        download every selected structure again. Navigation therefore closes as
-        soon as the first file is written, and a browser Back lands on the page
-        being shown instead of rewinding.
+        download every selected structure again. Confirmation uses a dedicated
+        route back to the current run's checklist. Browser history stays sealed.
         """
         self._sealed = True
         if self._session is not None:
@@ -2240,6 +2313,9 @@ class OptionPanel:
         try:
             retry = None
             report_error = ""
+            if self._review_draft is not None:
+                generations_per_structure, retry = self._review_draft
+                self._review_draft = None
             for attempt in range(self.MAX_REFUSED):
                 confirmation_nonce = secrets.token_hex(16) if self._exchange is None else None
                 revision, cards = preview.snapshot_with_revision() if preview is not None else (-1, None)
@@ -2262,8 +2338,29 @@ class OptionPanel:
                         confirmation_nonce=confirmation_nonce,
                     ),
                     confirmation_nonce=confirmation_nonce,
+                    review_back=self._sealed,
                 )
                 self.generation_report = self.generation_report.posted(fields)
+                if self._sealed and _first(fields, "__nav") in {"review_selection", "back"}:
+                    # Keep editable fields for returning rows, never the confirmation.
+                    # Invalid edits must not prevent Back from leaving the page.
+                    try:
+                        model = generation_model_from_fields(fields, modified=modified)
+                        workers = WorkerChoice(
+                            local=_workers_from_fields(fields),
+                            remote=_workers_from_fields(fields, field="remote_workers", label="Remote workers"),
+                        )
+                    except ValueError:
+                        model = "modified" if modified else "original"
+                        workers = WorkerChoice(local=local_workers, remote=remote_workers)
+                    try:
+                        count_value = int(_first(fields, "generations_per_structure"))
+                    except ValueError:
+                        count_value = generations_per_structure
+                    self._review_draft = (
+                        max(0, count_value), _inference_draft(fields, model, workers, preview),
+                    )
+                    raise ReviewSelectionError()
                 accepted = _checked(fields, "accept")
                 model = generation_model_from_fields(fields, modified=modified)
                 workers = WorkerChoice(
@@ -2347,6 +2444,10 @@ class OptionPanel:
         self._ahead = list(self._answers)
         self._replay = self._answers[:target]
         self._answers = []
+        if 0 <= target < len(self._ahead):
+            previous = self._ahead[target]
+            if "target_structure" in previous or "structures_csv" in previous:
+                self._landing_override = draft_from_fields(previous)
 
     def _show(self, html: str, index: int, *, confirmation_nonce: str | None = None) -> dict[str, list[str]]:
         if self._exchange is not None:
@@ -3514,14 +3615,18 @@ def render_options(
     this machine while the notice asked for a remote name. ``slots`` are the saved
     keys. Each one is shown as ***** beside the model it is sent with.
     """
-    uploaded = ""
-    if form.target_structure:
-        # A file input cannot be pre-filled, so the chosen path rides along hidden. A
-        # newly chosen file is sent before it and therefore wins.
-        uploaded = (
-            f'<input type="hidden" name="target_structure" value="{_esc(form.target_structure)}">\n'
-            f"<span>{_esc(form.target_structure)}</span>"
+    def retained_uploads(name: str, paths: Sequence[str]) -> str:
+        if not paths:
+            return ""
+        inputs = "".join(f'<input type="hidden" name="{name}" value="{_esc(path)}">' for path in paths)
+        names = ", ".join(_esc(Path(path).name) for path in paths)
+        return (
+            f'{inputs}<span>Selected: {names}</span>'
+            f'<label><input type="checkbox" name="clear_{name}" value="yes"> Clear saved selection</label>'
         )
+
+    uploaded = retained_uploads("target_structure", form.target_structures)
+    csv_upload = retained_uploads("structures_csv", (form.structures_csv,) if form.structures_csv else ())
     derived, derived_names = _where(form.hosts)
     where = where if where in dict(_WHERE) else derived
     remote_names = derived_names if hosts_text is None else hosts_text
@@ -3537,7 +3642,9 @@ def render_options(
     if form.run:
         carried += '<input type="hidden" name="run" value="yes">\n'
     if form.longevity_search:
-        carried += '<input type="hidden" name="longevity_search" value="yes">\n'
+        mode = "with_uploads" if uploaded or csv_upload else "yes"
+        carried += f'<input type="hidden" name="longevity_search" value="{mode}">\n'
+    disease_required = " required" if form.catalog or not (form.longevity_search or uploaded or csv_upload) else ""
     carried += _carried_screening(form)
     carried += _carried_research(form)
     kept_structures = ""
@@ -3572,8 +3679,8 @@ def render_options(
 <h2>Disease</h2>
 <div class="row">
 <label class="field">Disease or Biological Condition
-<input type="text" name="disease" value="{_esc(form.disease or "")}"{"" if form.longevity_search else " required"}>
-<span>Scientific or medical name.</span>
+<input type="text" name="disease" value="{_esc(form.disease or "")}"{disease_required}>
+<span>Leave blank to use just the files or identifiers below.</span>
 </label>
 <label class="field">Catalog JSON
 <input type="text" name="catalog" value="{_esc(form.catalog or "")}">
@@ -3582,10 +3689,18 @@ def render_options(
 </div>
 <p class="hint">For aging research, choose <strong>{_esc(LONGEVITY_SEARCH_LABEL)}</strong>.
 You can leave the disease field blank.</p>
+<div class="row uploads">
+<div><label class="field">Upload Individual Custom Disease to Investigate - Atomic level Shape .PDB .CIF files
+<input type="file" name="target_structure" accept=".pdb,.cif,.PDB,.CIF" multiple>
+<span>Choose one or more PDB or CIF files.</span></label>
+{uploaded}</div>
+<div><label class="field">Upload structure IDs (CSV)
+<input type="file" name="structures_csv" accept=".csv,.CSV,text/csv">
+<span>First column only, one PDB ID, AlphaFold ID or UniProt accession per row. A header is optional.
+UniProt accessions request the published AlphaFold F1 model.</span></label>
+{csv_upload}</div>
+</div>
 <div class="row">
-<label class="field">Upload Individual Custom Disease to Investigate - Atomic level Shape .PDB .CIF files
-<input type="file" name="target_structure" accept=".pdb,.cif,.PDB,.CIF">
-{uploaded}</label>
 <div class="ticks">
 <label><input type="checkbox" name="confirm_inference" value="yes"{_on(form.confirm_inference)}>
 Confirm inference without another prompt (useful for uploaded targets)</label>
@@ -4468,6 +4583,7 @@ def _render_hotspot_cards(
         ' <button type="button" class="nav" data-hotspot-clear-recommended hidden>Clear recommended hotspots</button>'
         '<p class="hint" role="status" aria-atomic="true" data-hotspot-recommendation-status></p>'
         '<p class="hint">Select ready recommendations, then click again to clear them. '
+        'This changes only the recommended sites. Structures without hotspots stay in the generation batch. '
         'Manual choices, 3D drafts and declined sites stay protected. New recommendations wait for your click.</p>'
     )
     compare = (
@@ -4903,6 +5019,7 @@ def render_structures(
     focus: BiologicalFocus | None = None,
     search_context: str = "",
     longevity_targets: Mapping[str, LongevityTarget] | None = None,
+    reviewing: set[StructureOption] | None = None,
 ) -> str:
     """Structure ticks, campaign counts, and the model ticks at the top.
 
@@ -5013,7 +5130,8 @@ All Structure</label>"""
             f'data-rankings="{_esc(rankings_attr)}" '
             f'data-models="{_esc("|".join(row_models.get(number, ())))}" '
             f'data-number="{number}" data-campaigns="{_esc(classes)}">'
-            f'<input type="checkbox" name="pick" value="{number}">\n{_esc(label)}{mark}</label>'
+            f'<input type="checkbox" name="pick" value="{number}"{_on(reviewing is not None and row in reviewing)}>'
+            f'\n{_esc(label)}{mark}</label>'
         )
     joined = "\n".join(ticks)
     campaign = "\n".join(
@@ -5035,6 +5153,17 @@ All Structure</label>"""
     )
     context = f'<p class="hint">{_esc(search_context)}</p>' if search_context else ""
     context += _longevity_studies_html(matched_targets)
+    if reviewing is not None:
+        return _page("Choose structures", f"""
+<section>
+{gate}
+{context}
+<p class="hint">Your current structures are checked. Existing downloads will be reused.
+Only newly selected structures need to be downloaded. You will review the selection before generation.</p>
+<ul class="campaign">{campaign}</ul>
+{controls}
+<div class="ticks structure-rows">{joined}</div>
+</section>""", "Review selected structures")
     review = _ranking_review_html(ranking)
     found = _llm_results_html(results)
     # A search that named nothing and rated nothing still has to say so. The
@@ -5589,10 +5718,15 @@ def _screening_from_fields(fields: dict[str, list[str]], *, strict: bool) -> dic
 
 
 def _longevity_from_fields(fields: dict[str, list[str]]) -> bool:
-    # An explicit button click wins even with a disease draft on screen. A
-    # carried mode permits a retry, but typing a disease lets Continue use it.
-    return _first(fields, "__action") == LONGEVITY_SEARCH_ACTION or (
-        _checked(fields, "longevity_search") and not (_first(fields, "disease") or _first(fields, "catalog"))
+    if _first(fields, "__action") == LONGEVITY_SEARCH_ACTION:
+        return True
+    mode = _first(fields, "longevity_search")
+    if not mode or _first(fields, "disease") or _first(fields, "catalog"):
+        return False
+    # Continue can retry a combined search, but a new upload on a plain retry is an import.
+    return mode == "with_uploads" or not any(
+        _checked(fields, name) and not _checked(fields, f"clear_{name}")
+        for name in ("target_structure", "structures_csv")
     )
 
 
@@ -5615,7 +5749,7 @@ def form_from_fields(fields: dict[str, list[str]]) -> OptionForm:
         disease=_blank(_first(fields, "disease")),
         catalog=_blank(_first(fields, "catalog")),
         longevity_search=_longevity_from_fields(fields),
-        target_structure=_uploaded_structure(fields),
+        **_upload_fields(fields, strict=True),
         accept_only=_checked(fields, "accept_only"),
         choice=choice,
         structures_json=_blank(_first(fields, "structures_json")),
@@ -5637,15 +5771,26 @@ def form_from_fields(fields: dict[str, list[str]]) -> OptionForm:
     )
 
 
-def _uploaded_structure(fields: dict[str, list[str]]) -> str | None:
-    """The uploaded target path, refusing a suffix the model cannot read."""
-    value = _blank(_first(fields, "target_structure"))
-    if value is None:
-        return None
-    if Path(value).suffix.casefold() not in UPLOAD_SUFFIXES:
-        allowed = ", ".join(UPLOAD_SUFFIXES)
-        raise ValueError(f"Upload a {allowed} file. {Path(value).name} is neither.")
-    return value
+def _upload_fields(fields: dict[str, list[str]], *, strict: bool) -> dict[str, object]:
+    """Read all selected files, keeping drafts when another control is invalid."""
+    paths = tuple(path.strip() for path in fields.get("target_structure", ()) if path.strip())
+    csv_path = _blank(_first(fields, "structures_csv"))
+    if _checked(fields, "clear_target_structure"):
+        paths = ()
+    if _checked(fields, "clear_structures_csv"):
+        csv_path = None
+    if strict:
+        for path in paths:
+            if Path(path).suffix.casefold() not in UPLOAD_SUFFIXES:
+                allowed = ", ".join(UPLOAD_SUFFIXES)
+                raise ValueError(f"Upload a {allowed} file. {Path(path).name} is neither.")
+        if csv_path:
+            read_structure_ids(Path(csv_path))
+    return {
+        "target_structure": paths[0] if paths else None,
+        "additional_structures": paths[1:],
+        "structures_csv": csv_path,
+    }
 
 
 def draft_from_fields(fields: dict[str, list[str]]) -> OptionForm:
@@ -5660,7 +5805,7 @@ def draft_from_fields(fields: dict[str, list[str]]) -> OptionForm:
         disease=_blank(_first(fields, "disease")),
         catalog=_blank(_first(fields, "catalog")),
         longevity_search=_longevity_from_fields(fields),
-        target_structure=_blank(_first(fields, "target_structure")),
+        **_upload_fields(fields, strict=False),
         accept_only=_checked(fields, "accept_only"),
         choice=_whole_or_none(_first(fields, "choice")),
         structures_json=_blank(_first(fields, "structures_json")),
@@ -6074,8 +6219,10 @@ def to_argv(form: OptionForm) -> list[str]:
             argv.extend(["--disease", form.disease])
         if form.catalog:
             argv.extend(["--catalog", form.catalog])
-    if form.target_structure:
-        argv.extend(["--target-structure", form.target_structure])
+    for path in form.target_structures:
+        argv.extend(["--target-structure", path])
+    if form.structures_csv:
+        argv.extend(["--structures-csv", form.structures_csv])
     if form.accept_only:
         argv.append("--accept-only")
     if form.choice is not None:
@@ -6128,12 +6275,15 @@ def to_argv(form: OptionForm) -> list[str]:
 
 
 def _form_from_namespace(args: argparse.Namespace) -> OptionForm:
+    paths = tuple(str(path) for path in args.target_structure or ())
     return OptionForm(
         generation_report=ReportForm.initial(args.generation_pdf, args.report_benchmarks),
         disease=args.disease,
         catalog=None if args.catalog is None else str(args.catalog),
         longevity_search=args.longevity_search,
-        target_structure=None if args.target_structure is None else str(args.target_structure),
+        target_structure=paths[0] if paths else None,
+        additional_structures=paths[1:],
+        structures_csv=str(args.structures_csv) if args.structures_csv is not None else None,
         accept_only=bool(args.accept_only),
         choice=args.choice,
         structures_json=None if args.structures_json is None else str(args.structures_json),
@@ -6351,13 +6501,14 @@ def parse_submission(raw: bytes, content_type: str, uploads: Path | None = None)
 
     A file part is written under ``uploads`` and its saved path becomes the field
     value, so every reader downstream sees an ordinary string and the form still
-    round-trips through argv. A part with no filename or no bytes is skipped.
+    round-trips through argv. A new file selection replaces the saved one.
     """
     if "multipart/form-data" not in content_type.casefold():
         return parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
     head = b"MIME-Version: 1.0\r\nContent-Type: " + content_type.encode("utf-8") + b"\r\n\r\n"
     message = message_from_bytes(head + raw)
     fields: dict[str, list[str]] = {}
+    chosen: dict[str, list[str]] = {}
     for part in message.walk():
         if part.get_content_maintype() == "multipart":
             continue
@@ -6370,12 +6521,19 @@ def parse_submission(raw: bytes, content_type: str, uploads: Path | None = None)
             # Preserve the exact CSV bytes in memory. Never interpret an uploaded filename as a local path.
             fields.setdefault(name, []).append(ui_toxscan.encode_upload(payload) if filename else "")
             continue
+        if filename is not None and name in {"target_structure", "structures_csv"}:
+            if filename and uploads is not None:
+                chosen.setdefault(name, []).append(str(save_upload(uploads, filename, payload)))
+            continue
         if filename:
             if not payload or uploads is None:
                 continue
             fields.setdefault(name, []).append(str(save_upload(uploads, filename, payload)))
             continue
         fields.setdefault(name, []).append(payload.decode("utf-8", errors="replace"))
+    for name, paths in chosen.items():
+        fields[name] = paths
+        fields.pop(f"clear_{name}", None)
     return fields
 
 
@@ -6387,21 +6545,50 @@ def save_upload(directory: Path, filename: str, payload: bytes) -> Path:
     suffix is not checked here either: a wrong one is reported by the reader, which can
     put the page back.
     """
-    safe = _UNSAFE_NAME.sub("_", Path(filename.replace("\\", "/")).name).strip("._") or "upload"
+    name = Path(filename.replace("\\", "/"))
+    stem = _UNSAFE_NAME.sub("_", name.stem).strip("._") or "upload"
+    safe = stem + _UNSAFE_NAME.sub("_", name.suffix)
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / safe
-    path.write_bytes(payload)
-    return path
+    original = directory / safe
+    path = original
+    copy = 1
+    while True:
+        try:
+            with path.open("xb") as stream:
+                stream.write(payload)
+            return path
+        except FileExistsError:
+            copy += 1
+            path = original.with_name(f"{original.stem}-{copy}{original.suffix}")
 
 
-def with_nav(html: str, *, back: bool, forward: bool) -> str:
-    """Fill the nav slot with the moves that are available on this page."""
-    buttons = ""
-    if back:
-        buttons += '<button type="submit" class="nav" name="__nav" value="back" formnovalidate>Back</button>\n'
-    if forward:
-        buttons += '<button type="submit" class="nav" name="__nav" value="forward" formnovalidate>Forward</button>\n'
-    return html.replace(NAV_SLOT, buttons, 1)
+def _step_buttons(
+    *, back: bool = False, forward: bool = False, show_disabled: bool = True, review_back: bool = False,
+) -> str:
+    """Keep unavailable directions out of implicit form submission and posted data."""
+    buttons = []
+    for label, enabled in (("Back", back), ("Forward", forward)):
+        if label == "Back" and review_back:
+            buttons.append(
+                '<button type="submit" class="nav" name="__nav" value="review_selection" '
+                'formnovalidate>Back to structures</button>'
+            )
+        elif enabled:
+            buttons.append(
+                f'<button type="submit" class="nav" name="__nav" value="{label.lower()}" '
+                f'formnovalidate>{label}</button>'
+            )
+        elif show_disabled:
+            buttons.append(f'<button type="button" class="nav" disabled><span>{label}</span></button>')
+    return "\n".join(buttons)
+
+
+def with_nav(html: str, *, back: bool, forward: bool, review_back: bool = False) -> str:
+    """Update the panel's disabled defaults. Bare slots accept available actions only."""
+    defaults = NAV_SLOT + _step_buttons()
+    full = defaults in html
+    buttons = _step_buttons(back=back, forward=forward, show_disabled=full, review_back=review_back)
+    return html.replace(defaults if full else NAV_SLOT, buttons, 1)
 
 
 def back_target(fields: dict[str, list[str]], index: int) -> int:
@@ -7296,14 +7483,12 @@ def _page(
 ) -> str:
     """One panel page. The project name is the top heading on every page.
 
-    Back, Forward, and the action sit beside that heading. The buttons stay
-    after the fields in the markup, so the action remains the last submit
-    control. A step name is the line under the project name.
+    Back and Forward sit in the title row. The primary action remains the
+    last submit control in the form. A step name appears below the title.
     """
     actions = (
         '<div class="page-actions page-actions-top">'
         f"{_session_buttons() if restart else ''}"
-        f"{NAV_SLOT}"
         f"{extra_actions}"
         f'<button type="submit">{_esc(submit)}</button></div>'
     )
@@ -7311,6 +7496,7 @@ def _page(
         '<div class="title-row">'
         f"{_heading(PANEL_TITLE)}"
         f'<p class="project-name">{_esc(PROJECT_NAME)}</p>'
+        f'<nav class="step-nav" aria-label="Panel steps">{NAV_SLOT}{_step_buttons()}</nav>'
         "</div>\n"
     )
     step = "" if title == PANEL_TITLE else f'<p class="step-title">{_esc(title)}</p>\n'
@@ -7399,7 +7585,9 @@ def _heading_line(line: str) -> str:
 
 def _main_page() -> str:
     """Landing page shown when a refresh has no stored step."""
-    return render_options(OptionForm())
+    # Match the initial setup page. Reading old run reports on this GET can
+    # block a refresh for seconds on a mounted output directory.
+    return render_options(OptionForm(), include_saved_results=False)
 
 
 def _select_options(options: Iterable[tuple[str, str]], selected: str) -> str:

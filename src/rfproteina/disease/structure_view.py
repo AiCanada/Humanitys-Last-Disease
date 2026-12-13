@@ -22,6 +22,7 @@ from rfproteina.disease.design_spec import _atom_site_rows, cif_text
 from rfproteina.disease.logs import log
 from rfproteina.disease.screen import base_name, designed_chain, sample_cifs
 from rfproteina.disease.secondary_structure import (
+    ATOMIC_DETAIL_LEGEND,
     SECONDARY_STRUCTURE_LEGEND,
     SECONDARY_STRUCTURE_NAVIGATOR,
     SECONDARY_STRUCTURE_SCRIPT,
@@ -206,11 +207,14 @@ def _figure(stage_id: str, caption: str) -> str:
     return (
         "<figure>"
         f'<figcaption id="{stage_id}-caption">{escape(caption)}</figcaption>'
-        '<p class="atom-detail"></p>'
+        '<div class="atom-tools atom-summary"><p class="atom-detail"></p>'
+        f'<button type="button" class="atom-atomic-detail" aria-describedby="{stage_id}-caption" '
+        'aria-pressed="false" hidden>Alternate Display</button></div>'
         '<div class="atom-models" hidden></div>'
         f'<div id="{stage_id}" class="atom-stage" role="img" aria-label="{escape(caption)}"></div>'
         '<p class="atom-tools"><button type="button" class="atom-reset">Reset view</button>'
         f'<button type="button" class="atom-full" aria-describedby="{stage_id}-caption" hidden>Full screen</button></p>'
+        f'<p class="atom-legend atom-atomic-legend" hidden>{ATOMIC_DETAIL_LEGEND}</p>'
         f"{SECONDARY_STRUCTURE_NAVIGATOR}"
         '<p class="atom-status" role="status"></p>'
         '<p class="atom-hover"></p>'
@@ -398,10 +402,11 @@ _ATOM_STYLE = """
   padding: 16px; overflow: auto; background: #fff; color: #193449; }
 .atom-grid figure:fullscreen .atom-stage { flex: 1 0 150px; height: auto; }
 .atom-grid figcaption { font-weight: 700; margin: 0 0 2px; }
-.atom-detail { min-height: 1.2em; margin: 0 0 6px; color: #52616e; font-size: 12px; }
+.atom-detail { min-height: 1.2em; min-width: 0; overflow-wrap: anywhere; margin: 0; color: #52616e; font-size: 12px; }
 .atom-stage { position: relative; overflow: hidden; height: 420px; touch-action: none;
   background: #f7f9fb; border: 1px solid #d5dee6; border-radius: 8px; }
-.atom-tools { display: flex; gap: 6px; margin: 8px 0; }
+.atom-tools { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.atom-tools.atom-summary { align-items: center; justify-content: space-between; margin: 0 0 6px; }
 .atom-views [data-secondary-navigator] { display: grid; gap: 4px; font-size: 12px; }
 .atom-views [data-secondary-navigator][hidden] { display: none; }
 .atom-views [data-secondary-navigator] label { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -414,6 +419,9 @@ _ATOM_STYLE = """
 .atom-views .atom-tools button { margin: 0; padding: 5px 10px; border: 1px solid #cfdae4; border-radius: 6px;
   background: #f3f7fa; color: #203d53; font-size: 12px; font-weight: 600; cursor: pointer; }
 .atom-views .atom-tools button:hover { background: #e4eef5; }
+.atom-views .atom-tools button[aria-pressed="true"] { color: white; background: #193449; border-color: #193449; }
+.atom-views .atom-atomic-legend { font-size: 12px; }
+.atom-views .atom-atomic-legend[hidden], .atom-views .atom-tools button[hidden] { display: none; }
 .atom-views .atom-tools button:focus-visible { outline: 2px solid #0b6e4f; outline-offset: 2px; }
 .atom-status, .atom-hover { min-height: 1.2em; margin: 4px 0 0; color: #3d4a57; font-size: 12px; }
 .atom-options { display: flex; align-items: end; flex-wrap: wrap; gap: 10px 20px; margin: 0 0 12px; }
@@ -456,6 +464,9 @@ _VIEWER_SCRIPT = """
   var ticket = 0;
   function field(name, cls) {
     return stages[name].parentNode.querySelector(cls);
+  }
+  function atomicDetail(name) {
+    return field(name, ".atom-atomic-detail").getAttribute("aria-pressed") === "true";
   }
   function viewerFor(name) {
     if (viewers[name]) return viewers[name];
@@ -547,8 +558,15 @@ _VIEWER_SCRIPT = """
     if (!chains || !chains.length) return "";
     return (chains.length > 1 ? "Chains " : "Chain ") + chains.join(", ");
   }
-  function displayLayer(viewer, model, payload, layer, retrieved) {
-    if (!layer || representation.value === "atoms") return null;
+  function displayLayer(viewer, model, payload, layer, retrieved, detail) {
+    if (!layer) return null;
+    if (detail) {
+      return secondary.drawRibbons(viewer, model, payload, {
+        ...secondary.atomicRibbons, visibleAtoms: layer.atoms,
+        opacity: retrieved ? 0.48 : secondary.atomicRibbons.opacity
+      });
+    }
+    if (representation.value === "atoms") return null;
     var ribbons = secondary.drawRibbons(viewer, model, payload, {
       visibleAtoms: layer.atoms,
       colorMode: colorMode.value,
@@ -580,27 +598,42 @@ _VIEWER_SCRIPT = """
     var hasAssignment = drawn.some(function (layer) { return layer.atoms.some(atom => secondary.get(atom)); });
     var status = field(name, ".atom-status");
     var ribbons = [];
+    function paintDetailAtoms() {
+      var pinned = viewer._atomPin;
+      var highlight = pinned && new Set(navigators[name].selected()?.members || [pinned]);
+      layers.forEach(function (layer, i) {
+        if (layer) secondary.paintAtomicLayer(viewer, layer.sel, ribbons[i], highlight, i > 0 ? 0.6 : 1);
+      });
+    }
+    scenes[name].paintDetailAtoms = paintDetailAtoms;
     function displayLayers() {
+      var detail = atomicDetail(name);
       ribbons = layers.map(function (layer, i) {
-        return displayLayer(viewer, models[i], payloads[i], layer, i > 0);
-      }).filter(Boolean);
+        return displayLayer(viewer, models[i], payloads[i], layer, i > 0, detail);
+      });
+      if (detail) paintDetailAtoms();
+      var hasRibbon = ribbons.some(Boolean);
+      field(name, ".atom-atomic-legend").hidden = !detail || !hasRibbon;
       var summary = count + (count === 1 ? " atom. " : " atoms. ");
-      if (ribbons.length && representation.value === "ribbons") {
+      if (detail) {
+        summary += "Atoms are colored by element. Pin a residue or component to show its carbon atoms in gold.";
+      } else if (hasRibbon && representation.value === "ribbons") {
         summary += "Point at a residue or component to inspect it.";
       } else {
         summary += "Every heavy atom is drawn. Point at an atom to name it.";
       }
-      if (colorMode.value === "secondary" && !hasAssignment) {
+      if ((detail || colorMode.value === "secondary") && !hasAssignment) {
         summary += " No protein secondary-structure assignment is available in this view.";
-      } else if (representation.value !== "atoms" && !ribbons.length) {
+      } else if (representation.value !== "atoms" && !hasRibbon) {
         summary += " No continuous ribbon is available.";
       }
       status.textContent = summary;
     }
     displayLayers();
+    field(name, ".atom-atomic-detail").hidden = false;
     repaint[name] = function () {
-      ribbons.forEach(function (ribbon) { ribbon.remove(); });
-      paint();
+      ribbons.forEach(function (ribbon) { ribbon?.remove(); });
+      if (!atomicDetail(name)) paint();
       displayLayers();
     };
   }
@@ -630,6 +663,8 @@ _VIEWER_SCRIPT = """
   function clearScene(name) {
     delete repaint[name];
     delete scenes[name];
+    field(name, ".atom-atomic-detail").hidden = true;
+    field(name, ".atom-atomic-legend").hidden = true;
     navigators[name].clear();
     var hover = field(name, ".atom-hover");
     if (viewers[name]) {
@@ -675,6 +710,7 @@ _VIEWER_SCRIPT = """
     }
     hover.dataset.pinned = atom ? atomDescription(atom, modelName) : "";
     hover.textContent = hover.dataset.pinned;
+    if (atomicDetail(name)) scenes[name].paintDetailAtoms();
     viewer.render();
   }
   function watch(name, painted, model, payload, modelName) {
@@ -842,6 +878,19 @@ _VIEWER_SCRIPT = """
     });
     field(name, ".atom-reset").addEventListener("click", function () { restore(viewers[name]); });
     var figure = stages[name].parentNode;
+    var detailButton = field(name, ".atom-atomic-detail");
+    detailButton.addEventListener("click", function () {
+      if (!repaint[name]) return;
+      var enabled = !atomicDetail(name);
+      detailButton.setAttribute("aria-pressed", String(enabled));
+      var viewer = viewers[name];
+      secondary.atomicBackground(viewer, stages[name], enabled);
+      if (!enabled && document.fullscreenElement === figure) {
+        viewer.setViewStyle({style: "ambientOcclusion", strength: 0.8});
+      }
+      repaint[name]();
+      viewer.render();
+    });
     if (document.fullscreenEnabled && figure.requestFullscreen) {
       var full = field(name, ".atom-full");
       full.hidden = false;
@@ -854,8 +903,7 @@ _VIEWER_SCRIPT = """
         full.textContent = expanded ? "Exit full screen" : "Full screen";
         var viewer = viewers[name];
         if (viewer) {
-          // Reserve the extra shading pass for the single, enlarged canvas.
-          viewer.setViewStyle(expanded ? {style: "ambientOcclusion", strength: 0.8} : {});
+          viewer.setViewStyle(expanded || atomicDetail(name) ? {style: "ambientOcclusion", strength: 0.8} : {});
           viewer.resize();
           viewer.render();
         }
@@ -867,6 +915,7 @@ _VIEWER_SCRIPT = """
     document.querySelectorAll("[data-role-colors]").forEach(function (node) { node.hidden = bySecondary; });
     document.querySelectorAll("[data-secondary-colors]").forEach(function (node) { node.hidden = !bySecondary; });
     Object.keys(repaint).forEach(function (name) {
+      if (atomicDetail(name)) return;
       repaint[name]();
       viewers[name].render();
     });

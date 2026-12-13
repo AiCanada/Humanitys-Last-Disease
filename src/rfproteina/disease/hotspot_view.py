@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from html import escape
 
-from rfproteina.disease.secondary_structure import SECONDARY_STRUCTURE_LEGEND, SECONDARY_STRUCTURE_SCRIPT
+from rfproteina.disease.secondary_structure import (
+    ATOMIC_DETAIL_LEGEND,
+    SECONDARY_STRUCTURE_LEGEND,
+    SECONDARY_STRUCTURE_SCRIPT,
+)
 
 PICKER_STYLE = """
 .hotspot-picker { margin: 0.7rem 0; padding: 0.6rem 0.8rem; border: 1px solid #ccd8e2;
@@ -17,6 +21,11 @@ PICKER_STYLE = """
 .hotspot-picker-stage { position: relative; height: clamp(280px, 56vh, 620px); overflow: hidden;
   margin: 0.6rem 0; border: 1px solid #ccd8e2; border-radius: 7px; background: #fff; touch-action: none; }
 .hotspot-picker-mount { position: absolute; inset: 0; }
+.hotspot-picker-tooltip { position: absolute; z-index: 2; top: 0; left: 0; pointer-events: none;
+  user-select: none; box-sizing: border-box; width: max-content; max-width: min(23rem, calc(100% - 16px));
+  padding: 7px 10px; border-radius: 7px; border: 1px solid #7191a8; background: #10293df5;
+  color: #fff; font: 500 13px/1.45 system-ui, sans-serif; overflow-wrap: anywhere; text-wrap: balance;
+  box-shadow: 0 3px 10px #071a2a33; }
 .hotspot-picker-snapshot { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; margin: 0;
   border: 0; background: white; color: #18455d; cursor: pointer; }
 .hotspot-picker-snapshot canvas { width: 100%; height: calc(100% - 2rem); object-fit: contain; display: block; }
@@ -34,7 +43,7 @@ button[data-picker-show-all][aria-pressed="true"] { color: white; background: #1
 .hotspot-picker-display, .hotspot-picker-legend { display: flex; flex-wrap: wrap; gap: .35rem 1rem;
   align-items: center; color: #364857; font-size: .85rem; }
 .hotspot-picker-display { margin-top: .5rem; }
-.hotspot-picker-display label[hidden], .hotspot-picker-legend[hidden] { display: none; }
+.hotspot-picker-display [hidden], .hotspot-picker-legend[hidden] { display: none; }
 .hotspot-picker-display label { display: inline-flex; align-items: center; gap: .4rem; margin: 0;
   font-weight: 600; color: #18455d; cursor: pointer; }
 .hotspot-picker-display input { margin: 0; width: 1rem; height: 1rem; accent-color: #176b9a; }
@@ -45,8 +54,11 @@ button[data-picker-show-all][aria-pressed="true"] { color: white; background: #1
 .hotspot-picker .hotspot-picker-granularity { display: inline-flex; gap: 0.35rem; align-items: center; }
 .hotspot-picker .hotspot-picker-radius { display: inline-flex; gap: 0.35rem; align-items: center; }
 .hotspot-picker .hotspot-picker-tools select { width: auto; margin: 0; }
-.hotspot-picker .hotspot-picker-tools button, .hotspot-picker .hotspot-picker-list button {
+.hotspot-picker .hotspot-picker-tools button, .hotspot-picker .hotspot-picker-list button,
+.hotspot-picker-display button[data-picker-atomic] {
   margin: 0; padding: 3px 8px; color: #1c3c51; background: #e7f0f7; border-radius: 6px; font-size: 0.85rem; }
+.hotspot-picker-display button[data-picker-atomic][aria-pressed="true"] { color: white; background: #155877; }
+.hotspot-picker-display button[data-picker-atomic]:focus-visible { outline: 2px solid #176b9a; outline-offset: 2px; }
 .hotspot-picker .hotspot-picker-list button { color: #703813; background: #ffeddb; }
 .hotspot-picker .hotspot-picker-list { list-style: none; margin: 0.5rem 0; padding: 0; }
 .hotspot-picker .hotspot-picker-use { display: block; margin-top: 0.5rem; }
@@ -83,12 +95,17 @@ def render_hotspot_picker(
   <label><input type="checkbox" name="hotspot_none" value="{key}"{without_checked}> Generate without hotspots</label>
   <label data-picker-display hidden><input type="checkbox" data-picker-ribbons autocomplete="off" checked>
     Show protein ribbons</label>
+  <button type="button" data-picker-atomic aria-pressed="false" hidden>Alternate Display</button>
 </div>
 <details class="hotspot-picker" data-hotspot-picker="{endpoint}" data-hotspot-picker-mode="{mode}">
   <summary>{label}<span class="hotspot-picker-summary" data-picker-summary{opt_in_visibility}>{badge}</span></summary>
   <p class="hotspot-picker-help">Drag to rotate and scroll to zoom.</p>
   <div class="hotspot-picker-legend" data-picker-legend hidden>{SECONDARY_STRUCTURE_LEGEND}</div>
-  <div class="hotspot-picker-stage" role="img" aria-label="3D view of the downloaded CIF" hidden></div>
+  <div class="hotspot-picker-legend" data-picker-atomic-legend hidden>{ATOMIC_DETAIL_LEGEND}</div>
+  <div class="hotspot-picker-stage" role="img" aria-label="3D view of the downloaded CIF"
+    aria-describedby="atom-tooltip-{key}" hidden>
+    <span id="atom-tooltip-{key}" class="hotspot-picker-tooltip" data-picker-tooltip role="tooltip" hidden></span>
+  </div>
   <p class="hotspot-picker-status" role="status" data-picker-status>{status}</p>
   <p class="hotspot-picker-status" role="status" data-picker-inspection hidden></p>
   <p class="hotspot-picker-status" role="status" data-picker-evidence hidden></p>
@@ -198,7 +215,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     if (!slot) {
       const mount = document.createElement("div");
       mount.className = "hotspot-picker-mount";
-      slot = {mount, hasScene: false, offscreen: null};
+      slot = {mount, hasScene: false, offscreen: null, atomic: false};
       slot.lost = event => {
         event.preventDefault();
         slot.owner?.contextLost();
@@ -210,8 +227,9 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     if (!slot.viewer) {
       try {
         slot.viewer = window.$3Dmol.createViewer(slot.mount, {
-          backgroundColor: "white", antialias: true, hoverDuration: 55,
+          backgroundColor: "white", antialias: true, hoverDuration: 24,
         });
+        if (slot.viewer) pacePointerUpdates(slot);
       } finally {
         if (!slot.viewer) slot.mount.remove();
       }
@@ -220,6 +238,38 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     slot.owner = pane;
     slot.used = ++clock;
     return slot;
+  }
+
+  function pacePointerUpdates(slot) {
+    // 3Dmol updates the camera and calls show() for every raw drag event.
+    // Keep all camera updates, but draw only the last position in each frame.
+    const viewer = slot.viewer;
+    if (!window.requestAnimationFrame || !viewer.show || typeof viewer.isDragging !== "boolean") return;
+    const show = viewer.show.bind(viewer);
+    viewer.show = function (...args) {
+      if (!viewer.isDragging) {
+        slot.dragFrame = null;
+        return show(...args);
+      }
+      if (!slot.dragFrame) {
+        const ticket = {};
+        slot.dragFrame = ticket;
+        requestAnimationFrame(() => {
+          if (slot.dragFrame !== ticket) return;
+          slot.dragFrame = null;
+          if (slot.hasScene && slot.owner) show(...args);
+        });
+      }
+      return viewer;
+    };
+    // A delayed area hover can fire while rotating. Avoid raycasting the
+    // moving scene or putting a preview underneath a drag.
+    if (viewer.handleHoverSelection) {
+      const hover = viewer.handleHoverSelection.bind(viewer);
+      viewer.handleHoverSelection = function (...args) {
+        if (!viewer.isDragging && slot.hasScene && slot.owner) return hover(...args);
+      };
+    }
   }
 
   function resizeSlot(slot) {
@@ -236,6 +286,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
   }
 
   function clearScene(slot) {
+    slot.dragFrame = null;
     if (!slot.hasScene) return;
     const viewer = slot.viewer;
     try {
@@ -358,9 +409,12 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     const card = details.closest("[data-hotspot-selector]");
     if (!card) return;
     const stage = details.querySelector(".hotspot-picker-stage");
+    const tooltip = details.querySelector("[data-picker-tooltip]");
     const display = card.querySelector("[data-picker-display]");
     const showRibbons = card.querySelector("[data-picker-ribbons]");
     const legend = details.querySelector("[data-picker-legend]");
+    const atomicButton = card.querySelector("[data-picker-atomic]");
+    const atomicLegend = details.querySelector("[data-picker-atomic-legend]");
     const help = details.querySelector(".hotspot-picker-help");
     const status = details.querySelector("[data-picker-status]");
     const inspection = details.querySelector("[data-picker-inspection]");
@@ -388,6 +442,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     const none = card.querySelector('input[name="hotspot_none"]');
     const canPick = details.dataset.hotspotPickerMode === "pick";
     let eligible = new Map();
+    let residueMembers = null, cells = null;
     let inspectionRows = new Map(), highlighted = new Set(), evidenceSite = null, displayedDigest = null;
     let focusEvidence = false;
     const history = [];
@@ -396,11 +451,13 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     let hovered = new Set();
     let hoverRemoves = false;
     let pointerInside = false;
+    let pointer = null, tooltipFrame = null;
     let press = null;
     let inspected = null;
     let inspectionRegion = null;
     let modelAtoms = [], inspectionSerials = [];
     let ribbonModel = null, ribbonData = null, ribbons = null;
+    let atomic = false;
     const viewMarks = new Set();
     let viewNotice = "";
     let editingManualList = false, clearedManualList = false;
@@ -413,7 +470,8 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     const pane = {details, contextLost, park, load, open, setLayout, ensureLive};
     panes.push(pane);
     let hydrating = false, baseDirty = true, repaintTicket = null, fastPaint = false;
-    let markers = [], previewMarkers = [], markersDirty = true;
+    const markers = [], previewMarkers = [], inspectionMarkers = [];
+    let markersDirty = true;
     const atomBySerial = new Map();
     const pickButtons = new Map();
 
@@ -441,6 +499,9 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     function pickedAtom(atom) { return (viewId ? picked : viewMarks).has(atom.serial); }
     function previewAtom(atom) { return hovered.has(atom.serial); }
     function evidenceAtom(atom) { return highlighted.has(atom.serial); }
+    function atomDescription(atom) {
+      return describeAtom(atom, eligible.get(atom.serial) || inspectionRows.get(atom.serial));
+    }
 
     function clearInspection(repaint) {
       if (!inspected) return;
@@ -494,12 +555,8 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       const radius = Number(inspectionRadius.value);
       const hasRadius = [2, 4, 6, 8].includes(radius);
       inspectionSerials = [];
-      if (viewId && eligibleAtom(inspected)) {
-        inspectionSerials = hasRadius ? eligibleInRadius(inspected.serial, radius) : [inspected.serial];
-      } else if (!viewId) {
-        inspectionSerials = hasRadius ? modelAtoms.filter(atom =>
-          (atom.x - inspected.x) ** 2 + (atom.y - inspected.y) ** 2 + (atom.z - inspected.z) ** 2 <= radius ** 2
-        ).map(atom => atom.serial) : [inspected.serial];
+      if (!viewId || eligibleAtom(inspected)) {
+        inspectionSerials = hasRadius ? nearbySerials(inspected.serial, radius) : [inspected.serial];
       }
       updateHotspotButtons();
       if (hasRadius) {
@@ -524,7 +581,8 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       radiusLabel.hidden = mode !== "area";
       updateHotspotButtons();
       if (mode === "inspect") {
-        help.textContent = "Drag to rotate and scroll to zoom. Click an atom and choose a region. " +
+        help.textContent = "Drag to rotate and scroll to zoom. Hover for atom details. " +
+          "Click an atom and choose a region. " +
           "Set the first hotspot, then add or remove atoms in the selected region." +
           (viewId ? " Hotspots must be on the eligible chain." : " Marks are local to this view.") +
           (editingManualList ? " Check Use picked atoms to apply your edits to the typed list." : "");
@@ -534,7 +592,8 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
         " angstroms on the selected chain. Hover to preview." :
         mode === "residue" ? "Click a blue atom to select its residue." :
         "Click blue atoms to select them individually.";
-      help.textContent = "Drag to rotate. Scroll to zoom. " + instruction + " Picks turn orange.";
+      help.textContent = "Drag to rotate. Scroll to zoom. Hover for atom details. " +
+        instruction + " Picks turn orange.";
       if (hoverSerial !== null) {
         if (mode === "area") showAreaPreview(hoverSerial);
         else clearAreaPreview();
@@ -543,20 +602,58 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
 
     function serialsAt(serial) {
       if (granularity.value === "residue") {
-        const residue = eligible.get(serial)[1];
-        return Array.from(eligible.keys()).filter(function (key) { return eligible.get(key)[1] === residue; });
+        if (!residueMembers) {
+          residueMembers = new Map();
+          for (const [key, row] of eligible) {
+            if (!residueMembers.has(row[1])) residueMembers.set(row[1], []);
+            residueMembers.get(row[1]).push(key);
+          }
+        }
+        return residueMembers.get(eligible.get(serial)[1]);
       }
       if (granularity.value !== "area") return [serial];
-      return eligibleInRadius(serial, Number(radius.value));
+      return nearbySerials(serial, Number(radius.value));
     }
 
-    function eligibleInRadius(serial, distance) {
-      const center = eligible.get(serial);
+    function nearbySerials(serial, distance) {
+      if (!Number.isFinite(distance) || distance < 0 || distance > 8) return [];
+      // Build the grid only on the first area pick. A selectable view uses
+      // the verified coordinates, while a read-only view uses displayed atoms.
+      const cellSize = 8;
+      const cell = n => Math.floor(n / cellSize);
+      const key = (x, y, z) => x + "," + y + "," + z;
+      if (!cells) {
+        cells = new Map();
+        for (const atom of modelAtoms) {
+          const row = eligible.get(atom.serial);
+          if (viewId ? !row : !positionedAtom(atom)) continue;
+          const point = row ? {serial: atom.serial, x: row[4], y: row[5], z: row[6]} : atom;
+          const id = key(cell(point.x), cell(point.y), cell(point.z));
+          if (!cells.has(id)) cells.set(id, []);
+          cells.get(id).push(point);
+        }
+      }
+      const row = eligible.get(serial);
+      const center = row ? {x: row[4], y: row[5], z: row[6]} : inspected;
+      const {x, y, z} = center;
       const cutoff = distance ** 2;
       const nearby = [];
-      for (const [key, point] of eligible) {
-        const distanceSquared = (point[4] - center[4]) ** 2 + (point[5] - center[5]) ** 2 + (point[6] - center[6]) ** 2;
-        if (distanceSquared <= cutoff) nearby.push(key);
+      // Search just the cells intersected by the bounding box. The exact
+      // distance test (including points on the boundary) still decides each pick.
+      const x0 = cell(x - distance), y0 = cell(y - distance), z0 = cell(z - distance);
+      const nx = cell(x + distance) - x0, ny = cell(y + distance) - y0, nz = cell(z + distance) - z0;
+      for (let i = 0; i <= nx; i++) {
+        for (let j = 0; j <= ny; j++) {
+          for (let k = 0; k <= nz; k++) {
+            const points = cells.get(key(x0 + i, y0 + j, z0 + k));
+            if (!points) continue;
+            for (const point of points) {
+              if ((point.x - x) ** 2 + (point.y - y) ** 2 + (point.z - z) ** 2 <= cutoff) {
+                nearby.push(point.serial);
+              }
+            }
+          }
+        }
       }
       return nearby;
     }
@@ -567,20 +664,38 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     }
 
     function updateRibbons() {
+      // The renderer moves between cards. Restore the current card's appearance on every handoff.
+      if (slot.atomic !== atomic) {
+        secondary.atomicBackground(viewer, slot.mount, atomic);
+        slot.atomic = atomic;
+      }
+      atomicButton.setAttribute("aria-pressed", String(atomic));
       // Ribbons are a separate layer. Keep atom selection, inspection shapes and the camera intact.
       ribbons?.remove();
       ribbons = null;
       if (showRibbons.checked) {
-        ribbons = secondary.drawRibbons(viewer, ribbonModel, ribbonData, {colorMode: "secondary"});
+        ribbons = secondary.drawRibbons(viewer, ribbonModel, ribbonData,
+          atomic ? secondary.atomicRibbons : {colorMode: "secondary"});
       }
       display.hidden = showRibbons.checked && !ribbons;
-      legend.hidden = !ribbons;
+      legend.hidden = !ribbons || atomic;
+      atomicLegend.hidden = !ribbons || !atomic;
       baseDirty = true;
     }
 
     function paintContext() {
+      if (atomic) {
+        const detail = secondary.paintAtomicLayer(viewer, {}, ribbons);
+        // Keep selectable spheres blue and their hit geometry unchanged. Color bonds by element.
+        if (viewId) {
+          const selectable = style => ({sphere: style.sphere, stick: {...detail.stick, radius: style.stick.radius}});
+          paintSelection(eligibleAtom, selectable(eligibleStyle), selectable(ribbonEligible));
+        }
+        return;
+      }
       viewer.setStyle({}, contextStyle);
       if (ribbons) viewer.setStyle({predicate: atom => ribbons.atoms.has(atom)}, ribbonContext);
+      if (viewId) paintSelection(eligibleAtom, eligibleStyle, ribbonEligible);
     }
 
     function paintSelection(predicate, style, thinStyle) {
@@ -589,55 +704,70 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     }
 
     function removeMarkers(layer) {
-      while (layer.length) layer.pop().removegl(viewer.modelGroup);
+      for (const batch of layer) batch.shape.removegl(viewer.modelGroup);
+      layer.length = 0;
     }
 
-    function addMarkers(layer, serials, style) {
-      // Independent, non-pickable meshes keep the original hit surface stable.
-      // Cap each batch because GLShape updates its bounds on every sphere.
-      let shape, count = 0;
+    function syncMarkers(layer, serials, style) {
+      // Keep untouched meshes on the GPU. A small tail batch absorbs new
+      // clicks without adding a draw call per atom or remeshing the whole list.
+      const batchSize = 64;
+      const pending = new Set(serials);
+      let keep = 0;
+      for (const batch of layer) {
+        if (batch.style !== style || batch.highlighted !== highlighted ||
+            !batch.ids.every(id => pending.has(id))) {
+          batch.shape.removegl(viewer.modelGroup);
+          continue;
+        }
+        layer[keep++] = batch;
+        for (const id of batch.ids) pending.delete(id);
+      }
+      layer.length = keep;
+      if (!pending.size) return;
+      if (layer.length && layer[keep - 1].ids.length < batchSize) {
+        const tail = layer.pop();
+        tail.shape.removegl(viewer.modelGroup);
+        for (const id of tail.ids) pending.add(id);
+      }
       const color = style.sphere.color;
-      for (const serial of serials) {
-        const atom = atomBySerial.get(serial);
-        if (!atom) continue;
-        if (count++ % 128 === 0) {
-          shape = new window.$3Dmol.GLShape({color, clickable: false});
-          layer.push(shape);
+      const remaining = Array.from(pending);
+      for (let i = 0; i < remaining.length; i += batchSize) {
+        const ids = remaining.slice(i, i + batchSize);
+        const shape = new window.$3Dmol.GLShape({color, clickable: false});
+        for (const serial of ids) {
+          const atom = atomBySerial.get(serial);
+          if (!atom) continue;
+          // Overlays sit above any other marks without changing the hit surface.
+          let radius = ribbonModel.getRadiusFromStyle(atom, style.sphere);
+          if (highlighted.has(serial)) {
+            radius = Math.max(radius, ribbonModel.getRadiusFromStyle(atom, evidenceStyle.sphere));
+          }
+          radius += layer === previewMarkers ? 0.075 : 0.035;
+          shape.addSphere({center: {x: atom.x, y: atom.y, z: atom.z}, radius, color});
         }
-        // Draw previews just above any evidence or selection already shown.
-        // The overlays are non-pickable so this never changes the hit target.
-        let radius = ribbonModel.getRadiusFromStyle(atom, style.sphere);
-        if (highlighted.has(serial)) {
-          radius = Math.max(radius, ribbonModel.getRadiusFromStyle(atom, evidenceStyle.sphere));
-        }
-        radius += layer === previewMarkers ? 0.075 : 0.035;
-        shape.addSphere({center: {x: atom.x, y: atom.y, z: atom.z}, radius, color});
+        shape.globj(viewer.modelGroup);
+        layer.push({shape, ids, style, highlighted});
       }
     }
 
     function paintMarkers() {
       if (markersDirty) {
-        removeMarkers(markers);
         const selected = viewId ? picked : viewMarks;
-        addMarkers(markers, inspected ? Array.from(selected).filter(id => id !== inspected.serial) : selected,
+        syncMarkers(markers, inspected ? Array.from(selected).filter(id => id !== inspected.serial) : selected,
           pickedStyle);
-        if (inspected) addMarkers(markers, [inspected.serial], inspectedStyle);
-        for (const shape of markers) shape.globj(viewer.modelGroup);
+        syncMarkers(inspectionMarkers, inspected ? [inspected.serial] : [], inspectedStyle);
         markersDirty = false;
       }
-      removeMarkers(previewMarkers);
-      if (hovered.size) {
-        addMarkers(previewMarkers, hovered, hoverRemoves ? removeStyle : addStyle);
-        for (const shape of previewMarkers) shape.globj(viewer.modelGroup);
-      }
+      syncMarkers(previewMarkers, hovered, hoverRemoves ? removeStyle : addStyle);
       viewer.show();
     }
 
     function paintAtoms(rebuild = false) {
       if (!ownsViewer() || hydrating) return;
       if (baseDirty || !fastPaint) {
+        markersDirty = true;
         paintContext();
-        if (viewId) paintSelection(eligibleAtom, eligibleStyle, ribbonEligible);
         if (highlighted.size) viewer.setStyle({predicate: evidenceAtom}, evidenceStyle);
         baseDirty = false;
         rebuild = true;
@@ -674,7 +804,41 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       if (repaint) paintAtoms();
     }
 
+    function hideTooltip() {
+      tooltipFrame = null;
+      tooltip.hidden = true;
+      tooltip.textContent = "";
+    }
+
+    function positionTooltip() {
+      // Moving within one atom only translates the note. Never redraw the scene
+      // or run a second hit test just to track the pointer.
+      if (!pointer || tooltip.hidden || tooltipFrame) return;
+      const ticket = {};
+      tooltipFrame = ticket;
+      requestAnimationFrame(() => {
+        if (tooltipFrame !== ticket) return;
+        tooltipFrame = null;
+        const rect = stage.getBoundingClientRect();
+        const x = pointer.x - rect.left - stage.clientLeft;
+        const y = pointer.y - rect.top - stage.clientTop;
+        const width = tooltip.offsetWidth, height = tooltip.offsetHeight;
+        const left = x + 14 + width <= stage.clientWidth - 8 ? x + 14 : x - width - 14;
+        const top = y + 18 + height <= stage.clientHeight - 8 ? y + 18 : y - height - 14;
+        tooltip.style.transform = "translate(" + Math.max(8, left) + "px," + Math.max(8, top) + "px)";
+      });
+    }
+
+    function trackPointer(event) {
+      if (event.pointerType === "touch" || event.buttons || !Number.isFinite(event.clientX) ||
+          !Number.isFinite(event.clientY)) return;
+      pointer = {x: event.clientX, y: event.clientY};
+      positionTooltip();
+    }
+
     function resetHover() {
+      pointer = null;
+      hideTooltip();
       clearAreaPreview();
       if (ownsViewer()) viewer.setHover(null);
     }
@@ -718,8 +882,12 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       hoverSerial = serial;
       const nearby = serialsAt(serial);
       const additions = nearby.filter(function (key) { return !picked.has(key); });
+      const next = additions.length ? additions : nearby;
+      if (hoverRemoves === !additions.length && next.length === hovered.size && next.every(id => hovered.has(id))) {
+        return;
+      }
       hoverRemoves = additions.length === 0;
-      hovered = new Set(hoverRemoves ? nearby : additions);
+      hovered = new Set(next);
       hoverHint.hidden = !hovered.size;
       const action = hoverRemoves ? "Click to remove " : "Click to add ";
       hoverHint.textContent = action + hovered.size + (hovered.size === 1 ? " atom." : " atoms.");
@@ -848,10 +1016,24 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       // 3Dmol records clickability on each atom. Restore the smaller hit set
       // when leaving inspection so context atoms cannot intercept a pick.
       if (interactionMode === "inspect") viewer.setClickable({}, false);
-      if (interactionMode === "area") viewer.setHoverable({predicate: eligibleAtom}, false);
       interactionMode = mode;
       const modeBinding = ++binding;
       function current() { return ownsViewer() && details.open && binding === modeBinding; }
+      // Use the existing 3Dmol hover hit for both the readout and area preview.
+      // Hovering a context atom is read-only, including on a view-only card.
+      viewer.setHoverable({predicate: positionedAtom}, true, function (atom) {
+        if (!current() || !pointerInside || viewer.isDragging) return;
+        if (pointer) {
+          tooltip.textContent = atomDescription(atom);
+          tooltip.hidden = false;
+          positionTooltip();
+        }
+        if (mode === "area" && eligibleAtom(atom)) showAreaPreview(atom.serial);
+      }, function (atom) {
+        if (!current()) return;
+        hideTooltip();
+        if (hoverSerial === atom.serial) clearAreaPreview();
+      });
       if (mode === "inspect") {
         viewer.setClickable({predicate: positionedAtom}, true, function (atom, _viewer, event) {
           if (!current() || !finishPress(event)) return;
@@ -860,7 +1042,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
           if (atom !== previous) {
             inspected = atom;
             markersDirty = true;
-            inspection.textContent = describeAtom(atom, eligible.get(atom.serial) || inspectionRows.get(atom.serial));
+            inspection.textContent = atomDescription(atom);
             inspection.hidden = false;
             inspectionRadiusLabel.hidden = false;
             showInspectionRegion();
@@ -881,13 +1063,6 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
           }
           updateDraft(true);
         });
-        if (mode === "area") {
-          viewer.setHoverable({predicate: eligibleAtom}, true, function (atom) {
-            if (current() && pointerInside && eligibleAtom(atom)) showAreaPreview(atom.serial);
-          }, function (atom) {
-            if (current() && hoverSerial === atom.serial) clearAreaPreview();
-          });
-        }
       }
       updateMode();
       paintAtoms(true);
@@ -918,6 +1093,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       if (!nextIdentity || nextIdentity !== identity) {
         savedView = savedSlab = null;
         showRibbons.checked = true;
+        atomic = false;
         history.length = 0;
         viewMarks.clear();
         clearedManualList = false;
@@ -982,7 +1158,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
         viewNotice = token ? "The rendered atoms did not match the verified snapshot. This view is read-only." : notice;
         updateViewMarks();
       }
-      tools.hidden = false;
+      tools.hidden = atomicButton.hidden = false;
       hydrating = false;
       paintAtoms(true);
       if (savedView) {
@@ -1002,6 +1178,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       repaintTicket = null;
       markersDirty = baseDirty = true;
       removeMarkers(markers);
+      removeMarkers(inspectionMarkers);
       removeMarkers(previewMarkers);
       atomBySerial.clear();
       binding++;
@@ -1009,6 +1186,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       clearInspection(false);
       modelAtoms = [];
       eligible = new Map();
+      residueMembers = cells = null;
       // clearScene releases all shapes at once, including the ribbon meshes.
       ribbons = ribbonModel = ribbonData = null;
       clearHighlight();
@@ -1034,6 +1212,8 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     }
 
     function release() {
+      pointer = null;
+      hideTooltip();
       pendingLoads.delete(pane);
       pendingEdit = null;
       snapshot?.remove();
@@ -1053,8 +1233,8 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
         slot = viewer = null;
       }
       stage.hidden = true;
-      display.hidden = legend.hidden = true;
-      tools.hidden = list.hidden = true;
+      display.hidden = legend.hidden = atomicLegend.hidden = true;
+      tools.hidden = atomicButton.hidden = list.hidden = true;
     }
 
     function park() {
@@ -1064,6 +1244,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       button.type = "button";
       button.className = "hotspot-picker-snapshot";
       const image = document.createElement("canvas");
+      image.style.background = slot.mount.style.background;
       const source = viewer.getCanvas();
       const scale = Math.min(1, 900 / Math.max(1, source.width, source.height));
       image.width = Math.round(source.width * scale);
@@ -1142,9 +1323,9 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       snapshot?.remove();
       snapshot = null;
       saveAndClearModel();
-      display.hidden = legend.hidden = true;
+      display.hidden = legend.hidden = atomicLegend.hidden = true;
       status.textContent = "Loading downloaded CIF…";
-      tools.hidden = true;
+      tools.hidden = atomicButton.hidden = true;
       retry.hidden = true;
       const ticket = {abort: new AbortController()};
       request = ticket;
@@ -1259,18 +1440,34 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       updateRibbons();
       paintAtoms();
     });
-    stage.addEventListener("pointerenter", function () {
+    atomicButton.addEventListener("click", function () {
+      if (!ownsViewer()) return;
+      atomic = !atomic;
+      updateRibbons();
+      paintAtoms();
+    });
+    stage.addEventListener("pointerenter", function (event) {
       // A queued vendor hover may have fired after pointerleave. Clear its
       // native hit too, so re-entering on the same atom still shows a preview.
       resetHover();
-      pointerInside = true;
+      pointerInside = event.pointerType !== "touch";
+      trackPointer(event);
     });
     stage.addEventListener("pointerleave", leaveStage);
     stage.addEventListener("pointerdown", beginPress);
-    stage.addEventListener("pointermove", movePress);
-    stage.addEventListener("pointercancel", cancelPress);
+    stage.addEventListener("pointermove", event => {
+      movePress(event);
+      trackPointer(event);
+    });
+    stage.addEventListener("pointercancel", () => {
+      cancelPress();
+      resetHover();
+    });
     stage.addEventListener("contextmenu", cancelPress, true);
-    stage.addEventListener("wheel", cancelPress, {passive: true});
+    stage.addEventListener("wheel", () => {
+      cancelPress();
+      resetHover();
+    }, {passive: true});
     details.querySelector("[data-picker-reset]").addEventListener("click", resetView);
     for (const button of [setHotspot, addHotspots, removeHotspots]) {
       button.addEventListener("click", function () { editInspectedHotspots(button); });

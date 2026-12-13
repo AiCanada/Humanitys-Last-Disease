@@ -288,6 +288,12 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
     assert 'type="button"' in section
     assert "atom-reset" in section
     assert "Reset view" in section
+    assert section.count('class="atom-atomic-detail"') == 7
+    assert section.count('aria-pressed="false" hidden>Alternate Display</button>') == 7
+    for figure in section.split("<figure>")[1:]:
+        pane = figure.partition("</figure>")[0]
+        assert pane.index("Alternate Display</button>") < pane.index('class="atom-stage"')
+    assert "127.0.0.1:4187" not in section
     assert '<option value="secondary">Protein secondary structure</option>' in section
     assert 'id="atom-color-mode"' in section
     assert 'id="atom-representation"><option value="ribbons">Ribbons</option>' in section

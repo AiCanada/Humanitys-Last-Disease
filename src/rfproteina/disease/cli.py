@@ -40,6 +40,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from http.client import HTTPException
 from pathlib import Path
 
@@ -152,6 +153,7 @@ from rfproteina.disease.sources import (
     reactome_pathway_list,
     search_diseases,
 )
+from rfproteina.disease.structure_csv import csv_structure_options
 from rfproteina.disease.structure_view import StructureTrio, structure_trios
 from rfproteina.disease.structures import (
     GROUPS,
@@ -184,6 +186,7 @@ from rfproteina.disease.ui import (
     OptionPanel,
     RestartFreshError,
     ReturnToStartError,
+    ReviewSelectionError,
     StepBackError,
     WorkerChoice,
     display_directory,
@@ -760,11 +763,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--target-structure",
+        action="append",
         type=Path,
-        help=(
-            "A custom .pdb or .cif target to bind to, listed with the structures the "
-            "disease search returns. The panel uploads one from its first page."
-        ),
+        help="A custom .pdb or .cif file. Repeat for multiple files. A disease search is optional.",
+    )
+    parser.add_argument(
+        "--structures-csv",
+        type=Path,
+        help="CSV with PDB IDs, AlphaFold IDs or UniProt accessions in the first column.",
     )
     parser.add_argument(
         "--log-file",
@@ -1144,6 +1150,13 @@ def _run(
     longevity_records: list[StructureOption] | None = None
     longevity_result: LongevitySearch | None = None
     while True:
+        imports_only = bool(selected.target_structure or selected.structures_csv) and not (
+            selected.disease or selected.catalog or selected.longevity_search
+        )
+        if imports_only:
+            disease = Disease(name="Imported structures", disease_id="local")
+            query = ""
+            break
         if selected.longevity_search:
             disease = LONGEVITY_CONTEXT
             query = ""  # The landing button supplies the protocol. No disease name was entered for this search.
@@ -1222,7 +1235,10 @@ def _run(
     search_context = ""
     longevity_targets = {}
     longevity_reviews = []
-    if args.longevity_search:
+    if imports_only:
+        search_context = "Select the imported rows and choose Download Structures to review them."
+        print(search_context)
+    elif args.longevity_search:
         if longevity_result is None:
             source = "Local structure file used instead of a live search."
         else:
@@ -1248,7 +1264,7 @@ def _run(
     reader = read_value or get_json_value
     focus = (
         None
-        if args.longevity_search or not args.ui or args.accept_only
+        if imports_only or args.longevity_search or not args.ui or args.accept_only
         else _biological_focus(panel, disease, args, post=post, read_value=reader)
     )
     extra_accessions: list[str] = []
@@ -1266,6 +1282,8 @@ def _run(
         )
     if longevity_records is not None:
         records = longevity_records
+    elif imports_only and args.structures_json is None:
+        records = []
     else:
         try:
             records = _load_records(
@@ -1281,24 +1299,32 @@ def _run(
         except (OSError, ValueError) as exc:
             _fail(f"Structure lookup failed: {exc}")
             return 2
-    if not records and args.target_structure is None:
+    if args.structures_csv:
+        try:
+            imported = csv_structure_options(args.structures_csv)
+        except ValueError as exc:
+            _fail(f"Structure CSV: {exc}")
+            return 2
+        existing = {row.entry_id.casefold() for row in records}
+        records = [row for row in imported if row.entry_id.casefold() not in existing] + records
+    if not records and not args.target_structure:
         print(f"No atomic structures found for {disease.name}.")
         if args.preview_hotspots:
             _report_hotspot_preview({}, report)
         return 0
 
-    uploaded = None
-    upload_bytes = None
-    defer_upload = args.preview_hotspots or bool(hotspot_choices)
-    if args.target_structure is not None:
+    uploads: dict[StructureOption, tuple[Path, bytes]] = {}
+    defer_upload = args.ui or args.preview_hotspots or bool(hotspot_choices)
+    if args.target_structure:
         try:
-            uploaded, upload_bytes = _uploaded_target(args.target_structure)
+            uploads = _read_uploads(args.target_structure, records)
             if not defer_upload:
-                _save_uploaded_target(args.target_structure, args.out_dir, upload_bytes)
+                for path, raw in uploads.values():
+                    _save_uploaded_target(path, args.out_dir, raw)
         except (OSError, ValueError) as exc:
             _fail(f"The uploaded target could not be read: {exc}")
             return 2
-        records = [uploaded, *records]
+        records = [*uploads, *records]
     grouped = group_options(records)
     flat = _print_structures(grouped, longevity_targets)
     if report is not None:
@@ -1364,7 +1390,11 @@ def _run(
             # no API key, and a later search reuses what is collected. Only rows that
             # have no score yet are looked up, so a pass after the first search costs
             # the structures it added and nothing more.
-            pending = [row for row in flat if row.accession.strip().casefold() not in score_map]
+            # A local filename is not a public accession. Avoid sending it to lookup services.
+            pending = [
+                row for row in flat
+                if row.source != "upload" and not imports_only and row.accession.strip().casefold() not in score_map
+            ]
             if pending:
                 more, scored = collect_record_scores(pending, read_json, on_progress=_on_lookup)
                 collected.update(more)
@@ -1593,15 +1623,33 @@ def _run(
         if args.preview_hotspots:
             _report_hotspot_preview({}, report)
         return 0
-    try:
-        if hotspots and len(selected) != 1:
+
+    # One file per ticked deposit, from the RCSB archive the structure search
+    # already used. The public record databases were asked when the page was
+    # built. Download does not ask them again and does not call a model.
+    fetch_public = fetch if fetch is not None else fetch_structure_cif
+
+    def reader(option: StructureOption) -> bytes:
+        if option in uploads and (fetch is None or defer_upload):
+            return uploads[option][1]
+        return fetch_public(option)
+
+    def _on_download(done: int, total: int, label: str) -> None:
+        panel.note_download(done, total, label)
+
+    # Review can revisit the checklist. Reuse only files placed by this run
+    # and never copy an older download over the reviewed working copy.
+    downloaded: dict[str, Path] = {}
+
+    def download_selection(batch: list[StructureOption]) -> list[Path]:
+        if hotspots and len(batch) != 1:
             raise ValueError(_ONE_HOTSPOT_TARGET)
-        if hotspot_choices.keys() - {structure_selector(option) for option in selected}:
+        if hotspot_choices.keys() - {structure_selector(option) for option in batch}:
             raise ValueError("A hotspot choice names a structure that is not selected for generation.")
         stems: set[str] = set()
         reuse: dict[str, Path] = {}
         download_dir = args.out_dir if args.download_dir is None else args.download_dir
-        for option in selected:
+        for option in batch:
             stem = f"{option.group}_{option.entry_id}_{option.chain}"
             if stem.casefold() in stems or any(char in stem for char in "/\\:\0\r\n"):
                 raise ValueError("Selected structures must have distinct, local output names.")
@@ -1615,50 +1663,48 @@ def _run(
             for target in (dest, download, source_record):
                 if target.is_symlink() or (target.exists() and not target.is_file()):
                     raise ValueError(f"The input destination {target.name} is not a regular file.")
+            if selector in downloaded:
+                if not dest.is_file() or dest != downloaded[selector]:
+                    raise ValueError(f"The reviewed file {dest.name} is no longer available.")
+                reuse[selector] = dest
+                continue
             if args.preview_hotspots or selector in hotspot_choices:
-                if option is uploaded and upload_bytes is not None and _refresh_upload_preview(
-                    upload_bytes, dest, download, source_record, hotspot_choices.get(selector, ()),
+                if option in uploads and _refresh_upload_preview(
+                    uploads[option][1], dest, download, source_record, hotspot_choices.get(selector, ()),
                 ):
                     continue
                 if dest.is_file():
                     # Do not overwrite an edited preview input with a fresh download.
                     reuse[selector] = dest
-        if defer_upload and upload_bytes is not None and uploaded in selected:
-            _save_uploaded_target(args.target_structure, args.out_dir, upload_bytes)
+        if defer_upload:
+            for row in batch:
+                if row in uploads and structure_selector(row) not in downloaded:
+                    path, raw = uploads[row]
+                    _save_uploaded_target(path, args.out_dir, raw)
+        print(f"Selected {len(batch)} structure(s) for download.")
+        log().info(
+            "selected %s structure(s): %s",
+            len(batch),
+            [f"{row.entry_id}_{row.chain}" for row in batch],
+        )
+        try:
+            placed = _place_for_jobs(
+                _download(batch, download_dir, reader, _on_download if args.ui else None, reuse=reuse),
+                args.out_dir,
+            )
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Structure download failed: {exc}") from exc
+        downloaded.update((structure_selector(row), path) for row, path in zip(batch, placed, strict=True))
+        return placed
+
+    # Keep history replay disabled after writing. Back on the confirmation
+    # page returns locally to the checklist below, without replaying searches.
+    panel.seal()
+    try:
+        written = download_selection(selected)
     except (OSError, ValueError) as exc:
         _fail(str(exc))
         panel.note_closing([str(exc)])
-        return 2
-
-    print(f"Selected {len(selected)} structure(s) for download.")
-    log().info(
-        "selected %s structure(s): %s",
-        len(selected),
-        [f"{row.entry_id}_{row.chain}" for row in selected],
-    )
-    # One file per ticked deposit, from the RCSB archive the structure search
-    # already used. The public record databases were asked when the page was
-    # built. Download does not ask them again and does not call a model.
-    fetch_public = fetch if fetch is not None else fetch_structure_cif
-    preview_upload = args.ui or args.preview_hotspots or bool(hotspot_choices)
-
-    def reader(option: StructureOption) -> bytes:
-        if option is uploaded and upload_bytes is not None and (fetch is None or preview_upload):
-            return upload_bytes
-        return fetch_public(option)
-
-    def _on_download(done: int, total: int, label: str) -> None:
-        panel.note_download(done, total, label)
-
-    # Downloading is the first thing that cannot be undone, so navigation closes here.
-    panel.seal()
-    try:
-        written = _place_for_jobs(
-            _download(selected, download_dir, reader, _on_download if args.ui else None, reuse=reuse),
-            args.out_dir,
-        )
-    except (OSError, ValueError) as exc:
-        _fail(f"Structure download failed: {exc}")
         return 2
 
     preview = None
@@ -1682,18 +1728,45 @@ def _run(
     cards: dict[str, Card] = {}
     if args.ui:
         assert preview is not None
+        review_rows = list(dict.fromkeys([*flat, *selected]))
+        revising = False
         try:
-            confirmed, start_generation, model, workers, hotspot_choices, without_hotspots = panel.confirm_inference(
-                len(written),
-                modified="" if modified is None else str(modified),
-                confirmed=bool(args.confirm_inference),
-                hosts=args.hosts,
-                local_workers=args.local_workers,
-                remote_workers=args.remote_workers,
-                hotspots=args.hotspots if hotspots else None,
-                preview=preview,
-            )
-        except ValueError as exc:
+            for _review in range(MAX_PANEL_PASSES):
+                if revising:
+                    _, take_all, picks, _ = panel.choose_structures(
+                        review_rows, score_map, ranking=ranking, notice=notice, reviewing=set(selected),
+                        focus=focus, search_context=search_context, longevity_targets=longevity_targets,
+                    )
+                    revised = _choose(group_options(review_rows), review_rows, take_all=take_all, picks=picks)
+                    if not revised:
+                        notice = "Select at least one structure to continue."
+                        continue
+                    if hotspots and len(revised) != 1:
+                        notice = _ONE_HOTSPOT_TARGET
+                        continue
+                    selected = revised
+                    written = download_selection(selected)
+                    preview = HotspotPreview(selected, written, args.binder_kind)
+                try:
+                    decision = panel.confirm_inference(
+                        len(written),
+                        modified="" if modified is None else str(modified),
+                        confirmed=bool(args.confirm_inference),
+                        hosts=args.hosts,
+                        local_workers=args.local_workers,
+                        remote_workers=args.remote_workers,
+                        hotspots=args.hotspots if hotspots else None,
+                        preview=preview,
+                    )
+                except ReviewSelectionError:
+                    revising = True
+                    notice = ""
+                    continue
+                confirmed, start_generation, model, workers, hotspot_choices, without_hotspots = decision
+                break
+            else:
+                raise ValueError("Too many returns to structure selection.")
+        except (OSError, ValueError) as exc:
             message = f"Generation dispatch failed: {exc}"
             _fail(message)
             panel.note_closing([message])
@@ -1841,8 +1914,8 @@ def _run(
         disease_query=query,
         focus=focus,
         search=search_trace(
-            live_structures=args.structures_json is None,
-            live_disease=args.catalog is None,
+            live_structures=not imports_only and args.structures_json is None,
+            live_disease=not imports_only and args.catalog is None,
             focus=focus,
             collected=collected,
             longevity=args.longevity_search,
@@ -1920,6 +1993,28 @@ def _refresh_upload_preview(
         return True
     directories = "output directory" if dest == download else "output directory and download directory"
     raise ValueError(f"The supplied upload differs from the existing {dest.name}. Choose a fresh {directories}.")
+
+
+def _read_uploads(
+    paths: Sequence[Path], records: Sequence[StructureOption]
+) -> dict[StructureOption, tuple[Path, bytes]]:
+    """Validate the whole batch before copying it and keep each row tied to its own bytes."""
+    uploads = {}
+    taken = {row.entry_id.casefold() for row in records}
+    for path in paths:
+        row, raw = _uploaded_target(path)
+        # Different folders, suffixes and public IDs can all share a stem.
+        entry_id = path.stem
+        number = 1
+        while entry_id.casefold() in taken:
+            number += 1
+            entry_id = f"{path.stem}-{number}"
+        taken.add(entry_id.casefold())
+        if entry_id != path.stem:
+            row = replace(row, entry_id=entry_id, accession=entry_id)
+            path = path.with_name(entry_id + path.suffix)
+        uploads[row] = (path, raw)
+    return uploads
 
 
 def _uploaded_target(path: Path) -> tuple[StructureOption, bytes]:
