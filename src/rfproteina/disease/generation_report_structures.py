@@ -1,6 +1,7 @@
 """Read the existing results viewer's display data for a local generation report."""
 
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from math import isfinite
 from pathlib import Path
@@ -13,6 +14,7 @@ from rfproteina.disease.results_actions import binder_sequences
 from rfproteina.disease.screen import sample_cifs
 from rfproteina.disease.secondary_structure import pdb_view_cif, secondary_structure_view
 from rfproteina.disease.structure_view import structure_trios
+from rfproteina.utils.metrics_files import file_sha256
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,15 @@ class Backbone:
 
 
 @dataclass(frozen=True)
+class RefoldScores:
+    """Values in the saved method's native units, with no aggregate or re-scoring."""
+
+    ipsae_min: float
+    iptm: float
+    pose_rmsd: float
+
+
+@dataclass(frozen=True)
 class StructurePanel:
     label: str
     source: tuple[Backbone, ...]
@@ -32,6 +43,7 @@ class StructurePanel:
     binder: tuple[Backbone, ...]
     sequences: tuple[tuple[str, str], ...] = field(repr=False)
     original: bool
+    scores: dict[str, RefoldScores] = field(default_factory=dict)
 
 
 _READ_ERRORS = (OSError, ValueError, RuntimeError, IndexError, KeyError, OverflowError)
@@ -160,8 +172,40 @@ def _sequences(text: str, binder: tuple[Backbone, ...]) -> tuple[tuple[str, str]
     )
 
 
+def _digest(path: Path) -> str | None:
+    try:
+        return file_sha256(path)
+    except OSError:
+        return None
+
+
+def _matching_scores(
+    rows: Mapping[str, Mapping], digest: str, target: tuple[Backbone, ...], binder: tuple[Backbone, ...]
+) -> dict[str, RefoldScores]:
+    """Bind accepted results to the actual illustrated complex, including its chain roles."""
+    if not target or len(binder) != 1:
+        return {}
+    scores = {}
+    target_ids = sorted(trace.chain for trace in target)
+    for method, row in rows.items():
+        if (
+            row["design_sha256"].lower() != digest
+            or row["binder_chain"] != binder[0].chain
+            or sorted(row["target_chains"]) != target_ids
+        ):
+            continue
+        metrics = row["metrics"]
+        scores[method] = RefoldScores(metrics["ipsae_min"], metrics["iptm"], metrics["target_aligned_binder_ca_rmsd"])
+    return scores
+
+
 def structure_panels(
-    directory: Path, entry_id: str, chain: str, sample_order: tuple[str, ...]
+    directory: Path,
+    entry_id: str,
+    chain: str,
+    sample_order: tuple[str, ...],
+    *,
+    scored_rows: Mapping[str, Mapping[str, Mapping]] | None = None,
 ) -> tuple[StructurePanel, ...]:
     """Join saved views to this run's own screen ordinals without exposing sample names."""
     try:
@@ -177,6 +221,8 @@ def structure_panels(
         if trio.sample not in designs:
             continue
         label = f"Sample {order[trio.sample]}" if trio.sample in order else f"Design {designs[trio.sample]}"
+        rows = scored_rows.get(trio.sample, {}) if scored_rows and trio.sample in order else {}
+        digest = _digest(trio.complex_file) if rows else None
         text = cif_text(trio.complex_file)
         if not text:
             continue
@@ -193,5 +239,10 @@ def structure_panels(
                 original = cif_text(trio.disease_file)
                 originals[key] = tuple(_backbones(original, trio.disease_chains).values()) if original else ()
             source = originals[key]
-        panels.append(StructurePanel(label, source or target, target, binder, _sequences(text, binder), bool(source)))
+        scores = {}
+        if digest and digest == _digest(trio.complex_file):
+            scores = _matching_scores(rows, digest, target, binder)
+        panels.append(
+            StructurePanel(label, source or target, target, binder, _sequences(text, binder), bool(source), scores)
+        )
     return tuple(panels)

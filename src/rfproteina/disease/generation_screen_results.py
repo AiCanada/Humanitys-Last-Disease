@@ -135,6 +135,44 @@ def _row(scope: str, method: str, record: Mapping, *, fallback: str = "") -> Scr
     return ScreenReading(scope, method, outcome, details)
 
 
+def _result_rows(scope: str, method: str, record: Mapping) -> Iterator[ScreenReading]:
+    """Keep saved per-axis verdicts with their own values and the enclosing record's scope."""
+    parent = _row(scope, method, record)
+    axes = []
+    echoes = set()
+    for key, verdict in _record(record.get("verdicts")).items():
+        axis = _token(key)
+        if not axis or _PRIVATE.search(axis) or not isinstance(verdict, Mapping):
+            continue
+        outcome = next((word for k in _OUTCOMES if (word := _token(verdict.get(k)))), "")
+        if not outcome:
+            continue
+        # Only the saved scalar fields belong here. Sources and annotations may contain private text.
+        fields = ("value", "unit", "units", "threshold", "min", "max", "blocker")
+        details = list(_fields({k: verdict[k] for k in fields if k in verdict}))
+        direction = verdict.get("direction")
+        if direction in ("min", "max"):
+            details.append(f"direction = {direction}")
+        axes.append(ScreenReading(scope, f"{parent.method} / {axis}", outcome, tuple(details)))
+        # Some writers also put the same measured value directly on the enclosing block.
+        field = "alert_count" if key == "structure_alerts" else key
+        if (number := _number(verdict.get("value"))) and record.get(field) == verdict["value"]:
+            echoes.add(f"{field} = {number}")
+    if not axes:
+        yield parent
+        return
+    remaining = tuple(field for field in parent.details if field not in echoes)
+    if remaining or any(_token(record.get(k)) for k in _OUTCOMES):
+        yield ScreenReading(scope, parent.method, parent.outcome, remaining)
+    yield from axes
+
+
+def _conflicting_ids(*values: object) -> bool:
+    """A lookup key must agree with every identity recorded on the same observation."""
+    claims = [value for value in values if value is not None and value != ""]
+    return any(not isinstance(value, str) or not value.strip() or value != claims[0] for value in claims)
+
+
 def _children(record: Mapping) -> Iterator[tuple[str, object, Mapping]]:
     for key in _CHILDREN:
         group = record.get(key)
@@ -146,9 +184,14 @@ def _children(record: Mapping) -> Iterator[tuple[str, object, Mapping]]:
             continue
         for index, (label, item) in enumerate(entries, 1):
             if isinstance(item, Mapping):
-                identity = item.get("example_id") or item.get("candidate_id")
-                if key == "samples" and isinstance(label, str):
-                    identity = label
+                sample_key = label if key == "samples" and isinstance(label, str) else None
+                example, candidate = item.get("example_id"), item.get("candidate_id")
+                if _conflicting_ids(
+                    sample_key, example, candidate, record.get("candidate_id"), record.get("example_id")
+                ):
+                    yield "Separate record", None, item
+                    continue
+                identity = sample_key or example or candidate
                 yield f"{key} {index}", identity, item
 
 
@@ -183,13 +226,15 @@ def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = 
             results.append(ScreenReading(scope, axis, _token(state) or "Unavailable"))
 
     for sample in samples:
-        label = numbers[sample["example_id"]]
+        example = sample["example_id"]
+        label = "Separate record" if _conflicting_ids(example, sample.get("candidate_id")) else numbers[example]
         for name, keys in _BY_SAMPLE.items():
             if block := {k: sample[k] for k in keys if k in sample}:
                 results.append(_row(label, name, block))
         for key in ("interface_quality", "chemical_liability", "modality_screen", "proteome_offtarget"):
             if block := _record(sample.get(key)):
-                results.append(_row(label, key, block))
+                conflict = _conflicting_ids(example, block.get("example_id"), block.get("candidate_id"))
+                results.append(_row("Separate record" if conflict else label, key, block))
 
     votes = {row["example_id"]: row for row in summary["samples"]} if summary else {}
     for identity, row in votes.items():
@@ -203,7 +248,9 @@ def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = 
         name = f"{source} / {key}" if source else key
         candidate = block.get("candidate_id")
         label = numbers.get(candidate, "Separate record") if isinstance(candidate, str) else scope
-        results.append(_row(label, name, block))
+        if _conflicting_ids(candidate, block.get("example_id")):
+            label = "Separate record"
+        results.extend(_result_rows(label, name, block))
         if legacy:
             return
         for row_number, identity, item in _children(block):
@@ -218,7 +265,7 @@ def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = 
             if row_number.startswith("samples ") and identity and not label:
                 continue
             child = _token(item.get("name")) if row_number.startswith("criteria ") else ""
-            results.append(_row(label or row_number, f"{name} / {child}" if child else name, item))
+            results.extend(_result_rows(label or row_number, f"{name} / {child}" if child else name, item))
 
     present = set(_record(screen.get("states")))
     for key in _RUN_BLOCKS:
@@ -230,6 +277,9 @@ def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = 
             if not _token(key) or key in skipped or (isinstance(selected, list) and key not in selected):
                 continue
             if isinstance(block, Mapping):
+                # A prepared result can be saved verbatim as the corresponding run block too.
+                if source == "Prepared" and key == "ligand_alerts" and block and block == screen.get(key):
+                    continue
                 add_block(key, block, source)
                 present.add(key)
     for key, reason in skipped.items():

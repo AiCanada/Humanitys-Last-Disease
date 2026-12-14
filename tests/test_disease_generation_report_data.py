@@ -1,5 +1,6 @@
 """Generation reports only read local snapshots, including incomplete ones."""
 
+import hashlib
 import json
 from dataclasses import asdict
 
@@ -19,7 +20,7 @@ def _json(path, data):
 def _sample(directory, name, text="data_fixture\n"):
     samples = directory / "inference_samples"
     samples.mkdir(parents=True, exist_ok=True)
-    (samples / f"{name}_generated.cif").write_text(text, encoding="utf-8")
+    (samples / f"{name}_generated.cif").write_text(text, encoding="utf-8", newline="\n")
 
 
 def _snapshot(directory):
@@ -55,7 +56,7 @@ def _measurement(method, name, passed):
         "method": method,
         "example_id": name,
         "status": "scored",
-        "design_sha256": "a" * 64,
+        "design_sha256": hashlib.sha256(b"data_fixture\n").hexdigest(),
         "binder_chain": "A",
         "target_chains": ["B"],
         "meets_campaign_thresholds": passed,
@@ -97,6 +98,30 @@ def test_native_trace_and_method_specific_votes_cover_only_the_saved_scope(tmp_p
     assert votes.sample_votes["Sample 2"][first] == "fail"
     assert any("iptm = 0.6" in row.details and first in row.method for row in run.readings)
     assert any(row.scope == "Sample 3" and row.outcome == "unresolved" for row in run.readings)
+
+
+def test_without_a_printable_view_the_matching_file_is_still_required(tmp_path):
+    _sample(tmp_path, "one", "data_replacement\n")
+    _sample(tmp_path, "two")
+    reports = {
+        method: {"method": method, "samples": [_measurement(method, name, True) for name in ("one", "two")]}
+        for method in METHODS[:2]
+    }
+    _json(
+        tmp_path / "screen.json",
+        {
+            "call": "untested",
+            "samples": [{"example_id": "one"}, {"example_id": "two"}],
+            "method_selection": {"selected": list(reports), "structure_measurements": reports},
+        },
+    )
+    before = _snapshot(tmp_path)
+    (run,) = build_generation_report("Test", [RunInput(tmp_path)]).runs
+    assert not run.structures and run.screened == 2
+    assert (run.refolds.passed, run.refolds.failed, run.refolds.unresolved) == (1, 0, 1)
+    assert not any(row.scope == "Sample 1" and row.outcome == "scored" for row in run.readings)
+    assert sum(row.scope == "Sample 2" and row.outcome == "scored" for row in run.readings) == 2
+    assert _snapshot(tmp_path) == before
 
 
 def test_process_failures_and_unavailable_results_stay_in_report_without_private_paths(tmp_path):
@@ -222,3 +247,172 @@ def test_legacy_and_mixed_archives_keep_results_at_their_recorded_scope(tmp_path
         assert run.screened == 0 and run.refolds is None
         assert any("aggregate only" in note for note in run.notes)
         assert any(row.scope == "Aggregate" and row.method == "test_axis" for row in run.readings)
+
+
+def test_saved_axis_verdicts_remain_distinct_without_double_counting_or_exposing_metadata(tmp_path):
+    _sample(tmp_path, "one")
+    block = {
+        "alert_count": 1,
+        "unrelated_count": 3,
+        "verdicts": {
+            "structure_alerts": {
+                "state": "hit",
+                "value": 1,
+                "threshold": 0,
+                "direction": "max",
+                "threshold_source": "private source",
+                "metadata": {"value": 8888},
+            },
+            "other": {"status": "untested", "blocker": "no_input", "value": None},
+            "private_path": {"state": "hit", "value": 9999},
+            "private/path": {"state": "hit"},
+            "invalid": "ignored",
+            "no_status": {"value": 7777},
+        },
+    }
+    _json(
+        tmp_path / "screen.json",
+        {
+            "call": "untested",
+            "samples": [{"example_id": "one"}],
+            "ligand_alerts": block,
+            "method_selection": {"selected": ["ligand_alerts"], "prepared_measurements": {"ligand_alerts": block}},
+        },
+    )
+    (run,) = build_generation_report("Study", [RunInput(tmp_path)]).runs
+    rows = [r for r in run.readings if "ligand_alerts" in r.method]
+    assert [(r.scope, r.method, r.outcome, r.details) for r in rows] == [
+        ("Run", "ligand_alerts", "Recorded", ("unrelated_count = 3",)),
+        ("Run", "ligand_alerts / structure_alerts", "hit", ("value = 1", "threshold = 0", "direction = max")),
+        ("Run", "ligand_alerts / other", "untested", ("blocker = no_input",)),
+    ]
+
+
+def test_nested_verdicts_keep_saved_sample_and_aggregate_scopes(tmp_path):
+    _sample(tmp_path, "one")
+    verdict = {"state": "clear", "value": 0, "unit": "mg/L", "min": 0, "max": 5}
+    candidate = {"example_id": "one", "reading": 0, "verdicts": {"reading": verdict}}
+    selection = {
+        "selected": ["ligand_alerts"],
+        "prepared_measurements": {
+            "ligand_alerts": {"samples": [candidate, {**candidate, "example_id": "unknown"}]},
+        },
+    }
+    _json(
+        tmp_path / "screen.json",
+        {"samples": [{"example_id": "one"}], "call": "untested", "method_selection": selection},
+    )
+    (run,) = build_generation_report("Study", [RunInput(tmp_path)]).runs
+    (row,) = [r for r in run.readings if r.method.endswith(" / reading")]
+    assert (row.scope, row.method, row.outcome) == ("Sample 1", "Prepared / ligand_alerts / reading", "clear")
+    assert row.details == ("value = 0", "unit = mg/L", "min = 0", "max = 5")
+    assert sum(r.scope == "Sample 1" for r in run.readings) == 1
+
+    _json(tmp_path / "screen.json", {"call": "untested", "synthesis": {"verdicts": {"reading": verdict}}})
+    (archive,) = build_generation_report("Study", [RunInput(tmp_path)]).runs
+    (row,) = [r for r in archive.readings if r.method.startswith("synthesis")]
+    assert (row.scope, row.method, row.outcome) == ("Aggregate", "synthesis / reading", "clear")
+
+
+@pytest.mark.parametrize("issue", ["mismatch", "orphan", "replaced"])
+@pytest.mark.parametrize("requested", [0, 900])
+def test_rejected_snapshot_cannot_supply_plan_or_extra_outputs(tmp_path, monkeypatch, issue, requested):
+    _sample(tmp_path, "one")
+    sample = "missing" if issue == "orphan" else "one"
+    saved = {"call": "untested", "requested_designs": requested, "samples": [{"example_id": sample}]}
+    if issue == "mismatch":
+        saved["job_mismatch"] = {"target": True}
+    _json(tmp_path / "screen.json", saved)
+    if issue == "replaced":
+        read = generation_report_data.read_screen
+
+        def replace_then_read(directory):
+            _json(directory / "screen.json", {**saved, "new_field": 1})
+            return read(directory)
+
+        monkeypatch.setattr(generation_report_data, "read_screen", replace_then_read)
+
+    (run,) = build_generation_report("Study", [RunInput(tmp_path)]).runs
+    assert run.screened == 0 and run.planned is None and run.missing is None
+    assert not any("outside the plan" in note for note in run.notes)
+    (explicit,) = build_generation_report("Study", [RunInput(tmp_path, planned=3)]).runs
+    assert (explicit.planned, explicit.missing) == (3, 2)
+
+
+def test_conflicting_row_ids_cannot_supply_sample_labels_or_figure_links(tmp_path):
+    for name in ("first", "second"):
+        _sample(tmp_path, name)
+    methods = {
+        "mapped": {"samples": {"first": {"candidate_id": "second", "value": 11}}},
+        "listed": {"samples": [{"example_id": "second", "candidate_id": "first", "value": 22}]},
+        "scoped": {"candidate_id": "first", "observations": [{"candidate_id": "second", "value": 33}]},
+        "nested": {"example_id": "second", "rows": [{"candidate_id": "first", "value": 34}]},
+        "matched": {"samples": {"second": {"candidate_id": "second", "example_id": "second", "value": 44}}},
+    }
+    _json(
+        tmp_path / "screen.json",
+        {
+            "call": "untested",
+            "samples": [
+                {"example_id": "first", "interface_quality": {"candidate_id": "second", "value": 10}},
+                {"example_id": "second"},
+            ],
+            "method_selection": {"selected": list(methods), "prepared_measurements": methods},
+        },
+    )
+    (run,) = build_generation_report("Study", [RunInput(tmp_path)]).runs
+    assert [(r.scope, r.details) for r in run.readings if r.details] == [
+        ("Separate record", ("value = 10",)),
+        ("Separate record", ("value = 11",)),
+        ("Separate record", ("value = 22",)),
+        ("Separate record", ("value = 33",)),
+        ("Separate record", ("value = 34",)),
+        ("Sample 2", ("value = 44",)),
+    ]
+    assert all("first" not in str(r) and "second" not in str(r) for r in run.readings)
+
+
+def test_partial_archive_uses_only_matching_current_traces_and_never_guesses(tmp_path):
+    _sample(tmp_path, "one")
+    _json(tmp_path / "generation.json", {"target_id": "TARGET"})
+    path = tmp_path / "research_traces"
+    old = {
+        "example_id": "obsolete",
+        "target_structure": {"entry_id": "OLD", "chain": "B"},
+        "selected_target": {"accession": "OTHER"},
+        "disease_input": {"confirmed_name": "Old study"},
+    }
+    new = {
+        "example_id": "one",
+        "structure_file": "inference_samples/one_generated.cif",
+        "target_structure": {"entry_id": "NEW", "chain": "A"},
+        "selected_target": {"accession": "TARGET"},
+        "disease_input": {"confirmed_name": "Current study"},
+    }
+    _json(path / "old.json", old)
+    _json(path / "wrong_file.json", {**old, "example_id": "one", "structure_file": "obsolete.cif"})
+    _json(path / "current.json", new)
+    report = build_generation_report(None, [RunInput(tmp_path)])
+    (run,) = report.runs
+    assert (report.disease, run.target, run.entry_id, run.chain) == ("Current study", "TARGET", "NEW", "A")
+
+    _sample(tmp_path, "two")
+    _json(path / "second.json", {**old, "example_id": "two"})
+    (conflict,) = build_generation_report(None, [RunInput(tmp_path)]).runs
+    assert (conflict.target, conflict.entry_id, conflict.chain) == ("TARGET", "", "")
+    _json(path / "current.json", {**old, "example_id": "one"})
+    (mismatch,) = build_generation_report(None, [RunInput(tmp_path)]).runs
+    assert (mismatch.target, mismatch.entry_id, mismatch.chain) == ("TARGET", "", "")
+
+
+def test_current_upload_trace_takes_precedence_over_complete_archive_labels(tmp_path):
+    _sample(tmp_path, "one")
+    _json(tmp_path / "generation.json", {"target_id": "private-target", "entry_id": "private-entry", "chain": "A"})
+    _json(
+        tmp_path / "research_traces" / "one.json",
+        {"example_id": "one", "target_structure": {"source": "upload", "entry_id": "private-upload"}},
+    )
+    report = build_generation_report("Study", [RunInput(tmp_path)])
+    (run,) = report.runs
+    assert (run.target, run.entry_id, run.chain) == ("Local upload", "", "")
+    assert "private" not in json.dumps(asdict(report))

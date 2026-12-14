@@ -20,6 +20,10 @@ BINDER_COLOR = "#142f87"
 _CODES = tuple(PALETTE)
 _BINDER_MATERIAL = 2 * len(PALETTE)
 _BACKGROUND = -1e6
+# ReportLab measures the requested frame in points. Render at 432 dpi and
+# filter once to 288 dpi so curves and thin coils survive print and zoom.
+_SAMPLES_PER_POINT = 6
+_PIXELS_PER_POINT = 4
 
 
 def _camera(groups: list[np.ndarray]) -> np.ndarray:
@@ -158,9 +162,9 @@ def _rasterize(
     tags: np.ndarray,
     depth: np.ndarray,
     material: np.ndarray,
-    lighting: np.ndarray,
+    surface: np.ndarray,
 ) -> None:
-    """Rasterize triangles in bounded batches with per-pixel depth and interpolated lighting."""
+    """Rasterize triangles in bounded batches, keeping depth and smooth normals."""
     height, width = depth.shape
     tri = vertices[faces].astype(np.float32)
     a, b, c = tri.transpose(1, 0, 2)
@@ -172,9 +176,7 @@ def _rasterize(
     counts = extent[:, 0] * extent[:, 1]
     counts[abs(area) < 1e-7] = 0
     limits = np.r_[0, np.cumsum(counts)]
-    diffuse = np.clip(normals @ [-0.42, -0.55, 0.72], 0, 1)
-    shine = np.clip(normals @ [-0.22, -0.30, 0.93], 0, 1) ** 15
-    light = (0.48 + 0.74 * diffuse + 0.23 * shine).astype(np.float32)
+    normals = normals.astype(np.float32, copy=False)
     zbuffer = depth.ravel()
     start = 0
     while start < len(faces):
@@ -197,29 +199,45 @@ def _rasterize(
         pixel, f, u, v = pixel[front], f[front], u[front], v[front]
         i, j, k = faces[f].T
         material.ravel()[pixel] = tags[f]
-        lighting.ravel()[pixel] = (1 - u - v) * light[i] + u * light[j] + v * light[k]
+        u = u.astype(np.float32)[:, None]
+        v = v.astype(np.float32)[:, None]
+        surface.reshape(-1, 3)[pixel] = (1 - u - v) * normals[i] + u * normals[j] + v * normals[k]
 
 
-def _shade(depth: np.ndarray, material: np.ndarray, light: np.ndarray, scale: float) -> np.ndarray:
-    """Soften receding surfaces and cast short shadows around overlapping ribbons."""
+def _shade(depth: np.ndarray, material: np.ndarray, surface: np.ndarray) -> np.ndarray:
+    """Light the visible surface and separate overlapping ribbons at print scale."""
     visible = depth > _BACKGROUND
     y, x = np.nonzero(visible)
     z = depth[visible]
     result = np.full((*depth.shape, 3), 255, dtype=np.uint8)
     if not len(z):
         return result
+    # Use per-pixel normals so bevels have a continuous highlight across triangle seams.
+    nx, ny, nz = _unit(surface[visible]).T
+    key = np.clip(0.80 * nz - 0.38 * nx - 0.46 * ny, 0, 1)
+    fill = np.clip(0.82 * nx + 0.24 * ny + 0.52 * nz, 0, 1)
+    glint = np.clip(0.95 * nz - 0.20 * nx - 0.24 * ny, 0, 1) ** 24
+    light = 0.50 + 0.62 * key + 0.14 * fill
+    # Sample short contact shadows in screen space. A fixed printed radius
+    # keeps them subtle on both tiny fragments and large multi-chain views.
     shadow = np.zeros_like(z)
-    for ay, ax in ((-1, -1), (-1, 0), (0, -1), (1, -1), (-1, 1), (1, 0), (0, 1), (1, 1)):
-        for offset in (max(1, round(0.35 * scale)), max(2, round(1.1 * scale))):
-            nearby = depth[(y + ay * offset).clip(0, depth.shape[0] - 1), (x + ax * offset).clip(0, depth.shape[1] - 1)]
-            shadow += np.clip((nearby - z) / (offset * 2.0), 0, 1)
+    for radius in (1, _SAMPLES_PER_POINT // 2, _SAMPLES_PER_POINT):
+        diagonal = max(1, round(radius * 0.707))
+        for sign in (-1, 1):
+            step = sign * radius
+            diag = sign * diagonal
+            for dy, dx in ((0, step), (step, 0), (diag, diag), (diag, -diag)):
+                nearby = depth[(y + dy).clip(0, depth.shape[0] - 1), (x + dx).clip(0, depth.shape[1] - 1)]
+                shadow += np.clip((nearby - z - radius) / (2 * radius), 0, 1)
     colors = np.asarray([list(bytes.fromhex(color[1:])) for color in PALETTE.values()], dtype=np.float32)
     # Two target palettes (solo and pale in the complex) and one distinct binder material.
     binder_rgb = np.frombuffer(bytes.fromhex(BINDER_COLOR[1:]), dtype=np.uint8)
     colors = np.vstack((colors, 0.57 * colors + 0.43 * 255, binder_rgb))
     rgb = colors[material[visible]]
-    rgb *= (light[visible] * (1 - shadow * 0.026))[:, None]
-    fade = 0.13 * (z.max() - z) / max(float(np.ptp(z)), 1)
+    rgb *= light[:, None]
+    rgb += (255 - rgb) * (0.17 * glint[:, None])
+    rgb *= (1 - shadow * 0.022)[:, None]
+    fade = 0.12 * (z.max() - z) / max(float(np.ptp(z)), 1)
     rgb += (255 - rgb) * fade[:, None]
     result[visible] = np.clip(rgb, 0, 255).astype(np.uint8)
     return result
@@ -246,16 +264,26 @@ def ribbon_image(target: tuple[Backbone, ...], binder: tuple[Backbone, ...], wid
             meshes.append((vertices @ camera, normals @ camera, faces, tags))
     low = np.min([vertices.min(axis=0) for vertices, *_ in meshes], axis=0)
     high = np.max([vertices.max(axis=0) for vertices, *_ in meshes], axis=0)
-    size = np.array([width, height]) * 3
-    scale = float(np.min((size - 26) / np.maximum((high - low)[:2], 1.0)))
+    frame = np.array([width, height])
+    span = np.maximum((high - low)[:2], 1.0)
+    margin = min(3, min(width, height) / 8)
+    scale = float(np.min((frame - 2 * margin) / span))
+    # Exclude blank margins from the high-resolution depth and normal buffers.
+    # Work in whole points so the final composite requires no second resampling.
+    padding = np.maximum(0, np.floor((frame - span * scale) / 2 - margin).astype(int))
+    size = (frame - 2 * padding) * _SAMPLES_PER_POINT
+    scale *= _SAMPLES_PER_POINT
     center = (low + high) / 2
     depth = np.full(tuple(size[::-1]), _BACKGROUND, dtype=np.float32)
     material = np.zeros_like(depth, dtype=np.uint8)
-    light = np.zeros_like(depth)
+    surface = np.zeros((*depth.shape, 3), dtype=np.float32)
     offset = np.r_[size * 0.5, 0]
     for vertices, normals, faces, tags in meshes:
-        _rasterize((vertices - center) * scale + offset, normals, faces, tags, depth, material, light)
-    pixels = _shade(depth, material, light, scale)
+        _rasterize((vertices - center) * scale + offset, normals, faces, tags, depth, material, surface)
+    pixels = _shade(depth, material, surface)
+    artwork = Image.fromarray(pixels).resize(tuple((frame - 2 * padding) * _PIXELS_PER_POINT), Image.Resampling.LANCZOS)
+    image = Image.new("RGB", tuple(frame * _PIXELS_PER_POINT), "white")
+    image.paste(artwork, tuple(padding * _PIXELS_PER_POINT))
     buffer = BytesIO()
-    Image.fromarray(pixels).resize((width * 2, height * 2), Image.Resampling.LANCZOS).save(buffer, format="PNG")
+    image.save(buffer, format="PNG", dpi=(72 * _PIXELS_PER_POINT,) * 2)
     return buffer.getvalue()

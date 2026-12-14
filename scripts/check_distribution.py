@@ -10,6 +10,17 @@ from packaging.requirements import Requirement
 
 # Size ceilings keep bulk data out of the published artifacts.
 MAX_BYTES = {".whl": 2_000_000, ".gz": 2_000_000}
+REPORT_MODULES = (
+    "generation_benchmarks",
+    "generation_report",
+    "generation_report_controls",
+    "generation_report_data",
+    "generation_report_images",
+    "generation_report_layout",
+    "generation_report_pdf",
+    "generation_report_structures",
+    "generation_screen_results",
+)
 
 
 def check_distribution(path: Path) -> None:
@@ -45,6 +56,8 @@ def check_distribution(path: Path) -> None:
                 next(member for member in members if member.name.endswith("/PKG-INFO"))
             ).read()
         required = {"pyproject.toml", "README.md", "LICENSE", ".project-root", "src/rfd4_proteina/__init__.py"}
+    prefix = "" if path.suffix == ".whl" else "src/"
+    required.update(f"{prefix}rfproteina/disease/{module}.py" for module in REPORT_MODULES)
     assert required <= set(names), f"Missing package files: {required - set(names)}"
     for name in names:
         parts = PurePosixPath(name).parts

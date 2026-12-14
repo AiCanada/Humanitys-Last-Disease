@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from rfproteina.disease.binder_refold_summary import METHODS, from_screen
 from rfproteina.disease.generation_run_status import generation_run_status
 from rfproteina.disease.generation_screen_results import ScreenReading, screen_readings
+from rfproteina.disease.provenance import NOT_RECORDED
 from rfproteina.disease.publish import scrub_for_upload
 from rfproteina.disease.screen import job_file_for_directory, read_screen, sample_cifs
 from rfproteina.disease.structures import StructureOption
@@ -90,6 +91,31 @@ def _metadata(path: Path | None) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _current_traces(directory: Path) -> Iterator[dict]:
+    """Ignore traces for other outputs left in a reused directory."""
+    files = None
+    for path in (directory / "research_traces").glob("*.json"):
+        trace = _metadata(path)
+        if not trace:
+            continue
+        if files is None:
+            try:
+                files = {name: p.relative_to(directory).as_posix() for name, p in sample_cifs(directory).items()}
+            except (OSError, ValueError):
+                return
+        name = trace.get("example_id")
+        saved_path = trace.get("structure_file")
+        if name in (None, "", NOT_RECORDED):
+            if saved_path not in (None, "", NOT_RECORDED):
+                if saved_path not in files.values():
+                    continue
+            elif files and path.stem not in files:
+                continue
+        elif not isinstance(name, str) or name not in files or saved_path not in (None, "", NOT_RECORDED, files[name]):
+            continue
+        yield trace
+
+
 def _identity(run: RunInput) -> tuple[str, str, str]:
     if option := run.option:
         if option.source == "upload":
@@ -101,24 +127,30 @@ def _identity(run: RunInput) -> tuple[str, str, str]:
     archive = _metadata(directory / "generation.json")
     target = _identifier(archive.get("target_id"))
     entry, chain = _identifier(archive.get("entry_id")), _identifier(archive.get("chain"))
-    # An archived copy has its own metadata. A live run keeps the same identity in its traces.
-    if not (target and entry and chain) or target == entry:
-        for path in (directory / "research_traces").glob("*.json"):
-            trace = _metadata(path)
-            structure, selected = trace.get("target_structure"), trace.get("selected_target")
-            if not isinstance(structure, dict) or not isinstance(selected, dict):
-                continue
-            if structure.get("source") == "upload":
-                return "Local upload", "", ""
-            target = target or _identifier(selected.get("accession"))
-            entry = entry or _identifier(structure.get("entry_id"))
-            chain = chain or _identifier(structure.get("chain"))
-            break
     if not target:
         target = _identifier(_metadata(job_file_for_directory(directory)).get("target_id"))
     # Older uploads used the same filename stem for both identifiers, sometimes without a trace.
     if target and target == entry:
         return "Unverified local identifier", "", ""
+    # Never construct a hybrid label from unrelated targets, entries or chains.
+    identities = set()
+    for trace in _current_traces(directory):
+        structure, selected = trace.get("target_structure"), trace.get("selected_target")
+        if not isinstance(structure, dict):
+            continue
+        if structure.get("source") == "upload":
+            return "Local upload", "", ""
+        if not isinstance(selected, dict):
+            continue
+        accession = _identifier(selected.get("accession"))
+        traced_entry = _identifier(structure.get("entry_id"))
+        if accession and accession == traced_entry:
+            return "Unverified local identifier", "", ""
+        identities.add((accession, traced_entry, _identifier(structure.get("chain"))))
+    if len(identities) == 1:
+        accession, traced_entry, traced_chain = identities.pop()
+        if target in ("", accession) and entry in ("", traced_entry) and chain in ("", traced_chain):
+            return accession, traced_entry, traced_chain
     return target, entry, chain
 
 
@@ -132,9 +164,84 @@ def _refolds(result: Mapping[str, object] | None, sample_order: tuple[str, ...])
         tally = Counter(sample["votes"][method] for sample in result["samples"])
         votes[method] = (tally["pass"], tally["fail"], tally["untested"])
     counts = result["counts"]
-    by_id = {sample["example_id"]: sample["votes"] for sample in result["samples"]}
+    by_id = {
+        row["example_id"]: {
+            method: "unverified" if row.get("reasons", {}).get(method) == "design_identity_unverified" else vote
+            for method, vote in row["votes"].items()
+        }
+        for row in result["samples"]
+    }
     per_sample = {f"Sample {i}": by_id[name] for i, name in enumerate(sample_order, 1) if name in by_id}
     return RefoldReport(counts["pass"], counts["fail"], counts["unresolved"], votes, per_sample)
+
+
+def _scored_rows(selection: object, summary: Mapping | None) -> dict[str, dict[str, Mapping]]:
+    """Index only individual rows accepted by this screen's existing refold summary."""
+    if not summary or not isinstance(selection, Mapping):
+        return {}
+    reports = selection.get("structure_measurements")
+    if not isinstance(reports, Mapping):
+        return {}
+    votes = {row["example_id"]: row["votes"] for row in summary["samples"]}
+    result: dict[str, dict[str, Mapping]] = {}
+    for method in METHODS:
+        report = reports.get(method)
+        if not isinstance(report, Mapping) or not isinstance(report.get("samples"), list):
+            continue
+        for row in report["samples"]:
+            name = row.get("example_id") if isinstance(row, Mapping) else None
+            if isinstance(name, str) and votes.get(name, {}).get(method) in ("pass", "fail"):
+                result.setdefault(name, {})[method] = row
+    return result
+
+
+def _checked_screen(
+    directory: Path,
+    saved: Mapping,
+    sample_order: tuple[str, ...],
+    panels: tuple[StructurePanel, ...],
+    scored_rows: Mapping[str, Mapping[str, Mapping]],
+) -> Mapping:
+    """Withhold mismatched observations throughout the report, without altering the saved screen."""
+    from rfproteina.utils.metrics_files import file_sha256
+
+    illustrated = {panel.label: panel.scores for panel in panels}
+    rejected: dict[str, set[str]] = {}
+    files = None
+    for index, name in enumerate(sample_order, 1):
+        rows = scored_rows.get(name)
+        if not rows:
+            continue
+        scores = illustrated.get(f"Sample {index}")
+        if scores is not None:
+            # The illustration reader already checked both the file bytes and the chain assignments.
+            invalid = rows.keys() - scores.keys()
+        else:
+            # Some saved files have no printable view. Their method records still need a matching digest.
+            try:
+                if files is None:
+                    files = sample_cifs(directory)
+                digest = file_sha256(files[name]) if name in files else None
+            except (OSError, ValueError):
+                digest = None
+            invalid = {method for method, row in rows.items() if row["design_sha256"].lower() != digest}
+        for method in invalid:
+            rejected.setdefault(method, set()).add(name)
+    if not rejected:
+        return saved
+
+    selection = saved["method_selection"]
+    reports = dict(selection["structure_measurements"])
+    for method, names in rejected.items():
+        samples = []
+        for row in reports[method]["samples"]:
+            name = row.get("example_id") if isinstance(row, Mapping) else None
+            if isinstance(name, str) and name in names:
+                row = {"example_id": name, "method": method, "blocker": "design_identity_unverified"}
+            samples.append(row)
+        # Stored method totals also contain the rejected rows. Retain only the per-sample evidence.
+        reports[method] = {"method": method, "samples": samples, "status": "partial", "unverified": len(names)}
+    return {**saved, "method_selection": {**selection, "structure_measurements": reports}}
 
 
 def _screen_stamp(path: Path) -> tuple[int, ...] | None:
@@ -151,7 +258,6 @@ def _saved_conditioning(directory: Path) -> bool | None:
     Contact in a resulting structure cannot establish how the run was requested.
     Do not infer the comparison group from a folder name or an absent setting.
     """
-    from rfproteina.disease.provenance import NOT_RECORDED
     from rfproteina.disease.trace import _spec_fields, _spec_path
 
     try:
@@ -231,13 +337,12 @@ def _run_report(run: RunInput) -> RunReport:
     readings = ()
     screen_call = ""
     sample_order = ()
+    scored_rows = {}
+    accepted = summary = None
+    legacy = False
     hits = untested_count = None
     plan, missing = snapshot["requested_designs"], generation["missing"]
     exclude_screen = status == "failed" or run.screen_status in ("failed", "skipped")
-    if exclude_screen and snapshot["requested_source"] == "screen_snapshot":
-        plan = missing = None
-    elif extra := generation["extra"]:
-        notes.append(f"Found {extra} additional outputs outside the plan.")
     methods: tuple[str, ...] = ()
     refolds = None
     screened = screening["matched"]
@@ -288,21 +393,37 @@ def _run_report(run: RunInput) -> RunReport:
             else:
                 sample_order = tuple(row["example_id"] for row in saved["samples"])
             summary = None if legacy else from_screen(saved)
-            refolds = _refolds(summary, sample_order)
-            readings = screen_readings(saved, summary, legacy=legacy)
+            scored_rows = _scored_rows(selection, summary)
+            accepted = saved
+    if accepted is None and snapshot["requested_source"] == "screen_snapshot":
+        plan = missing = None
+    elif extra := generation["extra"]:
+        notes.append(f"Found {extra} additional outputs outside the plan.")
+        if missing:
+            notes.append("The planned-attempt rate is unavailable because some outputs fall outside the plan.")
     panels = ()
     conditioned = None
-    if generation["readable"] and not exclude_screen:
+    if generation["readable"] and status != "failed":
         from rfproteina.disease.generation_report_structures import structure_panels
 
-        panels = structure_panels(directory, identity[1], identity[2], sample_order)
-        if not screening["stale"] and not screening["duplicate_ids"] and not generation["unreadable"]:
+        panels = structure_panels(directory, identity[1], identity[2], sample_order, scored_rows=scored_rows)
+        screen_consistent = exclude_screen or (not screening["stale"] and not screening["duplicate_ids"])
+        if screen_consistent and not generation["unreadable"]:
             conditioned = _saved_conditioning(directory)
         if len(panels) < generation["readable"]:
             notes.append(
                 f"Structure views available for {len(panels)} of {generation['readable']} readable files. "
                 "Some files lack usable coordinates or chain assignments."
             )
+    if accepted is not None:
+        if scored_rows:
+            checked = _checked_screen(directory, accepted, sample_order, panels, scored_rows)
+            if checked is not accepted:
+                notes.append("Refold results were withheld where the file or chain assignments did not match.")
+                accepted = checked
+                summary = from_screen(accepted)
+        refolds = _refolds(summary, sample_order)
+        readings = screen_readings(accepted, summary, legacy=legacy)
     return RunReport(
         *identity,
         status,
@@ -331,8 +452,8 @@ def _saved_study(directory: Path | None) -> str | None:
     if isinstance(name, str) and name.strip():
         return name.strip()
     names = set()
-    for path in (directory / "research_traces").glob("*.json"):
-        info = _metadata(path).get("disease_input")
+    for trace in _current_traces(directory):
+        info = trace.get("disease_input")
         if isinstance(info, dict) and isinstance(name := info.get("confirmed_name"), str) and name.strip():
             names.add(name.strip())
     return names.pop() if len(names) == 1 else None
@@ -345,6 +466,10 @@ def build_generation_report(disease: str | None, runs: Iterable[RunInput]) -> Ge
         names = {_saved_study(run.directory) for run in runs}
         disease = names.pop() if len(names) == 1 and None not in names else "Saved generation runs"
     name = " ".join(scrub_for_upload(disease).split())
-    if "/" in name or "\\" in name or "<home>" in name:
+    # A slash between phrases or study abbreviations can be punctuation.
+    # Ignore it only for the path check, keeping the supplied title intact.
+    checked = re.sub(r"(?<=\S) / (?=\S)", " ", name)
+    checked = re.sub(r"(?<![\w.-])[A-Z][A-Z0-9]*/[A-Z][A-Z0-9]*(?![\w.-])", "", checked)
+    if not name or "/" in checked or "\\" in name or "<home>" in name or "[redacted]" in name:
         name = "Local study"
     return GenerationReport(name, tuple(_run_report(run) for run in runs))

@@ -3,7 +3,7 @@
 import argparse
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from rfproteina.disease.publish import scrub_for_upload
@@ -61,13 +61,40 @@ HISTORICAL_PDL1_CONTACT = (
 )
 
 
+# Paths can follow a description, punctuation or a quotation mark. Exclude web
+# references from this check only, keeping the credential check on the full text.
+_WEB_REFERENCE = re.compile(r"""(?i)\bhttps?://[^\s<>"'\\]+""")
+_LOCAL_PATH = re.compile(
+    r"""(?i)\b[a-z]:[\\/]|file:[\\/]|\\\\|(?:^|[\s"'\u201c\u2018=:(\[{<,;|])(?:~|\.\.?)?[\\/](?=\S)"""
+)
+
+
+def _private(text: str) -> bool:
+    return scrub_for_upload(text) != text or bool(_LOCAL_PATH.search(_WEB_REFERENCE.sub(" ", text)))
+
+
+def printable_benchmark(item: Benchmark) -> Benchmark:
+    """Protect direct Python exports whose benchmark objects bypass form and CLI validation."""
+
+    def display(text: str) -> str:
+        return "[redacted]" if _private(text) else text
+
+    return replace(
+        item,
+        name=display(item.name),
+        method=display(item.method),
+        source=display(item.source),
+        targets=tuple(replace(row, label=display(row.label)) for row in item.targets),
+    )
+
+
 def _text(value: object, field: str, limit: int) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         raise ValueError(f"Enter a benchmark {field} of 1 to {limit} characters.")
     if any(not char.isprintable() for char in value):
         raise ValueError(f"Use a single line of printable text for the benchmark {field}.")
     text = value.strip()
-    if scrub_for_upload(text) != text or re.search(r"(?i)(?:\b[a-z]:[\\/]|file://|^/)", text):
+    if _private(text):
         raise ValueError(f"Remove credentials and local paths from the benchmark {field}.")
     return text
 

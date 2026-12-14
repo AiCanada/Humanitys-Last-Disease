@@ -5,6 +5,7 @@ import json
 from pypdf import PdfReader
 
 from rfproteina.disease import cli, generation_report, generation_report_pdf
+from rfproteina.disease.generation_report_data import RunInput, build_generation_report
 
 
 def _run(folder):
@@ -28,6 +29,26 @@ def _save_screen(folder, method, count):
 
 def _screen(root, *flags):
     return cli.main(["--screen", str(root), "--log-file", str(root / "screen.log"), *flags])
+
+
+def test_report_titles_preserve_safe_comparisons_and_exclude_paths_and_redactions():
+    for title in ("Trial A / Trial B", "A/B comparison", "Study ABC1/ABC2"):
+        assert build_generation_report(title, ()).disease == title
+    for title in ("Study /tmp/private", "A/B/OUTPUT", "A/B.pdf", "../private", r"folder\private", "[redacted]"):
+        assert build_generation_report(title, ()).disease == "Local study"
+
+
+def test_report_preserves_saved_comparison_title_and_reads_screen_with_utf8_bom(tmp_path):
+    directory = _run(tmp_path / "saved")
+    title = "Trial A / Trial B"
+    (directory / "generation.json").write_text(json.dumps({"disease_name": title}), encoding="utf-8-sig")
+    _save_screen(directory, "saved_method", 1)
+    screen = directory / "screen.json"
+    screen.write_text(screen.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    report = build_generation_report(None, [RunInput(directory)])
+    assert report.disease == title
+    (run,) = report.runs
+    assert run.screened == 1 and run.methods == ("saved_method",) and run.screen_call == "untested"
 
 
 def test_screen_exports_once_with_confirmed_title_and_only_current_results(tmp_path, monkeypatch, capsys):

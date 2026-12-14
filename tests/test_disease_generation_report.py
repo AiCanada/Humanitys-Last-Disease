@@ -97,6 +97,45 @@ def test_multiple_benchmarks_preserve_methods_and_reject_invalid_rows():
     assert "&lt;img" in ui.draft_from_fields({**_form(), "benchmark_name": ["<img>"]}).generation_report.html()
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Local copy: /tmp/demo/report.pdf",
+        "Reference (/Volumes/Private/summary.csv)",
+        'Archive "/private/library/item.json"',
+        r"Archive \\server\share\summary.csv",
+        "Report //server/share/summary.csv",
+        "File=../reports/draft.pdf",
+        "See https://example.org and /tmp/local.json",
+    ],
+)
+def test_benchmarks_reject_local_paths_inside_citations(source):
+    with pytest.raises(ValueError, match="local paths"):
+        ReportForm.initial().posted({**_form(), "benchmark_source": [source]}).benchmarks()
+
+
+def test_benchmark_web_references_and_slash_separators_are_preserved():
+    source = "Study A / B, https://example.org/results/2026?article=/public/123 (A/B cohort)"
+    (entry,) = ReportForm.initial().posted({**_form(), "benchmark_source": [source]}).benchmarks()
+    assert entry.source == source
+
+
+def test_export_keeps_damaged_study_titles_and_non_bmp_characters_searchable(tmp_path):
+    from rfproteina.disease.generation_report import export_report
+    from rfproteina.disease.generation_report_data import RunInput
+
+    saved = {"disease_name": "Trial \ud800\x00\U0001f4c8"}
+    (tmp_path / "generation.json").write_text(json.dumps(saved), encoding="utf-8")
+    references = ReportForm.initial().posted({**_form(), "benchmark_name": ["Series \U0001d465"]}).benchmarks()
+    output, payload = export_report(None, [RunInput(tmp_path)], tmp_path, references)
+    assert output.read_bytes() == payload
+    pdf = PdfReader(BytesIO(payload))
+    study = "Trial [U+D800][U+0000][U+1F4C8]"
+    assert pdf.metadata.subject == study and pdf.metadata.title.startswith(study)
+    assert study in pdf.pages[0].extract_text()
+    assert study in pdf.pages[1].extract_text() and "Series [U+1D465]" in pdf.pages[1].extract_text()
+
+
 def test_editor_keeps_all_comparisons_and_all_target_rows():
     columns = _form()
     for key, values in columns.items():

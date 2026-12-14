@@ -1395,7 +1395,7 @@ def read_screen(directory: Path) -> Mapping[str, object] | None:
     if not path.is_file():
         return None
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"{path.name} is not a readable screen: {exc}") from None
     if not isinstance(payload, dict) or not isinstance(payload.get("call"), str):

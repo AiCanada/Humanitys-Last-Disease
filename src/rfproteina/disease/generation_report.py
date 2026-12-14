@@ -23,6 +23,7 @@ def export_report(
     benchmarks: tuple[Benchmark, ...] = DEFAULT_BENCHMARKS,
     *,
     output: Path | None = None,
+    review_layout: bool = True,
 ) -> tuple[Path, bytes]:
     """Render once so the browser attachment is identical to the saved report."""
     from rfproteina.disease.generation_report_pdf import render_generation_report_pdf
@@ -35,7 +36,10 @@ def export_report(
     report = build_generation_report(title, runs)
     if not report.runs:
         raise ValueError("No generation requests were supplied.")
-    payload = render_generation_report_pdf(report, benchmarks)
+    if review_layout:
+        payload = render_generation_report_pdf(report, benchmarks)
+    else:
+        payload = render_generation_report_pdf(report, benchmarks, review_layout=False)
     if not payload.startswith(b"%PDF-") or not payload.rstrip().endswith(b"%%EOF"):
         raise ValueError("The report renderer returned an incomplete PDF.")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -58,6 +62,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("runs", type=Path, nargs="*", help="Run or archive folders containing generation outputs.")
     parser.add_argument("--title", help="Override the study name recorded in the saved runs.")
     parser.add_argument("--output", type=Path, help="New PDF path. Defaults to generation-reports in the first run.")
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument(
+        "--review-layout", action="store_true", help="Use the clickable section guide and expanded charts (default)."
+    )
+    layout.add_argument(
+        "--classic-layout", action="store_false", dest="review_layout", help="Use the compact classic layout."
+    )
+    parser.set_defaults(review_layout=True)
     parser.add_argument("--show-default-benchmarks", action="store_true", help="Print the editable reference JSON.")
     add_benchmark_arguments(parser)
     args = parser.parse_args(argv)
@@ -81,6 +93,7 @@ def main(argv: list[str]) -> int:
             directories[0],
             args.report_benchmarks,
             output=args.output,
+            review_layout=args.review_layout,
         )
     except (ValueError, OSError, ImportError, RuntimeError) as exc:
         print(f"Could not save the generation report. {exc}", file=sys.stderr)

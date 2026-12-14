@@ -8,6 +8,7 @@ from io import BytesIO
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 from pypdf import PdfReader
 
@@ -17,6 +18,7 @@ from rfproteina.disease.generation_report_images import PALETTE, _ribbon, ribbon
 from rfproteina.disease.generation_report_pdf import render_generation_report_pdf
 from rfproteina.disease.generation_report_structures import Backbone, _backbones, structure_panels
 from rfproteina.disease.secondary_structure import SECONDARY_STRUCTURE_LEGEND
+from tests.test_disease_generation_report_data import _measurement
 from tests.test_disease_generation_report_pdf import sample_report
 from tests.test_disease_secondary_structure import _atom, _cif
 
@@ -150,10 +152,12 @@ def test_ribbon_image_matches_viewer_colors_and_leaves_numbering_gaps_blank():
     png = ribbon_image((trace,), (), 200, 100)
     assert png is not None
     pixels = np.asarray(Image.open(BytesIO(png)), dtype=int)
+    assert pixels.shape == (400, 800, 3)
+    assert np.all(pixels[[0, -1]] == 255) and np.all(pixels[:, [0, -1]] == 255)
     red, green, blue = pixels.transpose(2, 0, 1)
     assert ((red > green + 20) & (red > blue)).any()
     assert ((blue > red + 50) & (green > red + 20)).any()
-    assert np.all(pixels[:, 198:202] == 255)
+    assert np.all(pixels[:, 396:404] == 255)
 
 
 def test_binder_is_dark_blue_in_detail_and_complex_only():
@@ -170,8 +174,9 @@ def test_binder_is_dark_blue_in_detail_and_complex_only():
     assert not dark_blue_mask((target,), ()).any()
     assert dark_blue_mask((), (binder,)).sum() > 100
     complex_mask = dark_blue_mask((target,), (binder,))
-    assert complex_mask[:, 200:].sum() > 100
-    assert not complex_mask[:, :200].any()
+    assert complex_mask.shape == (400, 800)
+    assert complex_mask[:, 400:].sum() > 400
+    assert not complex_mask[:, :400].any()
 
 
 def test_saved_screen_ordinals_survive_unreadable_and_unscreened_files(tmp_path):
@@ -241,8 +246,157 @@ def test_pdf_has_three_images_printable_sequence_and_consistent_screen_number(tm
     ):
         assert caption in text
     assert "2 binder residues" in text and "XX" in text and "XXX" not in text
+    assert "No verified refold scores" in text
     assert all(private not in text for private in ("binder_0", "private-run", "original.cif"))
     assert "Generation group unverified" in " ".join(p.extract_text() for p in pdf.pages)
+
+
+def _scored_fixture(directory, method, index, passed):
+    name = f"binder_{index}"
+    path = directory / "inference_samples" / f"{name}_generated.cif"
+    return {
+        **_measurement(method, name, passed),
+        "design_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "target_chains": ["T"],
+        "binder_chain": "B",
+    }
+
+
+def test_confidence_is_below_the_right_complex_in_screen_order(tmp_path):
+    directory = _directory(tmp_path)
+    _save(directory, 0, _HEAD + _BODY + _STRANDS)
+    _save(directory, 1, _HEAD + _BODY.replace("21 2 3", "24 2 3") + _STRANDS)
+    first = _scored_fixture(directory, "esmfold2", 0, True)
+    second = _scored_fixture(directory, "esmfold2", 1, False)
+    other = _scored_fixture(directory, "boltz2_msa", 1, True)
+    other["metrics"]["iptm"] = 0.78912
+    reports = {
+        "esmfold2": {"method": "esmfold2", "samples": [first, second]},
+        "boltz2_msa": {"method": "boltz2_msa", "samples": [other]},
+    }
+    screen = {
+        "call": "untested",
+        "samples": [{"example_id": "binder_1"}, {"example_id": "binder_0"}],
+        "method_selection": {"selected": list(reports), "structure_measurements": reports},
+    }
+    (directory / "screen.json").write_text(json.dumps(screen))
+    report = build_generation_report("Example", [RunInput(directory)])
+    pdf = PdfReader(BytesIO(render_generation_report_pdf(report, ())))
+    illustrations = [p for p in pdf.pages if "ILLUSTRATED DESIGNS" in p.extract_text()]
+    assert len(illustrations) == 2
+    a, b = (" ".join(p.extract_text().split()) for p in illustrations)
+    assert a.index("Bound complex") < a.index("Refold confidence") < a.index("Binder amino acid sequence")
+    assert "ipSAE (min)" in a and "ipTM" in a and "pose RMSD (Å)" in a
+    assert "ESMFold2 Fail 0.600 0.100 1.000" in a and "Boltz-2 Pass 0.600 0.789 1.000" in a
+    assert "ESMFold2 Pass 0.600 0.600 1.000" in b and "Boltz-2 Untested" in b
+    assert "0.789" not in b and "OpenDDE Untested" in a
+    assert all(len(page.images) == 3 and min(i.image.width for i in page.images) >= 980 for page in illustrations)
+
+
+@pytest.mark.parametrize("issue", ["other_file", "wrong_chain", "duplicate", "skipped", "invalid", "unselected"])
+def test_confidence_withholds_unmatched_or_unverified_scores(tmp_path, issue):
+    directory = _directory(tmp_path)
+    _save(directory, 0, _HEAD + _BODY + _STRANDS)
+    row = _scored_fixture(directory, "esmfold2", 0, True)
+    rows = [row]
+    selection = {
+        "selected": ["esmfold2"],
+        "structure_measurements": {"esmfold2": {"method": "esmfold2", "samples": rows}},
+    }
+    if issue == "other_file":
+        row["design_sha256"] = "f" * 64
+    elif issue == "wrong_chain":
+        row["target_chains"] = ["Z"]
+    elif issue == "duplicate":
+        rows.append(row)
+    elif issue == "skipped":
+        selection["skipped"] = {"esmfold2": "no_result"}
+    elif issue == "invalid":
+        row["metrics"]["iptm"] = True
+    else:
+        selection["selected"] = []
+    screen = {"call": "untested", "samples": [{"example_id": "binder_0"}], "method_selection": selection}
+    (directory / "screen.json").write_text(json.dumps(screen))
+    (run,) = build_generation_report("Study", [RunInput(directory)]).runs
+    assert not run.structures[0].scores
+
+
+@pytest.mark.parametrize("issue", ["digest", "chains"])
+def test_mismatched_scores_are_withheld_in_the_overview_figures_and_appendix(tmp_path, issue):
+    directory = _directory(tmp_path)
+    _save(directory, 0, _HEAD + _BODY + _STRANDS)
+    reports = {}
+    for method in ("esmfold2", "boltz2_msa"):
+        row = _scored_fixture(directory, method, 0, True)
+        if issue == "digest":
+            row["design_sha256"] = "f" * 64
+        else:
+            row["target_chains"] = ["Z"]
+        reports[method] = {"method": method, "samples": [row], "passed": 1, "status": "scored"}
+    screen = {
+        "call": "untested",
+        "samples": [{"example_id": "binder_0"}],
+        "method_selection": {"selected": list(reports), "structure_measurements": reports},
+    }
+    (directory / "screen.json").write_text(json.dumps(screen))
+    report = build_generation_report("Study", [RunInput(directory)])
+    (run,) = report.runs
+    assert not run.structures[0].scores
+    assert (run.refolds.passed, run.refolds.failed, run.refolds.unresolved) == (0, 0, 1)
+    assert all(vote == (0, 0, 1) for vote in run.refolds.votes.values())
+    assert not any(r.outcome == "scored" or "passed = 1" in r.details for r in run.readings)
+    pages = PdfReader(BytesIO(render_generation_report_pdf(report, DEFAULT_BENCHMARKS))).pages
+    assert "No pass rate is available" in pages[0].extract_text()
+    assert "No local pass rate" in pages[1].extract_text()
+    assert pages[2].extract_text().count("Unverified") == 2
+    assert "0.600" not in " ".join(p.extract_text() for p in pages[2:])
+
+
+@pytest.mark.parametrize("status", ["failed", "skipped"])
+def test_screen_failure_keeps_current_figures_but_never_reuses_prior_screen_results(tmp_path, status):
+    directory = _directory(tmp_path)
+    _save(directory, 0, _HEAD + _BODY + _STRANDS)
+    previous = {"call": "old_result", "samples": [{"example_id": "binder_0"}], "hits": ["old_hit"]}
+    (directory / "screen.json").write_text(json.dumps(previous))
+    report = build_generation_report("Study", [RunInput(directory, returncode=0, screen_status=status)])
+    (run,) = report.runs
+    assert run.screened == 0 and not run.readings and run.refolds is None
+    assert run.structures[0].label == "Design 1" and not run.structures[0].scores
+    pages = PdfReader(BytesIO(render_generation_report_pdf(report, ()))).pages
+    assert len(pages[1].images) == 3 and "Binder amino acid sequence" in pages[1].extract_text()
+    joined = " ".join(p.extract_text() for p in pages)
+    assert "old_result" not in joined and "old_hit" not in joined and "View metrics" not in joined
+    (failed,) = build_generation_report("Study", [RunInput(directory, returncode=1)]).runs
+    assert not failed.structures
+
+
+def test_extra_output_cannot_be_counted_as_a_planned_pass(tmp_path):
+    directory = _directory(tmp_path)
+    _save(directory, 0, _HEAD + _BODY + _STRANDS)
+    plan = {
+        "schema_version": 1,
+        "requested_designs": 3,
+        "expected_outputs": [f"other{i}/other{i}_generated" for i in range(3)],
+    }
+    (directory / "generation_plan.json").write_text(json.dumps(plan))
+    reports = {
+        method: {"method": method, "samples": [_scored_fixture(directory, method, 0, True)]}
+        for method in ("esmfold2", "boltz2_msa")
+    }
+    screen = {
+        "call": "untested",
+        "samples": [{"example_id": "binder_0"}],
+        "method_selection": {"selected": list(reports), "structure_measurements": reports},
+    }
+    (directory / "screen.json").write_text(json.dumps(screen))
+    report = build_generation_report("Study", [RunInput(directory)])
+    (run,) = report.runs
+    assert run.planned == run.missing == 3 and run.refolds.passed == 1
+    pdf = PdfReader(BytesIO(render_generation_report_pdf(report, DEFAULT_BENCHMARKS)))
+    comparison = " ".join(pdf.pages[1].extract_text().split())
+    assert "All planned attempts" not in comparison
+    assert "All generated files 1 1 100.0%" in comparison
+    assert any("outside the plan" in note for note in run.notes)
 
 
 def test_long_sequences_paginate_without_losing_or_duplicating_residues(tmp_path):
