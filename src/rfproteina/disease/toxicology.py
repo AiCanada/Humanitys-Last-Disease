@@ -25,8 +25,13 @@ A clear reading is that table's number against the existing cut.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import math
+import re
+import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -214,6 +219,102 @@ def measure_toxicology(directory: Path, *, ligand_smiles: str | None = None) -> 
                 "disagreement": "clear" in states and HIT in states,
             }
     return result
+
+
+def judged_reading(axis: str, row: Mapping) -> bool:
+    """A rejected cell may retain its original number for display. Only a judged value counts."""
+    value, bound = row.get("measurement"), row.get("qualifier", "")
+    if (axis not in _AXES or type(value) not in (float, int) or not 0 <= value <= sys.float_info.max
+            or row.get("blocker") is not None or row.get("units") != "nM"
+            or row.get("threshold") != panel_cut(axis) or row.get("threshold_source") != panel_cut_source(axis)
+            or type(row.get("n_readings")) is not int or row["n_readings"] < 1
+            or bound not in ("", "<", "<=", ">", ">=")):
+        return False
+    number = _bound_value(bound, value, panel_cut(axis)) if bound else value
+    return number is not None and row.get("state") == ligand_states({axis: number})[axis]
+
+
+def panel_digest(scope: str, name: str, axes: Mapping) -> str:
+    """Bind the single verified nomination to the stored readings for consistent replay."""
+    payload = json.dumps([scope, name, axes], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode("ascii")).hexdigest()
+
+
+def attributed_readings(report: Mapping) -> list[tuple[str, Mapping]]:
+    """Validate the run-level table receipt and return each attributed opinion in panel order."""
+    from rfproteina.disease.ligand_admet import valid_candidate_id
+
+    name, scope, axes = report.get("candidate_id"), report.get("scope"), report.get("axes")
+    if (report.get("method") != "toxicology_table" or report.get("status") != "reported"
+            or report.get("attributed_assays") is not True or "blocker" in report
+            or report.get("candidate_scope_unverified") or type(report.get("measured_axes")) is not int
+            or scope not in ("run_ligand", "candidate_table") or not isinstance(name, str)
+            or not valid_candidate_id(name) or (scope == "run_ligand" and name != scope)
+            or not isinstance(axes, Mapping) or set(axes) != _AXES):
+        return []
+    try:
+        if report.get("panel_sha256") != panel_digest(scope, name, axes):
+            return []
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return []
+    result = []
+    keys = set()
+    for axis in LIGAND_AXES:
+        record = axes[axis]
+        if not isinstance(record, Mapping):
+            return []
+        if record == _record("untested", None, "toxicology_not_reported", axis=axis):
+            continue
+        opinions = record.get("opinions", [record])
+        if not isinstance(opinions, list) or not opinions or ("opinions" in record and len(opinions) < 2):
+            return []
+        groups = set()
+        for row in opinions:
+            if not isinstance(row, Mapping) or "opinions" in row or not judged_reading(axis, row):
+                return []
+            if ("inchikey" in row) == ("inchikey_sha256" in row):
+                return []
+            key = row.get("inchikey", row.get("inchikey_sha256"))
+            pattern = r"[A-Z]{14}-[A-Z]{10}-[A-Z]" if "inchikey" in row else r"[a-f0-9]{64}"
+            if not isinstance(key, str) or not re.fullmatch(pattern, key):
+                return []
+            keys.add(key)
+            group = (row.get("method"), row.get("assay_source"), row.get("endpoint"))
+            if "assay_id" in row:
+                group += (row["assay_id"],)
+            if any(not isinstance(v, str) or not v.strip() or not v.isprintable() for v in group) or group in groups:
+                return []
+            groups.add(group)
+            result.append((axis, row))
+        if "opinions" in record:
+            states = {row["state"] for row in opinions}
+            if (record.get("disagreement") is not (len(states) > 1) or record.get("measurement") is not None
+                    or record.get("state") != (HIT if HIT in states else "clear") or record.get("blocker") is not None):
+                return []
+    if len(keys) != 1 or len({axis for axis, _ in result}) != report["measured_axes"]:
+        return []
+    return result
+
+
+def panel_view(report: object) -> object:
+    """Keep a verifiable compound identity when sequence filtering would mask an InChIKey."""
+    if not isinstance(report, Mapping) or not (readings := attributed_readings(report)):
+        return report
+    if "inchikey" not in readings[0][1]:
+        return report
+
+    def project(row: Mapping) -> Mapping:
+        if "opinions" in row:
+            return {**row, "opinions": [project(opinion) for opinion in row["opinions"]]}
+        if "inchikey" not in row:
+            return row
+        projected = dict(row)
+        key = projected.pop("inchikey")
+        projected["inchikey_sha256"] = hashlib.sha256(key.encode("ascii")).hexdigest()
+        return projected
+
+    axes = {axis: project(row) for axis, row in report["axes"].items()}
+    return {**report, "axes": axes, "panel_sha256": panel_digest(report["scope"], report["candidate_id"], axes)}
 
 
 def _measure_group(rows: list[dict[str, str]]) -> dict[str, dict[str, object]] | None:

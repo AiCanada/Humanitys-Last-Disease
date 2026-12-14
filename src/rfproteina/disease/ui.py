@@ -418,10 +418,17 @@ label.field span, .hint, .llm-saved { display: block; font-weight: 400; color: #
 [data-screening-methods] p[id^="screen-performance-"] {
   max-width: 85ch; margin-bottom: 1em; font-size: 14px; line-height: 1.5; color: #283e49; }
 .screen-validation { display: block; margin-top: .45em; color: #52616e; }
-.tox21-conditions > div { max-width: 100%; overflow-x: auto; }
-.tox21-conditions table { width: 100%; border-collapse: collapse; font-size: 14px; }
-.tox21-conditions th, .tox21-conditions td { padding: .45em .65em; text-align: left;
+.tox21-conditions > div, [data-candidate-decisions] { max-width: 100%; overflow-x: auto; }
+.tox21-conditions table, [data-candidate-decisions] table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tox21-conditions th, .tox21-conditions td,
+[data-candidate-decisions] th, [data-candidate-decisions] td { padding: .45em .65em; text-align: left;
   border-bottom: 1px solid #d3dce2; vertical-align: top; }
+[data-candidate-decisions] { margin: .6em 0; overflow-wrap: anywhere; }
+[data-candidate-decisions] caption { text-align: left; font-weight: 600; }
+[data-candidate-decisions] [data-decision=pass] { color: #006c5a; }
+[data-candidate-decisions] [data-decision=fail] { color: #9a3725; }
+[data-candidate-decisions] [data-decision=undecided] { color: #6c5014; }
+@media screen { [data-candidate-decisions] { max-height: 22rem; } }
 input[type=text], input[type=number], input[type=password], select, textarea {
   width: 100%; box-sizing: border-box; margin-top: 3px; padding: 6px 9px;
   border: 1px solid #b7c3ce; border-radius: 7px; background: #fff;
@@ -6751,10 +6758,14 @@ def _saved_catalogue_snapshot(directory: Path, candidate_id: str | None, *, incl
     return rendered
 
 
-def _scientific_result_detail(outcome: dict, *, previous_inputs: bool = False, method_label: str = "") -> str:
+def _scientific_result_detail(
+    outcome: dict, *, previous_inputs: bool = False, method_label: str = "", candidate_id: str | None = None,
+) -> str:
+    from rfproteina.disease import local_screens
     from rfproteina.disease.catalogue_methods import BY_KEY
     from rfproteina.disease.screen_board import (
         COMPOUND_PREDICTION_READERS,
+        candidate_decisions_html,
         catalogue_result_lines,
         recorded_observations_html,
         tox21_conditions_html,
@@ -6765,9 +6776,15 @@ def _scientific_result_detail(outcome: dict, *, previous_inputs: bool = False, m
     method = outcome.get("id")
     read_prediction = COMPOUND_PREDICTION_READERS.get(method)
     imported_reference = method in {"hpa", "string_network", "uniref", "ensembl_paralog", "plasma_fold"}
-    readable_here = read_prediction is not None or imported_reference
+    readable_here = read_prediction is not None or imported_reference or method in local_screens.BY_KEY
     recorded_at = outcome.get("recorded_at")
     dated = isinstance(recorded_at, str) and bool(recorded_at)
+    verdicts = candidate_decisions_html(
+        method, outcome.get("candidate_decisions"), candidate_id,
+        saved=dated or previous_inputs, method_label=method_label, measurement=outcome.get("measurement"),
+    )
+    if verdicts:
+        verdicts += f'<p class="hint">Execution status · {_esc(outcome["status"])}</p>'
     current_result = readable_here and not dated
     evidence = outcome.get("performance")
     if isinstance(evidence, Mapping) and all(isinstance(evidence.get(k), str) for k in ("summary", "interpretation")):
@@ -6790,7 +6807,7 @@ def _scientific_result_detail(outcome: dict, *, previous_inputs: bool = False, m
         measurement = outcome.get("measurement")
         if not isinstance(measurement, Mapping):
             reason = outcome.get("reason") or "This record contains no result to interpret."
-            return (f'<details><summary>{_esc(caption)}</summary>{time}'
+            return (f'{verdicts}<details><summary>{_esc(caption)}</summary>{time}'
                     f'<p>{_esc(reason)}</p>{at_execution}</details>')
         if imported_reference:
             if measurement.get("method") == method:
@@ -6807,7 +6824,7 @@ def _scientific_result_detail(outcome: dict, *, previous_inputs: bool = False, m
             if method == "tox21_interference":
                 reading += tox21_conditions_html(measurement)
         return (
-            f'<details><summary>{_esc(caption)}</summary>{time}{reading}{at_execution}'
+            f'{verdicts}<details><summary>{_esc(caption)}</summary>{time}{reading}{at_execution}'
             f'<details><summary>Technical record (JSON)</summary><pre>{_esc(body)}</pre></details></details>'
         )
     if outcome.get("id") == "toxscan_fingerprint_ames" and outcome.get("status") == "complete":
@@ -6832,7 +6849,7 @@ def _scientific_result_detail(outcome: dict, *, previous_inputs: bool = False, m
             items = "".join(f"<li>{_esc(line)}</li>" for line in lines)
             endpoint_evidence = (f'<h4>Validation for reported ToxScan endpoints</h4><ul>{items}</ul>'
                                  f'<p><a href="{source}" target="_blank" rel="noopener">Published test results</a></p>')
-    return (f'<details><summary>{_esc(caption)}</summary>{at_execution}'
+    return (f'{verdicts}<details><summary>{_esc(caption)}</summary>{at_execution}'
             f'{endpoint_evidence}<pre>{_esc(body)}</pre></details>')
 
 
@@ -6866,7 +6883,7 @@ def _scientific_screen_panel(
                 or not matches_toxscan_ames_nomination(directory, candidate_id, outcome["measurement"])
             )
         detail = _scientific_result_detail(
-            outcome, previous_inputs=previous_inputs, method_label=choice.method.label,
+            outcome, previous_inputs=previous_inputs, method_label=choice.method.label, candidate_id=candidate_id,
         ) if outcome else ""
         if key == "toxscan" and choice.installed and kind == "ligand" and scope_version is not None:
             detail += ui_toxscan.controls(candidate_id is not None, toxscan_request)

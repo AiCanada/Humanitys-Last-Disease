@@ -28,7 +28,8 @@ PROVIDER = {
 BLOCKERS = frozenset({
     "molprobity_models_missing", "molprobity_too_many_models", "molprobity_candidate_not_found",
     "molprobity_candidate_ambiguous", "molprobity_structure_unreadable", "molprobity_input_over_limit",
-    "molprobity_zstd_unavailable", "molprobity_structure_invalid", "molprobity_runtime_unavailable",
+    "molprobity_zstd_unavailable", "molprobity_structure_invalid", "molprobity_b_factor_format",
+    "molprobity_runtime_unavailable",
     "molprobity_provider_failure", "molprobity_timeout", "molprobity_no_measurements", "molprobity_unsupported_model",
     "molprobity_reference_unavailable", "molprobity_incomplete_heavy_atoms", "molprobity_no_eligible_residues",
     "molprobity_no_eligible_contacts", "molprobity_metric_failed",

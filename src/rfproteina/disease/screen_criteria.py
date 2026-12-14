@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
@@ -150,14 +151,16 @@ def delphi_antibody_pairs(directory: Path, example: str | None) -> Decision:
 
 
 def _smiles_decision(
-    directory: Path, example: str | None, classify: Callable[[str], Decision], purpose: str
+    directory: Path, example: str | None, classify: Callable[[str], Decision], purpose: str, *,
+    validate_id: Callable[[str], bool] = bool,
 ) -> Decision:
     scope, records, problem = ligand_inputs.read_smiles_candidates(directory)
     if problem:
         return Decision(False, False, f"The molecular nomination could not be read ({problem}).")
     if example is not None and scope != "candidate_table":
         return Decision(False, False, "A run-level molecule has no individual candidate attribution.")
-    return _decide_smiles_rows(list(ligand_inputs.nominated_rows(records or (), example)), classify, purpose)
+    selected = list(ligand_inputs.nominated_rows(records or (), example))
+    return _decide_smiles_rows(selected, classify, purpose, validate_id=validate_id)
 
 
 def _decide_smiles_rows(
@@ -339,7 +342,7 @@ def _bounded_admet_decision(
 def reference_nominations(key: str, directory: Path, example: str | None, budget: int) -> Decision:
     from rdkit import Chem, rdBase
 
-    from rfproteina.disease import ligand_regressor, ligand_safety, octant, screen_assays
+    from rfproteina.disease import ligand_admet, ligand_regressor, ligand_safety, octant, screen_assays
 
     compounds = {}
 
@@ -354,7 +357,10 @@ def reference_nominations(key: str, directory: Path, example: str | None, budget
             return Decision(True, False, "Confirm the form of the salt or mixture before interpreting the lookup.")
         return Decision(True, True, "")
 
-    decision = _smiles_decision(directory, example, classify, screen_assays.PURPOSE[key])
+    decision = _smiles_decision(
+        directory, example, classify, screen_assays.PURPOSE[key],
+        validate_id=ligand_admet.valid_candidate_id if key in screen_assays.EXACT_LOOKUPS else bool,
+    )
     if not decision.applicable:
         return decision
     if key not in screen_assays.EXACT_LOOKUPS:
@@ -374,6 +380,10 @@ def reference_nominations(key: str, directory: Path, example: str | None, budget
         return Decision(False, False, "The configured exact-measurement reference could not verify this compound.")
     if result.get("blocker"):
         return Decision(False, False, "The installed reference contains no exact measurement for the nominated form.")
+    if key == "bindingdb_exact" and not ligand_safety.bindingdb_readings(result):
+        return Decision(True, False, "Review the BindingDB compound, target, measurement type and source manually.")
+    if key == "octant" and not octant.octant_readings(result):
+        return Decision(True, False, "Review the Octant compound, source and concentration conversion manually.")
     return decision
 
 
@@ -751,6 +761,153 @@ def redocking_controls(directory: Path, example: str | None) -> Decision:
     return Decision(True, True, "Ligand identities and declared receptor frames match the experimental references.")
 
 
+# Review is local to the published observations. Replacing a reader with a fresh
+# operation must use that operation's own rules. A DockQ scalar lacks chain mapping.
+RECORDED_REVIEWS = frozenset({
+    "aggrescan3d", "alchemlyb", "anarcii", "antibody_chemistry", "bayesherg", "bindingdb_chemprop",
+    "bindingdb_fingerprint", "bindingdb_forest", "ca_rmsd", "cath_s95", "ccd_geometry", "chembl_panel",
+    "contact_surface", "deepsp", "deepviscosity", "dynamics", "ensembl_paralog", "fnat", "foldseek_clustering",
+    "foldseek_search", "gearnet", "geometric_fingerprint", "gtopdb", "hpa", "interface_geometry", "lddt",
+    "mmseqs", "plasma_fold", "pmx", "prolif", "string_network", "uniref",
+})
+
+
+def recorded_review(evidence: screen_inventory.Evidence, record: dict, purpose: str) -> Decision:
+    """Offer a review only when the full selection can be attributed without mixing sources or scales."""
+    if record.get("export_blocker"):
+        return Decision(True, False, record["export_blocker"])
+    rows = record["observations"]
+    total = len(rows) + record["omitted_observations"]
+    summary = f"{total} saved observation{'s' if total != 1 else ''} in this selection."
+    manual = Decision(True, False, f"{summary} Review candidate coverage, sources and units manually. {purpose}")
+    expected = {evidence.example} if evidence.example is not None else evidence.candidate_ids
+    if not expected or record["omitted_observations"] or {r["candidate_id"] for r in rows} != expected:
+        return manual
+    if len({r["source"] for r in rows}) != 1:
+        return manual
+    if record["method"] == "chembl_panel" and "activity_export" in record:
+        from rfproteina.disease import chembl_panel
+
+        if (not chembl_panel.readings(record, evidence.example)
+                or {n["candidate_id"] for n in record["nominees"]} != expected):
+            return manual
+        if any(item["flags"] for row in rows for item in row["readings"]):
+            return Decision(True, False, "Review ChEMBL validity or potential duplicate flags before interpretation.")
+        return Decision(True, True, f"{summary} Exact chemical forms matched the supplied ChEMBL activity page.")
+
+    # Coverage intentionally drops malformed rows for display. A remaining
+    # valid value cannot make a partly unreadable attachment complete.
+    raw = evidence.attached.get(record["method"], [])
+    if not isinstance(raw, list):
+        return manual
+    selected = 0
+    for row in raw:
+        name = row.get("candidate_id") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            return manual
+        if evidence.example is None or name == evidence.example:
+            selected += 1
+    if selected != record["attached_observations"]:
+        return manual
+
+    if record["method"] == "ccd_geometry" and (record["metric_cells"] or record.get("invalid_bond_metrics")):
+        groups = screen_inventory.ccd_observations(record)
+        if ({name for name, _ in groups} != expected
+                or any(measured != total for _, measured, total in groups.values())):
+            return Decision(True, False, "Review CCD coverage manually. Each candidate needs bond counts and means.")
+        return Decision(True, True, f"All reported CCD bond groups are complete. {purpose}")
+
+    seen = set()
+    units = {}
+    for row in rows:
+        endpoint = row["endpoint"].strip().casefold()
+        identity = row["candidate_id"], endpoint
+        unit = row.get("unit", "").strip()
+        if not endpoint or identity in seen or units.setdefault(endpoint, unit) != unit:
+            return manual
+        seen.add(identity)
+    return Decision(True, True, f"{summary} {purpose}")
+
+
+PREPARED_CATALOGUE = frozenset({
+    "biogen_solubility", "chembl_structure_check", "copairs", "dssp4", "msbuddy", "pknca",
+    "pybmds", "tcplfit2", "thunor", "tox21_interference", "usalign",
+})
+
+
+def _catalogue_coordinates(key: str, directory: Path, settings: dict, budget: int) -> None:
+    """Inspect the nominated files in memory. Only execution starts a native tool."""
+    import numpy as np
+
+    from rfproteina.disease import catalogue_reference, screen
+    from rfproteina.disease.catalogue_screen import InputError
+
+    for field, chain in (("structure", "query_chain"), ("reference", "reference_chain")):
+        path = catalogue_reference._structure(directory, settings, field)
+        text = screen._design_text(path, max_bytes=budget)
+        if not text:
+            raise InputError("The nominated coordinate file could not be read.")
+        budget -= len(text.encode("utf-8"))
+        if key == "usalign":
+            catalogue_reference._check_alignment_coordinates(path, settings[chain], text=text)
+        else:
+            atoms = catalogue_reference._structure_atoms(path, text)
+            if not ((atoms.atom_name == "CA") & ~atoms.hetero).any() or not np.isfinite(atoms.coord).all():
+                raise InputError("Review the protein atoms and coordinates before selecting DSSP.")
+            return
+
+
+def prepared_catalogue(key: str, evidence: screen_inventory.Evidence, budget: int) -> Decision:
+    """Validate a named local input without launching a calculation or publishing a receipt."""
+    from rfproteina.disease import catalogue_assays, catalogue_chemistry, catalogue_methods, tox21_interference
+    from rfproteina.disease.catalogue_screen import InputError, local_file
+
+    provider = catalogue_methods.BY_KEY[key]
+    directory, example = evidence.directory, evidence.example
+    try:
+        prepared = provider.inputs(directory, example)
+    except InputError as exc:
+        return Decision(False, False, str(exc))
+    candidate = prepared.candidate_id if key == tox21_interference.METHOD_ID else prepared[0]["candidate_id"]
+    known = evidence.candidate_ids
+    if not known or candidate not in known:
+        return Decision(True, False, "Confirm the manifest's candidate against the original run.")
+    if example is None and len(known) != 1:
+        return Decision(True, False, "Choose the nominated candidate to review this one-candidate input.")
+    if key == tox21_interference.METHOD_ID:
+        if prepared.identity_note or not tox21_interference.has_observations(prepared):
+            return Decision(True, False, "Review stereochemistry and exact-form coverage in the local Tox21 release.")
+        return Decision(True, True, "The verified local Tox21 release has observations for this exact nomination.")
+
+    settings, _ = prepared
+    try:
+        files = provider.tracked_files(settings).values()
+        if sum(local_file(directory, name).stat().st_size for name in files) > budget:
+            return Decision(True, False, "The prepared files exceed the interactive byte budget. Select to verify.")
+        if provider.operation == "native_result_reader":
+            # These bounded, local parsers check the source row, including its
+            # identity and native exclusions. They do not fit or invoke a model.
+            if provider.measure(directory, settings).get("status") != "reported":
+                return Decision(True, False, "Review missing or excluded observations in the native result.")
+        elif key == "chembl_structure_check":
+            catalogue_chemistry._matched_mol_block(directory, settings)
+        elif key == "copairs":
+            profiles, _ = catalogue_assays._copairs_inputs(directory, settings)
+            comparisons = {p["plate_id"] for p in profiles if p["candidate_id"] != candidate}
+            if any(comparisons == {p["plate_id"]} for p in profiles if p["candidate_id"] == candidate):
+                return Decision(True, False, "Some replicates lack a comparison treatment on a different plate.")
+        elif key == "thunor":
+            catalogue_assays._thunor_inputs(directory, settings)
+        elif key in {"dssp4", "usalign"}:
+            _catalogue_coordinates(key, directory, settings, budget)
+        # pybmds validates the measured data and controls in inputs().
+    except InputError as exc:
+        return Decision(True, False, str(exc))
+    except (ImportError, OSError, ValueError, RuntimeError, csv.Error, KeyError, IndexError, TypeError, OverflowError):
+        return Decision(True, False, "The supplied records could not be verified during the preview.")
+    return Decision(True, True, f"The prepared files match this candidate. {provider.purpose}")
+
+
 def recorded_pose_checks(evidence: screen_inventory.Evidence, generated_ids: set[str]) -> Decision:
     from rfproteina.utils.pose_checks import POSEBUSTERS_DOCK_CHECKS
 
@@ -783,23 +940,9 @@ def recorded_pose_checks(evidence: screen_inventory.Evidence, generated_ids: set
 
 def recorded_stereochemistry(evidence: screen_inventory.Evidence) -> Decision:
     """The local ChiralAccuracy producer reports means on [0, 1], including its percent-named columns."""
-    endpoints = {
-        "tetrahedral_percent_correct_chirality", "non_tetrahedral_percent_correct_chirality",
-        "double_bond_percent_correct_stereochemistry",
-    }
     record = evidence.coverage(screen_inventory.BY_KEY["stereochemistry"], include_values=True)
     review = Decision(True, False, "Confirm the reference comparison, endpoint, scale and candidate coverage.")
-    if record["omitted_observations"]:
-        return review
-    seen = set()
-    for row in record["observations"]:
-        endpoint = row["endpoint"].removeprefix("chiral_accuracy.")
-        identity = (row["candidate_id"], endpoint)
-        unit = "fraction" if row["source"] == "published_metrics" else row["unit"].strip().casefold()
-        maximum = {"fraction": 1, "%": 100, "percent": 100}.get(unit)
-        if endpoint not in endpoints or maximum is None or not 0 <= row["value"] <= maximum or identity in seen:
-            return review
-        seen.add(identity)
+    seen = screen_inventory.stereochemistry_observations(record)
     expected = {evidence.example} if evidence.example else evidence.candidate_ids
     if not expected or {name for name, _ in seen} != expected:
         return review
@@ -903,20 +1046,27 @@ def ligand_component(structures: screen_physical.Structures, budget: int) -> Dec
     paths = structures.paths
     ready = 0
     warnings = set()
+    blockers = set()
     for path in paths.values():
         try:
             text = screen._design_text(path, max_bytes=budget)
         except screen.DesignTextBudgetError:
             return Decision(True, False, "The component files exceed the interactive byte budget. Select to verify.")
         if not text:
+            blockers.add("The structure file could not be read.")
             continue
         budget -= len(text.encode("utf-8"))
-        weight = modality.identified_component_weight(screen._chem_components(text))
+        components = screen._chem_components(text)
+        weight = modality.identified_component_weight(components)
         if weight:
             ready += 1
             if warning := weight.get("input_warning"):
                 warnings.add(warning)
+        else:
+            blockers.add(modality.component_weight_blocker(components))
     if not ready:
+        if len(blockers) == 1:
+            return Decision(False, False, next(iter(blockers)))
         return Decision(False, False, "Requires one named non-water ligand component with a usable formula weight.")
     if ready < len(paths) or warnings:
         detail = ", ".join(sorted(warnings)) or "missing or ambiguous components"

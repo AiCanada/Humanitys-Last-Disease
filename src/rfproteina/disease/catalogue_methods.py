@@ -2,7 +2,13 @@
 
 from collections.abc import Sequence
 
-from rfproteina.disease import catalogue_assays, catalogue_chemistry, catalogue_reference, tox21_interference
+from rfproteina.disease import (
+    catalogue_assays,
+    catalogue_chemistry,
+    catalogue_reference,
+    local_screens,
+    tox21_interference,
+)
 from rfproteina.disease.cellgemma import SCREEN as _CELLGEMMA_SCREEN
 
 
@@ -27,8 +33,13 @@ SCREENS = (
     *catalogue_reference.SCREENS,
     _Tox21Screen(),
     _CELLGEMMA_SCREEN,
+    *local_screens.SCREENS,
 )
 BY_KEY = {screen.key: screen for screen in SCREENS}
+
+# Only these nominated catalogue receipts retain all fields needed to replay
+# their candidate readings after public projection.
+PROJECTED_NOMINATIONS = frozenset({"usalign", "tox21_interference", "msbuddy", "biogen_solubility", "tcplfit2"})
 
 
 def validate_candidate_selection(candidate: str | None, mode: str | None, methods: Sequence[str]) -> None:

@@ -670,8 +670,43 @@ CORPORA: dict[str, Corpus] = {
         name="Gerber experimental hydration free energies used by Jazzy",
         publisher="P. R. Gerber",
         locator="https://doi.org/10.1038/s41598-023-30089-x",
-        read_from="Ghiandoni and Caldeweyher (2023) describe the 292 experimental hydration observations used to fit Jazzy.",
+        read_from="Ghiandoni and Caldeweyher (2023) describe the 292 experimental hydration observations "
+                  "used to fit Jazzy.",
         labels=("gas_to_water_hydration_free_energy_kj_mol",),
+    ),
+    "LiabilityPredictor-assays": Corpus(
+        "LiabilityPredictor counter-assay and aggregation sets", "Wellnitz et al.",
+        "https://github.com/jimmyjbling/LiabilityPredictor",
+        "Six released files identify the endpoints. Individual training rows are unavailable.",
+        ("firefly", "nano", "redox", "thiol", "ampc", "cruzain"),
+    ),
+    "metapredict-v3": Corpus(
+        "metapredict V3 smoothed training scores", "IDPTools", "https://github.com/idptools/metapredict",
+        "The released network parameters describe smoothed disorder scores incorporating AlphaFold DB v4 confidence.",
+        ("intrinsic_disorder",),
+    ),
+    "AmesFormer-combined": Corpus(
+        "AmesFormer combined Ames dataset", "Thompson et al.", "https://github.com/luke-a-thompson/AmesFormer",
+        "Corrected Pro checkpoint and combined labeled dataset in the release.", ("AMES",),
+    ),
+    "OCUTOXDB": Corpus(
+        "OCUTOXDB modeling sets", "NIEHS", "https://github.com/NIEHS/OcularToxicityQSAR",
+        "Released ocular toxicity modeling workbook and R model descriptions.",
+        ("ocular_irritation", "ocular_corrosion"),
+    ),
+    "Aiki-Sol-canonical-147k": Corpus(
+        "Aiki-Sol canonical-clean 147,574-row training pool", "Aikium", "https://github.com/aikium-public/aiki-sol",
+        "Deployment checkpoint from Zenodo record 20151817, ESM-2 backbone.", ("protein_solubility",),
+    ),
+    "CarcPNU-release": Corpus(
+        "OS-Carcinogenicity partitions and CarcPNU parent groups", "CarcPNU authors",
+        "https://github.com/gityuling/CarcPNU",
+        "Zenodo 24273180 and pinned OS-Carcinogenicity benchmark. Five graph seeds and a fingerprint fit.",
+        ("liver_carcinogenicity", "lung_carcinogenicity", "stomach_carcinogenicity", "breast_carcinogenicity"),
+    ),
+    "B3DB-scaffold": Corpus(
+        "B3DB scaffold training partition", "Meng et al. via BBBScope", "https://github.com/yboulaamane/BBBScope",
+        "BBBScope models/manifest.json, scaffold training partition only.", ("bbb_permeability",), rows=6235,
     ),
     "CellGemma-public-perturbation-screens": Corpus(
         name="Public perturbation screens named on the CellGemma model card",
@@ -693,6 +728,57 @@ CORPORA: dict[str, Corpus] = {
 #: declaration join on a key that exists on disk rather than on a second name
 #: invented here.
 TRAINED_ON: dict[str, TrainedOn] = {
+    "flps": TrainedOn(
+        "flps", (), "Locate compositionally biased intervals in a protein or DNA chain.",
+        "https://github.com/pmharrison/flps2", unaligned_kind=NO_TRAINING_CORPUS,
+    ),
+    "liability_predictor": TrainedOn(
+        "liability_predictor",
+        ("LiabilityPredictor-assays",),
+        "Check six individual causes of misleading assay readings.",
+        "https://github.com/jimmyjbling/LiabilityPredictor",
+        heads=("firefly", "nano", "redox", "thiol", "ampc", "cruzain"),
+        unaligned_kind=PRIVATE_CORPUS_OVERLAP_UNKNOWN,
+    ),
+    "metapredict": TrainedOn(
+        "metapredict", ("metapredict-v3",), "Report the predicted intrinsic disorder score at each residue.",
+        "https://github.com/idptools/metapredict", heads=("intrinsic_disorder",),
+    ),
+    "amesformer": TrainedOn(
+        "amesformer", ("AmesFormer-combined",), "Estimate the probability of a positive Ames mutagenicity label.",
+        "https://github.com/luke-a-thompson/AmesFormer", heads=("AMES",),
+    ),
+    "ocular_toxicity_qsar": TrainedOn(
+        "ocular_toxicity_qsar",
+        ("OCUTOXDB",),
+        "Review published eye irritation and corrosion predictions only after full reproduction.",
+        "https://github.com/NIEHS/OcularToxicityQSAR", heads=("ocular_irritation", "ocular_corrosion"),
+    ),
+    "aiki_sol": TrainedOn(
+        "aiki_sol",
+        ("Aiki-Sol-canonical-147k",),
+        "Estimate solubility for five centrifugation protocols and a separate unknown-protocol prediction.",
+        "https://github.com/aikium-public/aiki-sol", heads=("protein_solubility",),
+    ),
+    "carcpnu": TrainedOn(
+        "carcpnu",
+        ("CarcPNU-release",),
+        "Review organ-specific carcinogenicity scores for liver, lung, stomach and breast.",
+        "https://github.com/gityuling/CarcPNU",
+        heads=("liver_carcinogenicity", "lung_carcinogenicity", "stomach_carcinogenicity", "breast_carcinogenicity"),
+    ),
+    "lilly_medchem_rules": TrainedOn(
+        "lilly_medchem_rules", (), "Report medicinal chemistry alerts and native demerits for each nominated compound.",
+        "https://github.com/IanAWatson/Lilly-Medchem-Rules", unaligned_kind=NO_TRAINING_CORPUS,
+    ),
+    "picalculax": TrainedOn(
+        "picalculax", (), "Estimate the isoelectric point of a peptide from its supported molecular representation.",
+        "https://github.com/EBjerrum/pICalculax", unaligned_kind=NO_TRAINING_CORPUS,
+    ),
+    "bbbscope": TrainedOn(
+        "bbbscope", ("B3DB-scaffold",), "Estimate brain penetration with a MACCS random forest.",
+        "BBBScope model manifest and scaffold partition.", heads=("bbb_permeability",),
+    ),
     "esmfold2": TrainedOn(
         model="esmfold2", corpora=("wwPDB-structures", "AlphaFold-DB"),
         role="ESMFold2 predicts the structure of a protein complex from its sequences.",
@@ -772,14 +858,16 @@ TRAINED_ON: dict[str, TrainedOn] = {
         model="jazzy_neutral_hydration_0_1_4",
         corpora=("Gerber-Jazzy-hydration",),
         heads=("gas_to_water_hydration_free_energy_kj_mol",),
-        role="Estimates gas-to-water hydration free energy and donor and acceptor strengths for a nominated neutral form.",
+        role="Estimates gas-to-water hydration free energy and donor and acceptor strengths "
+             "for a nominated neutral form.",
         declared_from="Ghiandoni and Caldeweyher (2023), https://doi.org/10.1038/s41598-023-30089-x, and Jazzy 0.1.4.",
     ),
     "fastsolv_bigsol_ensemble_1_0_1": TrainedOn(
         model="fastsolv_bigsol_ensemble_1_0_1",
         corpora=("BigSolDB-original-organic",),
         heads=("organic_solid_solubility_log10_mol_l",),
-        role="Predicts log10 molar solubility for a nominated solid in one pure organic solvent at a declared temperature.",
+        role="Predicts log10 molar solubility for a nominated solid in one pure organic solvent "
+             "at a declared temperature.",
         declared_from="Attia et al. (2025), https://doi.org/10.1038/s41467-025-62717-7, and Zenodo ensemble 13943074.",
         weights_installed=True,
     ),

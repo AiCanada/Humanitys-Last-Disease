@@ -20,12 +20,14 @@ from rfproteina.disease import (
     ligand_metabolites,
     ligand_microsomal_clearance,
     ligand_solubility,
+    local_screens,
     molprobity_geometry,
     peptide_rbc,
     qupkake,
     screen,
     screen_assays,
     screen_criteria,
+    screen_decisions,
     screen_inventory,
     screen_physical,
     screen_selection,
@@ -224,6 +226,10 @@ def _status(key: str, report: dict) -> str:
 def _redact_fresh_assay(key: str, report: dict) -> dict:
     from rfproteina.disease.mcp_api import _AttestationDigest, _Prose, _redact
 
+    if key == "toxicology_table":
+        from rfproteina.disease.toxicology import panel_view
+
+        return _redact(panel_view(report))
     if key == "badapple2":
         from rfproteina.disease.mcp_api import _badapple2_view
 
@@ -411,15 +417,22 @@ def run(
                     revision = report.get(field)
                     if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision):
                         report[field] = _AttestationRevision(revision)
-            for name in ("manifest_sha256", "reference_version", "reference_content_sha256",
-                         "candidate_structure_sha256"):
-                if name in report:
+            if key in local_screens.BY_KEY and "revision" in report:
+                report["revision"] = _AttestationRevision(report["revision"])
+            for name in ("manifest_sha256", "assets_sha256", "reference_version", "reference_content_sha256",
+                         "candidate_structure_sha256", "molfile_sha256", "query_sha256", "reference_sha256"):
+                if isinstance(report.get(name), str) and re.fullmatch(r"[0-9a-f]{64}", report[name]):
                     report[name] = _AttestationDigest(report[name])
-            if key == "tox21_interference":
-                for condition in report.get("conditions", ()):
-                    condition["source_sha256"] = _AttestationDigest(condition["source_sha256"])
-            if "input_sha256" in report:
-                report["input_sha256"] = {k: _AttestationDigest(v) for k, v in report["input_sha256"].items()}
+            if key == "tox21_interference" and isinstance(report.get("conditions"), list):
+                for condition in report["conditions"]:
+                    if (isinstance(condition, dict) and isinstance(condition.get("source_sha256"), str)
+                            and re.fullmatch(r"[0-9a-f]{64}", condition["source_sha256"])):
+                        condition["source_sha256"] = _AttestationDigest(condition["source_sha256"])
+            if isinstance(report.get("input_sha256"), Mapping):
+                report["input_sha256"] = {
+                    k: _AttestationDigest(v) if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) else v
+                    for k, v in report["input_sha256"].items()
+                }
             measurement = _redact(report)
         elif key in screen_assays.FILES:
             report = screen_assays.safe_measure(directory, key, example)
@@ -444,10 +457,37 @@ def run(
         }
         status = _status(key, measurement if key in projected else report)
         result.update(status=status, measurement=measurement)
+        if key not in binder_refolds.METHODS:
+            if key in ("qupkake", "sygma"):
+                from rfproteina.disease.ligand_reports import visible_report
+
+                # Structure hashes are validated locally. Never include the private dictionary in the panel.
+                decisions = screen_decisions.evaluate(key, report, example=example) if visible_report(
+                    report, measurement,
+                ) else []
+            else:
+                decisions = screen_decisions.evaluate(key, measurement, example=example)
+            if decisions and key in (
+                molprobity_geometry.METHOD_ID, "usalign", "tox21_interference", "toxicology_table",
+                "bond_length", "clashes", "chembl_panel", "spyrmsd", "cypstrate", "bbbscope", "badapple2",
+                ligand_dili.METHOD_ID, "jazzy", "dimorphite_dl", "espsim", "fastsolv",
+                *screen_assays.EXACT_LOOKUPS,
+            ):
+                # Do not let the public projection rescue a contradictory receipt.
+                decisions = screen_decisions.replay(key, report, decisions, example=example)
+            if decisions:
+                result["candidate_decisions"] = _redact(decisions)
         if on_line is not None:
             on_line(f"Finished {choice.method.label} ({status}).")
-    if refold_summary is not None and refolds:
-        combined = binder_refold_summary.summarize(refolds, candidates=refold_candidates)
-        if combined is not None:
+    if refolds:
+        combined = binder_refold_summary.summarize(
+            refolds, candidates=refold_candidates if refold_summary is not None else None,
+        )
+        if combined is not None and refold_summary is not None:
             refold_summary.update(_redact(combined))
+        for result in results:
+            if result["id"] in refolds and result["status"] in ("reported", "partial"):
+                rows = screen_decisions.refold_rows(result["id"], combined, example)
+                if rows:
+                    result["candidate_decisions"] = _redact(rows)
     return results

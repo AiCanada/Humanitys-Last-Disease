@@ -244,4 +244,19 @@ If you use RFD4-Proteina in your research, please cite
 ```
 See the [project page](https://rfd4-proteina.org/#citations) for citation updates.
 
+## Optional local screening software
+
+See the [verification log](docs/local-screen-verification.md) for pinned revisions, inputs and limitations.
+
+- [BBBScope](https://github.com/yboulaamane/BBBScope) uses the scaffold training partition of B3DB.
+- [fLPS 2.0](https://github.com/pmharrison/flps2) provides protein and DNA composition annotations.
+- [LiabilityPredictor](https://github.com/jimmyjbling/LiabilityPredictor) supplies six XGBoost classifiers.
+- [metapredict](https://github.com/idptools/metapredict) provides the V3 disorder network.
+- [AmesFormer](https://github.com/luke-a-thompson/AmesFormer) supplies the corrected Pro checkpoint.
+- [OcularToxicityQSAR](https://github.com/NIEHS/OcularToxicityQSAR) describes the NIEHS OCUTOXDB ensemble.
+- [Aiki-Sol v2](https://github.com/aikium-public/aiki-sol) uses the [canonical checkpoint](https://zenodo.org/records/20151817).
+- [CarcPNU](https://github.com/gityuling/CarcPNU) supplies both branches in its [reproducibility archive](https://zenodo.org/records/24273180).
+- [Lilly Medchem Rules](https://github.com/IanAWatson/Lilly-Medchem-Rules) supplies the alert rules and native driver.
+- [pICalculax](https://github.com/EBjerrum/pICalculax) supplies the ionization rules and charge model.
+
 [Documentation](https://rfd4-proteina.org/latest/) · [Contributing](https://rfd4-proteina.org/latest/contributing/index.html) · [BSD 3-Clause license](https://github.com/RosettaCommons/RFD4-Proteina/blob/main/LICENSE)

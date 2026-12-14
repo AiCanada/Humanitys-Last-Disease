@@ -1392,6 +1392,8 @@ def _screening_panel(name: str, arguments: Mapping[str, object], *, on_line: Pro
         except (OSError, ValueError):
             result["history_error"] = "The receipt could not be saved. The results are available in this response."
     for row in rows:
+        if "candidate_decisions" in row:
+            row["candidate_decisions"] = _redact(row["candidate_decisions"])
         if row["id"] == "cellgemma" and "measurement" in row:
             from rfproteina.disease.mcp_cellgemma import project_cellgemma
 
@@ -1942,6 +1944,8 @@ def _without_held_back(payload: Mapping[str, object]) -> dict[str, object]:
     runs on the raw record, where a hand-edited file could put anything.
     """
     record = dict(payload)
+    # Decisions belong to an individual method and its recorded candidate scope.
+    record.pop("candidate_decisions", None)
     for name, held in _HELD_BACK.items():
         block = record.get(name)
         if isinstance(block, Mapping):
@@ -1985,6 +1989,8 @@ def _badapple2_view(value: object) -> dict:
 
     result = report_view(value)
     result["dump_sha256"] = _AttestationDigest(result["dump_sha256"])
+    if "lookup_sha256" in result:
+        result["lookup_sha256"] = _AttestationDigest(result["lookup_sha256"])
     for molecule in result["molecules"]:
         if _redact(molecule["candidate_id"]) != molecule["candidate_id"]:
             molecule["candidate_id"] = ""
@@ -2144,13 +2150,91 @@ def _p2rank_view(value: object) -> dict:
     return result
 
 
+def _chembl_panel_view(raw: object, candidate: str | None) -> dict:
+    """Only the verified receipt or the original descriptive fields can leave a saved review."""
+    from rfproteina.disease import chembl_panel, screen_inventory
+
+    if not isinstance(raw, Mapping) or raw.get("method") != chembl_panel.METHOD:
+        return {}
+    if "activity_export" in raw:
+        if chembl_panel.readings(raw, candidate):
+            return _redact(raw)
+        return {}
+    if raw.get("status") not in ("recorded", "untested") or not isinstance(raw.get("observations"), list):
+        return {}
+    result = {"method": chembl_panel.METHOD, "status": raw["status"], "observations": []}
+    for name in ("metric_cells", "attached_observations", "sample_observations",
+                 "omitted_observations", "unmatched_observations"):
+        if type(raw.get(name)) is int and raw[name] >= 0:
+            result[name] = raw[name]
+    if raw.get("candidate_scope_unverified") is True:
+        result["candidate_scope_unverified"] = True
+    for row in raw["observations"][:512]:
+        if (isinstance(row, Mapping) and row.get("source") == screen_inventory.ATTACHMENT
+                and all(isinstance(row.get(k), str) and 0 < len(row[k]) <= 256
+                        for k in ("candidate_id", "endpoint", "unit"))
+                and type(row.get("value")) in (float, int) and screen_inventory._numeric(row["value"])):
+            result["observations"].append({k: row[k] for k in ("source", "candidate_id", "endpoint", "unit", "value")})
+    return _redact(result)
+
+
 def _method_selection_view(value: object, screen: Mapping) -> object:
     """Keep both saved-record paths within each prepared screen's output schema."""
-    from rfproteina.disease import binder_refold_summary
+    from rfproteina.disease import binder_refold_summary, catalogue_methods
 
     if not isinstance(value, Mapping):
         return value
     selection = dict(value)
+    # These candidate-specific results belong only in prepared measurements.
+    nominated = catalogue_methods.PROJECTED_NOMINATIONS
+    for slot in ("structure_measurements", "recorded_evidence"):
+        if isinstance(selection.get(slot), Mapping) and nominated.intersection(selection[slot]):
+            selection[slot] = {k: v for k, v in selection[slot].items() if k not in nominated}
+    for slot in ("structure_measurements", "prepared_measurements"):
+        if isinstance(selection.get(slot), Mapping) and "chembl_panel" in selection[slot]:
+            selection[slot] = {k: v for k, v in selection[slot].items() if k != "chembl_panel"}
+    recorded = selection.get("recorded_evidence")
+    if isinstance(recorded, Mapping) and "chembl_panel" in recorded:
+        projection = _chembl_panel_view(recorded["chembl_panel"], value.get("candidate_id"))
+        selection["recorded_evidence"] = {**recorded, "chembl_panel": projection}
+    if "candidate_decisions" in selection:
+        from rfproteina.disease import screen_decisions
+
+        selection.pop("candidate_decisions")
+        decisions = screen_decisions.recorded({**screen, "method_selection": value})
+        if "chembl_panel" in decisions and not screen_decisions.replay(
+            "chembl_panel", screen_decisions.cli_measurement({"method_selection": selection}, "chembl_panel"),
+            decisions["chembl_panel"], example=value.get("candidate_id"),
+        ):
+            del decisions["chembl_panel"]
+        # Redaction can remove a candidate ID even when the native model report was valid.
+        for key in ("qupkake", "sygma"):
+            if key not in decisions:
+                continue
+            from rfproteina.disease.ligand_reports import visible_report
+
+            raw = screen[key]
+            public = _redact({k: v for k, v in raw.items() if k not in _HELD_BACK[key]})
+            if not visible_report(raw, public):
+                del decisions[key]
+        key = "molprobity_geometry"
+        if key in decisions and not screen_decisions.replay(
+            key, _molprobity_view(screen[key]), decisions[key], example=value.get("candidate_id")
+        ):
+            del decisions[key]
+        key = "ligand_dili"
+        if key in decisions and not screen_decisions.replay(
+            key, _redact(_dili_view(screen[key])), decisions[key], example=value.get("candidate_id")
+        ):
+            del decisions[key]
+        for key in ("bond_length", "clashes"):
+            if key in decisions and not screen_decisions.replay(
+                key, _redact(selection["structure_measurements"][key]), decisions[key],
+                example=value.get("candidate_id"),
+            ):
+                del decisions[key]
+        if decisions:
+            selection["candidate_decisions"] = _redact(decisions)
     selection.pop("binder_refold_summary", None)
     if (summary := binder_refold_summary.from_screen(screen)) is not None:
         selection["binder_refold_summary"] = summary
@@ -2158,14 +2242,47 @@ def _method_selection_view(value: object, screen: Mapping) -> object:
         return selection
     prepared = selection.pop("prepared_measurements")
     if isinstance(prepared, Mapping):
+        from rfproteina.disease import local_screens, screen_assays
         from rfproteina.disease.mcp_cellgemma import project_cellgemma
+        from rfproteina.disease.mcp_screen_history import _measurement
 
         selected = dict(prepared)
+        for method in (screen_assays.EXACT_LOOKUPS | {"spyrmsd"}).intersection(selected):
+            selected[method] = _redact(selected[method])
+        if "toxicology_table" in selected:
+            from rfproteina.disease.toxicology import panel_view
+
+            # A masked nomination or source must not retain an unreproducible panel decision.
+            selected["toxicology_table"] = _redact(panel_view(selected["toxicology_table"]))
+        for method in (local_screens.BY_KEY.keys() | nominated) & selected.keys():
+            raw = selected[method]
+            if not isinstance(raw, Mapping) or raw.get("status") not in ("reported", "partial", "untested"):
+                del selected[method]
+                continue
+            selected[method] = _measurement(method, raw["status"], raw)
+        if "badapple2" in selected:
+            selected["badapple2"] = _redact(_badapple2_view(selected["badapple2"]))
+        if "jazzy" in selected:
+            selected["jazzy"] = _redact(_jazzy_view(selected["jazzy"]))
+        if "dimorphite_dl" in selected:
+            selected["dimorphite_dl"] = _redact(_dimorphite_view(selected["dimorphite_dl"]))
+        if "espsim" in selected:
+            selected["espsim"] = _redact(_espsim_view(selected["espsim"]))
+        if "fastsolv" in selected:
+            selected["fastsolv"] = _redact(_fastsolv_view(selected["fastsolv"]))
+        needs_replay = nominated | screen_assays.EXACT_LOOKUPS | {
+            "toxicology_table", "spyrmsd", "badapple2", "jazzy", "dimorphite_dl", "espsim", "fastsolv",
+        }
+        for method in needs_replay.intersection(selection.get("candidate_decisions", {})):
+            decisions = selection["candidate_decisions"]
+            if not screen_decisions.replay(method, selected.get(method, {}), decisions[method],
+                                           example=value.get("candidate_id")):
+                del decisions[method]
+                if not decisions:
+                    del selection["candidate_decisions"]
         for method, project in (
             ("cellgemma", project_cellgemma),
             ("epa_httk", _httk_view), ("cellprofiler", _cellprofiler_view),
-            ("dimorphite_dl", _dimorphite_view),
-            ("badapple2", _badapple2_view),
             ("p2rank", _p2rank_view),
             ("propka", _propka_view),
             ("crest", _crest_view),
@@ -2174,9 +2291,6 @@ def _method_selection_view(value: object, screen: Mapping) -> object:
             ("toxscan", _toxscan_view),
             ("toxscan_fingerprint_ames", _toxscan_ames_view),
             ("metfrag", _metfrag_view),
-            ("fastsolv", _fastsolv_view),
-            ("jazzy", _jazzy_view),
-            ("espsim", _espsim_view),
         ):
             if method in selected:
                 selected[method] = project(selected[method])

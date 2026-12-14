@@ -18,8 +18,12 @@ from importlib import metadata, util
 from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from .catalogue_screen import CatalogueScreen, InputError, local_file
+
+if TYPE_CHECKING:
+    from biotite.structure import AtomArray
 
 
 def _label(value: object, name: str) -> str:
@@ -218,20 +222,26 @@ def _alignment(output: str, query_chain: str, reference_chain: str) -> dict:
     }
 
 
-def _check_alignment_coordinates(path: Path, chain: str) -> None:
-    """US-align can fail to terminate when a selected alpha carbon has NaN coordinates."""
-    import numpy as np
+def _structure_atoms(path: Path, text: str | None = None) -> AtomArray:
+    """Share the first-model parser with bounded, in-memory picker previews."""
     from biotite import InvalidFileError
     from biotite.structure import BadStructureError
     from biotite.structure.io import pdb, pdbx
 
     try:
+        source = path if text is None else io.StringIO(text)
         if path.suffix == ".pdb":
-            atoms = pdb.PDBFile.read(path).get_structure(model=1)
-        else:
-            atoms = pdbx.get_structure(pdbx.CIFFile.read(path), model=1, use_author_fields=True)
+            return pdb.PDBFile.read(source).get_structure(model=1)
+        return pdbx.get_structure(pdbx.CIFFile.read(source), model=1, use_author_fields=True)
     except (BadStructureError, InvalidFileError, IndexError, KeyError, TypeError, ValueError) as exc:
         raise InputError("The nominated structure could not be read for a coordinate check.") from exc
+
+
+def _check_alignment_coordinates(path: Path, chain: str, *, text: str | None = None) -> None:
+    """US-align can fail to terminate when a selected alpha carbon has NaN coordinates."""
+    import numpy as np
+
+    atoms = _structure_atoms(path, text)
     chain_id = "" if chain == "_" else chain
     selected = (atoms.chain_id == chain_id) & (atoms.atom_name == "CA") & ~atoms.hetero
     coordinates = atoms.coord[selected]

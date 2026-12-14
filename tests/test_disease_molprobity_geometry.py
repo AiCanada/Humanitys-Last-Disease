@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -104,3 +105,21 @@ def test_full_atom_and_native_identifier_checks_are_independent_of_torsions():
         with pytest.raises(worker.MolProbityWorkerError, match="molprobity_unsupported_model"):
             worker._inspect(excluded)
     assert worker._torsion(SimpleNamespace(n_total=0))["blocker"] == "molprobity_no_eligible_residues"
+
+
+@pytest.mark.parametrize(("diagnostic", "expected"), [
+    ("atom B-factor does not fit into F6.2 format:\nprivate input", "molprobity_b_factor_format"),
+    ("other error containing private input", "molprobity_structure_invalid"),
+])
+def test_worker_names_b_factor_format_failure_without_echoing_input(tmp_path, monkeypatch, diagnostic, expected):
+    def parse(_path):
+        raise RuntimeError(diagnostic)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "iotbx.data_manager", SimpleNamespace(
+        DataManager=lambda **kwargs: SimpleNamespace(process_model_file=parse),
+    ))
+    raw = b"data_sample\n"
+    assert worker.measure(raw) == {"blocker": expected}
+    assert expected in mp.BLOCKERS
+    assert (tmp_path / "input.cif").read_bytes() == raw

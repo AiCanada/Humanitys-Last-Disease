@@ -134,6 +134,91 @@ ATTACHMENT = "screening_observations.json"
 _MAX_RECORD = 16 * 1024 * 1024
 
 
+def stereochemistry_observations(record: Mapping) -> dict[tuple[str, str], tuple[float, int]]:
+    """Validate candidate, category and source scale before interpreting a recorded comparison."""
+    endpoints = {
+        "tetrahedral_percent_correct_chirality", "non_tetrahedral_percent_correct_chirality",
+        "double_bond_percent_correct_stereochemistry",
+    }
+    rows = record.get("observations")
+    counters = ("metric_cells", "attached_observations", "sample_observations", "omitted_observations")
+    if (record.get("method") != "stereochemistry" or record.get("status") != "recorded"
+            or record.get("candidate_scope_unverified") or record.get("unmatched_observations")
+            or "blocker" in record or not isinstance(rows, list) or not 0 < len(rows) <= 512
+            or any(type(record.get(k)) is not int for k in counters)
+            or record["sample_observations"] or record["omitted_observations"]):
+        return {}
+    checks = {}
+    native_count = 0
+    for row in rows:
+        if not isinstance(row, Mapping) or "blocker" in row:
+            return {}
+        name, field, value = row.get("candidate_id"), row.get("endpoint"), row.get("value")
+        if not isinstance(name, str) or not name.strip() or not isinstance(field, str):
+            return {}
+        endpoint = field.removeprefix("chiral_accuracy.")
+        if endpoint not in endpoints or (name, endpoint) in checks:
+            return {}
+        if row.get("source") == "published_metrics":
+            # The native percent-named metrics are fractions.
+            if field == endpoint or "unit" in row:
+                return {}
+            maximum = 1
+            native_count += 1
+        elif row.get("source") == ATTACHMENT and isinstance(row.get("unit"), str):
+            maximum = {"fraction": 1, "%": 100, "percent": 100}.get(row["unit"].strip().casefold())
+        else:
+            return {}
+        if maximum is None or type(value) not in (float, int) or not 0 <= value <= maximum:
+            return {}
+        checks[name, endpoint] = (value, maximum)
+    if native_count != record["metric_cells"] or len(rows) - native_count != record["attached_observations"]:
+        return {}
+    return checks
+
+
+def ccd_observations(record: Mapping) -> dict[tuple[str, str], tuple[float | None, int, int]]:
+    """Read native means with their own measured and total counts, preserving bond classes."""
+    rows = record.get("observations")
+    counters = ("metric_cells", "attached_observations", "sample_observations", "omitted_observations")
+    if (record.get("method") != "ccd_geometry" or record.get("status") != "recorded"
+            or record.get("candidate_scope_unverified") or record.get("unmatched_observations")
+            or record.get("invalid_bond_metrics")
+            or "blocker" in record or not isinstance(rows, list) or not 0 < len(rows) <= 512
+            or any(type(record.get(k)) is not int for k in counters)
+            or record["metric_cells"] != len(rows) or record["attached_observations"]
+            or record["sample_observations"] or record["omitted_observations"]):
+        return {}
+    fields = {
+        f"internal_residue_bond.{group}_{field}": (group, field)
+        for group in ("organic_organic", "metal_organic", "metal_metal")
+        for field in ("mean_rel_error", "measured_bonds", "total_bonds")
+    }
+    groups = {}
+    for row in rows:
+        if (not isinstance(row, Mapping) or row.get("source") != "published_metrics"
+                or "unit" in row or "blocker" in row):
+            return {}
+        name, field, value = row.get("candidate_id"), row.get("endpoint"), row.get("value")
+        if (not isinstance(name, str) or not name.strip() or not isinstance(field, str) or field not in fields
+                or type(value) not in (int, float) or not _numeric(value) or value < 0):
+            return {}
+        group, key = fields[field]
+        readings = groups.setdefault((name, group), {})
+        if key in readings or (key != "mean_rel_error" and (value > 2**53 - 1 or int(value) != value)):
+            return {}
+        readings[key] = value
+    result = {}
+    for identity, values in groups.items():
+        mean = values.get("mean_rel_error")
+        measured, total = values.get("measured_bonds"), values.get("total_bonds")
+        if measured is None or total is None or measured > total or (mean is None) != (measured == 0):
+            return {}
+        if total:
+            result[identity] = mean, int(measured), int(total)
+    return result
+
+
 def _file(path: Path) -> bool:
     return path.is_file() and path.stat().st_size > 0
 
@@ -346,6 +431,20 @@ class Evidence:
         except (OSError, RuntimeError):
             return False
 
+    @cached_property
+    def _chembl_review(self) -> dict | None:
+        from rfproteina.disease import chembl_panel
+
+        path = self.directory / chembl_panel.EXPORT
+        if not (path.exists() or path.is_symlink()):
+            return None
+        if chembl_panel.METHOD in self.attached:
+            return {"export_blocker": "Review the ChEMBL export and generic attachments separately."}
+        try:
+            return chembl_panel.review(self.directory, self.example)
+        except (ValueError, OSError, ImportError, RuntimeError, OverflowError, RecursionError):
+            return {"export_blocker": "Check the ChEMBL activity page, assay metadata and named ligand table."}
+
     def coverage(self, source: Source, *, include_values: bool = False) -> dict:
         observations = []
         unmatched = 0
@@ -373,11 +472,25 @@ class Evidence:
                 if _numeric(value):
                     fields += add(sample.get("example_id"), source.field, value, "screen.json")
         cells = 0
+        invalid_bonds = False
+        bond_candidates = set()
         if source.metric:
             for row in self.metrics:
                 for key, value in row.items():
-                    if key.startswith(source.metric + ".") and _numeric(value):
+                    if not key.startswith(source.metric + "."):
+                        continue
+                    if _numeric(value):
                         cells += add(row.get("example_id"), key, value, "published_metrics")
+                    elif source.key == "ccd_geometry" and not (
+                        key.endswith("_mean_rel_error") and value.strip().lower() in ("", "nan")
+                    ):
+                        invalid_bonds = True
+                if source.key == "ccd_geometry" and any(k.startswith(source.metric + ".") for k in row):
+                    # Never join complementary fragments from different rows into one complete measurement.
+                    name = row.get("example_id")
+                    if name in bond_candidates:
+                        invalid_bonds = True
+                    bond_candidates.add(name)
         raw = self.attached.get(source.key)
         count = 0
         if isinstance(raw, list):
@@ -399,10 +512,19 @@ class Evidence:
         }
         if unmatched:
             result["unmatched_observations"] = unmatched
+        if invalid_bonds:
+            result["invalid_bond_metrics"] = True
         if total and self.candidate_ids is None:
             result["candidate_scope_unverified"] = True
         if include_values:
             result.update(observations=observations, omitted_observations=total - len(observations))
+        if source.key == "chembl_panel" and (review := self._chembl_review) is not None:
+            if "export_blocker" in review:
+                result.update(review)
+            elif include_values:
+                return dict(review)
+            else:
+                return {k: v for k, v in review.items() if k not in ("observations", "nominees", "review_sha256")}
         return result
 
     def has_chain(self) -> bool:

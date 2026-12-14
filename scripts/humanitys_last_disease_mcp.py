@@ -1385,6 +1385,27 @@ _BINDER_REFOLD_SUMMARY_SCHEMA = {
 }
 
 
+_CANDIDATE_DECISIONS_SCHEMA = {
+    "type": "array",
+    "description": "Separate decisions for each candidate and endpoint with supporting evidence from this method.",
+    "items": {
+        "type": "object",
+        "properties": {
+            "candidate_id": {"type": "string", "minLength": 1},
+            "endpoint": {"type": "string", "minLength": 1},
+            "decision": {"enum": ["pass", "fail", "undecided"]},
+            "basis": {"enum": ["native", "program", "published", "approved", "none"]},
+            "reason": {"type": "string", "minLength": 1},
+        },
+        "required": ["candidate_id", "decision", "basis", "reason"],
+        "if": {"properties": {"decision": {"const": "undecided"}}},
+        "then": {"properties": {"basis": {"const": "none"}}},
+        "else": {"properties": {"basis": {"enum": ["native", "program", "published", "approved"]}}},
+        "additionalProperties": False,
+    },
+}
+
+
 _VERDICT_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
@@ -1541,6 +1562,7 @@ _VERDICT_SCHEMA: dict[str, object] = {
             "description": "Chosen, attempted and inapplicable methods and their prepared measurements.",
             "properties": {
                 "binder_refold_summary": _BINDER_REFOLD_SUMMARY_SCHEMA,
+                "candidate_decisions": {"type": "object", "additionalProperties": _CANDIDATE_DECISIONS_SCHEMA},
                 "prepared_measurements": {"type": "object", "properties": _PREPARED_MEASUREMENT_SCHEMAS},
             },
         },
@@ -2536,6 +2558,7 @@ _TOOLS: tuple[dict[str, object], ...] = (
             "history_error": {"type": "string", "description": "The receipt could not be saved."},
             "results": {"type": "array", "items": {"type": "object", "properties": {
                 "id": {"type": "string"}, "status": {"type": "string"}, "reason": {"type": "string"},
+                "candidate_decisions": _CANDIDATE_DECISIONS_SCHEMA,
                 "measurement": {"type": "object"}, "performance": _SCREEN_PERFORMANCE_SCHEMA},
                 "required": ["id", "status"], "allOf": [
                     {
@@ -2566,6 +2589,7 @@ _TOOLS: tuple[dict[str, object], ...] = (
                         "status": {"enum": ["reported", "partial", "untested", "inapplicable"]},
                         "recorded_at": {"type": "string", "format": "date-time"},
                         "reason": {"type": "string"},
+                        "candidate_decisions": _CANDIDATE_DECISIONS_SCHEMA,
                         "measurement": {"type": "object"},
                         "performance": _SCREEN_PERFORMANCE_SCHEMA,
                     },

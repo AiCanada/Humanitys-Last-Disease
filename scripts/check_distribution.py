@@ -20,6 +20,8 @@ REPORT_MODULES = (
     "generation_report_pdf",
     "generation_report_structures",
     "generation_screen_results",
+    "local_screen_readings",
+    "local_screens",
 )
 
 

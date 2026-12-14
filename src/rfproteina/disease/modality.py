@@ -506,16 +506,51 @@ def identified_component_weight(components: Sequence[Mapping[str, str]]) -> dict
     if mass is None:
         result["input_warning"] = "formula_not_interpretable"
         return result
-    # The formula calculation reports three decimal places. Compare at the less precise scale.
-    stated = Decimal(reported)
-    quantum = Decimal(1).scaleb(max(-3, stated.as_tuple().exponent))
-    try:
-        agrees = stated.quantize(quantum, ROUND_HALF_UP) == Decimal(str(mass)).quantize(quantum, ROUND_HALF_UP)
-    except InvalidOperation:
-        agrees = False
-    if not agrees:
-        result.update(input_warning="formula_weights_disagree", calculated_formula_weight_Da=mass)
+    # Preserve the stated precision. The displayed float loses trailing zeros
+    # and may already have been rounded to four places.
+    result.update(stated_formula_weight=str(Decimal(reported)), calculated_formula_weight_Da=mass)
+    agrees = compare_component_weights(result)
+    if agrees is None:
+        result["input_warning"] = "formula_weights_not_comparable"
+    elif not agrees:
+        result["input_warning"] = "formula_weights_disagree"
     return result
+
+
+def component_weight_blocker(components: Sequence[Mapping[str, str]]) -> str:
+    """Explain why the file cannot supply a mass without guessing a component."""
+    rows = [row for row in components if _is_ligand_component(row)]
+    if not rows:
+        return "No non-water ligand component is identified in the structure."
+    if len(rows) != 1:
+        return "More than one non-water component is present. The ligand is ambiguous."
+    row = rows[0]
+    if not component_label(row.get("_chem_comp.id")):
+        return "The ligand component has no usable identifier."
+    if all(_cell(row, field) in {"", ".", "?"} for field in ("_chem_comp.formula", "_chem_comp.formula_weight")):
+        return "The ligand is named, but its chemical formula and formula weight are both missing."
+    return "The ligand has no usable formula weight or interpretable chemical formula."
+
+
+def compare_component_weights(result: Mapping) -> bool | None:
+    """Compare the listed weight with the calculated mass at their shared precision."""
+    reported = result.get("stated_formula_weight")
+    mass = result.get("calculated_formula_weight_Da")
+    listed = result.get("formula_weight_Da")
+    if (result.get("formula_weight_source") != "_chem_comp.formula_weight"
+            or not isinstance(reported, str) or not reported
+            or any(type(v) not in (int, float) or not 0 < v < math.inf for v in (mass, listed))
+            or _formula_weight({"_chem_comp.formula_weight": reported}) != listed):
+        return None
+    try:
+        stated = Decimal(reported)
+        if str(stated) != reported:
+            return None
+        # The calculated mass has at most three decimal places.
+        quantum = Decimal(1).scaleb(max(-3, stated.as_tuple().exponent))
+        return stated.quantize(quantum, ROUND_HALF_UP) == Decimal(str(mass)).quantize(quantum, ROUND_HALF_UP)
+    except InvalidOperation:
+        return None
 
 
 def _formula_weight(row: Mapping[str, str]) -> float | None:

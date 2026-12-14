@@ -13,6 +13,49 @@ import pandas as pd
 import pytest
 
 from rfproteina.disease import ligand_microsomal_clearance as clearance
+from rfproteina.disease import screen_decisions
+
+
+def _partial_receipt():
+    identity = clearance.SPEC.identity
+    first, second = ("smiles_sha256_" + token * 64 for token in ("a", "b"))
+    return {
+        **identity, "scope": "candidate_table", "status": "partial",
+        "attempted": 3, "unique_compounds": 2, "unique_predicted": 1,
+        "inputs": [{"candidate_id": name, "compound_id": key}
+                   for name, key in (("one", first), ("two", second), ("alias", first))],
+        "compounds": [
+            {**identity, "compound_id": second, "status": "untested", "blocker": "invalid_provider_result"},
+            {**identity, "compound_id": first, "status": "predicted", clearance.SPEC.value_field: 0.0},
+        ],
+    }
+
+
+def test_clearance_decisions_distinguish_blocked_compounds_from_zero_without_a_cutoff():
+    report = _partial_receipt()
+    rows = screen_decisions.evaluate(clearance.METHOD_ID, report)
+    assert [row["candidate_id"] for row in rows] == ["one", "two", "alias"]
+    assert all(row["decision"] == "undecided" and row["basis"] == "none" for row in rows)
+    assert "0.0 uL/min/mg" in rows[0]["reason"] and "No acceptance limit" in rows[0]["reason"]
+    assert rows[0]["reason"] == rows[2]["reason"]
+    assert rows[1]["reason"] == "No attributable microsomal clearance prediction"
+    assert screen_decisions.replay(clearance.METHOD_ID, report, rows) == rows
+    assert not screen_decisions.evaluate(clearance.METHOD_ID, report, example="one")
+    for key, value in (("method", "another"), ("unit", "mg/L"), ("endpoint", "Clearance_Hepatocyte_AZ"),
+                       ("candidate_scope_unverified", True), ("status", "untested")):
+        assert not screen_decisions.evaluate(clearance.METHOD_ID, {**report, key: value})
+    report["compounds"].append(report["compounds"][1])
+    assert not screen_decisions.replay(clearance.METHOD_ID, report, rows)
+    assert all("No attributable" in r["reason"] for r in screen_decisions.evaluate(clearance.METHOD_ID, report))
+
+
+@pytest.mark.parametrize("invalid", [True, -1.0, float("nan"), float("inf"), "42"])
+def test_clearance_decisions_reject_invalid_values(invalid):
+    report = _partial_receipt()
+    report["compounds"][1][clearance.SPEC.value_field] = invalid
+    rows = screen_decisions.evaluate(clearance.METHOD_ID, report)
+    assert len(rows) == 3
+    assert all(r["decision"] == "undecided" and "No attributable" in r["reason"] for r in rows)
 
 
 def test_native_values_are_not_logged_rescaled_clamped_or_taken_from_other_heads() -> None:

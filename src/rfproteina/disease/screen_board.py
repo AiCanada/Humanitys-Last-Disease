@@ -13,11 +13,14 @@ that looks like a full one reads as a result.
 
 from __future__ import annotations
 
+import hashlib
 import math
+import re
 from collections.abc import Mapping, Sequence
 from html import escape
 from string import Formatter
 
+from rfproteina.disease import local_screen_readings, local_screens
 from rfproteina.disease.cellgemma_infer import expression_scope_issues
 from rfproteina.disease.chemical import MOTIF_NAMES
 from rfproteina.disease.coevolution import (
@@ -63,6 +66,7 @@ from rfproteina.disease.screen import _GRAVY_MAX, _INSTABILITY_MAX, _METRICS_FIL
 
 # Each sentence keeps a number with its native scale, condition and unit.
 _SNAPSHOT_SENTENCES = {
+    **dict.fromkeys(local_screens.BY_KEY, ()),
     "tox21_interference": ("The reference has a deposited observation in {observed_conditions} of "
                            "{total_conditions} conditions for the matched chemical form.",),
     "cellgemma": (),
@@ -74,7 +78,7 @@ _SNAPSHOT_SENTENCES = {
         "The issue count for the submitted drawing was {issue_count}. Its highest file-quality penalty was "
         "{highest_penalty}.",
     ),
-    "biogen_solubility": ("Solubility at pH {solubility_ph} was {relation} {log10_solubility} {unit}.",),
+    "biogen_solubility": (),
     "usalign": (
         "The two structures lined up over {aligned_length} building blocks. The candidate chain has {query_length} "
         "and the reference chain has {reference_length}.",
@@ -245,7 +249,21 @@ def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
             return [line for line in (blocker, classification) if line]
         return [blocker] if blocker else []
     lines = [_snapshot_sentence(template, record) for template in templates]
-    if key == "cellgemma":
+    if key in local_screens.BY_KEY:
+        provider = local_screens.BY_KEY[key]
+        if not local_screen_readings.valid_record(key, record):
+            return [provider.blocked or local_screen_readings.INCOMPLETE]
+        for sample in record["samples"]:
+            name = _snapshot_text(sample.get("candidate_id")) or "Candidate"
+            if sample["status"] == "reported":
+                reading = ", ".join(local_screen_readings.fields(key, sample["values"]))
+                lines.append(f"{name} — {reading}.")
+            elif reason := _snapshot_text(sample.get("blocker")):
+                if reason in _BLOCKERS:
+                    reason = " ".join(_blocker_lines(reason))
+                lines.append(f"{name} — {reason}")
+        lines.append(provider.limitation)
+    elif key == "cellgemma":
         lines.extend(_cellgemma_result_lines(record))
     elif key == "tox21_interference":
         lines.extend(_tox21_call_lines(record))
@@ -265,13 +283,22 @@ def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
         for issue in record["issues"][:3]:
             lines.append(_snapshot_sentence("The checker flagged {finding} (penalty {penalty}).", _dict(issue)))
     elif key == "biogen_solubility":
-        lines.append(_solubility_amount(record))
+        value = record.get("log10_solubility")
+        if (record.get("solubility_ph") == 6.8 and record.get("relation") in ("=", "<", "<=", ">", ">=")
+                and record.get("unit") == "log10(ug/mL)" and type(value) in (int, float) and _snapshot_text(value)):
+            lines.append(f"Solubility at pH 6.8 was {record['relation']} {value} log10(ug/mL).")
+            lines.append(_solubility_amount(record))
     elif key == "msbuddy":
         formulas = record.get("ranked_formulas")
         if isinstance(formulas, list) and formulas and "nominated_formula_rank" in record:
             rank = _snapshot_text(record["nominated_formula_rank"])
             lines.append(f"The proposed atom counts ranked {rank} of {len(formulas)} reported formulas." if rank
                          else "The proposed atom counts did not occur among the reported formulas.")
+            if len(formulas) <= 5 and all(isinstance(item, str) for item in formulas):
+                lines.append("In rank order, msbuddy reported " + ", ".join(map(_snapshot_text, formulas)) + ".")
+            error = record.get("top_formula_estimated_fdr")
+            if type(error) in (float, int) and 0 <= error <= 1:
+                lines.append(f"The estimated error for the first formula was {error}.")
     elif key == "dssp4":
         names = {"H": "Alpha helix", "B": "Isolated strand bridge", "E": "Extended strand", "G": "3-10 helix",
                  "I": "Pi helix", "P": "Polyproline II helix", "T": "Turn", "S": "Bend", "unassigned": "Unassigned"}
@@ -441,11 +468,166 @@ def recorded_observations_html(measurement: Mapping) -> str:
     return "".join(parts)
 
 
+def candidate_decisions_html(
+    method: str, decisions: object, candidate_id: str | None = None, *, saved: bool = False, method_label: str = "",
+    measurement: Mapping | None = None,
+) -> str:
+    """Render one method's recorded decisions independently of its execution status."""
+    from rfproteina.disease import screen_decisions
+
+    visible = screen_decisions.validated(decisions)
+    fractions = {}
+    if method == "clashes":
+        if any(row["decision"] != "undecided" or "endpoint" in row for row in visible):
+            return ""
+        if isinstance(measurement, Mapping):
+            fractions = screen_decisions.clash_fractions(measurement)
+    if method == "toxscan_fingerprint_ames":
+        # This provider retains only the digest, even for a single-candidate request.
+        visible = [row for row in visible if re.fullmatch(r"sha256-[0-9a-f]{64}", row["candidate_id"])]
+        if candidate_id is not None:
+            candidate_id = "sha256-" + hashlib.sha256(candidate_id.encode()).hexdigest()
+    if candidate_id is not None:
+        visible = [row for row in visible if row["candidate_id"] == candidate_id]
+    if not visible:
+        return ""
+    show_endpoint = any(row.get("endpoint") for row in visible)
+    endpoint_header = '<th scope="col">Endpoint</th>' if show_endpoint else ""
+    rows = []
+    for decision in visible:
+        name = _snapshot_text(decision["candidate_id"])
+        state = decision["decision"]
+        reason = screen_decisions.display_reason(
+            method, decision, clash_fraction=fractions.get(decision["candidate_id"]),
+        )
+        endpoint = f'<td>{_esc(_snapshot_text(decision.get("endpoint")))}</td>' if show_endpoint else ""
+        rows.append(
+            f'<tr><th scope="row">{_esc(name)}</th>{endpoint}'
+            f'<td><strong data-decision="{_esc(state)}">{_esc(state.capitalize())}</strong></td>'
+            f'<td>{_esc(decision["basis"].capitalize())}</td><td>{_esc(_snapshot_text(reason))}</td></tr>'
+        )
+    title = "Saved candidate verdicts" if saved else "Candidate verdicts"
+    if method_label:
+        title += f" · {method_label}"
+    context = ""
+    if method == "cypstrate":
+        context = (
+            '<p class="hint">Both substrate and non-substrate predictions pass. An explicit abstention fails. '
+            'MACCS similarity measures resemblance to a training example. Individual confidence is unavailable.</p>'
+        )
+    elif method == "tcplfit2":
+        context = (
+            '<p class="hint">Only TOX21_ERa_BLA_Agonist_ratio has an activity rule. '
+            'An inactive call passes and an active call fails. The source must supply the binary call. '
+            'Neither the continuous score nor the AC50 determines the verdict. '
+            'This check makes no general safety assessment.</p>'
+        )
+    elif method == "biogen_solubility":
+        context = (
+            '<p class="hint">Biogen reports a measurement for the matched compound. '
+            'A log value of zero means 1 microgram per millilitre. '
+            'A blank entry provides no measurement. No pass or fail limit applies.</p>'
+        )
+    elif method == "msbuddy":
+        context = (
+            '<p class="hint">This check applies the individual 5% error limit to the first formula from '
+            'msbuddy 1.4.0 or 1.4.1. The nominated formula may rank lower or be absent. '
+            'Even a matching formula cannot establish chemical identity.</p>'
+        )
+    elif method == "bbbscope":
+        context = (
+            '<p class="hint">Both BBB+ and BBB\u2212 pass the prediction availability check. '
+            'An unsupported drawing in a completed batch fails even though the model skipped it. '
+            'Check the scope band separately. '
+            'P(BBB+) is the estimated probability of the positive class.</p>'
+        )
+    elif method == "bond_length" and all(row.get("endpoint") == "overlong_bonds" for row in visible):
+        context = (
+            '<p class="hint">Zero flagged bonds passes. Any listed bond over its element-specific limit fails. '
+            'Missing or invalid measurements stay undecided. This check cannot detect missing or unusually '
+            'short bonds.</p>'
+        )
+    elif method == "fastsolv":
+        context = (
+            '<p class="hint">fastsolv reports measurements only. Each solvent and temperature has a separate '
+            'predicted log S and population standard deviation across four models. '
+            'The spread has no calibrated confidence level. No pass or fail limit applies.</p>'
+        )
+    elif method == "espsim" and all(row.get("endpoint") == "electrostatic_agreement" for row in visible):
+        context = (
+            '<p class="hint">ESP-Sim checks electrostatic agreement with the named reference. '
+            'Positive Carbo passes. Negative Carbo fails. Zero and missing scores stay undecided. '
+            'Shape Tanimoto is a separate measurement. Neither score measures binding strength.</p>'
+        )
+    elif method == "qupkake" and all(row.get("endpoint") == "qupkake_prediction_availability" for row in visible):
+        context = (
+            '<p class="hint">QupKake checks prediction availability. One valid microscopic pKa passes, '
+            'including zero or partial coverage. Only a completed search with no nominated sites fails. '
+            'Errors and conformer failures stay undecided. This check does not measure accuracy.</p>'
+        )
+    elif method == "sygma" and all(row.get("endpoint") == "sygma_prediction_availability" for row in visible):
+        context = (
+            '<p class="hint">SyGMa checks prediction availability. At least one ranked product passes. '
+            'A completed search with no eligible products fails. Errors and limits stay undecided. '
+            'These results cannot establish which metabolites actually form.</p>'
+        )
+    elif method == "dimorphite_dl" and all(row.get("endpoint") == "dimorphite_state_availability" for row in visible):
+        context = (
+            '<p class="hint">Dimorphite-DL reports possible states in the declared pH range. '
+            'Any validated state passes the availability check, including a neutral state. '
+            'Only an explicit report of no recognized sites fails. Errors, unsupported inputs and '
+            'variant limits stay undecided. This check says nothing about molecule quality.</p>'
+        )
+    elif method == "jazzy" and all(row.get("endpoint") == "jazzy_availability" for row in visible):
+        context = (
+            '<p class="hint">All seven descriptors must be returned to pass the Jazzy availability check. '
+            'A candidate-specific geometry unavailable response fails. Unsupported forms and calculation errors '
+            'remain undecided. Coverage counts all submitted candidates. Hydration energy has no cutoff.</p>'
+        )
+    elif method == "ligand_dili" and all(row.get("endpoint") == "dili_prediction" for row in visible):
+        context = (
+            '<p class="hint">Any valid DILI score, including zero, passes the prediction availability check. '
+            'Only an explicit model abstention fails. Errors stay undecided. '
+            'A pass says nothing about liver safety.</p>'
+        )
+    elif method == "badapple2" and all(row.get("endpoint") == "pscore_availability" for row in visible):
+        context = (
+            '<p class="hint">One reported scaffold pScore, including zero, passes the availability check. '
+            'A completed lookup with no attributable score fails. Missing scaffolds and errors stay undecided. '
+            'Each score describes historical evidence for one scaffold.</p>'
+        )
+    for endpoint, rate in screen_decisions.prediction_coverage(method, visible).items():
+        if method == "dimorphite_dl":
+            context += f'<p class="hint">Dimorphite-DL state availability · {_esc(rate)}</p>'
+            continue
+        label = {"bbbscope": "BBBScope", "ligand_dili": "DILI", "jazzy": "Jazzy"}.get(
+            method, endpoint.removesuffix("_substrate").upper(),
+        )
+        context += f'<p class="hint">{_esc(label)} prediction coverage · {_esc(rate)}</p>'
+    return (
+        f'<div data-candidate-decisions role="region" tabindex="0" aria-label="{_esc(title)}">'
+        f'{context}'
+        f'<table><caption>{_esc(title)}</caption><thead><tr><th scope="col">Candidate</th>{endpoint_header}'
+        '<th scope="col">Verdict</th><th scope="col">Basis</th><th scope="col">Reason</th>'
+        '</tr></thead><tbody>' + "".join(rows) + '</tbody></table></div>'
+    )
+
+
 def catalogue_snapshot_html(screen: Mapping, candidate_id: str | None = None) -> str:
     """Show recorded values for this candidate without rerunning the tools or reading their inputs."""
+    from rfproteina.disease import screen_decisions
     from rfproteina.disease.catalogue_methods import BY_KEY
+    from rfproteina.disease.screen_selection import METHODS
 
     selection = _dict(screen.get("method_selection"))
+    decisions = screen_decisions.recorded(screen)
+    verdicts = "".join(
+        candidate_decisions_html(
+            method.key, decisions[method.key], candidate_id, saved=True, method_label=method.label,
+            measurement=screen_decisions.cli_measurement(screen, method.key) if method.key == "clashes" else None,
+        )
+        for method in METHODS if method.key in decisions
+    )
     prepared = _dict(selection.get("prepared_measurements"))
     skipped = _dict(selection.get("skipped"))
     items = []
@@ -456,6 +638,17 @@ def catalogue_snapshot_html(screen: Mapping, candidate_id: str | None = None) ->
                          f"{_esc(_snapshot_text(skipped[key]))}</li>")
             continue
         status = record.get("status")
+        if key in local_screens.BY_KEY and status in ("reported", "partial"):
+            if not local_screen_readings.valid_record(key, record):
+                status = "untested"
+                record = {"status": status, "blocker": BY_KEY[key].blocked or local_screen_readings.INCOMPLETE}
+            elif candidate_id is not None:
+                matching = [r for r in record["samples"] if r["candidate_id"] == candidate_id]
+                if len(matching) != 1:
+                    continue
+                status = matching[0]["status"]
+                record = {**record, "samples": matching, "candidate_id": candidate_id, "status": status,
+                          "attempted": 1, "reported": int(status == "reported"), "blocker": matching[0].get("blocker")}
         if (not isinstance(status, str) or status not in {"reported", "partial", "untested"}
                 or (candidate_id is not None and record.get("candidate_id") != candidate_id)):
             continue
@@ -465,8 +658,10 @@ def catalogue_snapshot_html(screen: Mapping, candidate_id: str | None = None) ->
         description = " ".join(catalogue_result_lines(key, record))
         table = tox21_conditions_html(record) if key == "tox21_interference" else ""
         items.append(f"<li><strong>{_esc(heading)}</strong> ({_esc(status)}). {_esc(description)}{table}</li>")
-    return ('<section data-catalogue-history><h4>Previously recorded screening results</h4><ul>'
-            + "".join(items) + "</ul></section>") if items else ""
+    if not items:
+        return verdicts
+    return (verdicts + '<section data-catalogue-history><h4>Previously recorded screening results</h4><ul>'
+            + "".join(items) + "</ul></section>")
 
 #: Every axis that can have a tab, in the order the tabs appear: the sequence
 #: axes, paralog, membrane beside its siblings, the plasma axes, then the two
@@ -527,6 +722,27 @@ _STATES = frozenset({"hit", "clear", "untested"})
 _STATE_WORD = {"clear": "Clear", "hit": "Hit", "untested": "Not decided"}
 _BLOCKERS = {
     # Catalogue receipts can carry a sentence as the reason, including in saved runs.
+    "No result for this candidate.": "The receipt contains no reading for this candidate.",
+    "The native tool could not evaluate this input.": "The selected tool could not evaluate this input.",
+    "Review the ChEMBL export and generic attachments separately.": "Two ChEMBL evidence sources overlap.",
+    "Check the ChEMBL activity page, assay metadata and named ligand table.": (
+        "The ChEMBL export could not be verified against the nominations."
+    ),
+    "too_many_ligands": "The nomination table exceeds the number of ligands allowed in one batch.",
+    "unsupported_ligand": "The submitted ligand falls outside this screen's supported chemical forms.",
+    "generation_plan_unreadable": "The requested design count could not be read from the generation plan.",
+    "requested_count_unspecified": "The generation plan does not specify how many designs were requested.",
+    "generated_protein_complex_required": "The refold check could not identify a generated protein complex.",
+    "design_changed_during_refold": "The design file changed while the refold check was running.",
+    "design_identity_unverified": "The refold record could not verify the design file and chain assignments.",
+    "conflicting_design_identity": "The refold records disagree about the design file or chain assignments.",
+    "invalid_campaign_metrics": "The refold record lacks a valid set of measurements for the campaign rules.",
+    "predictor_input_or_output_missing": "A required predictor input or output file is missing.",
+    "refold_output_directory_not_empty": "The refold output folder already contains files.",
+    "unknown_boltz_screen": "The requested Boltz screen is not recognized.",
+    "boltz2_runtime_or_local_weights_missing": "The Boltz-2 runtime or local model files are unavailable.",
+    "boltz_prediction_failed": "The Boltz-2 prediction did not finish successfully.",
+    "incomplete_boltz_artifacts": "The Boltz-2 output is incomplete or unreadable.",
     "Every matched native estimate was excluded or missing.": (
         "All matching estimates in the source file were missing or marked for exclusion."
     ),
@@ -726,6 +942,7 @@ _BLOCKERS = {
     "molprobity_reference_unavailable": "The installed cctbx geometry reference data could not be used.",
     "molprobity_runtime_unavailable": "The supported local cctbx CPU runtime is unavailable.",
     "molprobity_structure_invalid": "The selected structure could not be parsed into a valid geometry input.",
+    "molprobity_b_factor_format": "CCTBX could not represent a B-factor in the submitted model.",
     "molprobity_structure_unreadable": "The selected structure could not be read safely.",
     "molprobity_timeout": "The MolProbity worker did not finish within its time limit.",
     "molprobity_too_many_models": "The selected candidate count exceeds the MolProbity screen limit.",
@@ -887,6 +1104,7 @@ _BLOCKERS = {
     "jazzy_unsupported_candidate": (
         "The nominated form is outside the supported Jazzy chemistry or stereochemistry scope."
     ),
+    "jazzy_worker_unsupported_candidate": "The isolated Jazzy runtime found an unsupported molecular form.",
     "jazzy_geometry_unavailable": "Jazzy could not obtain a converged geometry in the fixed 3D workflow.",
     "jazzy_calculation_failed": "The local Jazzy hydration calculation could not score this geometry.",
     "jazzy_runtime_unavailable": "The isolated local Jazzy CPU environment is unavailable.",
@@ -1166,6 +1384,27 @@ _BLOCKERS = {
 #: docs/reference/screen-inputs.md rather than new prose, so the panel and that
 #: reference cannot drift apart.
 _ACTIONS = {
+    "No result for this candidate.": "Check the candidate identifier and the original screening record.",
+    "The native tool could not evaluate this input.": "Review the method's input requirements.",
+    "Review the ChEMBL export and generic attachments separately.": "Keep each source in a separate review.",
+    "Check the ChEMBL activity page, assay metadata and named ligand table.": (
+        "Check the complete activity page, assay identifiers and named ligand table."
+    ),
+    "too_many_ligands": "Select one candidate or use smaller batches.",
+    "unsupported_ligand": "Check the original nomination against the method's documented scope.",
+    "generation_plan_unreadable": "Check the saved plan before interpreting coverage.",
+    "requested_count_unspecified": "Report observed counts without a planned-attempt rate.",
+    "generated_protein_complex_required": "Check the selected file and its chain assignments.",
+    "design_changed_during_refold": "Confirm which file belongs to this run before reviewing the result.",
+    "design_identity_unverified": "Check the file digest and chain identifiers in the original receipt.",
+    "conflicting_design_identity": "Compare the file digests and chain identifiers across the receipts.",
+    "invalid_campaign_metrics": "Check the original output for missing or invalid fields.",
+    "predictor_input_or_output_missing": "Compare the available files with the predictor's run record.",
+    "refold_output_directory_not_empty": "Preserve the earlier files and use a fresh output folder.",
+    "unknown_boltz_screen": "Check the method identifier against the current picker.",
+    "boltz2_runtime_or_local_weights_missing": "Review the installation status on the screening host.",
+    "boltz_prediction_failed": "Check the predictor log for the reported error.",
+    "incomplete_boltz_artifacts": "Check the original run for missing or unreadable output files.",
     "unknown_measurement": "Refresh the screen picker and select a current measurement.",
     "bayesherg_worker_unavailable": "Check the documented BayesHERG Linux runtime and checkpoint.",
     "cellprofiler_record_invalid": "Regenerate the image comparison from the original fields and masks.",
@@ -1348,6 +1587,7 @@ _ACTIONS = {
     "molprobity_reference_unavailable": "Check the matching pinned reference data in the trusted cctbx installation.",
     "molprobity_runtime_unavailable": "Install or select the documented cctbx CPU runtime.",
     "molprobity_structure_invalid": "Check the format, atom records, and supported model scope.",
+    "molprobity_b_factor_format": "Check the original B-factor field for missing or out-of-range values.",
     "molprobity_structure_unreadable": "Check the file or supply the original regular generated structure.",
     "molprobity_timeout": "Check the local runtime or run the screen for one eligible candidate.",
     "molprobity_too_many_models": "Select one named candidate or a small set of finalized models.",
@@ -1696,13 +1936,22 @@ def refold_summary_html(summary: Mapping, candidate_id: str | None = None, *, sa
     unresolved = len(samples) - passed - failed
     rows = []
     for sample in samples:
-        votes = "".join(f'<td>{_esc(sample["votes"][key].capitalize())}</td>' for key in METHODS)
+        votes = []
+        reasons = _dict(sample.get("reasons"))
+        for key in METHODS:
+            vote = sample["votes"][key]
+            reason = reasons.get(key)
+            note = ""
+            if (vote == "untested" and isinstance(reason, str) and reason in _BLOCKERS
+                    and reason != sample.get("blocker")):
+                note = f'<span class="hint">{_esc(" ".join(_blocker_lines(reason)))}</span>'
+            votes.append(f"<td>{_esc(vote.capitalize())}{note}</td>")
         status = sample["status"].capitalize()
         if sample.get("blocker") == "conflicting_design_identity":
-            status += " (design file or chain assignments differ)"
+            status += " · " + _BLOCKERS["conflicting_design_identity"]
         rows.append(
             f'<tr><th scope="row">{_esc(_redact(sample["example_id"]))}</th>'
-            f'<td>{_esc(status)}</td>{votes}</tr>'
+            f'<td>{_esc(status)}</td>{"".join(votes)}</tr>'
         )
     title = "Saved two-of-three binder refold results" if saved else "Two-of-three binder refold results"
     return (
@@ -1899,6 +2148,7 @@ def _summary(screen: Mapping[str, object], prefix: str) -> str:
         # First, because it is about which run this page is describing rather
         # than about any one check on it.
         *_job_mismatch_lines(screen.get("job_mismatch")),
+        *_blocker_lines(_snapshot_text(screen.get("requested_designs_blocker"))),
         _flag_sentence("Checks before a refolding oracle", screen.get("pre_oracle_pass")),
         _ppi_sentence(screen),
         # Why the two flags above have nothing in them, when the table is why.
@@ -2151,7 +2401,14 @@ def _badapple2_lines(raw: object) -> list[str]:
         scored = [row for row in rows if row["status"] == "reported"]
         lines.append(f"{name} / {len(scored)} of {len(rows)} generated scaffolds have a published pScore.")
         for row in scored[:3]:
-            lines.append(f"Scaffold {row['id']} / pScore {row['pscore']:.6g}, {row['nass_tested']} assays tested.")
+            drug = {True: "yes", False: "no", None: "unknown"}[row["in_drug"]]
+            lines.append(f"Scaffold {row['id']} / pScore {row['pscore']:.6g} ({row['pscore_band']}), "
+                         f"{row['nass_tested']} assays tested, in drug set {drug}.")
+        for state, label in (("not_in_corpus", "No match"), ("unscored", "Missing score"),
+                             ("ambiguous", "Multiple matches")):
+            count = sum(row["status"] == state for row in rows)
+            if count:
+                lines.append(f"{label} for {count} scaffold{'s' if count != 1 else ''}.")
         if molecule["status"] == "untested":
             lines.extend(_blocker_lines(molecule.get("blocker")))
     return lines
@@ -2197,13 +2454,13 @@ def _fastsolv_lines(raw: object) -> list[str]:
     lines = [f"fastsolv produced {count} organic-solvent predictions for {len(supported)} candidates."]
     if report["status"] == "partial":
         lines.append("Some nominated compounds were outside the supported fastsolv chemistry scope.")
-    for row in supported[:2]:
-        for prediction in row["predictions"][:2]:
+    for row in supported:
+        for prediction in row["predictions"]:
             solvent = prediction["solvent"].replace("_", " ")
             lines.append(
-                f"For {row['candidate_id']} in {solvent} at {prediction['temperature_k']:g} K, "
-                f"predicted log10 mol/L is {prediction['log_s']:.3g} "
-                f"with four-model SD {prediction['ensemble_sd']:.3g}."
+                f"For {row['candidate_id']} in {solvent} at {prediction['temperature_k']} K, "
+                f"predicted log S is {prediction['log_s']} with four-model SD "
+                f"{prediction['ensemble_sd']} in log10(mol/L)."
             )
     return lines
 

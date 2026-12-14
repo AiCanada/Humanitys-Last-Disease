@@ -104,6 +104,33 @@ def test_zero_pscore_is_distinct_from_null_absent_or_ambiguous_evidence(
         assert scaffold["pscore"] == 0.0 and scaffold["nass_tested"] == 90
     else:
         assert row["blocker"] and scaffold.get("pscore") is None
+        assert "pscore_band" not in scaffold
+
+
+@pytest.mark.parametrize(("score", "expected"), [
+    (0, "low"), (99, "low"), (100, "moderate"), (299, "moderate"), (300, "high"), (100_000, "high"),
+])
+def test_band_is_per_scaffold_and_recalculated_from_saved_scores(tmp_path, monkeypatch, score, expected):
+    from rfproteina.disease import screen_decisions
+
+    pytest.importorskip("rdkit")
+    _table(tmp_path, [("candidate", _METHYLPYRIDINE)])
+    monkeypatch.setattr(badapple2, "_lookup", lambda _smiles: {
+        _METHYLPYRIDINE: {"scaffolds": [_scaffold(_PYRIDINE, _match(pscore=score))]},
+    })
+    report = badapple2.screen_run(tmp_path)
+    molecule, = report["molecules"]
+    assert {"pscore_band", "verdict", "decision"}.isdisjoint(molecule)
+    scaffold, = molecule["scaffolds"]
+    assert scaffold["pscore"] == score and scaffold["pscore_band"] == expected
+    decision, = screen_decisions.evaluate("badapple2", report)
+    assert decision["decision"] == "undecided" and "whole-molecule" in decision["reason"]
+    scaffold["pscore_band"] = "untrusted"
+    projected = badapple2.report_view(report)
+    assert projected["molecules"][0]["scaffolds"][0]["pscore_band"] == expected
+    assert scaffold["pscore_band"] == "untrusted"
+    del scaffold["pscore_band"]
+    assert badapple2.report_view(report) == projected
 
 
 def test_scaffold_coverage_is_reported_per_scaffold_without_pooling(tmp_path, monkeypatch):
@@ -249,6 +276,8 @@ def test_cli_selection_reports_the_same_nomination_as_the_screen(tmp_path, monke
 
 
 def test_saved_view_withholds_tampered_evidence_and_ignores_claimed_verdict(tmp_path, monkeypatch):
+    from rfproteina.disease import screen_decisions
+
     pytest.importorskip("rdkit")
     _table(tmp_path, [("candidate", _METHYLPYRIDINE)])
     monkeypatch.setattr(badapple2, "_lookup", lambda _smiles: {
@@ -256,6 +285,8 @@ def test_saved_view_withholds_tampered_evidence_and_ignores_claimed_verdict(tmp_
     })
     report = badapple2.screen_run(tmp_path)
     assert badapple2.report_view({**report, "verdict": "safe"}) == report
+    decisions = screen_decisions.evaluate("badapple2", report, example="candidate")
+    assert decisions and not screen_decisions.evaluate("badapple2", report, example="different")
     (sample,) = report["molecules"]
     (scaffold,) = sample["scaffolds"]
     for damage in (
@@ -267,6 +298,7 @@ def test_saved_view_withholds_tampered_evidence_and_ignores_claimed_verdict(tmp_
         projection = badapple2.report_view({**report, **damage})
         assert projection["status"] == "untested" and projection["blocker"] == "badapple2_invalid_report"
         assert projection["molecules"] == []
+        assert not screen_decisions.replay("badapple2", {**report, **damage}, decisions, example="candidate")
 
 
 @pytest.fixture

@@ -820,7 +820,7 @@ def screen_generation(
         selection_record["structure_measurements"] = {
             key: structures.measure(key) for key in selected if key in active and key in screen_physical.METHODS
         }
-        from rfproteina.disease import binder_refold_summary, binder_refolds
+        from rfproteina.disease import binder_refold_summary, binder_refolds, screen_decisions
 
         selection_record["structure_measurements"].update({
             key: binder_refolds.screen_run(output_dir, key, example=screen_candidate)
@@ -829,6 +829,9 @@ def screen_generation(
         summary = binder_refold_summary.from_screen(record)
         if summary is not None:
             selection_record["binder_refold_summary"] = summary
+        decisions = screen_decisions.from_screen(record)
+        if decisions:
+            selection_record["candidate_decisions"] = decisions
     text = scrubbed_json(record)
     # A re-screen overwrites the file outright, so the verdict it replaced left
     # no trace: a table dropped in afterwards could turn axis_hit into
@@ -1328,6 +1331,10 @@ def format_screen_lines(entry_id: str, chain: str, screen: Mapping[str, object])
     measured = _measured_line(entry_id, chain, screen)
     if measured is not None:
         lines.append(measured)
+    if "method_selection" in screen:
+        from rfproteina.disease import screen_decisions
+
+        lines.extend(screen_decisions.format_lines(screen))
     lines.extend(format_refold_summary_lines(screen))
     return lines
 
@@ -2810,7 +2817,9 @@ def _repeated_metric_columns(names: Sequence[str | None]) -> bool:
             seen.add(name)
     if not repeated:
         return False
-    if repeated & (_METRIC_COLUMNS | {"metrics_tags"}) or any(trace_metric_kind(name) for name in repeated):
+    if repeated & (_METRIC_COLUMNS | {"metrics_tags"}) or any(
+        name.startswith("internal_residue_bond.") or trace_metric_kind(name) for name in repeated
+    ):
         return True
     for name, thresholds in (read_criteria() or {}).items():
         if repeated & {f"{name}.pass", f"{name}.all_metrics_present"}:

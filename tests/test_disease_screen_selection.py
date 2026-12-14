@@ -42,9 +42,11 @@ def finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_coverage_has_a_unique_selection_for_every_active_method() -> None:
-    # The catalogue added 12 to the prior 86. Only six of the seven retired methods
-    # were still registered at the time (AbLang2 was already absent).
-    assert len(screen_selection.METHOD_IDS) == len(set(screen_selection.METHOD_IDS)) == 95
+    additions = {"bbbscope", "flps", "liability_predictor", "metapredict", "amesformer",
+                 "ocular_toxicity_qsar", "aiki_sol", "carcpnu", "lilly_medchem_rules", "picalculax"}
+    assert additions <= set(screen_selection.NATIVE_IDS)
+    assert len(set(screen_selection.METHOD_IDS) - additions) == 95
+    assert len(screen_selection.METHOD_IDS) == len(set(screen_selection.METHOD_IDS)) == 105
     assert {"esmfold2", "boltz2_msa", "opendde"}.issubset(screen_selection.NATIVE_IDS)
     assert "cellgemma" in screen_selection.NATIVE_IDS
     assert "toxscan_fingerprint_ames" in screen_selection.METHOD_IDS

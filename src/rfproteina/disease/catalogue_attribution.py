@@ -11,6 +11,55 @@ class _Attribution(NamedTuple):
 
 
 _ATTRIBUTIONS = {
+    "flps": _Attribution(
+        "BSD-3-Clause", "fLPS 2.0 default windows.",
+        "https://github.com/pmharrison/flps2",
+        (("fLPS 2.0", "https://github.com/pmharrison/flps2"),),
+    ),
+    "liability_predictor": _Attribution(
+        "MIT", "Six released XGBoost interference classifiers.",
+        "https://github.com/jimmyjbling/LiabilityPredictor",
+        (("LiabilityPredictor", "https://github.com/jimmyjbling/LiabilityPredictor"),),
+    ),
+    "metapredict": _Attribution(
+        "MIT", "metapredict V3 CPU.",
+        "https://github.com/idptools/metapredict",
+        (("metapredict", "https://github.com/idptools/metapredict"),),
+    ),
+    "amesformer": _Attribution(
+        "MIT", "Corrected AmesFormer-Pro.",
+        "https://github.com/luke-a-thompson/AmesFormer",
+        (("AmesFormer-Pro", "https://github.com/luke-a-thompson/AmesFormer"),),
+    ),
+    "ocular_toxicity_qsar": _Attribution(
+        "Apache-2.0", "NIEHS OCUTOXDB ensemble.",
+        "https://github.com/NIEHS/OcularToxicityQSAR",
+        (("OcularToxicityQSAR", "https://github.com/NIEHS/OcularToxicityQSAR"),),
+    ),
+    "aiki_sol": _Attribution(
+        "Apache-2.0", "Aiki-Sol v2 canonical 147k.",
+        "https://github.com/aikium-public/aiki-sol",
+        (("Aiki-Sol v2", "https://github.com/aikium-public/aiki-sol"),),
+    ),
+    "carcpnu": _Attribution(
+        "MIT code and CC BY 4.0 fitted parameters", "CarcPNU v1.0.0 graph ensemble and PNU fingerprints.",
+        "https://github.com/gityuling/CarcPNU",
+        (("CarcPNU", "https://github.com/gityuling/CarcPNU"),),
+    ),
+    "lilly_medchem_rules": _Attribution(
+        "Apache-2.0", "Lilly Medchem Rules default pipeline.",
+        "https://github.com/IanAWatson/Lilly-Medchem-Rules",
+        (("Lilly Medchem Rules", "https://github.com/IanAWatson/Lilly-Medchem-Rules"),),
+    ),
+    "picalculax": _Attribution(
+        "BSD-3-Clause", "pICalculax rule tables and charge model.",
+        "https://github.com/EBjerrum/pICalculax",
+        (("pICalculax", "https://github.com/EBjerrum/pICalculax"),),
+    ),
+    "bbbscope": _Attribution(
+        "MIT", "BBBScope application and released classifiers. Credit the B3DB dataset separately.",
+        "https://github.com/yboulaamane/BBBScope", (("BBBScope", "https://github.com/yboulaamane/BBBScope"),),
+    ),
     "biogen_solubility": _Attribution(
         "MIT (repository licence)",
         "The original Computational-ADME repository includes the Biogen study CSV. "

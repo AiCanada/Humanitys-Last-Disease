@@ -15,15 +15,25 @@ EXPECTED = {
     "tcplfit2", "chembl_structure_check", "biogen_solubility", "usalign", "msbuddy",
     "pknca", "dssp4", "copairs", "thunor", "pybmds", "tox21_interference", "cellgemma",
 }
+LIGAND_PROVIDERS = {"bbbscope", "liability_predictor", "amesformer", "ocular_toxicity_qsar",
+                    "carcpnu", "lilly_medchem_rules"}
+CHAIN_PROVIDERS = {"flps", "metapredict", "aiki_sol", "picalculax"}
 
 
 def test_catalogue_methods_have_optional_cards_with_distinct_inputs_and_operations(tmp_path):
-    assert set(catalogue_methods.BY_KEY) == EXPECTED
-    choices = screen_selection.plan(tmp_path, "ligand", available=dict.fromkeys(EXPECTED, True))
+    expected = EXPECTED | LIGAND_PROVIDERS | CHAIN_PROVIDERS
+    assert set(catalogue_methods.BY_KEY) == expected
+    choices = screen_selection.plan(tmp_path, "ligand", available=dict.fromkeys(expected, True))
+    assert {c.method.key for c in choices} == expected
     page = ui._scientific_screen_panel(choices, None, [])
     for choice in choices:
         key = choice.method.key
-        assert choice.method.inputs == (("ligand_candidates.tsv",) if key == "tox21_interference" else (f"{key}.json",))
+        if key in LIGAND_PROVIDERS:
+            assert choice.method.inputs == ("ligand_candidates.tsv", "ligand_smiles.txt")
+        elif key in CHAIN_PROVIDERS:
+            assert choice.method.inputs == ("inference_samples", "inference_metrics")
+        else:
+            assert choice.method.inputs == (("ligand_candidates.tsv",) if key == "tox21_interference" else (f"{key}.json",))
         assert not choice.applicable and not choice.recommended
         assert f'id="screen-performance-{key}"' in page
         assert choice.performance["source"].startswith("https://")

@@ -5,10 +5,12 @@ import os
 import sqlite3
 from contextlib import closing
 
+import jsonschema
 import pytest
 
 from rfproteina.disease import tox21_interference as screen
 from rfproteina.disease import tox21_reference as reference
+from tests.helpers.disease import load_mcp_server
 
 rdkit = pytest.importorskip("rdkit")
 BLUE = 720681
@@ -172,10 +174,67 @@ def test_changed_payload_cannot_report_with_original_sqlite_header(tmp_path, loc
 
 
 def test_unspecified_stereo_is_explained_only_for_an_exact_match(tmp_path, local_reference):
+    from rfproteina.disease import screen_decisions
+
     _table(tmp_path, ("form", "CC(O)C(=O)O"))
-    assert "unspecified" in screen.run(tmp_path)["identity_note"]
+    report = screen.run(tmp_path)
+    assert "unspecified" in report["identity_note"]
+    decision, = screen_decisions.evaluate(screen.METHOD_ID, report)
+    assert decision["decision"] == "undecided" and decision["basis"] == "none"
     _table(tmp_path, ("form", "C[C@H](O)C(=O)O"))
     assert screen.run(tmp_path)["status"] == "untested"
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("reference_content_sha256", "1" * 64), ("reference_version", "0" * 64),
+    ("input_sha256", []), ("candidate_structure_sha256", "short"), ("rdkit_version", "unverified"),
+    ("identity_note", None), ("identity_note", "private provider metadata"),
+    ("observed_conditions", True), ("total_conditions", 12), ("status", "reported"),
+    ("matched_sample_ids", [10, 10]), ("matched_sample_ids", [True, 11]), ("conditions", None),
+    ("blue.revision", "9.9"), ("blue.source_sha256", "0" * 64), ("blue.label", "other"),
+    ("blue.aid", LUCIFERASE), ("luc.missing_sample_ids", [11]), ("luc.missing_sample_ids", [77]),
+    ("sample.sid", 10), ("sample.outcome", "active"), ("sample.outcome", []),
+    ("sample.replicates", [{"replicate": 1}]), ("sample.replicates", [{"replicate": 1, "potency_um": True}]),
+    ("sample.replicates", [{"replicate": 1, "potency_um": float("nan")}]),
+    ("sample.replicates", [{"replicate": 1, "potency_um": 1}] * 2),
+])
+def test_untrusted_receipt_cannot_create_a_decision(tmp_path, local_reference, field, value):
+    from rfproteina.disease import mcp_screen_history, screen_decisions
+
+    _table(tmp_path, ("acid", "CC(=O)O"))
+    report = screen.run(tmp_path)
+    assert screen.valid_record(report)
+    conditions = {c["aid"]: c for c in report["conditions"]}
+    targets = {"": report, "blue": conditions[BLUE], "luc": conditions[LUCIFERASE],
+               "sample": conditions[BLUE]["observations"][1]}
+    target, _, name = field.rpartition(".")
+    targets[target][name] = value
+    assert not screen.valid_record(report)
+    assert not screen_decisions.evaluate(screen.METHOD_ID, report)
+    public = mcp_screen_history._measurement(screen.METHOD_ID, report["status"], report)
+    assert public["status"] == "untested" and "conditions" not in public and "identity_note" not in public
+
+
+def test_disagreement_remains_attributed_to_each_sample(tmp_path, local_reference):
+    from rfproteina.disease import screen_decisions
+
+    _table(tmp_path, ("acid", "CC(=O)O"))
+    report = screen.run(tmp_path)
+    blue = next(c for c in report["conditions"] if c["aid"] == BLUE)
+    blue["observations"][1]["outcome"] = "Inactive"
+    assert not screen_decisions.evaluate(screen.METHOD_ID, report, example="other")
+    rows = screen_decisions.evaluate(screen.METHOD_ID, report, example="acid")
+    assert len(rows) == 26
+    assert {r["endpoint"]: r["decision"] for r in rows if r["endpoint"].startswith(f"AID {BLUE} ")} == {
+        f"AID {BLUE} SID 10": "fail", f"AID {BLUE} SID 11": "pass",
+    }
+
+
+def test_mcp_drops_invalid_id_on_untested_result():
+    from rfproteina.disease import mcp_screen_history
+
+    raw = {"candidate_id": "private/path", "status": "untested"}
+    assert "candidate_id" not in mcp_screen_history._measurement(screen.METHOD_ID, "untested", raw)
 
 
 def test_self_consistent_index_with_modified_measurements_fails_external_release_check(tmp_path, local_reference):
@@ -187,8 +246,20 @@ def test_self_consistent_index_with_modified_measurements_fails_external_release
     assert not screen.installed() and screen.run(tmp_path)["status"] == "untested"
 
 
+def _assert_deposited_calls(rows):
+    expected = {f"AID {aid} SID {sid}": ("undecided", "none") for aid in reference.ASSAYS for sid in (10, 11)}
+    expected[f"AID {BLUE} SID 10"] = ("fail", "native")
+    expected[f"AID {LUCIFERASE} SID 11"] = ("pass", "native")
+    assert len(rows) == len(expected) == 26
+    assert {row["candidate_id"] for row in rows} == {"acid"}
+    assert {row["endpoint"]: (row["decision"], row["basis"]) for row in rows} == expected
+    reasons = {row["endpoint"]: row["reason"] for row in rows}
+    # A deposited inconclusive call and a missing observation need different explanations.
+    assert reasons[f"AID {BLUE} SID 11"] != reasons[f"AID {LUCIFERASE} SID 10"]
+
+
 def test_named_ligand_from_cli_mcp_and_reopened_picker(tmp_path, local_reference, monkeypatch):
-    from rfproteina.disease import catalogue_history, cli, mcp_api, screen_selection, ui
+    from rfproteina.disease import catalogue_history, cli, mcp_api, screen_decisions, screen_selection, ui
 
     method = screen.METHOD_ID
     (tmp_path / "generation.json").write_text('{"binder_kind":"ligand"}')
@@ -203,6 +274,17 @@ def test_named_ligand_from_cli_mcp_and_reopened_picker(tmp_path, local_reference
     assert saved["candidate_id"] == "acid" and saved["attempted"] == [method]
     measured = saved["prepared_measurements"][method]
     assert measured["matched_sample_ids"] == [10, 11] and "manifest_sha256" not in measured
+    decisions = saved["candidate_decisions"][method]
+    _assert_deposited_calls(decisions)
+    assert measured["conditions"] == screen.run(tmp_path, "acid")["conditions"]
+    assert "candidate_decisions" not in measured
+    record = {"method_selection": saved}
+    assert screen_decisions.recorded(record) == {method: decisions}
+    verdict = mcp_api._verdict(record, include_record=True)
+    for view in (verdict, verdict["record"]):
+        selection = view["method_selection"]
+        assert selection["candidate_decisions"] == {method: decisions}
+        assert selection["prepared_measurements"][method]["conditions"] == measured["conditions"]
 
     scope = {"directory": str(tmp_path)}
     plan = mcp_api.call_tool("plan_screening", scope)
@@ -211,6 +293,7 @@ def test_named_ligand_from_cli_mcp_and_reopened_picker(tmp_path, local_reference
         "results"
     ]
     assert row["status"] == "partial"
+    assert row["candidate_decisions"] == decisions
     for field in ("conditions", "reference_version", "reference_content_sha256", "input_sha256",
                   "candidate_structure_sha256"):
         assert row["measurement"][field] == measured[field]
@@ -218,6 +301,7 @@ def test_named_ligand_from_cli_mcp_and_reopened_picker(tmp_path, local_reference
         **scope, "candidate_id": ids["unmatched"], "methods": [method],
     })["results"]
     assert missing["status"] == "untested" and missing["measurement"]["matched_sample_ids"] == []
+    assert "candidate_decisions" not in missing
 
     session = ui.BrowserSession()
     session.note_validation_runs([tmp_path], standalone=True)
@@ -226,11 +310,25 @@ def test_named_ligand_from_cli_mcp_and_reopened_picker(tmp_path, local_reference
     assert "saved" in session.run_results_action(ui.SCREENING_ACTION, [selected, f"{ui.SCREENING_FIELD}={method}"])
     restored, = catalogue_history.latest(tmp_path, ids["acid"])
     assert restored["measurement"]["conditions"] == measured["conditions"]
+    assert restored["candidate_decisions"] == decisions
     assert not catalogue_history.latest(tmp_path, ids["unmatched"])
     reopened = ui.BrowserSession()
     reopened.note_validation_runs([tmp_path], standalone=True)
     reopened.run_results_action(ui.VALIDATION_SCOPE_ACTION, [selected])
     assert restored["recorded_at"] in reopened.done_page()
+    page = reopened.done_page()
+    assert all(f'<td>{r["endpoint"]}</td>' in page for r in decisions)
+    history = mcp_api.call_tool("read_screening_history", {**scope, "candidate_id": ids["acid"]})
+    schema, = (e["outputSchema"] for e in load_mcp_server()._TOOLS if e["name"] == "read_screening_history")
+    jsonschema.validate(history, schema)
+    public, = history["results"]
+    assert public["recorded_at"] == restored["recorded_at"]
+    assert public["candidate_decisions"] == decisions
+    for field in (
+        "candidate_id", "conditions", "matched_sample_ids", "reference_version", "reference_content_sha256",
+        "rdkit_version", "candidate_structure_sha256", "input_sha256", "observed_conditions", "total_conditions",
+    ):
+        assert public["measurement"][field] == measured[field]
     written = mcp_api.call_tool("screen_directory", {
         **scope, "screen_candidate": "unmatched", "screen_methods": [method],
         "log_file": str(tmp_path / "screen-directory.log"),
@@ -239,6 +337,93 @@ def test_named_ligand_from_cli_mcp_and_reopened_picker(tmp_path, local_reference
     stored = written["runs"][0]["verdict"]["method_selection"]
     assert stored["candidate_id"] == "unmatched" and stored["selected"] == [method]
     assert stored["prepared_measurements"][method]["status"] == "untested"
+    assert "candidate_decisions" not in stored
+
+
+@pytest.mark.parametrize("damage", ["flipped", "missing_pair", "changed_outcome", "legacy"])
+def test_history_and_cli_cannot_reconstruct_edited_or_absent_decisions(tmp_path, local_reference, monkeypatch, damage):
+    from rfproteina.disease import catalogue_history, mcp_api, screen_decisions
+
+    method = screen.METHOD_ID
+    monkeypatch.setenv("RFD4_MCP_ROOTS", str(tmp_path))
+    (tmp_path / "generation.json").write_text('{"binder_kind":"ligand"}')
+    _table(tmp_path, ("acid", "CC(=O)O"))
+    report = screen.run(tmp_path)
+    decisions = screen_decisions.evaluate(method, report)
+    _assert_deposited_calls(decisions)
+    catalogue_history.save(tmp_path, None, [{
+        "id": method, "status": "partial", "measurement": report, "candidate_decisions": decisions,
+    }])
+    path, = (tmp_path / "screen_picker_history").glob("*.json")
+    payload = json.loads(path.read_text())
+    row, = payload["results"]
+    assert row["candidate_decisions"] == decisions
+    if damage == "flipped":
+        active = next(d for d in row["candidate_decisions"] if d["endpoint"] == f"AID {BLUE} SID 10")
+        active["decision"] = "pass"
+    elif damage == "missing_pair":
+        row["candidate_decisions"].pop()
+    elif damage == "changed_outcome":
+        blue = next(item for item in row["measurement"]["conditions"] if item["aid"] == BLUE)
+        blue["observations"][1]["outcome"] = "Inactive"
+    else:
+        del row["candidate_decisions"]
+    path.write_text(json.dumps(payload))
+    reopened, = catalogue_history.latest(tmp_path, None)
+    assert "candidate_decisions" not in reopened
+    public, = mcp_api.call_tool("read_screening_history", {"directory": str(tmp_path)})["results"]
+    assert "candidate_decisions" not in public
+    if damage == "legacy":
+        assert public["measurement"]["conditions"] == report["conditions"]
+
+    selection = {"selected": [method], "attempted": [method], "prepared_measurements": {method: row["measurement"]}}
+    if "candidate_decisions" in row:
+        selection["candidate_decisions"] = {method: row["candidate_decisions"]}
+    record = {"method_selection": selection}
+    assert not screen_decisions.recorded(record)
+    verdict = mcp_api._verdict(record, include_record=True)
+    for view in (verdict, verdict["record"]):
+        assert "candidate_decisions" not in view["method_selection"]
+
+
+@pytest.mark.parametrize("damage", ["nested_fields", "redacted_identity"])
+def test_mcp_withholds_untrusted_nested_fields_and_redacted_identity(tmp_path, local_reference, monkeypatch, damage):
+    from rfproteina.disease import catalogue_history, mcp_api, screen_decisions
+
+    method = screen.METHOD_ID
+    monkeypatch.setenv("RFD4_MCP_ROOTS", str(tmp_path))
+    (tmp_path / "generation.json").write_text('{"binder_kind":"ligand"}')
+    _table(tmp_path, ("acid", "CC(=O)O"))
+    report = screen.run(tmp_path)
+    decisions = screen_decisions.evaluate(method, report)
+    _assert_deposited_calls(decisions)
+    hidden = "ACDEFGHIKLMNPQRSTVWYACDEFGHI"
+    private = "private raw provider metadata"
+    if damage == "redacted_identity":
+        report["candidate_id"] = hidden
+        for decision in decisions:
+            decision["candidate_id"] = hidden
+    else:
+        blue = next(item for item in report["conditions"] if item["aid"] == BLUE)
+        observation = blue["observations"][0]
+        for node in (report, blue, observation, observation["replicates"][0]):
+            node["private_payload"] = private
+    catalogue_history.save(tmp_path, None, [{
+        "id": method, "status": "partial", "measurement": report, "candidate_decisions": decisions,
+    }])
+    reply = mcp_api.call_tool("read_screening_history", {"directory": str(tmp_path)})
+    assert hidden not in repr(reply) and private not in repr(reply)
+    if damage == "redacted_identity":
+        assert "candidate_decisions" not in reply["results"][0]
+    record = {"method_selection": {
+        "selected": [method], "attempted": [method], "prepared_measurements": {method: report},
+        "candidate_decisions": {method: decisions},
+    }}
+    verdict = mcp_api._verdict(record, include_record=True)
+    assert hidden not in repr(verdict) and private not in repr(verdict)
+    if damage == "redacted_identity":
+        for view in (verdict, verdict["record"]):
+            assert "candidate_decisions" not in view["method_selection"]
 
 
 def test_explicit_cli_candidate_cannot_change_run_wide_methods(tmp_path, capsys):

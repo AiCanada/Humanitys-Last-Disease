@@ -8,11 +8,12 @@ from collections.abc import Mapping
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from rfproteina.disease import catalogue_history, catalogue_methods
+from rfproteina.disease import catalogue_history, catalogue_methods, local_screen_readings, local_screens
 from rfproteina.disease.mcp_api import (
     _ADMET_DIGEST,
     PROGRAM,
     _AttestationDigest,
+    _AttestationRevision,
     _redact,
     _reject_unknown,
     _shown,
@@ -32,7 +33,7 @@ _DIGEST_FIELDS = {
     "tox21_interference": ("reference_content_sha256", "candidate_structure_sha256"),
 }
 _COUNTS = {
-    "chembl_structure_check": ("issue_count",),
+    "chembl_structure_check": ("issue_count", "highest_penalty"),
     "copairs": ("candidate_profiles", "scored_candidate_profiles", "comparison_profiles", "feature_count"),
     "dssp4": ("residue_count",),
     "usalign": ("aligned_length", "query_length", "reference_length"),
@@ -100,6 +101,36 @@ def _measurement(method: str, status: str, raw: Mapping) -> dict:
     if blocker:
         result["blocker"] = blocker
     result.update(_digest_fields(raw, ("manifest_sha256", *_DIGEST_FIELDS.get(method, ()))))
+    if method in local_screens.BY_KEY:
+        from rfproteina.disease import corpus_provenance
+
+        if screen.blocked:
+            return {"method": method, "status": "untested", "blocker": screen.blocked}
+        if status in ("reported", "partial") and (
+            raw.get("status") != status or not local_screen_readings.valid_record(method, raw)
+        ):
+            return {"method": method, "status": "untested", "blocker": local_screen_readings.INCOMPLETE}
+        result.update(_digest_fields(raw, ("assets_sha256",)))
+        if isinstance(raw.get("revision"), str) and re.fullmatch("[0-9a-f]{40}", raw["revision"]):
+            result["revision"] = _AttestationRevision(raw["revision"])
+        for name in ("candidate_id", "model", "limitation"):
+            if value := _text(raw.get(name)):
+                result[name] = value
+        provenance = corpus_provenance.declare(method)
+        if raw.get("corpus_provenance") in (provenance, _redact(provenance)):
+            result["corpus_provenance"] = _redact(provenance)
+        if status in ("reported", "partial") or (
+            status == "untested" and raw.get("status") == status and local_screen_readings.valid_record(method, raw)
+        ):
+            result.update(attempted=raw["attempted"], reported=raw["reported"], samples=[])
+            for sample in raw["samples"]:
+                item = {"method": method, "candidate_id": _redact(sample["candidate_id"]), "status": sample["status"]}
+                if sample["status"] == "reported":
+                    item["values"] = _redact(sample["values"])
+                else:
+                    item["blocker"] = _text(sample["blocker"]) or "No result for this candidate."
+                result["samples"].append(item)
+        return result
     inputs = raw.get("input_sha256")
     if isinstance(inputs, Mapping):
         keys = (*getattr(screen, "files", ()), *getattr(screen, "fixed_files", ()))
@@ -115,14 +146,68 @@ def _measurement(method: str, status: str, raw: Mapping) -> dict:
         value = raw.get(key)
         if type(value) is int and 0 <= value < 2**63:
             result[key] = value
+    if method == "chembl_structure_check" and raw.get("molfile_format") in ("V2000", "V3000", "unknown"):
+        result["molfile_format"] = raw["molfile_format"]
+    if method in ("msbuddy", "biogen_solubility", "tcplfit2"):
+        name = _text(raw.get("candidate_id"), 256)
+        if name and name == raw["candidate_id"] and name.isprintable() and "/" not in name and "\\" not in name:
+            result["candidate_id"] = name
+    if method == "tcplfit2" and status == raw.get("status") == "reported":
+        from rfproteina.disease.catalogue_assays import tcplfit2_values
+
+        values = tcplfit2_values(raw)
+        if values and _text(values["assay_id"], 256) == values["assay_id"]:
+            result.update(_redact(values))
+    if method == "msbuddy":
+        from rfproteina.disease.catalogue_chemistry import msbuddy_values
+
+        if status == "reported" and (values := msbuddy_values(raw)):
+            result.update(_redact(values))
+    if method == "tox21_interference":
+        from rfproteina.disease import ligand_admet, tox21_interference
+
+        name = _text(raw.get("candidate_id"), 128)
+        if name and name == raw["candidate_id"] and ligand_admet.valid_candidate_id(name):
+            result["candidate_id"] = name
+        if status in ("reported", "partial"):
+            if raw.get("status") != status or not tox21_interference.valid_record(raw):
+                return {"method": method, "status": "untested", "blocker": local_screen_readings.INCOMPLETE}
+            if "identity_note" in raw:
+                result["identity_note"] = raw["identity_note"]
+            result["matched_sample_ids"] = list(raw["matched_sample_ids"])
+            result["conditions"] = [
+                {
+                    "aid": condition["aid"], "label": condition["label"], "revision": condition["revision"],
+                    "source_sha256": _AttestationDigest(condition["source_sha256"]),
+                    "missing_sample_ids": list(condition["missing_sample_ids"]),
+                    "observations": [
+                        {"sid": row["sid"], "outcome": row["outcome"], "replicates": _redact(row["replicates"])}
+                        for row in condition["observations"]
+                    ],
+                }
+                for condition in raw["conditions"]
+            ]
+        elif raw.get("matched_sample_ids") == []:
+            result["matched_sample_ids"] = []
+    if method == "usalign":
+        for key, limit in (("candidate_id", 256), ("reference_id", 160), ("query_chain", 16), ("reference_chain", 16)):
+            text = _text(raw.get(key), limit)
+            if text and text == raw[key] and text.isprintable() and "/" not in text and "\\" not in text:
+                result[key] = text
+        for key in ("query_coverage", "reference_coverage", "query_tm_score", "reference_tm_score", "rmsd_angstrom"):
+            if _number(raw.get(key)) and 0 <= raw[key] <= (math.inf if key == "rmsd_angstrom" else 1):
+                result[key] = raw[key]
     if method == "pknca":
         result.update(_exposure(raw, status))
     if (
         method == "biogen_solubility" and status in ("reported", "partial")
         and raw.get("relation") in ("=", "<", "<=", ">", ">=") and raw.get("unit") == "log10(ug/mL)"
-        and _number(raw.get("solubility_ph")) and _number(raw.get("log10_solubility"))
+        and raw.get("solubility_ph") == 6.8 and _number(raw.get("log10_solubility"))
     ):
         result.update({key: raw[key] for key in ("relation", "unit", "solubility_ph", "log10_solubility")})
+        identifier = raw.get("internal_id")
+        if isinstance(identifier, str) and re.fullmatch("Mol[1-9][0-9]{0,3}", identifier):
+            result["internal_id"] = identifier
     return result
 
 
@@ -165,6 +250,14 @@ def read_screening_history(arguments: Mapping[str, object]) -> dict:
             if measurement["status"] != row["status"]:
                 row["status"] = measurement["status"]
                 row["reason"] = measurement["blocker"]
+            elif "candidate_decisions" in saved:
+                from rfproteina.disease import screen_decisions
+
+                # latest() checked the raw receipt. A public projection may withhold an identifier.
+                if row["id"] not in catalogue_methods.PROJECTED_NOMINATIONS or screen_decisions.replay(
+                    row["id"], measurement, saved["candidate_decisions"]
+                ):
+                    row["candidate_decisions"] = _redact(saved["candidate_decisions"])
         evidence = saved.get("performance")
         if isinstance(evidence, Mapping) and (performance := _performance(evidence)):
             row["performance"] = performance

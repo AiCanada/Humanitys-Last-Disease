@@ -16,6 +16,55 @@ import pytest
 from rfproteina.disease import ligand_ames as ames
 
 
+def test_probability_is_attributed_before_explaining_the_missing_rule(monkeypatch) -> None:
+    from rfproteina.disease import screen_decisions
+
+    pytest.importorskip("rdkit")
+    monkeypatch.setattr(ames, "_local_predictions", lambda _: {"values": {"C": 0, "CC": 0.5, "CCO": 1}})
+    report = ames.profile(
+        [("first", "C"), ("second", "CC"), ("third", "CCO"), ("same", "OCC"), ("missing", "CCC")],
+        scope="candidate_table",
+    )
+    assert report["status"] == "partial"
+    report["compounds"].reverse()
+    decisions = screen_decisions.evaluate(ames.METHOD_ID, report)
+    assert [r["candidate_id"] for r in decisions] == ["first", "second", "third", "same", "missing"]
+    assert all(r["decision"] == "undecided" and r["basis"] == "none" for r in decisions)
+    for row, score in zip(decisions[:-1], [0.0, 0.5, 1.0, 1.0], strict=True):
+        assert f"probability {score}." in row["reason"] and "no pass/fail cutoff" in row["reason"]
+    assert decisions[-1]["reason"] == "No attributable Ames prediction"
+    assert not screen_decisions.evaluate(ames.METHOD_ID, report, example="first")
+    assert not screen_decisions.evaluate(ames.METHOD_ID, {**report, "candidate_scope_unverified": True})
+    assert not screen_decisions.evaluate(ames.METHOD_ID, {**report, "unit": "percentile"})
+    assert screen_decisions.replay(ames.METHOD_ID, report, decisions) == decisions
+    report["compounds"][-1]["predicted_ames_probability"] = 0.9
+    assert not screen_decisions.replay(ames.METHOD_ID, report, decisions)
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate", "wrong_id", "wrong_unit", "invalid", "foreign_endpoint"])
+def test_inconsistent_ames_scores_never_reach_decision_text(monkeypatch, change) -> None:
+    from rfproteina.disease import screen_decisions
+
+    pytest.importorskip("rdkit")
+    monkeypatch.setattr(ames, "_local_predictions", lambda _: {"values": {"CC": 0.5}})
+    report = ames.profile([("first", "CC")], scope="candidate_table")
+    compound, = report["compounds"]
+    if change == "missing":
+        report["compounds"] = []
+    elif change == "duplicate":
+        report["compounds"].append(dict(compound))
+    elif change == "wrong_id":
+        compound["compound_id"] = "smiles_sha256_" + "1" * 64
+    elif change == "wrong_unit":
+        compound["unit"] = "percentile"
+    elif change == "invalid":
+        compound["predicted_ames_probability"] = True
+    else:
+        compound["endpoint"] = "DILI"
+    decision, = screen_decisions.evaluate(ames.METHOD_ID, report, example="first")
+    assert decision["decision"] == "undecided" and decision["reason"] == "No attributable Ames prediction"
+
+
 def test_output_uses_the_exact_endpoint_and_input_identity() -> None:
     frame = pd.DataFrame(
         {"AMES": [1.0, 0.0, 0.2], "AMES_drugbank_approved_percentile": [18, 22, 45]},

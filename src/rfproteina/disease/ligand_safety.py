@@ -42,11 +42,13 @@ import hashlib
 import json
 import math
 import os
+import re
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from itertools import islice
 from pathlib import Path
@@ -560,7 +562,7 @@ def to_toxicology_rows(measured: PanelMeasurements) -> list[dict[str, str]]:
 class _SubsetRows:
     """A BindingDB subset parsed once: the rows, and which columns it had."""
 
-    rows: tuple[tuple[str, str, str, float, str, str, int, str, str], ...]
+    rows: tuple[tuple[str, str, str, float, str, str, int, str, str, str], ...]
     columns: frozenset[str]
 
 
@@ -583,7 +585,7 @@ def _bdb_rows(subset: Path) -> _SubsetRows:
     if cached is not None:
         return cached
 
-    rows: list[tuple[str, str, str, float, str, str, int, str, str]] = []
+    rows: list[tuple[str, str, str, float, str, str, int, str, str, str]] = []
     try:
         with subset.open("r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.DictReader(handle, delimiter="\t", strict=True)
@@ -621,6 +623,7 @@ def _bdb_rows(subset: Path) -> _SubsetRows:
                         chains,
                         (row.get("curation") or "").strip(),
                         (row.get("source") or "").strip(),
+                        (row.get("accession") or "").strip(),
                     )
                 )
     except (OSError, UnicodeError, csv.Error) as error:
@@ -669,7 +672,9 @@ def measured_nm_from_bindingdb(
     unknown_chains: dict[str, int] = dict.fromkeys(axes, 0)
     structures: dict[str, set[str]] = {axis: set() for axis in axes}
     markings: dict[str, None] = {}
-    for key, _smiles, axis, value, relation, assay, chains, mark, study in parsed.rows:
+    unverified = set()
+    identities = {}
+    for key, form, axis, value, relation, assay, chains, mark, study, accession in parsed.rows:
         if axis not in per_axis:
             continue
         if (key if match == "exact" else key.split("-")[0]) != wanted:
@@ -684,6 +689,16 @@ def measured_nm_from_bindingdb(
             bounded[axis] += 1
             continue
         per_axis[axis].setdefault((assay, mark, study), []).append(value)
+        # Merged subsets can also contain other databases. Preserve those readings
+        # without allowing them to certify a BindingDB-specific decision.
+        if match == "exact" and study.startswith("BindingDB;") and form not in identities:
+            try:
+                identities[form] = _inchikey(form)
+            except LigandUnreadableError:
+                identities[form] = None
+        if (not study.startswith("BindingDB;") or identities.get(form) != inchikey
+                or accession != BINDINGDB_PANEL_ACCESSIONS.get(axis)):
+            unverified.add((axis, assay, mark, study))
         structures[axis].add(key)
         if mark:
             markings.setdefault(mark, None)
@@ -716,6 +731,8 @@ def measured_nm_from_bindingdb(
             groups.append({
                 "standard_type": endpoint,
                 "source": f"{source} ({', '.join(context)})" if context else source,
+                "study": study, "curation": origin,
+                "reference_verified": (axis, endpoint, origin, study) not in unverified,
                 "value_nm": statistics.median(values),
                 "n_values": len(values),
                 "relation": "=",
@@ -773,6 +790,70 @@ def measured_nm_from_bindingdb(
         method=BINDINGDB_METHOD if match == "exact" else BINDINGDB_CONNECTIVITY_METHOD,
         notes=tuple(notes),
     )
+
+
+def exact_axes(sample: Mapping, method: str, expected: Sequence[str]) -> Mapping:
+    """Accept only a named exact lookup, its identity digest and its own axes."""
+    axes = sample.get("axes")
+    identity = sample.get("inchikey_sha256")
+    if (sample.get("provider_method") != method or sample.get("unit") != "nM"
+            or not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity)
+            or set(sample) - {"candidate_id", "provider_method", "unit", "axes", "inchikey_sha256"}
+            or not isinstance(axes, Mapping) or set(axes) != set(expected)):
+        return {}
+    return axes
+
+
+def bindingdb_readings(sample: Mapping) -> list[tuple[str, Mapping]]:
+    """Validate exact measurements. Never use a summary value in place of a study group."""
+    axes = exact_axes(sample, BINDINGDB_METHOD, LIGAND_AXES)
+    if not axes:
+        return []
+    readings = []
+    for axis in LIGAND_AXES:
+        record = axes[axis]
+        accession = BINDINGDB_PANEL_ACCESSIONS[axis]
+        if (not isinstance(record, Mapping) or record.get("axis") != axis or record.get("target") != accession
+                or record.get("unit") != "nM" or record.get("panel_cut_nm") != panel_cut(axis)
+                or record.get("threshold_source") != panel_cut_source(axis) or "blocker" in record
+                or type(record.get("n_values")) is not int or record["n_values"] < 0):
+            return []
+        if record["n_values"] == 0:
+            if record.get("value_nm") is not None or "opinions" in record:
+                return []
+            continue
+        opinions = record.get("opinions", [record])
+        if "opinions" in record and (
+            not isinstance(opinions, list) or len(opinions) < 2 or record.get("value_nm") is not None
+            or record.get("relation") != "" or "standard_type" in record
+        ):
+            return []
+        counted = 0
+        groups = set()
+        for opinion in opinions:
+            if not isinstance(opinion, Mapping) or opinion.get("reference_verified") is not True:
+                return []
+            endpoint, study, origin = (opinion.get(k) for k in ("standard_type", "study", "curation"))
+            value, count = opinion.get("value_nm"), opinion.get("n_values")
+            if (endpoint not in ("IC50", "Ki", "Kd") or not isinstance(study, str) or not study.isprintable()
+                    or not study.startswith("BindingDB;") or not isinstance(origin, str) or not origin.strip()
+                    or not origin.isprintable() or (endpoint, study, origin) in groups
+                    or opinion.get("relation") != "=" or type(count) is not int or count < 1
+                    or type(value) not in (int, float) or not 0 <= value <= sys.float_info.max or "blocker" in opinion):
+                return []
+            if opinion is not record and set(opinion) != {
+                "standard_type", "study", "curation", "source", "reference_verified", "relation", "value_nm", "n_values"
+            }:
+                return []
+            context = study if origin in study else f"{study}, {origin}"
+            if opinion.get("source") != f"BindingDB UniProt {accession} ({context})":
+                return []
+            groups.add((endpoint, study, origin))
+            counted += count
+            readings.append((axis, opinion))
+        if counted != record["n_values"]:
+            return []
+    return readings
 
 
 @dataclass(frozen=True)
@@ -856,7 +937,7 @@ def _morgan_index(subset: Path) -> dict[str, list[tuple[Any, str, str, float, in
     prints: dict[str, Any] = {}
     # axis -> inchikey -> [most potent value, how many readings, relation, assay, curation, smiles]
     best: dict[str, dict[str, list[Any]]] = {}
-    for inchikey, smiles, axis, value, relation, assay, _chains, curation, _study in parsed.rows:
+    for inchikey, smiles, axis, value, relation, assay, _chains, curation, _study, _accession in parsed.rows:
         if relation not in _DETERMINATE_RELATIONS or not smiles:
             continue
         if smiles not in prints:

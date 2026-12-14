@@ -161,6 +161,88 @@ _METHODS = {
         basis="This comparison uses the complex predicted by OpenDDE for the proposed binding partners.",
         significance="A different predicted position leaves the intended binding site uncertain.",
     ),
+    "flps": Evidence(
+        "source_evidence",
+        "The output lists residue intervals and the binomial probability for each bias.",
+        "Start and end positions count from the first residue. Overlapping intervals can describe distinct biases.",
+        "https://github.com/pmharrison/flps2",
+        basis="fLPS compares local residue counts with a background composition using its default windows.",
+        significance="A biased region may complicate comparison with other sequences.",
+    ),
+    "liability_predictor": Evidence(
+        "source_evidence",
+        "Each of six models reports its own call and class confidence.",
+        "A high confidence in a negative call means the model expects little interference in that specific assay.",
+        "https://github.com/jimmyjbling/LiabilityPredictor",
+        basis="The release includes two luciferase counterscreens, redox and thiol tests, and two aggregation models.",
+        significance="An apparent signal may come from the measurement process. Each assay needs its own control.",
+    ),
+    "metapredict": Evidence(
+        "source_evidence",
+        "The model returns a value between zero and one for every residue.",
+        "Larger scores indicate a greater tendency to lack a fixed structure.",
+        "https://github.com/idptools/metapredict",
+        basis="The V3 network learned from smoothed residue scores that incorporate predicted structure confidence.",
+        significance="A flexible segment may behave differently in isolation and when bound.",
+    ),
+    "amesformer": Evidence(
+        "source_evidence",
+        "The corrected graph model returns a positive-class probability for each structure.",
+        "The corrected Pro evaluation uses 0.5 for classification. A positive prediction flags the "
+        "structure for review. The model does not establish human risk.",
+        "https://github.com/luke-a-thompson/AmesFormer",
+        basis="AmesFormer-Pro uses a retrained graph transformer with corrected graph and attention handling.",
+        significance="A positive prediction can flag a need for confirmatory mutagenicity testing.",
+    ),
+    "ocular_toxicity_qsar": Evidence(
+        "not_verified",
+        "Untested — published reproduction incomplete",
+        "The fitted models use 813 descriptors. Agreement between reference files cannot verify new predictions.",
+        "https://github.com/NIEHS/OcularToxicityQSAR",
+        basis="The workflow requires ADMET Predictor 9.5 for pH. The extra ECHA column is molecular weight.",
+        significance="No ocular assessment is available for selecting a candidate.",
+    ),
+    "aiki_sol": Evidence(
+        "source_evidence",
+        "Five probabilities describe specific centrifugation conditions. A sixth is trained for unknown conditions.",
+        "Read the probability for your protocol. The marginal output describes an unspecified protocol.",
+        "https://github.com/aikium-public/aiki-sol",
+        basis="The canonical Aiki-Sol checkpoint uses expression data grouped by centrifugation conditions.",
+        significance="The same protein may remain in solution under one protocol and precipitate under another.",
+    ),
+    "carcpnu": Evidence(
+        "source_evidence",
+        "The method reports both model components and the released score for each of four organs.",
+        "Examine each organ separately. A higher score indicates stronger model evidence for that label. "
+        "The published per-seed threshold does not apply to the five-seed average.",
+        "https://github.com/gityuling/CarcPNU",
+        basis="The release uses five graph checkpoints and a fingerprint model fitted to partially labeled data.",
+        significance="Differences across organs can guide which evidence requires toxicology review.",
+    ),
+    "lilly_medchem_rules": Evidence(
+        "source_evidence",
+        "The native rules assign a rejection stage or a pass and may identify specific structural alerts.",
+        "Demerits are penalties assigned by this rule set. They do not measure activity.",
+        "https://github.com/IanAWatson/Lilly-Medchem-Rules",
+        basis="The authors use medicinal chemistry rules covering molecular features, reactivity and interference.",
+        significance="Knowing which rule triggered an alert helps a chemist review the specific feature.",
+    ),
+    "picalculax": Evidence(
+        "source_evidence",
+        "The rules calculate the pH at which the model gives the smallest absolute net charge.",
+        "The reported value is an estimate for the submitted form with its ionizable groups.",
+        "https://github.com/EBjerrum/pICalculax",
+        basis="pICalculax matches ionizable fragments and evaluates charge on a pH grid.",
+        significance="A measured isoelectric point can help confirm which chemical form was tested.",
+    ),
+    "bbbscope": Evidence(
+        "source_evidence", "BBBScope reports the predicted class and the closest training example's similarity.",
+        "Either prediction passes the availability check. Unsupported drawings in a completed batch fail it. "
+        "The probability refers to the positive class. Check the scope band separately.",
+        "https://github.com/yboulaamane/BBBScope",
+        basis="The released forest uses structural features from the training partition of B3DB.",
+        significance="A structure unlike the training set leaves more uncertainty about exposure in the brain.",
+    ),
     "cellgemma": Evidence(
         "published_benchmark",
         "For treatments left out of the study's training examples, the pattern-match score was 0.56 on Tahoe and 0.28 "
@@ -189,9 +271,9 @@ _METHODS = {
         "In the cell-free blue-light test, Tox21 called 4-methylumbelliferone active. Its fitted curve gave "
         "a concentration of 10 micromoles per litre. Curcumin's curve gave 14.1254 micromoles per litre, "
         "yet its result was inconclusive. The lookup kept each number paired with the study's verdict.",
-        "Read each row on its own. An active result means the sample affected the light signal in that "
-        "test. It may give off light itself or change how much light an enzyme makes. An inconclusive "
-        "result means the study could not give a clear answer, even if it lists a concentration.",
+        "An inactive result passes the interference check for that sample and test. An active result "
+        "fails it because the sample affected the light signal. Missing or inconclusive results and "
+        "unspecified stereochemistry stay undecided, even if the study lists a concentration.",
         "https://pubchem.ncbi.nlm.nih.gov/bioassay/720681",
         basis=(
             "Tox21 measured whether specific chemical forms affected the light used to read laboratory tests. "
@@ -227,7 +309,8 @@ _METHODS = {
         "positions. Those checks show that the rules detected this particular error. The penalty number "
         "describes the drawing problem's severity.",
         "The issue count tells you how many problems the checker found. The highest penalty tells you "
-        "how serious its biggest warning was. Zero issues means the drawing passed the checks that ran.",
+        "how serious its biggest warning was. Zero issues means the drawing passed the checks that ran. "
+        "The V2000 filing limit is 5. A 3D pose alone incurs 6, so this check cannot rank 3D poses.",
         "https://github.com/chembl/ChEMBL_Structure_Pipeline",
         basis=(
             "ChEMBL checks the submitted chemical drawing for known file problems, including overlapping atom "
@@ -338,10 +421,10 @@ _METHODS = {
         "When the same crambin chain (1CRN chain A) was supplied twice, all 46 positions lined up. Both "
         "length-adjusted scores were 1.0 and the distance error was zero. This checks a perfect match. A "
         "comparison between different proteins may cover much less.",
-        "The two TM-scores describe the same fit. One uses the length of your chain and the other uses the "
-        "length of the reference chain. Scores closer to 1 mean a closer overall match on that scale. RMSD "
-        "measures the distance between positions that lined up, in angstroms. Smaller means closer.",
-        "https://github.com/pylelab/USalign",
+        "Both TM-scores describe the same fit. A score of 0.5 or higher using the reference chain's length "
+        "meets the published criterion for similar overall protein shape. The other score uses your chain's "
+        "length. RMSD measures the distance between positions that lined up, in angstroms. Smaller means closer.",
+        "https://seq2fun.dcmb.med.umich.edu/US-align/US-align_protocols.pdf",
         basis=(
             "US-align places the two selected protein chains over each other and measures how much of their "
             "three-dimensional shape matches."
@@ -417,7 +500,8 @@ _METHODS = {
         "positive tested counts and a score within 0 to 100,000. The lookup has no measured success rate for "
         "a new compound.",
         "A high score means compounds sharing this ring pattern often gave a signal in earlier tests. "
-        "They may have several effects or disturb the test itself. Zero is the lowest recorded score. "
+        "They may have several effects or disturb the test itself. Any reported score, including zero, "
+        "passes the availability check. A completed lookup with no score fails it. "
         "An unscored pattern was in the database but had no score. An absent pattern had no matching entry.",
         "https://chiltepin.health.unm.edu/badapple2/about.html",
         basis=(
@@ -695,19 +779,18 @@ _METHODS = {
         "(Matthews correlation), scores ranged from 0.37 to 0.81 when the model could leave a case "
         "unanswered. When it had to answer every case, the range was 0.32 to 0.70. The first range leaves "
         "some difficult cases out of the count.",
-        "A 'substrate' label means the model expects the named enzyme to change the compound. If the "
-        "models disagree, this screen can say 'abstained' and leave the question open. A separate score "
-        "from zero to one shows how closely the compound resembles its nearest training example, even "
-        "when the models give no answer.",
+        "A substrate prediction means the model expects the enzyme to change the compound. An abstention "
+        "leaves this question open. MACCS similarity measures resemblance to the nearest training example "
+        "from zero to one. The model reports no individual confidence percentage.",
         "https://doi.org/10.3390/molecules26154678",
         basis=(
             "CYPstrate's study started with 1,831 compounds. For each liver enzyme, researchers set aside "
             "one fifth of the compounds with a known test result for that enzyme."
         ),
         significance=(
-            "A predicted match points to one possible source of a breakdown product. It leaves open how "
-            "quickly that enzyme acts, how much of the compound it processes and whether the compound "
-            "also interferes with the enzyme."
+            "A substrate or non-substrate prediction passes the coverage check. An explicit abstention "
+            "fails it. Missing results remain untested. Neither class establishes a clearance rate, "
+            "enzyme inhibition or safety."
         ),
     ),
     "bayesherg": Evidence(
@@ -782,7 +865,8 @@ _METHODS = {
         "distance. It gives no success rate for predicting where a molecule sits.",
         "A smaller number means the atoms other than hydrogen sit closer to their reference positions. "
         "The two files must use the same coordinate system. The screen leaves the molecule in place. It "
-        "can match equivalent atoms by their chemical connections even when the files number them differently.",
+        "can match equivalent atoms by their chemical connections even when the files number them differently. "
+        "The TEMPL pose assessment uses 2 angstroms or less as a pose recovery benchmark.",
         "https://doi.org/10.1186/s13321-020-00455-2",
         basis=(
             "The authors compared two programs that measure how far apart matching atoms are. Open Babel "
@@ -928,7 +1012,8 @@ _METHODS = {
         "overall accuracy rate.",
         "A Ramachandran outlier is an unusual bend in the protein's main chain. A rotamer outlier is an "
         "unusual arrangement of a side branch. The percentage for each counts how many checked sites were "
-        "unusual. The clashscore counts serious overlaps between atoms per 1,000 eligible atoms.",
+        "unusual. CCTBX aims for more than 98% favored in each group, fewer than 0.2% backbone outliers "
+        "and fewer than 0.3% rotamer outliers. The clashscore counts serious overlaps per 1,000 eligible atoms.",
         "https://pmc.ncbi.nlm.nih.gov/articles/PMC5734394/",
         basis=(
             "MolProbity compares atom positions with patterns in high-quality protein structures. A separate "
@@ -1169,9 +1254,9 @@ _group(
     "the concentration that cuts activity in half (IC50) can give different answers. The project uses a "
     "10,000 nanomolar flag. Database updates can change which studies are available.",
     "Read the label and unit on the saved value. Binding to a protein and reducing its activity are "
-    "different questions, so each assay keeps its own number in the original lookup. Its count of "
-    "excluded readings includes limits such as 'above 100' and entries that never say whether the value "
-    "is exact. The count alone cannot tell you which kind was left out.",
+    "different questions, so each assay keeps its own number. A complete ChEMBL activity export with "
+    "matching chemical forms supports a decision for each assay group. Possible duplicates and validity "
+    "flags require review. Generic observations remain descriptive.",
     "Separate results let you see whether a concern appeared in several tests. A disagreement can come from "
     "the test conditions, even when both groups measured the same compound.",
     source="https://chembl.gitbook.io/chembl-interface-documentation/frequently-asked-questions/chembl-data-questions",
@@ -1343,7 +1428,8 @@ _group(
     "Two drawings can connect the same atoms in different three-dimensional arrangements, like left and "
     "right hands. When the program includes 'percent_correct' in a field name, 1 means every feature "
     "it checked in that group matched. In a separately supplied result labelled as a percentage, the "
-    "same agreement is 100%.",
+    "same agreement is 100%. A category passes if all assessed features match the reference and fails "
+    "if none match. Partial agreement stays undecided. Each comparison depends on the chosen reference.",
     "A mirror-image form can behave differently in a lab test. This comparison tells you whether the "
     "two drawings agree at the places checked. Identifying which form was in the sample takes a "
     "measurement on the sample itself.",
@@ -1376,9 +1462,9 @@ _group(
     "A value of 0.01 means one in every hundred atoms has a neighbour too close under this rule. An atom "
     "counts only once in the overall figure, even if it touches several neighbours. The total includes "
     "every atom in the file.",
-    "A small overall fraction can hide crowding in one part of a large structure. The breakdown shows "
-    "which kinds of atoms overlap. An atom can appear in more than one category, so adding the categories "
-    "can count that atom twice.",
+    "A small fraction can hide local crowding. One atom can appear in several categories, so adding "
+    "them can count it twice. The program sets no pass/fail limit for the overall fraction. A separate "
+    "filter checks polymer-ligand overlaps only in runs tagged for that filter.",
     source=f"{_METHOD_REVIEW}#results-by-method",
 )
 _group(
@@ -1388,7 +1474,7 @@ _group(
     "Ubiquitin had zero flagged bonds. Stretching one bond raised the flagged fraction to 0.00329. Omitting "
     "a coordinate withheld the result. AtomWorks 3.0.4 uses limits of 1.7, 2.4 or 3.6 angstroms, depending "
     "on the elements. These examples show that the check responds to a known change. They provide no "
-    "general error rate or pass threshold for this panel.",
+    "general error rate. The approved file check passes only when the flagged fraction is exactly zero.",
     "A value of 0.01 means one in every hundred listed bonds stretches too far for the two elements it "
     "joins. Zero means every checked bond stayed within its upper limit. A bond can be unusually short "
     "and still pass this check.",
@@ -1609,8 +1695,9 @@ _group(
     "screen compares the two masses at their shared precision and flags disagreements. It leaves the identity "
     "unresolved if more than one component could be the molecule.",
     "The main number is the mass in daltons listed in the file, if that value is usable. If only the "
-    "formula is usable, the screen adds up the average atomic weights. When the two masses disagree, "
-    "the main number is still the listed mass. The calculated mass appears separately.",
+    "formula is usable, the screen adds up the average atomic weights. When both are usable, the "
+    "calculated mass appears separately. Agreement passes the file consistency check and disagreement "
+    "fails it. A single weight leaves that comparison undecided.",
     "A mismatch can be the first sign that the file names a different compound from the one being studied. It can "
     "also come from rounding or the atomic weights used. The formula helps tell those cases apart.",
     source="https://www.wwpdb.org/data/ccd",

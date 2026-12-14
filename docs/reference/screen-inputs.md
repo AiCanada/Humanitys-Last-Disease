@@ -175,7 +175,7 @@ For example, a ligand run with a named entry in `ligand_candidates.tsv` can supp
 | --- | --- |
 | `tcplfit2.json` | `result_file` is a CSV or TSV from `concRespCore`. Preserve `name`, `assay`, `fit_method`, `cutoff`, `n_gt_cutoff`, `hitcall`, `ac50`, `conc`, `resp`, `rmse`, `top_over_cutoff` and `errfun`. Include `hitb` when the source analysis supplies its binary activity call. Without it the call is unknown. The native `conc` and `resp` columns hold pipe-separated observations. Supply the matching `assay_id` and original `concentration_unit`. [EPA worked examples](https://usepa.r-universe.dev/tcplfit2/doc/tcplfit2-vignette.html#consideration-continuous-hitcalls-to-activity-calls) |
 | `chembl_structure_check.json` | `mol_file` holds one original MOL block. Its structure and stereochemistry must match the named SMILES in `ligand_candidates.tsv`. The checker reports the original file's issues and highest penalty. |
-| `biogen_solubility.json` | `dataset_file` points to the original `ADME_public_set_3521.csv`. Supply `compound_id` from its `Internal ID` column and a named ligand nomination. The reader checks the release hash and chemical identity. Results retain the source scale, log10 micrograms per millilitre, and any measurement bound. |
+| `biogen_solubility.json` | `dataset_file` points to the original `ADME_public_set_3521.csv`. Supply `compound_id` from its `Internal ID` column and a named ligand nomination. The reader checks the release hash, chemical form and stereochemistry. A blank entry stays untested and keeps this screen out of automatic selection. |
 | `usalign.json` | Supply `structure`, `reference`, `query_chain`, `reference_chain` and `reference_id`. When a generated candidate inventory exists, the query must be a file listed for that candidate. For a standalone structure, the filename identifies the candidate. The report retains both chain-length-normalized scores, both coverage fractions and the distance error for matched residues. |
 | `msbuddy.json` | `summary_file` points to the native CLI export `msbuddy_result_summary.tsv`. Supply `msbuddy_version` and a named neutral, single-component ligand. Use the feature's native `identifier` as `candidate_id`. The reader preserves the top five formula ranks when available. The native estimated error applies to the first formula. |
 | `pknca.json` | `results` is a CSV export with `Analyte`, `Subject`, `start`, `end`, `PPTESTCD`, `PPORRES` and `PPORRESU`. Supply `analyte`, `pknca_version` and `time_unit`. Match the analyte to the candidate or include its explicit `candidate_id` column. Use study subject codes. The reader keeps exclusions and reports each subject and interval separately. |
@@ -188,6 +188,23 @@ The `catalogue-screens` Python extra supplies the Python calculation packages an
 US-align and DSSP use local `USalign` and `mkdssp` 4.x executables. The tcplfit2 and PKNCA
 readers use the original fitted results. The msbuddy reader takes the producer's formula
 rankings. The Biogen reader requires a local copy of the source release.
+
+### US-align protein topology comparison
+
+Choose the reference and chains before comparing the files. For this single-chain
+protein mode, the [US-align protocol](https://seq2fun.dcmb.med.umich.edu/US-align/US-align_protocols.pdf)
+describes the 0.5 similarity threshold in Box 1 and identifies the reference
+length as the normalization to use. A reported `reference_tm_score` of 0.5 or
+more passes the global topology comparison to that reference. A lower score
+fails this comparison. Supplying the same file content and chain twice is
+a self-check and leaves the decision undecided.
+
+The query-normalized score, both chain lengths, both coverage fractions and
+the distance error describe the same alignment. A short matching region can
+cover much more of the query than of the reference. The query score stays
+visible even when it falls on the other side of 0.5. The comparison says
+nothing about whether the candidate should have resembled the chosen
+reference, and it cannot establish biological function.
 
 ## Tox21 measured assay interference
 
@@ -226,6 +243,16 @@ blue, green and red light in HEK293 or HepG2 cells and in each cell-free medium.
 PubChem substance IDs identify separate samples even when those samples share a structure.
 Each missing observation is shown for its own sample and condition. The technical record
 preserves the reference version that produced the result.
+
+The picker recommends this lookup when the installed reference contains an observation
+for the nominated chemical form. For each PubChem assay (AID) and sample (SID), the
+program treats **Inactive** as a pass and **Active** as a fail for interference in
+that condition. An inconclusive call, a missing reading or unspecified stereochemistry
+leaves the decision open. No fitted value replaces the deposited call. Different samples
+can disagree, so there is no combined verdict. These are previously measured optical
+effects, and they cannot establish whether a candidate is safe.
+See the [firefly luciferase deposit](https://pubchem.ncbi.nlm.nih.gov/bioassay/1224835)
+and the [Tox21 interference study](https://www.nature.com/articles/s41598-020-60747-3).
 
 For example, in the blue HEK293 cell-free assay, 4-methylumbelliferone was active with
 a fitted potency of 10 µM. Curcumin had a fluorescent response and a fitted potency of
@@ -489,6 +516,11 @@ exact ID from `ligand_candidates.tsv`. The panel saves results in `screen.json`
 under `method_selection.prepared_measurements.fastsolv`. Each predicted
 candidate and condition has `log_s` and `ensemble_sd`, both in `log10(mol/L)`.
 These report the four-member mean and population standard deviation.
+The candidate view keeps each solvent and temperature separate and retains
+the unrounded readings. All fastsolv outcomes remain undecided. Neither the
+predicted value nor the spread has a pass threshold. An unsupported input
+or missing prediction cannot establish solubility.
+
 In the published solute-held-out tests, the authors evaluated FASTPROP before
 forming the four-member ensemble. Its RMSE was 0.83 log units on SolProp and
 0.95 on Leeds. Respectively, 78.1% and 73.8% of predictions were within a
@@ -548,6 +580,22 @@ internally hydrogen-bonded or aggregation-prone compounds. Use the results
 as descriptors when reviewing comparable molecules.
 [Jazzy benchmark](https://doi.org/10.1038/s41598-023-30089-x) ·
 [Jazzy descriptor definitions](https://jazzy.readthedocs.io/en/latest/cookbook.html)
+
+The separate `jazzy_availability` check asks whether the program returned all
+seven descriptors for this nomination. All seven valid values pass, including
+zeros. A candidate-specific `jazzy_geometry_unavailable` response fails this
+check. The hydration calculation remains untested in that case. The sign and
+magnitude of the energy never determine this verdict.
+
+The main application and the isolated worker each validate the molecular form
+with their own RDKit version. If the worker rejects the form before embedding,
+it reports `jazzy_worker_unsupported_candidate` and keeps the submitted graph
+digest. Both kinds of unsupported input stay undecided, as do calculation
+errors. A service error or batch with no usable results cannot establish a
+candidate failure by itself. Coverage is the fraction of submitted candidates
+with complete returns, including undecided submissions in the denominator.
+The run verdict is unchanged. Older records may group worker input rejections
+with geometry problems. Rerun the screen to distinguish those cases.
 
 ## ToxScan saved toxicity predictions
 
@@ -749,7 +797,12 @@ corpus declaration. Equivalent canonical isomeric graphs share one prediction.
 `compounds` gives the score or blocker for each ID. No raw graphs are stored in
 this report or returned in its MCP view. `partial` means a nomination or compound
 could not be scored. `untested` means no attributable prediction was produced.
-No cutoff or change to the existing verdict is applied.
+The [v2 predictor](https://github.com/swansonk14/admet_ai/blob/v_2.0.1/admet_ai/admet_model.py)
+averages the model scores. Its [author leaves the choice of threshold to the application](https://github.com/swansonk14/admet_ai/issues/29#issuecomment-4472961273).
+The picker shows each attributable probability and keeps the check undecided, even
+at 0.5. A missing or invalid compound result is reported separately. Neither
+AmesFormer-Pro nor ToxScan supplies the cutoff for this model. The existing
+verdict stays unchanged.
 
 ## Human liver microsomal clearance
 
@@ -800,7 +853,10 @@ opaque compound ID. Raw graphs are not copied into this report or its MCP view.
 Zero remains a real numeric prediction. A negative, nonfinite or unattributed
 value does not become a measurement. `partial` means some nominations or
 compounds lack predictions. `untested` means none can be reported. No threshold
-or change to the existing verdict is applied.
+or change to the existing verdict is applied. In a partial batch, each
+candidate's explanation follows its compound ID. A zero prediction keeps its
+value and unit. A missing, duplicate or invalid result shows that the candidate
+has no attributable prediction. Both cases remain undecided.
 
 ## Small-molecule Caco-2 permeability and efflux
 
@@ -898,7 +954,16 @@ training-corpus provenance, and per-compound `predicted_dili_probability` from
 0 to 1. Equivalent canonical isomeric graphs share a prediction and an opaque
 compound ID. Raw graphs are not in the report or its MCP view. An incomplete
 report is `partial` when some scores exist and `untested` when none exist.
-There is no cutoff, pass/fail classification, or change to the existing verdict.
+The liver injury score has no acceptance cutoff. The run verdict stays unchanged.
+
+The separate `dili_prediction` check asks whether ADMET-AI supplied a prediction.
+An attributable score from the verified model passes at any value from 0 to 1,
+including both endpoints. Only an explicit model abstention would fail. ADMET-AI
+2.0.1 gives no explicit abstention for accepted drawings. Missing rows, invalid
+scores, unsupported inputs and worker errors cannot establish one. Those cases
+remain undecided or untested. This check measures prediction availability and
+cannot distinguish safer compounds. Reports retain the score beside each
+candidate and count repeated nominations separately from distinct compounds.
 
 ## DELPHI paired-antibody polyreactivity
 
@@ -1034,7 +1099,17 @@ eligible torsions, and their counts are not interchangeable. The independent
 clashscore counts Probe2 serious clashes per 1,000 evaluated atoms. Reduce2
 rebuilds hydrogens in temporary scratch with side-chain flips disabled. It does
 not modify the source file or replace the native distance-only clash screen.
-There is no combined MolProbity score, cutoff, or change to the verdict.
+The picker reports the four CCTBX 2025.11 summary goals separately. For
+[Ramalyze](https://github.com/cctbx/cctbx_project/blob/v2025.11/mmtbx/validation/ramalyze.py#L433-L469),
+more than 98% of evaluated backbone sites must be favored and fewer than
+0.2% may be outliers. For [Rotalyze](https://github.com/cctbx/cctbx_project/blob/v2025.11/mmtbx/validation/rotalyze.py#L276-L288),
+more than 98% of evaluated side chains must be favored and fewer than 0.3%
+may be outliers. Equality misses each goal. Each decision uses the original
+counts and its own denominator. An unavailable measurement stays undecided.
+The [MolProbity Next summary](https://molprobity.lbl.gov/help/) grades
+clashscore by percentile. This provider reports a raw rate, so the program
+does not assign it a percentile or verdict. There is no combined MolProbity
+decision or change to the main screen.
 [MolProbity reference distributions](https://pmc.ncbi.nlm.nih.gov/articles/PMC5734394/)
 · [CCTBX v2025.11 native validators](https://github.com/cctbx/cctbx_project/tree/v2025.11/mmtbx/validation)
 
@@ -1047,6 +1122,10 @@ clash component also needs complete, occupied heavy atoms and identifiers
 compatible with the pinned contact implementation. Backbone-only structures
 may still have useful backbone torsions, but they cannot report all-atom
 clashscore. An empty denominator is `untested`, never zero outliers.
+If CCTBX rejects a B-factor that cannot fit its internal format, the screen
+reports `molprobity_b_factor_format`. Some older files contain `nan` in
+`_atom_site.B_iso_or_equiv`. The checker leaves these files unchanged and
+does not count a parser failure as a missed geometry goal.
 
 Each model is limited to 8 MiB encoded, 16 MiB expanded, 16,000 input atoms,
 and a 1,000 Å extent along any axis. A run-wide selection may include up to
@@ -1133,8 +1212,22 @@ The record includes the verified release's SMARTS-table checksum. MCP output
 marks structure fields withheld when the existing sequence redaction applies.
 The returned structures preserve connectivity and defined stereochemistry while
 allowing protonation and charge to vary. A molecule with no recognized ionizable
-sites is `untested` with `no_recognized_sites`. Treat the state set as preparation
-for the next experiment or calculation.
+sites is `untested` with `no_recognized_sites`. The candidate table shows the
+reported state count, an explicit absence of recognized sites, or the reason
+the calculation could not be verified. This also applies when every candidate
+is `untested`. An unchanged structure alone cannot distinguish a validated
+neutral state from an input echoed after a search found no sites. The program
+uses the worker's site counts to distinguish these outcomes. State counts and
+formal charges have no acceptance threshold.
+
+The separate `dimorphite_state_availability` check passes when at least one
+validated state is returned, including a state with formal charge zero. It
+fails only on an explicit candidate-level `no_recognized_sites` response.
+Unsupported inputs, variant limits, validation errors and worker failures stay
+undecided. An empty batch alone cannot establish a failure. The rate counts
+validated returns among individually attributed results, including undecided
+cases in the denominator. This check leaves the native status unchanged and
+does not assess molecular quality or estimate which state predominates.
 
 ## CREST ligand conformer sampling
 
@@ -1271,6 +1364,15 @@ elements H, C, N, O, S, P, F, Cl, Br and I. SAMPL6 was one of the authors'
 published benchmarks. [Method and training](https://doi.org/10.1021/acs.jctc.4c00328) ·
 [Release data](https://github.com/Shualdon/QupKake/tree/f7a294e91929e4e4f0a7100ad5cf5a64a34a7d4f/data)
 
+The separate `qupkake_prediction_availability` check passes a drawing with at
+least one validated microscopic pKa, including zero. A partial result can pass
+and retains its incomplete coverage and blockers. Only an explicit `no_sites`
+result fails. Errors, including failure to prepare a 3D conformer, stay
+undecided. A batch can be `complete` even when a drawing fails this check.
+The verdict describes whether QupKake returned a value. It says nothing about
+prediction accuracy or whether a pKa is desirable. Saved verdicts require the
+original local structure and site records for verification.
+
 ### Local CPU runtime
 
 The reviewed backend uses the released Linux x86-64 xTB 6.4.1 executable and a
@@ -1358,6 +1460,16 @@ named blocker. Limits include 256 parent heavy atoms, 120 seconds per parent,
 2,048 distinct combinations of a structure and its surviving parent atoms, 1,024 matches per rule application
 and 25,000 cumulative reaction matches per parent. Incomplete parents receive
 no ranking. Failed nominations remain in the reported input count.
+
+The separate `sygma_prediction_availability` check passes when SyGMa returns
+at least one ranked product for the nominated parent. Only the explicit
+`no_products` result fails. Both outcomes count as completed searches.
+Input errors, worker failures and computational limits stay undecided.
+The verdict depends on the declared phase counts and the retained-atom
+filter. It does not assess metabolite abundance, safety or prediction
+accuracy. The program verifies the local structure dictionary before
+displaying decisions. The public view omits that dictionary, so use the
+original local record to verify a decision again.
 
 ## MetFrag measured spectrum comparison
 
@@ -1962,6 +2074,18 @@ the upstream preprocessing can change salts, tautomers and stereochemistry.
 The screen accepts up to 256 nominated candidates, a 64 KiB manifest, a 1 MiB
 molecular table and 256 atoms per submitted form.
 
+The **prediction coverage** check applies separately to each candidate and
+isoform. Both `substrate` and `non_substrate` pass. An explicit `abstained`
+result with `cypstrate_no_consensus` in `best_performance` mode fails. Missing,
+invalid or untested results cannot establish a failure. The selected mode
+stays fixed. Coverage divides classified results by all requested pairs,
+including abstentions and untested pairs in the denominator.
+
+CYPstrate provides no per-compound confidence percentage. MACCS Tanimoto
+similarity describes the nearest training example. The [published benchmark,
+Table 5](https://pmc.ncbi.nlm.nih.gov/articles/PMC8347321/) reports
+performance on a separate test set for each hard-voting classifier.
+
 Substrate status identifies a metabolism hypothesis for assay planning. The CYP
 inhibition panel reports its own observations. Clearance rates and clinical
 interaction risk require separate evidence. [Authors' model and output definitions](https://github.com/molinfo-vienna/cypstrate/tree/c153960de7fba9b9b07047b7f20e55277a88fb41)
@@ -2019,6 +2143,28 @@ A numeric zero is a reported score. A matched scaffold with a null pScore is
 `unscored`. Missing matches are `not_in_corpus` and multiple matches are
 `ambiguous`. When no scaffold has a reported score, the candidate remains
 `untested`.
+
+Each reported scaffold also carries a `pscore_band` from the
+[publisher's interpretation table](https://chiltepin.health.unm.edu/badapple2/about.html).
+Scores below 100 are low, scores from 100 to below 300 are moderate and
+scores of 300 or more are high. These bands indicate no, weak or strong
+historical evidence of promiscuity for that scaffold. Read the original score,
+assay counts and `in_drug` flag together. The publisher treats a high score
+with `in_drug=true` as conflicting evidence. Different scaffolds in one molecule
+can have different bands. The publisher supplies no whole-molecule acceptance rule.
+
+The program separately checks **pScore availability** for each named drawing.
+One uniquely attributed numeric score passes, even when it is zero or other
+scaffolds have no score. A completed lookup with at least one scaffold and
+no attributable score fails. The results distinguish an absent scaffold, a
+match with a null score and an ambiguous match. A drawing without generated
+scaffolds, an input problem or a provider error cannot establish a failure.
+The underlying assay evidence can still be `untested` when the availability
+check fails. Neither decision assesses the molecule's safety.
+
+New program receipts include `lookup_sha256` to bind the input scope, candidate
+identities, scaffold keys, scores and counts. Older descriptive receipts and
+standalone lookups without this digest retain their original interpretation.
 
 ## SCScore synthetic complexity
 
@@ -2114,8 +2260,12 @@ A control requires the same connected chemical form, including bond orders,
 formal charges, isotopes and stereochemistry. The score is the smallest heavy-atom
 RMSD over element- and heavy-isotope-labelled graph mappings. Both poses retain their
 supplied coordinates throughout, so displacement within the pocket contributes to the
-result. The calculation has no fitted model or pass threshold. PoseBusters supplies
-the separate physical plausibility checks. [sPyRMSD method](https://doi.org/10.1186/s13321-020-00455-2)
+result. [sPyRMSD](https://doi.org/10.1186/s13321-020-00455-2) computes a distance without a fitted model.
+For generated redocking controls, the program applies the [published pose recovery comparison](https://pmc.ncbi.nlm.nih.gov/articles/PMC12570141/)
+to the unrounded distance. At most 2 Å passes this check. Larger distances fail.
+The original distance remains visible. A standalone control, an unverified reference,
+or identical file content cannot establish a candidate result. PoseBusters supplies
+separate physical plausibility checks. Pose recovery cannot establish binding strength.
 
 Install the project's `spyrmsd` extra and select the screen on a finished ligand run.
 
@@ -2197,6 +2347,16 @@ An available shape score can accompany an unscored electrostatic result with
 its blocker recorded.
 [ESP-Sim scoring implementation](https://github.com/hesther/espsim) ·
 [RDKit shape documentation](https://www.rdkit.org/docs/source/rdkit.Chem.rdShapeHelpers.html)
+
+The locally approved `electrostatic_agreement` check uses the sign of the
+raw Carbo score in the supplied coordinate frame. A positive score passes
+and a negative score fails. Zero and missing electrostatic scores stay
+undecided. A valid shape Tanimoto value remains visible even when the
+charge calculation fails. Shape has no pass threshold and never changes the
+electrostatic verdict. The check only describes agreement for these two
+poses. It gives no confidence estimate or evidence of binding strength.
+Each result identifies the reference and a short digest of the ordered
+pair. The saved report retains both full file hashes.
 
 ## PRODIGY protein-pair affinity
 
@@ -4030,6 +4190,32 @@ the number of unreadable designs.
 | CellProfiler regional DAB intensity | Candidate and negative-control fields have matched specimen and acquisition metadata, with a named mask for each field. |
 | PRODIGY | Both configured protein partners are complete and share an interpartner contact in the chosen coordinate model. Several prepared candidates at run scope require manual selection. |
 
+**Bond lengths** reports the full fraction of listed bonds over the applicable
+element-specific limit. The separate `overlong_bonds` file check passes at exactly
+zero and fails for any positive fraction. The program uses the unrounded overall
+`bond_length.frac_unreasonable` value. Missing, invalid or category-only readings
+cannot decide the file. The picker requires at least one listed bond and finite
+coordinates at both ends of every listed bond.
+
+This approved check follows the strict behaviour of [AtomWorks 3.0.4](https://github.com/RosettaCommons/atomworks/blob/v3.0.4/src/atomworks/io/utils/bonds.py).
+The [release constants](https://github.com/RosettaCommons/atomworks/blob/v3.0.4/src/atomworks/constants.py)
+set the upper limits. Equality is allowed. The screen measures a copy and leaves
+the original file and run verdict unchanged. A pass cannot establish that all
+required bonds exist or that none are too short.
+
+**Steric clashes** is a measurement only. Both zero and positive values stay
+undecided. The [native metric](https://rfd4-proteina.org/latest/reference/api/metrics.html#rfproteina.metrics.design_metrics.compute_clash_stats)
+counts each atom involved in at least one eligible contact closer than 1.5 Å
+once and divides by the total number of atoms. Bonded pairs and pairs with
+both atoms held fixed are excluded. The exact overall field is
+`frac_atoms_clashing_1p5A`. The five categories can overlap. The program
+never substitutes a category or the rounded interface summary for this
+measurement. Missing and invalid readings remain unavailable. The separate
+[polymer–ligand filter](../../configs/metrics/pre_oracle_filters/all_pre_oracle_filters.yaml)
+uses only the inter-residue polymer–ligand fraction. It applies to runs tagged
+`ligand_clash_filter` that do not carry `no_ligand`. A count from another
+category or an overall run verdict cannot establish this filter's result.
+
 For BayeshERG, place the released source and checkpoint under `DATA_PATH/bayesherg`
 and the compatible Linux interpreter at `DATA_PATH/bayesherg-runtime/bin/python`.
 `BAYESHERG_ROOT` and `BAYESHERG_PYTHON` can select an explicitly configured
@@ -4054,6 +4240,116 @@ returned. Mixed or unverifiable candidate attribution leaves the stored review m
 DockQ scalar observations stay manual so the reviewer can identify the reference
 complex and chain mapping. [DockQ documentation](https://github.com/bjornwallner/DockQ)
 The main screen keeps its required verdict criteria.
+
+### Automatic selection and candidate decisions
+
+The picker can recommend 32 additional saved-result reviews when the producer
+is present, every selected candidate has an attributable reading, the source
+is consistent and the readings fit within the review limit. Duplicate endpoints
+and inconsistent units require manual review. These entries read the existing
+measurements locally. New PMX fits, BayeshERG predictions, BindingDB model or
+similarity searches and GtoPdb neighbour searches retain their explicit selection
+requirements. EPA httk simulations, CellGemma and scalar DockQ review stay manual.
+
+Prepared inputs can also enable automatic selection for Biogen solubility, ChEMBL
+structure checks, copairs, DSSP, MSBuddy, PKNCA, pybmds, tcplfit2, Thunor, Tox21
+interference and US-align. The installed method must accept the inputs and the
+nomination must match the current candidate. For a one-candidate manifest in a
+larger run, select that candidate before reviewing the recommendations. Planning
+does not launch a fit or model. The lists are maintained in
+[`screen_criteria.py`](../../src/rfproteina/disease/screen_criteria.py).
+
+**Execution status** tells you whether a provider reported data. **Candidate
+verdicts** describe individual checks on those data. For example, a successfully
+reported PoseBusters calculation can fail the geometry check. A pass applies
+only to the named check. It cannot establish safety, activity or suitability
+for use. The main screening call and the campaign's refolding rules stay unchanged.
+
+| Screen | Basis of each candidate decision |
+| --- | --- |
+| [CYPstrate](#cypstrate-substrate-profiling) | Both native classes pass the prediction coverage check. An explicit model abstention fails. The underlying prediction and nearest-example similarity remain visible for each isoform. |
+| [BBBScope](https://github.com/yboulaamane/BBBScope) | A returned BBB+ or BBB− prediction passes the program's availability check in every scope band. An explicit no-prediction response fails. A parsed drawing marked `unsupported_ligand` in a batch with other predictions also fails this check. The program preserves the original reason and whether inference ran. |
+| [Badapple 2](#badapple-2-historical-scaffold-assay-evidence) | At least one reported pScore passes the availability check. A completed lookup over one or more scaffolds with no usable score fails. The evidence bands remain separate for every scaffold. |
+| GRAVY | The program's unrounded GRAVY value must be at most 0.1. The same bound appears in [the developability criteria](../../configs/metrics/pass_criteria/all_pass_criteria.yaml). This check alone does not decide the other developability metrics. |
+| [Lilly Medchem Rules](https://github.com/IanAWatson/Lilly-Medchem-Rules) | Use the native output group. `okmedchem` passes and `bad0` through `bad3` fail. A demerit score alone cannot replace that group. |
+| [PoseBusters](https://doi.org/10.1039/D3SC04185A) | Require loaded inputs and all Boolean checks for the selected mode. A failed check fails the pose. A missing check or unreadable input leaves the decision unresolved. |
+| [sPyRMSD redocking controls](#spyrmsd-redocking-controls) | Compare the symmetry-corrected heavy-atom distance to the matched experimental pose in the original receptor frame. The [published comparison](https://pmc.ncbi.nlm.nih.gov/articles/PMC12570141/) passes at or below 2 Å. The reader requires sPyRMSD 0.9.0, preserved coordinates and separate pose and reference files. |
+| [MolProbity geometry](#molprobity-whole-model-geometry) | Check favored and outlier percentages separately for backbone and rotamers using the pinned CCTBX goals. The measurements cover the whole submitted model. |
+| [US-align](#us-align-protein-topology-comparison) | Compare the protein TM-score normalized by the nominated reference chain length with 0.5. Report the query score separately. |
+| [Tox21 measured assay interference](#tox21-measured-assay-interference) | Report each deposited sample and assay separately. Inactive passes the interference check and active fails it. Missing or inconclusive results and unspecified stereochemistry remain undecided. |
+| Ligand component composition | Compare the [listed mass in daltons](https://mmcif.wwpdb.org/dictionaries/mmcif_pdbx_v50.dic/Items/_chem_comp.formula_weight.html) with the mass calculated from the same component's formula. The [existing comparison](../../src/rfproteina/disease/modality.py) uses the less precise of the stated precision and three decimal places. Agreement passes the file check. Disagreement fails it and requires manual selection. A lone value leaves the comparison undecided. |
+| Stereochemistry | Report agreement with the nominated reference separately for tetrahedral centres, other centres and double bonds. In the [native comparison](../../src/rfproteina/metrics/chiral_metric.py), 1 means all assessed features in that category matched and 0 means none matched. These pass and fail the reference comparison respectively. An attached percentage uses 100 and 0. Partial agreement remains undecided. An absent category supplies no decision. |
+| [LiabilityPredictor](https://doi.org/10.1021/acs.jmedchem.3c00482) | Show the six native calls separately. Each interference or putative aggregation flag fails that particular check. The confidence percentage never substitutes for the call. |
+| [CarcPNU](https://github.com/gityuling/CarcPNU/tree/5d20553772b56b368dc133b7ecd5f19e86405daf) | Use the [matched experiment's comparison](https://github.com/gityuling/CarcPNU/blob/5d20553772b56b368dc133b7ecd5f19e86405daf/scripts/build_figures.py#L60-L66) separately for each organ and graph seed from 42 through 46. A fusion score below 0.45 passes that benchmark check. A score of 0.45 or higher flags a positive prediction and fails that check. The 20 checks may disagree. They provide no overall vote or estimate of individual cancer risk. |
+| [AmesFormer-Pro](https://github.com/luke-a-thompson/AmesFormer/blob/db0916b5dfb85dc3ea6aaa12b6aa5f40c45003e8/reports/retraining-results.md) | Use the corrected Pro evaluation threshold only for that release. Probabilities below 0.5 pass the predicted Ames check. [Values at or above 0.5](https://github.com/luke-a-thompson/AmesFormer/blob/db0916b5dfb85dc3ea6aaa12b6aa5f40c45003e8/scripts/train_reconstructed.py#L29-L33) flag a predicted positive and fail the check. These are predictions. |
+| [ChEMBL structure checker](https://doi.org/10.1021/acs.jmedchem.5c00920) | Apply the published V2000 filing rule to the original matched drawing checked with version 1.2.4. The highest penalty must be at most 5. [Warnings at 2 or 5 may still warrant review](https://doi.org/10.1186/s13321-020-00456-1). The [checker](https://github.com/chembl/ChEMBL_Structure_Pipeline/blob/master/chembl_structure_pipeline/checker.py) assigns 6 for 3D coordinates alone. This decision concerns file curation and cannot distinguish good 3D poses from bad ones. |
+| RDKit alerts | Report the structure alert, molecular weight, donor count and acceptor count individually from [the program's property checks](../../src/rfproteina/disease/ligand_alerts.py). Scores awaiting calibration and the different logP estimator remain descriptive. |
+| ToxScan | For a validated in-domain author export, show the native YES or NO call for each reported flag. A positive flag fails that endpoint check. Preserve missing and numeric-only fields as measurements without an inferred class. |
+| Supplied toxicology table | Review the whole run with one verified compound. Each attributed measurement retains its method, source, endpoint and assay. A clear reading passes its own check and a hit fails it under the [program convention](../../src/rfproteina/disease/combinations.py). Bounds must settle which side of the threshold contains the reading. There is no combined candidate decision or inference of safety. |
+| [ChEMBL measured safety panel](#saved-chembl-activities) | Compare the median of exact nM readings from the same compound, publication, assay, target and endpoint with the [program threshold](../../src/rfproteina/disease/combinations.py). Values above the threshold pass that check. Values at or below it fail. |
+| BindingDB exact lookup | Compare each study group's median for one [measurement type](https://www.bindingdb.org/bind/chemsearch/marvin/BindingDB-TSV-Format.pdf#page=2) with the [program cut for that axis](../../src/rfproteina/disease/combinations.py). Values above it pass and values at or below it fail that check. Only exact nM values count. The full compound key, target accession, curation and source must agree. A supplied table containing the same experiments repeats that evidence. |
+| Octant exact lookup | Compare the median CYP3A4 IC50 in nM with the [program cut](../../src/rfproteina/disease/combinations.py). Values above it pass and values at or below it fail this check. Every matching row must agree with the full compound key, accession and [source pIC50 conversion](https://huggingface.co/datasets/openadmet/Octant_CYP_inhibition_reactivity_blog_release). If an older table's rounding changes the outcome, the result stays undecided. The program decision is separate from source quality flags. The same rows in a supplied table repeat the evidence. |
+| Local ToxScan fingerprint Ames model | Use only its validated YES or NO call at the [local model's documented cutoff](../../src/rfproteina/disease/toxscan_ames.py). Keep the candidate ID hashed. Training controls receive no pass or fail. |
+| [EPA tcplfit2 source activity](https://mirrors.ibiblio.org/CRAN/web/packages/tcplfit2/vignettes/tcplfit2-vignette.html#consideration-continuous-hitcalls-to-activity-calls) | Only the exact assay `TOX21_ERa_BLA_Agonist_ratio` has a project-approved rule. A reported fit with a supplied inactive call (`hitb=0`) passes and an active call (`hitb=1`) fails. Other assays and missing calls stay undecided. Failed fits remain untested. The reader never infers a call from `hitcall` or AC50. This is a check on one assay, without a general safety conclusion. |
+| [Biogen measured solubility](https://github.com/molecularinformatics/Computational-ADME) | Measurement only at pH 6.8. Keep the source value in log10(µg/mL) and preserve any bound. Zero means 1 µg/mL. A negative number means less than 1 µg/mL. Neither implies a failure. No passing concentration is defined. |
+| [msbuddy first-formula confidence](https://msbuddy.readthedocs.io/en/latest/updates.html#version-1-4-0-16-november-2026) | For a native summary declared as 1.4.0 or 1.4.1, the authors' individual 5% check passes if the first formula's `estimated_fdr` is at most 0.05 and fails above it. Other versions and missing estimates stay undecided. The check uses the unrounded individual estimate. Report the nominated formula's rank separately. Even a confident first choice can disagree with the nomination, and several structures can share a formula. |
+| ESMFold2, Boltz-2 with MSA and OpenDDE | Reuse the existing campaign vote per predictor. A conflict in design or chain identity keeps the votes unresolved. |
+
+BBBScope reports the probability of the positive class, nearest training
+similarity, nearest label and scope separately. An availability pass does
+not indicate that either class is desirable. A multi-fragment drawing can
+be skipped in a recommended batch and unavailable when selected alone.
+Testing the same drawing in the authors' app separately cannot supply the
+program's missing prediction. Malformed nominations, missing installations,
+incomplete receipts and execution errors cannot establish a failure.
+
+**Undecided** means the measurement or rule could not support a decision.
+The reason identifies a missing criterion when applicable. For example,
+[metapredict's disorder threshold](https://metapredict.readthedocs.io/en/stable/usage/api.html)
+applies to individual residues. Older CarcPNU records contain only the [released predictor's](https://github.com/gityuling/CarcPNU/blob/5d20553772b56b368dc133b7ecd5f19e86405daf/scripts/predict.py)
+five-seed averages and branch scores. Those averages stay undecided. A fresh run
+retains the individual graph scores, the shared fingerprint score and the fusion
+score for each seed. [Aiki-Sol](https://github.com/aikium-public/aiki-sol/tree/d8fcbf86d2d1cffdbcfa45c4966626af42193f78)
+reports protocol-specific and marginal probabilities, and [pICalculax](https://github.com/EBjerrum/pICalculax)
+reports an isoelectric point. Neither has a universal acceptance range. Cohort
+statistics such as sequence diversity stay at cohort scope. Missing inputs and
+unverified releases retain the provider's blocker.
+
+### Saved ChEMBL activities
+
+For a ligand run, save one complete [ChEMBL activity response](https://www.ebi.ac.uk/chembl/api/data/activity.json?document_chembl_id=CHEMBL4028801&target_chembl_id=CHEMBL6020&limit=1000)
+as `chembl_activities.json` beside `ligand_candidates.tsv`. Keep the original
+JSON including `page_meta`. The reader accepts up to 1,000 activities and
+8 MiB. It reads local files and sends no candidate data to ChEMBL.
+
+The picker recommends this review when every selected nomination has a
+matching full InChIKey and isomeric drawing, and at least one exact nM
+reading on the human panel. The reader keeps Ki, Kd and IC50 separate.
+Bounds provide no exact value. Records with [duplicate or validity flags](https://chembl.gitbook.io/chembl-interface-documentation/frequently-asked-questions/chembl-data-questions)
+require manual review and leave that group undecided. The receipt keeps
+activity IDs, original values, the assay and publication IDs, and the file
+digest. A generic observation in `screening_observations.json` remains
+descriptive. Review it separately from the original export. The same
+published measurements in BindingDB or a supplied table repeat the evidence.
+
+### CCD internal bond geometry decisions
+
+For **CCD internal bond geometry**, the picker recommends review of native
+`internal_residue_bond` measurements when every candidate has measured bonds
+and every populated bond class has complete counts and a finite, nonnegative
+mean relative error. Classes with zero total bonds contribute no measurement.
+The reader keeps the mean and measured/total count separate for each bond
+class. The [BioIR regression limit](../../tests/e2e/test_bioir_equivalence.py)
+checks that software experiment. The [wwPDB ligand validation report](https://files.wwpdb.org/validation/view/1cbs_validation.pdf#page=8)
+uses bond-length Z scores. Neither supplies a candidate cutoff for this mean,
+so the decision stays **undecided**.
+
+Live picker and MCP results carry `candidate_decisions` alongside `measurement`.
+The CLI writes `method_selection.candidate_decisions` in `screen.json`, keyed by
+method. Each entry contains `candidate_id`, `decision`, `basis`, `reason` and,
+where needed, `endpoint`. The terminal reports counts by method and endpoint.
+When reading saved decisions, the program checks them against the same receipt
+and scope. Legacy measurements stay readable without acquiring new verdicts.
 
 ```bash
 human --screen finished-run --screen-selection recommended

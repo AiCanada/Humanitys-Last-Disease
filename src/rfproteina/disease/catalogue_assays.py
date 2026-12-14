@@ -7,7 +7,7 @@ import io
 import math
 import re
 import statistics
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
@@ -50,9 +50,65 @@ def _setting(manifest: dict, name: str) -> str:
     return value
 
 
+_TCPL_UNITS = ("M", "mM", "uM", "µM", "μM", "nM", "pM")
+_TCPL_FITS = ("cnst", "poly1", "poly2", "pow", "hill", "gnls", "exp2", "exp3", "exp4", "exp5")
+
+
+def _ac50_context(
+    method: str, activity: str, hitcall: float, ac50: float | None,
+    concentrations: Sequence[float], responses: Sequence[float],
+) -> str:
+    if method == "cnst" or min(responses) == max(responses):
+        ac50_context = "Flat curve. A half-maximal concentration cannot be established."
+    elif hitcall == 0:
+        ac50_context = "The native continuous hitcall is zero."
+    elif ac50 is None:
+        ac50_context = "The source supplied no AC50."
+    elif not min(concentrations) <= ac50 <= max(concentrations):
+        ac50_context = "The fitted AC50 is outside the measured concentration range."
+    else:
+        ac50_context = "The fitted half-maximal concentration is within the measured range."
+    if activity == "inactive" and ac50 is not None:
+        ac50_context = (
+            "The source classified this series as inactive. This AC50 is a curve parameter only. " + ac50_context
+        )
+    elif activity == "unknown" and ac50 is not None:
+        ac50_context += " The source supplied no binary activity call."
+    return ac50_context
+
+
+def tcplfit2_values(report: Mapping) -> dict:
+    """Check a saved fit before projecting its fields or using its supplied activity call."""
+    def numeric(value: object) -> bool:
+        return (type(value) is int and value.bit_length() <= 63) or (type(value) is float and math.isfinite(value))
+
+    def limits(pair: object) -> bool:
+        return isinstance(pair, list) and len(pair) == 2 and all(map(numeric, pair))
+
+    assay, activity = report.get("assay_id"), report.get("source_activity_call")
+    fit, score, ac50 = report.get("fit_method"), report.get("hitcall"), report.get("ac50")
+    conc, resp = report.get("concentration_range"), report.get("response_range")
+    n, distinct = report.get("observations"), report.get("distinct_concentrations")
+    above = report.get("observations_over_cutoff")
+    if (not isinstance(assay, str) or not 0 < len(assay) <= 256 or not assay.isprintable() or assay.strip() != assay
+            or fit not in _TCPL_FITS or activity not in ("active", "inactive", "unknown")
+            or not numeric(score) or not 0 <= score <= 1 or not numeric(report.get("response_cutoff"))
+            or not all(type(k) is int for k in (n, distinct, above)) or not 2 <= distinct <= n < 2**63
+            or not 0 <= above <= n or report.get("concentration_unit") not in _TCPL_UNITS
+            or not limits(conc) or not 0 <= conc[0] < conc[1] or not limits(resp) or resp[0] > resp[1]
+            or "ac50" not in report or (ac50 is not None and (not numeric(ac50) or ac50 < 0))
+            or report.get("ac50_context") != _ac50_context(fit, activity, score, ac50, conc, resp)):
+        return {}
+    return {k: report[k] for k in (
+        "assay_id", "source_activity_call", "fit_method", "hitcall", "observations", "distinct_concentrations",
+        "observations_over_cutoff", "response_cutoff", "response_range", "concentration_range", "concentration_unit",
+        "ac50", "ac50_context",
+    )}
+
+
 def _tcpl_settings(directory: Path, manifest: dict) -> None:
     _setting(manifest, "assay_id")
-    if _setting(manifest, "concentration_unit") not in {"M", "mM", "uM", "µM", "μM", "nM", "pM"}:
+    if _setting(manifest, "concentration_unit") not in _TCPL_UNITS:
         raise InputError("Supply the concentration unit used for this curve.")
 
 
@@ -97,27 +153,12 @@ def tcplfit2(directory: Path, manifest: dict) -> dict:
         return {"status": "untested", "blocker": "tcplfit2 could not select a fitted model.", "assay_id": assay,
                 "source_activity_call": activity,
                 "observations": len(responses), "distinct_concentrations": len(set(concentrations))}
-    if method not in {"cnst", "poly1", "poly2", "pow", "hill", "gnls", "exp2", "exp3", "exp4", "exp5"}:
+    if method not in _TCPL_FITS:
         raise InputError("Unsupported or missing tcplfit2 fit method.")
     ac50 = None if row["ac50"].strip() in {"", "NA", "NaN"} else _number(row["ac50"])
     if ac50 is not None and ac50 < 0:
         raise InputError("The native AC50 concentration must be nonnegative.")
-    if method == "cnst" or min(responses) == max(responses):
-        ac50_context = "Flat curve. A half-maximal concentration cannot be established."
-    elif hitcall == 0:
-        ac50_context = "The native continuous hitcall is zero."
-    elif ac50 is None:
-        ac50_context = "The source supplied no AC50."
-    elif not min(concentrations) <= ac50 <= max(concentrations):
-        ac50_context = "The fitted AC50 is outside the measured concentration range."
-    else:
-        ac50_context = "The fitted half-maximal concentration is within the measured range."
-    if activity == "inactive" and ac50 is not None:
-        ac50_context = (
-            "The source classified this series as inactive. This AC50 is a curve parameter only. " + ac50_context
-        )
-    elif activity == "unknown" and ac50 is not None:
-        ac50_context += " The source supplied no binary activity call."
+    ac50_context = _ac50_context(method, activity, hitcall, ac50, concentrations, responses)
     return {
         "status": "reported", "assay_id": assay, "fit_method": method, "hitcall": hitcall,
         "source_activity_call": activity,
@@ -140,13 +181,8 @@ def _copairs_settings(directory: Path, manifest: dict) -> None:
         raise InputError("Supply 1 to 512 distinct numeric feature column names separate from profile identifiers.")
 
 
-def copairs(directory: Path, manifest: dict) -> dict:
-    """Calculate cross-plate replicate retrieval at one specified assay condition."""
-    import numpy as np
-    import pandas as pd
-    from copairs import map as profile_map
-    from copairs.matching import UnpairedException
-
+def _copairs_inputs(directory: Path, manifest: dict) -> tuple[list[dict], list[list[float]]]:
+    """Validate the selected table without loading the scoring backend."""
     _copairs_settings(directory, manifest)
     features, condition = manifest["feature_columns"], manifest["condition_id"]
     metadata, vectors = [], []
@@ -166,13 +202,26 @@ def copairs(directory: Path, manifest: dict) -> dict:
             raise InputError("Cosine retrieval requires finite, nonzero profile vectors.")
         vectors.append([v / norm for v in vector])
         metadata.append({key: row[key] for key in _PROFILE_IDS})
+    plates = {row["plate_id"] for row in metadata if row["candidate_id"] == manifest["candidate_id"]}
+    if len(plates) < 2 or len({row["candidate_id"] for row in metadata}) < 2:
+        raise InputError("Need candidate replicates on distinct plates and a comparison treatment.")
+    if all(vector == vectors[0] for vector in vectors):
+        raise InputError("All selected profiles have the same direction; cosine similarity cannot rank them.")
+    return metadata, vectors
+
+
+def copairs(directory: Path, manifest: dict) -> dict:
+    """Calculate cross-plate replicate retrieval at one specified assay condition."""
+    import numpy as np
+    import pandas as pd
+    from copairs import map as profile_map
+    from copairs.matching import UnpairedException
+
+    metadata, vectors = _copairs_inputs(directory, manifest)
+    features, condition = manifest["feature_columns"], manifest["condition_id"]
     meta = pd.DataFrame(metadata, columns=_PROFILE_IDS)
     target = meta[meta["candidate_id"] == manifest["candidate_id"]]
-    if target["plate_id"].nunique() < 2 or meta["candidate_id"].nunique() < 2:
-        raise InputError("Need candidate replicates on distinct plates and a comparison treatment.")
     matrix = np.asarray(vectors)
-    if np.all(matrix == matrix[0]):
-        raise InputError("All selected profiles have the same direction; cosine similarity cannot rank them.")
     try:
         scored = profile_map.average_precision(
             meta, matrix, pos_sameby=["candidate_id"], pos_diffby=["plate_id"],
@@ -205,11 +254,8 @@ def _thunor_settings(directory: Path, manifest: dict) -> None:
         raise InputError("Supply the exact drug1 label of the zero-dose controls.")
 
 
-def thunor(directory: Path, manifest: dict) -> dict:
-    """Calculate per-well DIP rates from matched single-agent Vanderbilt HTS measurements."""
-    from thunor.dip import dip_rates
-    from thunor.io import PlateFileParseException, read_vanderbilt_hts
-
+def _thunor_inputs(directory: Path, manifest: dict) -> tuple[io.StringIO, dict[str, int], list[int]]:
+    """Validate the selected wells and controls without fitting growth rates."""
     _thunor_settings(directory, manifest)
     plate, line = manifest["plate_id"], manifest["cell_line"]
     dose = float(manifest["concentration_molar"])
@@ -263,11 +309,21 @@ def thunor(directory: Path, manifest: dict) -> dict:
     if not all(counts.values()) or any(len(t) < 2 for t in timepoints.values()):
         raise InputError("Need a treated well and a matched zero-dose control with repeated counts for each.")
     raw.seek(0)
+    return raw, counts, [len(times) for times in timepoints.values()]
+
+
+def thunor(directory: Path, manifest: dict) -> dict:
+    """Calculate per-well DIP rates from matched single-agent Vanderbilt HTS measurements."""
+    from thunor.dip import dip_rates
+    from thunor.io import PlateFileParseException, read_vanderbilt_hts
+
+    raw, counts, lengths = _thunor_inputs(directory, manifest)
+    plate, line = manifest["plate_id"], manifest["cell_line"]
+    dose = float(manifest["concentration_molar"])
     try:
         controls, treated = dip_rates(read_vanderbilt_hts(raw, sep="\t"))
     except (PlateFileParseException, ValueError, KeyError, IndexError, ArithmeticError):
         raise InputError("Thunor could not fit these Vanderbilt HTS measurements.") from None
-    lengths = [len(times) for times in timepoints.values()]
     output = {
         "status": "reported", "cell_line": line, "plate_id": plate, "concentration_molar": dose,
         "timepoints_per_well_range": [min(lengths), max(lengths)], "two_timepoint_wells": lengths.count(2),

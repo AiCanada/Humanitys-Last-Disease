@@ -207,6 +207,11 @@ def measure(raw: bytes) -> dict:
         clash_blocker = _inspect(hierarchy)
     except MolProbityWorkerError as error:
         return {"blocker": str(error)}
+    except RuntimeError as error:
+        # CCTBX may include an atom record after this diagnostic. Never forward that text.
+        if str(error).startswith("atom B-factor does not fit into F6.2 format:"):
+            return {"blocker": "molprobity_b_factor_format"}
+        return {"blocker": "molprobity_structure_invalid"}
     except Exception:
         return {"blocker": "molprobity_structure_invalid"}
     return {"provider": PROVIDER, "metrics": {

@@ -22,6 +22,31 @@ def _values(directory, scope=None):
             for row in history.latest(directory, scope)}
 
 
+@pytest.mark.parametrize("scope", [None, "a" * 24])
+def test_complete_catalogue_fits_and_reopens_alongside_legacy_receipts(tmp_path, scope):
+    assert len(set(history._METHOD_BITS)) == len(history._METHOD_BITS)
+    assert history.BY_KEY.keys() <= set(history._METHOD_BITS)
+    values = {key: index for index, key in enumerate(history.BY_KEY)}
+    history.save(tmp_path, scope, [_row(key, value) for key, value in values.items()])
+    folder = tmp_path / history._DIRECTORY
+    compact, = folder.iterdir()
+    assert "-~" in compact.name and len(compact.name.encode()) < 230
+    assert _values(tmp_path, scope) == values
+    history.save(tmp_path, scope, [_row("pknca", -1)])
+    assert list(folder.glob("*-pknca.json"))
+    assert _values(tmp_path, scope) == {**values, "pknca": -1}
+    saved = json.loads(compact.read_text(encoding="utf8"))
+    saved["results"].pop()
+    compact.write_text(json.dumps(saved), encoding="utf8")
+    assert _values(tmp_path, scope) == {"pknca": -1}
+
+
+def test_compact_index_preserves_original_positions_and_rejects_unknown_bits():
+    assert history._method_keys("~901") == ["cellgemma", "pknca", "tcplfit2"]
+    assert history._method_keys("~" + "f" * 64) == []
+    assert history._method_keys("copairs+pknca") == ["copairs", "pknca"]
+
+
 def test_receipts_preserve_unselected_results_and_separate_candidate_scopes(tmp_path):
     scope = "0" * 24
     history.save(tmp_path, None, [_row("pknca", 1), _row("thunor", 2), _row("other_method", 99)])

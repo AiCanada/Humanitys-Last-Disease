@@ -5,10 +5,12 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 import os
+import re
 import sqlite3
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from importlib.util import find_spec
@@ -21,6 +23,10 @@ METHOD_ID = tox21_reference.KEY
 CANDIDATES_FILE = "ligand_candidates.tsv"
 _INSTALL = "Install the verified Tox21 assay-interference reference with scripts/install_tox21_interference.py."
 _CORRUPT = "The local Tox21 reference failed verification. Reinstall the reference before screening."
+_UNSPECIFIED_STEREO = (
+    "Some stereochemistry is unspecified in the matched structures. "
+    "The observations apply only to the form recorded by the source."
+)
 _verified_file: tuple[tuple, bytes] | None = None
 
 
@@ -70,8 +76,7 @@ def prepare(directory: Path, candidate: str | None = None) -> Nomination:
         raise InputError("The selected candidate requires a supported molecular graph in SMILES.")
     stereo = Chem.FindPotentialStereo(Chem.MolFromSmiles(key))
     unspecified = any(center.specified != Chem.StereoSpecified.Specified for center in stereo)
-    note = ("Some stereochemistry is unspecified in the matched structures. "
-            "The observations apply only to the form recorded by the source.") if unspecified else None
+    note = _UNSPECIFIED_STEREO if unspecified else None
     return Nomination(row[0], key, hashlib.sha256(raw).hexdigest(), note)
 
 
@@ -151,6 +156,95 @@ def installed() -> bool:
             return True
     except (ImportError, OSError, ValueError, TypeError, sqlite3.Error):
         return False
+
+
+def has_observations(nomination: Nomination) -> bool:
+    """Check exact-form coverage in the verified index without fetching outcomes."""
+    try:
+        with _reference(for_lookup=True) as connection:
+            return connection.execute(
+                "SELECT 1 FROM samples AS s JOIN observations AS o ON s.sid=o.sid "
+                "WHERE s.structure_key=? LIMIT 1", (nomination.structure,),
+            ).fetchone() is not None
+    except (ImportError, OSError, ValueError, TypeError, sqlite3.Error):
+        return False
+
+
+def _valid_replicates(rows: object) -> bool:
+    """Validate the optional deposited fields without using a fit to infer a call."""
+    if not isinstance(rows, list):
+        return False
+    last = 0
+    for row in rows:
+        if (not isinstance(row, Mapping) or len(row) < 2 or type(row.get("replicate")) is not int
+                or not last < row["replicate"] < 2**63):
+            return False
+        last = row["replicate"]
+        for key, value in row.items():
+            if key in ("potency_um", "curve_class", "efficacy_pct"):
+                if (type(value) not in (int, float) or (type(value) is int and value.bit_length() > 63)
+                        or not math.isfinite(value)):
+                    return False
+            elif key in ("phenotype", "curve_description", "analysis_comment"):
+                if not isinstance(value, str) or not value:
+                    return False
+            elif key != "replicate":
+                return False
+    return True
+
+
+def valid_record(record: Mapping) -> bool:
+    """Check the pinned source and the complete sample-by-condition partition in a saved receipt."""
+    name = record.get("candidate_id")
+    inputs = record.get("input_sha256")
+    version = record.get("rdkit_version")
+    if (record.get("method") != METHOD_ID or record.get("operation") != "native_result_reader"
+            or "blocker" in record or record.get("candidate_scope_unverified") or "manifest_sha256" in record
+            or not isinstance(name, str) or not ligand_admet.valid_candidate_id(name)
+            or record.get("example_id", name) != name
+            or ("identity_note" in record and record["identity_note"] != _UNSPECIFIED_STEREO)
+            or record.get("reference_version") != tox21_release.RELEASE
+            or not isinstance(version, str) or version not in tox21_release.INDEX_CONTENT_SHA256
+            or record.get("reference_content_sha256") != tox21_release.INDEX_CONTENT_SHA256[version]
+            or not isinstance(inputs, Mapping) or inputs.keys() != {CANDIDATES_FILE}
+            or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v)
+                   for v in (inputs[CANDIDATES_FILE], record.get("candidate_structure_sha256")))):
+        return False
+    samples = record.get("matched_sample_ids")
+    conditions = record.get("conditions")
+    pins = tox21_release.ASSAY_PINS
+    if (pins.keys() != tox21_reference.ASSAYS.keys() or not isinstance(samples, list) or not samples
+            or len(samples) > sum(pin[3] for pin in pins.values())
+            or any(type(s) is not int or not 0 < s < 2**63 for s in samples)
+            or sorted(set(samples)) != samples or not isinstance(conditions, list)
+            or len(conditions) != len(tox21_reference.ASSAYS) or type(record.get("total_conditions")) is not int
+            or record["total_conditions"] != len(conditions) or type(record.get("observed_conditions")) is not int):
+        return False
+    observed = 0
+    partial = False
+    for condition, (aid, label) in zip(conditions, tox21_reference.ASSAYS.items(), strict=True):
+        digest, _, revision, row_count = pins[aid]
+        if (not isinstance(condition, Mapping) or type(condition.get("aid")) is not int or condition["aid"] != aid
+                or condition.get("label") != label or condition.get("revision") != revision
+                or condition.get("source_sha256") != digest):
+            return False
+        rows, missing = condition.get("observations"), condition.get("missing_sample_ids")
+        if (not isinstance(rows, list) or len(rows) > row_count or not isinstance(missing, list)
+                or len(rows) + len(missing) != len(samples) or any(type(s) is not int for s in missing)):
+            return False
+        present = []
+        for row in rows:
+            if (not isinstance(row, Mapping) or type(row.get("sid")) is not int
+                    or row.get("outcome") not in ("Active", "Inactive", "Inconclusive")
+                    or not _valid_replicates(row.get("replicates"))):
+                return False
+            present.append(row["sid"])
+        if sorted(present + missing) != samples:
+            return False
+        observed += bool(rows)
+        partial |= bool(missing)
+    return (observed > 0 and observed == record["observed_conditions"]
+            and record.get("status") == ("partial" if partial else "reported"))
 
 
 def _lookup(nomination: Nomination) -> dict:

@@ -160,8 +160,17 @@ def _record() -> dict:
 
 
 def _nomination_result(nomination: Nomination, rows: list[dict], blocker: str | None) -> dict:
-    scored = sum(row["status"] == "reported" for row in rows)
-    result = {"candidate_id": nomination.candidate_id, "input_smiles": nomination.smiles, "scaffolds": rows}
+    # Rebuild the publisher's per-scaffold bands from validated scores on both live and saved reads.
+    scaffolds = []
+    scored = 0
+    for row in rows:
+        if row["status"] == "reported":
+            scored += 1
+            score = row["pscore"]
+            band = "low" if score < 100 else "moderate" if score < 300 else "high"
+            row = {**row, "pscore_band": band}
+        scaffolds.append(row)
+    result = {"candidate_id": nomination.candidate_id, "input_smiles": nomination.smiles, "scaffolds": scaffolds}
     if scored:
         return {**result, "status": "complete" if scored == len(rows) else "partial"}
     return {
@@ -219,11 +228,13 @@ def _saved_rows(value: object) -> list[dict]:
             raise BadappleError("badapple2_invalid_report")
         entry = {"scafsmi": key, "status": status}
         if status in ("unscored", "reported"):
-            fields = {name: row.get(name) for name in _FIELDS}
+            if not _FIELDS.issubset(row):
+                raise BadappleError("badapple2_invalid_report")
+            fields = {name: row[name] for name in _FIELDS}
             if not _valid_measurement(fields) or (status == "unscored") != (fields["pscore"] is None):
                 raise BadappleError("badapple2_invalid_report")
             entry.update(fields)
-        elif status not in ("not_in_corpus", "ambiguous"):
+        elif status not in ("not_in_corpus", "ambiguous") or not _FIELDS.isdisjoint(row):
             raise BadappleError("badapple2_invalid_report")
         rows[key] = entry
     return [rows[key] for key in sorted(rows)]
@@ -243,7 +254,8 @@ def report_view(raw: object) -> dict:
     if not isinstance(samples, list) or not 0 < len(samples) <= badapple2_runtime.MAX_CANDIDATES:
         return invalid
     scope = raw.get("input_scope")
-    if not ligand_inputs.valid_saved_smiles_scope(scope, samples):
+    if ("blocker" in raw or raw.get("candidate_scope_unverified")
+            or not ligand_inputs.valid_saved_smiles_scope(scope, samples)):
         return invalid
 
     result = []
@@ -261,7 +273,10 @@ def report_view(raw: object) -> dict:
             rows = _saved_rows(row.get("scaffolds"))
             if rows and (not name or not smiles):
                 return invalid
-            evidence = _nomination_result(Nomination(name, smiles), rows, row_blocker)
+            # When a lookup returned scaffolds, the rows alone determine the no-score blocker.
+            if not rows and row_blocker == "badapple2_no_scored_scaffolds":
+                return invalid
+            evidence = _nomination_result(Nomination(name, smiles), rows, None if rows else row_blocker)
             if evidence["status"] != row.get("status") or evidence.get("blocker") != row_blocker:
                 return invalid
             result.append(evidence)
@@ -270,4 +285,14 @@ def report_view(raw: object) -> dict:
     counts = Counter(row["candidate_id"] for row in result)
     if any(row["scaffolds"] and counts[row["candidate_id"]] != 1 for row in result):
         return invalid
-    return _finish({**report, "input_scope": scope}, result)
+    view = _finish({**report, "input_scope": scope}, result)
+    if raw.get("status") != view["status"]:
+        return invalid
+    if "lookup_sha256" in raw:
+        from rfproteina.disease.screen_assays import lookup_digest
+
+        digest = lookup_digest(METHOD, scope, result)
+        if raw["lookup_sha256"] != digest or raw.get("corpus_provenance") != report["corpus_provenance"]:
+            return invalid
+        view["lookup_sha256"] = digest
+    return view

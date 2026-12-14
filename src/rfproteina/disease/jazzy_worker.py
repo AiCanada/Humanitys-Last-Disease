@@ -32,6 +32,7 @@ EMBEDDING_SEED = 11
 EMBEDDING_ATTEMPTS = 64
 MMFF_ITERATIONS = 200
 READY = "jazzy-ready"
+UNSUPPORTED_CANDIDATE = "jazzy_worker_unsupported_candidate"
 GEOMETRY_UNAVAILABLE = "jazzy_geometry_unavailable"
 CALCULATION_FAILED = "jazzy_calculation_failed"
 RESULT_FIELDS = frozenset(
@@ -103,6 +104,10 @@ def _requests(raw: bytes) -> list[str]:
     return smiles
 
 
+class _UnsupportedCandidateError(ValueError):
+    """The isolated parser can disagree with the host about input eligibility."""
+
+
 def _geometry(smiles: str) -> Mol | None:
     import numpy as np
     from rdkit import Chem
@@ -127,10 +132,10 @@ def _geometry(smiles: str) -> Mol | None:
         )
         or any(stereo.specified != Chem.StereoSpecified.Specified for stereo in Chem.FindPotentialStereo(molecule))
     ):
-        return None
+        raise _UnsupportedCandidateError
     molecule = Chem.AddHs(molecule)
     if molecule.GetNumAtoms() > 160:
-        return None
+        raise _UnsupportedCandidateError
     parameters = rdDistGeom.ETDG()
     parameters.randomSeed = EMBEDDING_SEED
     parameters.maxIterations = EMBEDDING_ATTEMPTS
@@ -202,8 +207,10 @@ def _row(smiles: str) -> dict[str, str | float]:
 
     try:
         molecule = _geometry(smiles)
+    except _UnsupportedCandidateError:
+        return {"blocker": UNSUPPORTED_CANDIDATE}
     except (ArithmeticError, RuntimeError, ValueError):
-        molecule = None
+        return {"blocker": CALCULATION_FAILED}
     if molecule is None:
         return {"blocker": GEOMETRY_UNAVAILABLE}
     try:

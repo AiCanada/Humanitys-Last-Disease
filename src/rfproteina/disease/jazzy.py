@@ -17,7 +17,10 @@ _MAX_CANDIDATES = 32
 _HASH = re.compile(r"[a-f0-9]{64}")
 _ENERGIES = ("hydration_kj_mol", "apolar_kj_mol", "polar_kj_mol", "interaction_kj_mol")
 _STRENGTHS = ("ch_donor_strength", "xh_donor_strength", "acceptor_strength")
-_ROW_BLOCKERS = frozenset({"jazzy_unsupported_candidate", "jazzy_geometry_unavailable", "jazzy_calculation_failed"})
+_ROW_BLOCKERS = frozenset({
+    "jazzy_unsupported_candidate", jazzy_worker.UNSUPPORTED_CANDIDATE,
+    jazzy_worker.GEOMETRY_UNAVAILABLE, jazzy_worker.CALCULATION_FAILED,
+})
 BLOCKERS = frozenset(
     {
         "jazzy_candidates_unreadable",
@@ -154,8 +157,9 @@ def screen_run(directory: Path, candidate: str | None = None) -> dict:
                 raise JazzyError("jazzy_invalid_report")
             base = {"candidate_id": name, "candidate_sha256": digest}
             if row.keys() == {"blocker"} and row["blocker"] in (
-                "jazzy_geometry_unavailable",
-                "jazzy_calculation_failed",
+                jazzy_worker.GEOMETRY_UNAVAILABLE,
+                jazzy_worker.CALCULATION_FAILED,
+                jazzy_worker.UNSUPPORTED_CANDIDATE,
             ):
                 rows.append({**base, "status": "untested", "blocker": row["blocker"]})
             elif row.keys() == {*_ENERGIES, *_STRENGTHS}:
@@ -189,6 +193,7 @@ def report_view(raw: object) -> dict:
     if (
         not ligand_inputs.valid_saved_smiles_scope(scope, source)
         or not 0 < len(source) <= _MAX_CANDIDATES
+        or raw.get("candidate_scope_unverified")
     ):
         return invalid
     rows = []
@@ -204,11 +209,17 @@ def report_view(raw: object) -> dict:
             names.add(name)
             row_status, row_blocker, digest = (row.get(field) for field in ("status", "blocker", "candidate_sha256"))
             result = {"candidate_id": name, "status": row_status}
+            if row.get("candidate_scope_unverified") or row.get("example_id", name) != name:
+                return invalid
             if row_blocker != "jazzy_unsupported_candidate":
                 if not isinstance(digest, str) or not _HASH.fullmatch(digest):
                     return invalid
                 result["candidate_sha256"] = digest
+            elif "candidate_sha256" in row:
+                return invalid
             if row_status == "untested" and isinstance(row_blocker, str) and row_blocker in _ROW_BLOCKERS:
+                if any(key in row for key in jazzy_worker.RESULT_FIELDS):
+                    return invalid
                 result["blocker"] = row_blocker
             elif row_status == "predicted" and "blocker" not in row:
                 result.update(_measures(row))

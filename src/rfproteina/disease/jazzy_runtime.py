@@ -31,7 +31,9 @@ _INTEGRITY = "jazzy_runtime_integrity"
 _TIMEOUT = "jazzy_timeout"
 _FAILURE = "jazzy_provider_failure"
 _OUTPUT = "jazzy_output_unreadable"
-_ROW_BLOCKERS = frozenset({jazzy_worker.GEOMETRY_UNAVAILABLE, jazzy_worker.CALCULATION_FAILED})
+_ROW_BLOCKERS = frozenset({
+    jazzy_worker.GEOMETRY_UNAVAILABLE, jazzy_worker.CALCULATION_FAILED, jazzy_worker.UNSUPPORTED_CANDIDATE,
+})
 BLOCKERS = frozenset({_UNAVAILABLE, _INTEGRITY, _TIMEOUT, _FAILURE, _OUTPUT, *_ROW_BLOCKERS})
 _RECEIPT = "install-receipt.json"
 _MAX_RECEIPT_BYTES = 4096

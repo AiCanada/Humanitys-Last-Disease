@@ -24,7 +24,9 @@ from __future__ import annotations
 import csv
 import math
 import os
+import re
 import statistics
+import sys
 import tempfile
 from collections import Counter
 from collections.abc import Mapping
@@ -40,6 +42,7 @@ from rfproteina.disease.ligand_safety import (
     PanelMeasurements,
     SafetyBackendUnavailableError,
     _inchikey,
+    exact_axes,
     to_toxicology_rows,
 )
 from rfproteina.disease.limits import USER_AGENT
@@ -181,7 +184,7 @@ def measured_nm_from_octant(smiles: str, subset: Path) -> PanelMeasurements:
     other nine panel axes stay untested: this release does not measure them.
     """
     inchikey = _inchikey(smiles)
-    values, batch_notes = _matching_nanomolar(subset, inchikey)
+    values, batch_notes, conversions = _matching_nanomolar(subset, inchikey)
     value = statistics.median(values) if values else None
     note = f"median_of_{len(values)}_nM_readings" if values else "ligand_not_in_octant_cyp3a4"
     if batch_notes:
@@ -201,6 +204,8 @@ def measured_nm_from_octant(smiles: str, subset: Path) -> PanelMeasurements:
         target=OCTANT_ACCESSION if value is not None else "",
     ).as_record()
     reading["standard_type"] = "IC50"
+    if values and len(conversions) == len(values):
+        reading["conversions"] = conversions
     notes = [
         "CYP3A4_pIC50 was converted to nM with 10**(9-pIC50) before this reading was stored",
         "CYP2J2 is in the same Octant release and is not a panel axis",
@@ -215,6 +220,47 @@ def measured_nm_from_octant(smiles: str, subset: Path) -> PanelMeasurements:
         method=OCTANT_METHOD,
         notes=tuple(notes),
     )
+
+
+def octant_readings(sample: Mapping) -> list[tuple[str, Mapping]]:
+    """Replay only a complete, attributed Octant median on the program's nM scale."""
+    axes = exact_axes(sample, OCTANT_METHOD, (OCTANT_AXIS,))
+    row = axes.get(OCTANT_AXIS)
+    if not isinstance(row, Mapping):
+        return []
+    expected = {
+        "axis": OCTANT_AXIS, "target": OCTANT_ACCESSION, "standard_type": "IC50", "source": OCTANT_CURATION,
+        "relation": "=", "unit": "nM", "panel_cut_nm": panel_cut(OCTANT_AXIS),
+        "threshold_source": panel_cut_source(OCTANT_AXIS), "chembl_target": "", "activity_ids": [],
+    }
+    entries = row.get("conversions")
+    count, value = row.get("n_values"), row.get("value_nm")
+    if (set(row) != expected.keys() | {"note", "n_values", "value_nm", "conversions"}
+            or any(row[k] != v for k, v in expected.items())
+            or not isinstance(entries, list) or not entries or type(count) is not int or count != len(entries)
+            or type(value) not in (int, float) or not 0 < value <= sys.float_info.max
+            or not isinstance(row["note"], str) or not row["note"].startswith(f"median_of_{count}_nM_readings")):
+        return []
+    stored, original = [], []
+    for entry in entries:
+        if not isinstance(entry, Mapping) or set(entry) != {"pic50", "nm"}:
+            return []
+        pic50, nm = entry["pic50"], entry["nm"]
+        if type(pic50) not in (int, float) or type(nm) not in (int, float) or not 0 < nm <= sys.float_info.max:
+            return []
+        try:
+            converted = pic50_to_nm(pic50)
+        except (ValueError, OverflowError):
+            return []
+        # Older subsets rounded to six significant digits. Never let rounding flip a decision.
+        if nm not in (converted, float(format(converted, ".6g"))):
+            return []
+        stored.append(nm)
+        original.append(converted)
+    cut = panel_cut(OCTANT_AXIS)
+    if statistics.median(stored) != value or (statistics.median(original) <= cut) != (value <= cut):
+        return []
+    return [(OCTANT_AXIS, row)]
 
 
 def installed_subset() -> Path | None:
@@ -298,6 +344,8 @@ def _convert(inhibition: Path) -> tuple[list[tuple[str, ...]], int, Counter[str]
     with inhibition.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         names = reader.fieldnames or []
+        if len(names) != len(set(names)):
+            raise SafetyBackendUnavailableError("octant_inhibition_duplicate_columns")
         if _PIC50 not in names:
             raise SafetyBackendUnavailableError(f"column_absent:{_PIC50}")
         for column in _NEEDED:
@@ -353,7 +401,7 @@ def _convert(inhibition: Path) -> tuple[list[tuple[str, ...]], int, Counter[str]
                     smiles,
                     OCTANT_AXIS,
                     OCTANT_ACCESSION,
-                    format(nanomolar, ".6g"),
+                    repr(nanomolar),
                     "=",
                     "IC50",
                     "1",
@@ -381,11 +429,33 @@ def _source(batch: str, pic50: float, activity: str, direction: str) -> str:
     return "; ".join(parts)
 
 
-def _matching_nanomolar(subset: Path, inchikey: str) -> tuple[list[float], list[str]]:
+def _source_pic50(row: Mapping[str, str], inchikey: str) -> float | None:
+    """Older tables without a verifiable conversion remain viewable in manual mode."""
+    licence = OCTANT_LICENCE if row["curation"] == OCTANT_CURATION else "CC BY 4.0"
+    source = (row.get("source") or "").removeprefix(f"Octant; {licence}; ")
+    if source == row.get("source") or not row.get("smiles"):
+        return None
+    match = re.fullmatch(
+        r"(?:[^;]+; )?CYP3A4_pIC50=([^ ;]+) converted with 10\*\*\(9-pIC50\)"
+        r"(?:; activity=[^;]+)?(?:; direction=[^;]+)?", source,
+    )
+    if not match:
+        return None
+    try:
+        value = float(match[1])
+        if math.isfinite(value) and _inchikey(row["smiles"]) == inchikey:
+            return value
+    except (ValueError, LigandUnreadableError):
+        pass
+    return None
+
+
+def _matching_nanomolar(subset: Path, inchikey: str) -> tuple[list[float], list[str], list[dict]]:
     if not subset.is_file():
         raise SafetyBackendUnavailableError(f"octant_subset_not_found:{subset}")
     values: list[float] = []
     notes: list[str] = []
+    conversions = []
     with subset.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         names = reader.fieldnames or []
@@ -406,15 +476,18 @@ def _matching_nanomolar(subset: Path, inchikey: str) -> tuple[list[float], list[
                 raise SafetyBackendUnavailableError("octant_subset_measurement_mismatch")
             try:
                 value = float((row.get("affinity_nanomolar") or "").strip())
-            except ValueError:
-                continue
+            except ValueError as error:
+                raise SafetyBackendUnavailableError("octant_subset_concentration_invalid") from error
             if not math.isfinite(value) or value <= 0:
                 raise SafetyBackendUnavailableError("octant_subset_concentration_invalid")
             values.append(value)
+            pic50 = _source_pic50(row, inchikey)
+            if pic50 is not None:
+                conversions.append({"pic50": pic50, "nm": value})
             source = (row.get("source") or "").strip()
             if source:
                 notes.append(source if row["curation"] == OCTANT_CURATION else f"original table attribution: {source}")
-    return values, notes
+    return values, notes, conversions
 
 
 def _download(url: str, timeout_s: int) -> bytes:

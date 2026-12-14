@@ -36,6 +36,7 @@ from rfproteina.disease import (
     ligand_dili,
     ligand_microsomal_clearance,
     ligand_solubility,
+    local_screens,
     molprobity_geometry,
     openantigens,
     p2rank,
@@ -363,7 +364,8 @@ METHODS += tuple(
         screen.key, screen.label, screen.kinds, screen.picker_inputs,
         getattr(screen, "workload", "Local result reader" if screen.operation == "native_result_reader"
                 else "Local CPU calculation"),
-        screen.purpose, default=False, operation=screen.operation,
+        screen.purpose, default=getattr(screen, "default", screen.key in screen_criteria.PREPARED_CATALOGUE),
+        operation=screen.operation,
     )
     for screen in catalogue_methods.SCREENS
 )
@@ -457,7 +459,7 @@ METHODS += tuple(
         (),
         "CPU structure measurement" if source.key in screen_physical.METHODS else "Stored evidence review",
         _PURPOSES.get(source.key, "Review this producer's recorded observations for the selected candidate."),
-        source.priority,
+        source.priority or source.key in screen_criteria.RECORDED_REVIEWS,
         "structure_measurement" if source.key in screen_physical.METHODS else "recorded_evidence",
     )
     for source in screen_inventory.SOURCES
@@ -511,9 +513,13 @@ def _with_installation(choice: Choice, available: bool) -> Choice:
         required = catalogue.requirement if catalogue else _REQUIREMENTS.get(
             choice.method.key, "This method needs its software and supporting files."
         )
-        reason = f"This screen cannot run with the current setup. {required} {reason}"
+        if required != reason:
+            reason = f"This screen cannot run with the current setup. {required} {reason}"
+    # The recommended-mode draft assumes all providers are present. Recheck
+    # when it resolves installations as well as in a direct picker preview.
+    automatic = usable and (available or choice.method.key not in screen_criteria.RECORDED_REVIEWS)
     return replace(
-        choice, installed=usable, recommended=usable and choice.recommended,
+        choice, installed=usable, recommended=automatic and choice.recommended,
         producer_installed=available if recorded else None, reason=reason,
     )
 
@@ -686,6 +692,12 @@ def _input_requirement(directory: Path, method: Method, kind: str, example: str 
             detail = blocker.replace("_", " ").replace("msa", "MSA")
             return detail[0].upper() + detail[1:] + "."
         return blocker
+    if method.key in local_screens.BY_KEY:
+        try:
+            local_screens.BY_KEY[method.key].inputs(directory, example)
+        except InputError as exc:
+            return str(exc)
+        return None
     inputs = method.inputs
     if method.key == openantigens.METHOD_ID:
         return None  # The archived run or job can identify the target without a separate nomination.
@@ -705,7 +717,7 @@ def _input_requirement(directory: Path, method: Method, kind: str, example: str 
         fasta = directory / "protein_sol.fasta"
         if (fasta.exists() or fasta.is_symlink()) and not screen_inventory.Evidence.safe_table(fasta):
             return "The screen needs a readable protein_sol.fasta file to match the result to the sample."
-    if method.key in catalogue_methods.BY_KEY:
+    if method.key in catalogue_methods.BY_KEY and method.key not in screen_criteria.PREPARED_CATALOGUE:
         try:
             catalogue_methods.BY_KEY[method.key].inputs(directory, example)
         except InputError as exc:
@@ -799,7 +811,9 @@ def plan(
             source = screen_inventory.BY_KEY[method.key]
             if method.kinds and kind not in method.kinds:
                 missing = "Requires a " + " or ".join(method.kinds) + " candidate."
-            elif (coverage := evidence.coverage(source))["status"] == "recorded":
+            elif (coverage := evidence.coverage(
+                source, include_values=method.key in screen_criteria.RECORDED_REVIEWS,
+            ))["status"] == "recorded":
                 missing = None
                 if coverage.get("unmatched_observations") or coverage.get("candidate_scope_unverified"):
                     decision = screen_criteria.Decision(
@@ -809,6 +823,8 @@ def plan(
                     decision = screen_criteria.recorded_pose_checks(evidence, {c.example_id for c in candidates})
                 elif method.key == "stereochemistry":
                     decision = screen_criteria.recorded_stereochemistry(evidence)
+                elif method.key in screen_criteria.RECORDED_REVIEWS:
+                    decision = screen_criteria.recorded_review(evidence, coverage, method.purpose)
                 else:
                     total = sum(coverage[k] for k in ("sample_observations", "metric_cells", "attached_observations"))
                     noun = "observation" if total == 1 else "observations"
@@ -816,11 +832,17 @@ def plan(
                         True, method.default, f"{total} saved {noun} in this selection. {method.purpose}"
                     )
             else:
-                missing = "No saved result from this method could be matched to this selection."
+                missing = coverage.get("export_blocker") or (
+                    "No saved result from this method could be matched to this selection."
+                )
+                if method.key == "chembl_panel" and "activity_export" in coverage:
+                    missing = "No exact nM activity for this nomination in the supplied ChEMBL page."
         else:
             try:
                 missing = _input_requirement(directory, method, kind, example)
-                if missing is None and method.key == "qupkake":
+                if missing is None and method.key in screen_criteria.PREPARED_CATALOGUE:
+                    decision = screen_criteria.prepared_catalogue(method.key, evidence, _READ_LIMIT)
+                elif missing is None and method.key == "qupkake":
                     decision = screen_criteria.qupkake_nominations(directory, example, _READ_LIMIT)
                 elif missing is None and method.key == "sygma":
                     decision = screen_criteria.sygma_nominations(directory, example, _READ_LIMIT)

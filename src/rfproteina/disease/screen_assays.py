@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections import Counter
@@ -190,8 +191,17 @@ def _lookup(key: str, smiles: str) -> dict:
         else:
             panel = ligand_safety.measured_nm_from_bindingdb(smiles, default_subset())
         if any(r.get("value_nm") is not None or r.get("opinions") for r in panel.axes.values()):
-            return {"provider_method": panel.method, "unit": panel.unit, "axes": panel.axes}
+            result = {"provider_method": panel.method, "unit": panel.unit, "axes": panel.axes}
+            if key in EXACT_LOOKUPS and panel.inchikey:
+                result["inchikey_sha256"] = hashlib.sha256(panel.inchikey.encode("ascii")).hexdigest()
+            return result
     return {"blocker": "no_matching_reference_measurements"}
+
+
+def lookup_digest(method: str, scope: str, samples: list[dict]) -> str:
+    """Bind candidate names, exact identities and their study groups for saved-result replay."""
+    encoded = json.dumps([method, scope, samples], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
 
 
 def _ligand_rows(directory: Path, key: str, example: str | None) -> dict:
@@ -217,7 +227,7 @@ def _ligand_rows(directory: Path, key: str, example: str | None) -> dict:
         from rfproteina.disease.ligand_regressor import RegressorCorpusError
         from rfproteina.disease.ligand_safety import LigandUnreadableError, SafetyBackendUnavailableError
 
-        _, rows, problem = ligand_inputs.nominated_inputs(directory, "smiles", example)
+        scope, rows, problem = ligand_inputs.nominated_inputs(directory, "smiles", example)
         if problem:
             return {"method": key, "status": "untested", "blocker": problem}
 
@@ -273,7 +283,10 @@ def _ligand_rows(directory: Path, key: str, example: str | None) -> dict:
                 ValueError,
             ):
                 sample["blocker"] = "compound_or_reference_unreadable"
-    return _result_rows(key, samples)
+    result = _result_rows(key, samples)
+    if key in EXACT_LOOKUPS:
+        result.update(scope=scope, lookup_sha256=lookup_digest(key, scope, samples))
+    return result
 
 
 def _valid_nomination(smiles: str) -> bool:
@@ -340,33 +353,41 @@ def _bayesherg(directory: Path, example: str | None) -> dict:
 
 
 def supplied_panel(directory: Path) -> dict:
-    from rfproteina.disease.toxicology import measure_toxicology
+    from rfproteina.disease import ligand_admet, toxicology
 
-    _, rows, problem = ligand_inputs.nominated_inputs(directory, "smiles", None, max_bytes=16 * 1024 * 1024)
+    scope, rows, problem = ligand_inputs.bounded_smiles_candidates(directory, max_bytes=16 * 1024 * 1024, max_rows=1)
     smiles = None
-    if not problem and len(rows) == 1 and len(rows[0]) == 2 and rows[0][0] and _valid_nomination(rows[0][1]):
+    if (not problem and len(rows) == 1 and len(rows[0]) == 2 and ligand_admet.valid_candidate_id(rows[0][0])
+            and _valid_nomination(rows[0][1])):
         smiles = rows[0][1]
-    readings = measure_toxicology(directory, ligand_smiles=smiles)
+    readings = toxicology.measure_toxicology(directory, ligand_smiles=smiles)
     measured = 0
     complete = True
     attributable = bool(smiles)
-    for record in readings.values():
+    for axis, record in readings.items():
         opinions = record.get("opinions", [record])
-        values = [row for row in opinions if row.get("measurement") is not None]
+        values = [row for row in opinions if toxicology.judged_reading(axis, row)]
         measured += bool(values)
         attributable &= all(row.get("inchikey") and row.get("assay_source") and row.get("endpoint") for row in values)
-        complete &= all(row.get("measurement") is not None or row.get("blocker") == "toxicology_not_reported"
-                        for row in opinions)
-    return {
+        complete &= len(values) == len(opinions) or record.get("blocker") == "toxicology_not_reported"
+    result = {
         "method": "toxicology_table", "status": ("reported" if complete else "partial") if measured else "untested",
         "measured_axes": measured, "attributed_assays": bool(measured and attributable), "axes": readings,
     }
+    if result["attributed_assays"] and complete:
+        name = rows[0][0]
+        result.update(candidate_id=name, scope=scope, panel_sha256=toxicology.panel_digest(scope, name, readings))
+    return result
 
 
 def measure(directory: Path, key: str, example: str | None, *, expected_target: str | None = None) -> dict:
     screen_retirement.require_active((key,))
     if key == badapple2.METHOD_ID:
-        return badapple2.screen_run(directory, example)
+        result = badapple2.screen_run(directory, example)
+        if result["molecules"]:
+            # Bind the complete query, including the scaffold keys for which there was no match.
+            result["lookup_sha256"] = lookup_digest(result["method"], result["input_scope"], result["molecules"])
+        return result
     if key == "bayesherg":
         return _bayesherg(directory, example)
     if key == cellprofiler_stain.METHOD_ID:
@@ -406,6 +427,8 @@ def measure(directory: Path, key: str, example: str | None, *, expected_target: 
     if key in {"posebusters", "ligand_alerts"} or key in LOOKUPS or key in REGRESSORS:
         return _ligand_rows(directory, key, example)
     if key == "toxicology_table":
+        if example is not None:
+            raise ValueError("The supplied toxicology table belongs to the whole run.")
         return supplied_panel(directory)
     entry = inputs(directory, key)
     if example is not None and entry["candidate_id"] != example:

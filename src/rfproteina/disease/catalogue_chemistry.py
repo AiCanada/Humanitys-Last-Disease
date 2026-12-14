@@ -6,7 +6,7 @@ import csv
 import hashlib
 import math
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from importlib import metadata
 from importlib.util import find_spec
 from io import StringIO
@@ -24,6 +24,8 @@ _BIOGEN_FIELD = "LOG SOLUBILITY PH 6.8 (ug/mL)"
 _RANKS = tuple(f"formula_rank_{n}" for n in range(1, 6))
 _SUMMARY_COLUMNS = {"identifier", "mz", "rt", "adduct", "estimated_fdr", *_RANKS}
 _ELEMENTS = re.compile(r"(Br|Cl|Na|[CHFINKOPS])([1-9][0-9]{0,3})?")
+_MSBUDDY_VERSION = re.compile(r"\d{1,3}\.\d{1,3}(?:\.\d{1,3})?")
+_ADDUCT = re.compile(r"\[[0-9]*M[0-9A-Za-z+\-]*\][0-9]*[+-]")
 
 
 def _rdkit_installed() -> bool:
@@ -59,8 +61,8 @@ def _snapshot(directory: Path, manifest: dict, field: str, limit: int) -> bytes:
     return ligand_inputs.read_regular(path, limit, field, InputError)
 
 
-def _chembl_check(directory: Path, manifest: dict) -> dict:
-    from chembl_structure_pipeline import checker
+def _matched_mol_block(directory: Path, manifest: dict) -> tuple[bytes, str]:
+    """Verify the submitted drawing against the nomination before invoking the checker."""
     from rdkit import Chem
 
     nominated = _candidate_molecule(directory, manifest)
@@ -76,9 +78,19 @@ def _chembl_check(directory: Path, manifest: dict) -> dict:
     supplied = Chem.MolFromMolBlock(block)
     if supplied is None or supplied.GetStereoGroups() or Chem.MolToSmiles(supplied) != Chem.MolToSmiles(nominated):
         raise InputError("The MOL file could not be matched to the nominated molecular structure and stereochemistry.")
+    return raw, block
+
+
+def _chembl_check(directory: Path, manifest: dict) -> dict:
+    from chembl_structure_pipeline import checker
+
+    raw, block = _matched_mol_block(directory, manifest)
     findings = [{"penalty": int(penalty), "finding": message} for penalty, message in checker.check_molblock(block)]
+    counts = block.splitlines()[3].split()
+    file_format = counts[-1] if counts and counts[-1] in ("V2000", "V3000") else "unknown"
     return {
         "status": "reported", "package_version": metadata.version("chembl_structure_pipeline"),
+        "molfile_format": file_format,
         "molfile_sha256": hashlib.sha256(raw).hexdigest(), "issue_count": len(findings),
         "highest_penalty": max((issue["penalty"] for issue in findings), default=0), "issues": findings,
     }
@@ -154,13 +166,15 @@ def _biogen_solubility(directory: Path, manifest: dict) -> dict:
 def _validate_msbuddy(directory: Path, manifest: dict) -> None:
     _validate_nomination(directory, manifest)
     version = manifest.get("msbuddy_version")
-    if not isinstance(version, str) or not re.fullmatch(r"\d{1,3}\.\d{1,3}(?:\.\d{1,3})?", version):
+    if not isinstance(version, str) or not _MSBUDDY_VERSION.fullmatch(version):
         raise InputError("Record the numeric msbuddy release that produced the summary.")
 
 
 def _formula(value: str) -> tuple:
+    if not isinstance(value, str) or not 0 < len(value) <= 100:
+        raise InputError("Expected one molecular formula of up to 100 characters.")
     parts = _ELEMENTS.findall(value)
-    if not parts or len(value) > 100 or "".join(symbol + count for symbol, count in parts) != value:
+    if not parts or "".join(symbol + count for symbol, count in parts) != value:
         raise InputError("The formula contains unsupported elements, isotopes, charges or syntax.")
     if len({symbol for symbol, _ in parts}) != len(parts):
         raise InputError("The formula repeats an element.")
@@ -183,7 +197,7 @@ def _msbuddy_summary(directory: Path, manifest: dict) -> dict:
     data = _snapshot(directory, manifest, "summary_file", 8 * 1024 * 1024)
     row = _only_matching_row(_rows(data, "\t", _SUMMARY_COLUMNS), "identifier", manifest["candidate_id"])
     mz = _number(row["mz"])
-    if mz <= 0 or not re.fullmatch(r"\[[0-9]*M[0-9A-Za-z+\-]*\][0-9]*[+-]", row["adduct"]):
+    if mz <= 0 or not _ADDUCT.fullmatch(row["adduct"]):
         raise InputError("The feature lacks a positive precursor m/z or a recognizable ion adduct.")
     ranked: list[str] = []
     compositions = []
@@ -210,6 +224,43 @@ def _msbuddy_summary(directory: Path, manifest: dict) -> dict:
             raise InputError("The native estimated false discovery rate must be between zero and one.")
         result["top_formula_estimated_fdr"] = fdr
     return result
+
+
+def msbuddy_values(report: Mapping) -> dict:
+    """Recover only coherent native summary values, checking the nominated rank independently."""
+    version, adduct = report.get("producer_version_supplied"), report.get("adduct")
+    mz, inputs = report.get("precursor_mz"), report.get("input_sha256")
+    ranked, rank = report.get("ranked_formulas"), report.get("nominated_formula_rank")
+    if (report.get("method") != "msbuddy" or report.get("operation") != "native_result_reader"
+            or report.get("status") != "reported" or "blocker" in report or report.get("candidate_scope_unverified")
+            or not isinstance(inputs, Mapping) or inputs.keys() != {"summary_file", "ligand_candidates.tsv"}
+            or inputs["summary_file"] != report.get("summary_sha256")
+            or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h)
+                   for h in (report.get("manifest_sha256"), *inputs.values()))
+            or not isinstance(version, str) or not _MSBUDDY_VERSION.fullmatch(version)
+            or type(mz) not in (float, int) or not 0 < mz < math.inf
+            or not isinstance(adduct, str) or len(adduct) > 100 or not _ADDUCT.fullmatch(adduct)
+            or not isinstance(ranked, list) or not 1 <= len(ranked) <= len(_RANKS)
+            or "nominated_formula_rank" not in report or (rank is not None and type(rank) is not int)):
+        return {}
+    try:
+        target = _formula(report.get("nominated_formula"))
+        formulas = [_formula(value) for value in ranked]
+    except InputError:
+        return {}
+    expected = formulas.index(target) + 1 if target in formulas else None
+    if len(set(formulas)) != len(formulas) or rank != expected:
+        return {}
+    values = {
+        "precursor_mz": mz, "adduct": adduct, "nominated_formula": report["nominated_formula"],
+        "nominated_formula_rank": rank, "ranked_formulas": ranked,
+    }
+    if "top_formula_estimated_fdr" in report:
+        error = report["top_formula_estimated_fdr"]
+        if type(error) not in (float, int) or not 0 <= error <= 1:
+            return {}
+        values["top_formula_estimated_fdr"] = error
+    return values
 
 
 SCREENS = (

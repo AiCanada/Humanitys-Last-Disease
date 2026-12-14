@@ -9,7 +9,7 @@ import operator
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from itertools import islice
 from numbers import Real
@@ -174,6 +174,54 @@ def _source_id(value: object) -> bool:
         and _IDENTIFIER.fullmatch(value) is not None
         and value.casefold() not in {"none", "null", "na", "nan", "unknown", "unspecified"}
     )
+
+
+def reported_controls(report: Mapping, example: str | None) -> list[Mapping]:
+    """Validate the provider, scope and attribution before interpreting a saved pose comparison."""
+    rows = report.get("samples")
+    provider = report.get("provider")
+    if (set(report) != {"method", "endpoint", "unit", "status", "scope", "attempted", "measured",
+                        "provider", "corpus_provenance", "samples"}
+            or report["method"] != METHOD or report["unit"] != UNIT or report["endpoint"] != ENDPOINT
+            or report["scope"] != "generated_candidates"
+            or report["corpus_provenance"] != declare(METHOD, against=ENDPOINT)
+            or not isinstance(rows, list) or not 1 <= len(rows) <= _MAX_CONTROLS
+            or type(report["attempted"]) is not int or report["attempted"] != len(rows)
+            or type(report["measured"]) is not int or not 0 < report["measured"] <= len(rows)
+            or report["status"] != ("reported" if report["measured"] == len(rows) else "partial")
+            or not isinstance(provider, Mapping)
+            or set(provider) != {"spyrmsd", "backend", "rdkit", "atom_selection", "center", "minimize"}
+            or provider["spyrmsd"] != "0.9.0" or provider["backend"] not in ("rustworkx", "networkx")
+            or not isinstance(provider["rdkit"], str) or not re.fullmatch(r"\d{4}\.\d{1,2}\.\d+", provider["rdkit"])
+            or provider["atom_selection"] != "heavy" or provider["center"] is not False
+            or provider["minimize"] is not False):
+        return []
+    seen = set()
+    valid = []
+    for row in rows:
+        if not isinstance(row, Mapping) or row.get("method") != METHOD:
+            return []
+        name = row.get("candidate_id")
+        if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name) or name in seen:
+            return []
+        seen.add(name)
+        if row.get("status") == "untested":
+            if set(row) != {"candidate_id", "method", "status", "blocker"} or not _source_id(row["blocker"]):
+                return []
+            continue
+        value = row.get("rmsd_angstrom")
+        if (set(row) != {"candidate_id", "status", "method", "heavy_atoms", "rmsd_angstrom",
+                         "experimental_reference_id", "receptor_frame_id", "pose_sha256", "reference_sha256"}
+                or row["status"] != "reported" or type(value) not in (int, float) or not 0 <= value < math.inf
+                or type(row["heavy_atoms"]) is not int or not 1 <= row["heavy_atoms"] <= _MAX_HEAVY_ATOMS
+                or not _source_id(row["experimental_reference_id"]) or not _source_id(row["receptor_frame_id"])
+                or any(not isinstance(row[k], str) or not re.fullmatch("[0-9a-f]{64}", row[k])
+                       for k in ("pose_sha256", "reference_sha256"))):
+            return []
+        valid.append(row)
+    if len(valid) != report["measured"] or (example is not None and seen != {example}):
+        return []
+    return valid
 
 
 def _control(directory: Path, entry: object) -> Control:

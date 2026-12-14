@@ -13,15 +13,49 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from rfproteina.disease.catalogue_methods import BY_KEY
+from rfproteina.disease.catalogue_methods import BY_KEY, PROJECTED_NOMINATIONS
 from rfproteina.disease.ligand_inputs import read_regular
 from rfproteina.disease.publish import scrubbed_json, write_text_atomically
 
 _DIRECTORY = "screen_picker_history"
 _MAX_BYTES = 16 * 1024 * 1024
 _RECENT_PER_METHOD = 4
-_NAME = re.compile(r"(run|[0-9a-f]{24})-(\d{8}T\d{12}Z)-[0-9a-f]{32}-([a-z0-9_+]+)\.json")
+_NAME = re.compile(r"(run|[0-9a-f]{24})-(\d{8}T\d{12}Z)-[0-9a-f]{32}-([a-z0-9_+]+|~[1-9a-f][0-9a-f]*)\.json")
 _STATUSES = {"reported", "partial", "untested", "inapplicable"}
+
+# Persistent bit positions. Append new IDs, never reorder or reuse a saved position.
+# This keeps directory scans bounded per method without reading every receipt body.
+_METHOD_BITS = (
+    "tcplfit2", "copairs", "thunor", "chembl_structure_check", "msbuddy", "biogen_solubility",
+    "dssp4", "usalign", "pknca", "pybmds", "tox21_interference", "cellgemma",
+    "bbbscope",
+    "flps",
+    "liability_predictor",
+    "metapredict",
+    "amesformer",
+    "ocular_toxicity_qsar",
+    "aiki_sol",
+    "carcpnu",
+    "lilly_medchem_rules",
+    "picalculax",
+)
+
+
+def _method_suffix(keys: list[str]) -> str:
+    readable = "+".join(keys)
+    # Leave room for the candidate, timestamp, UUID and atomic writer's .pid.tmp.
+    if len(readable) <= 120:
+        return readable
+    return f"~{sum(1 << _METHOD_BITS.index(key) for key in keys):x}"
+
+
+def _method_keys(suffix: str) -> list[str]:
+    if not suffix.startswith("~"):
+        return suffix.split("+")
+    bits = int(suffix[1:], 16)
+    if bits >> len(_METHOD_BITS):
+        return []
+    return sorted(key for i, key in enumerate(_METHOD_BITS) if bits & (1 << i))
 
 
 def _scope_name(scope: str | None) -> str:
@@ -55,7 +89,7 @@ def _history_folder(directory: Path, *, create: bool) -> Iterator[Path]:
         yield checked(folder)
 
 
-def _outcome(row: dict) -> dict:
+def _outcome(row: dict, scope: str | None, directory: Path) -> dict:
     key, status = row.get("id"), row.get("status")
     if not isinstance(key, str) or key not in BY_KEY or not isinstance(status, str) or status not in _STATUSES:
         raise ValueError("Invalid catalogue screening result.")
@@ -65,6 +99,28 @@ def _outcome(row: dict) -> dict:
         if measurement.get("method", key) != key or measurement.get("status", status) != status:
             raise ValueError("The saved measurement disagrees with its screening method or status.")
         saved["measurement"] = measurement
+        # Old receipts have no decisions. Never assign today's rules retroactively,
+        # or accept an edited decision independently of its original measurement.
+        if "candidate_decisions" in row:
+            from rfproteina.disease import local_screen_readings, local_screens, screen_decisions
+
+            example = measurement.get("candidate_id")
+            # These methods resolve one named candidate even for the whole directory.
+            local = ((example is None) == (scope is None) and key in local_screens.BY_KEY
+                     and local_screen_readings.valid_record(key, measurement))
+            nominated = key == "chembl_structure_check" or key in PROJECTED_NOMINATIONS
+            if nominated and scope is not None:
+                from rfproteina.disease import screen_panel
+
+                try:
+                    _, candidate = screen_panel.context(directory, scope)
+                    nominated = candidate is not None and candidate.example_id == example
+                except (ValueError, OSError):
+                    nominated = False
+            if local or nominated:
+                matched = screen_decisions.replay(key, measurement, row["candidate_decisions"], example=example)
+                if matched:
+                    saved["candidate_decisions"] = matched
     elif not isinstance(row.get("reason"), str) or not row["reason"].strip():
         raise ValueError("A screening result requires a measurement or a reason.")
     if isinstance(row.get("reason"), str):
@@ -80,7 +136,9 @@ def _outcome(row: dict) -> dict:
 def save(directory: Path, scope: str | None, results: Sequence[dict]) -> str | None:
     """Return the UTC timestamp of the saved receipt, or None for an empty catalogue selection."""
     prefix = _scope_name(scope)
-    saved = [_outcome(row) for row in results if isinstance(row.get("id"), str) and row["id"] in BY_KEY]
+    saved = [
+        _outcome(row, scope, directory) for row in results if isinstance(row.get("id"), str) and row["id"] in BY_KEY
+    ]
     if not saved:
         return None
     keys = sorted(row["id"] for row in saved)
@@ -91,7 +149,7 @@ def save(directory: Path, scope: str | None, results: Sequence[dict]) -> str | N
     data = scrubbed_json({"schema_version": 1, "recorded_at": recorded, "scope": scope, "results": saved}, indent=0)
     if len(data.encode("utf-8")) > _MAX_BYTES:
         raise ValueError("The screening receipt exceeds the 16 MiB history limit.")
-    name = f"{prefix}-{now:%Y%m%dT%H%M%S%fZ}-{uuid4().hex}-{'+'.join(keys)}.json"
+    name = f"{prefix}-{now:%Y%m%dT%H%M%S%fZ}-{uuid4().hex}-{_method_suffix(keys)}.json"
     with _history_folder(directory, create=True) as folder:
         write_text_atomically(folder / name, data)
     return recorded
@@ -105,7 +163,7 @@ def _recent_names(folder: Path, prefix: str) -> dict[str, set[str]]:
             match = _NAME.fullmatch(entry.name)
             if not match or match[1] != prefix or not entry.is_file(follow_symlinks=False):
                 continue
-            keys = match[3].split("+")
+            keys = _method_keys(match[3])
             if keys != sorted(set(keys)) or not all(key in recent for key in keys):
                 continue
             for key in keys:
@@ -147,8 +205,8 @@ def latest(directory: Path, scope: str | None) -> list[dict]:
                     rows = saved.get("results")
                     if not isinstance(rows, list) or len(rows) > len(BY_KEY):
                         continue
-                    outcomes = [_outcome(row) for row in rows if isinstance(row, dict)]
-                    expected_keys = name.rsplit("-", 1)[1][:-5].split("+")
+                    outcomes = [_outcome(row, scope, directory) for row in rows if isinstance(row, dict)]
+                    expected_keys = _method_keys(name.rsplit("-", 1)[1][:-5])
                     if sorted(row["id"] for row in outcomes) != expected_keys or len(outcomes) != len(rows):
                         continue
                     for row in outcomes:

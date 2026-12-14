@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
+from rfproteina.disease import local_screen_readings, local_screens
 from rfproteina.disease.binder_refold_summary import METHODS
 from rfproteina.disease.publish import scrub_for_upload
 
@@ -197,6 +199,8 @@ def _children(record: Mapping) -> Iterator[tuple[str, object, Mapping]]:
 
 def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = False) -> tuple[ScreenReading, ...]:
     """Number samples in the saved order without disclosing filenames or sequence identifiers."""
+    from rfproteina.disease import screen_decisions
+
     scope = "Aggregate" if legacy else "Run"
     samples = [] if legacy else screen["samples"]
     numbers = {row["example_id"]: f"Sample {i}" for i, row in enumerate(samples, 1)}
@@ -225,9 +229,11 @@ def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = 
         if _token(axis):
             results.append(ScreenReading(scope, axis, _token(state) or "Unavailable"))
 
+    positions = {}
     for sample in samples:
         example = sample["example_id"]
         label = "Separate record" if _conflicting_ids(example, sample.get("candidate_id")) else numbers[example]
+        positions[example] = label
         for name, keys in _BY_SAMPLE.items():
             if block := {k: sample[k] for k in keys if k in sample}:
                 results.append(_row(label, name, block))
@@ -244,12 +250,53 @@ def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = 
             details.append(f"{method} = {vote}" + (f" ({reason})" if reason else ""))
         results.append(ScreenReading(numbers[identity], "Two of three", row["status"], tuple(details)))
 
+    # Keep execution status and native observations intact. A candidate can have
+    # several independent endpoints and can be a nomination without a structure.
+    if not legacy:
+        for key, decisions in screen_decisions.recorded(screen).items():
+            labels = positions
+            fractions = (screen_decisions.clash_fractions(screen_decisions.cli_measurement(screen, key))
+                         if key == "clashes" else {})
+            if key == "toxscan_fingerprint_ames":
+                labels = {"sha256-" + hashlib.sha256(k.encode()).hexdigest(): v for k, v in positions.items()}
+            nominations = {}
+            for decision in decisions:
+                candidate = decision["candidate_id"]
+                index = nominations.setdefault(candidate, len(nominations) + 1)
+                position = labels.get(candidate, f"Record {index}")
+                method = f"Candidate verdict / {key}"
+                if endpoint := _token(decision.get("endpoint")):
+                    method += f" / {endpoint}"
+                reason = screen_decisions.display_reason(key, decision, clash_fraction=fractions.get(candidate))
+                details = (f"basis = {decision['basis']}", scrub_for_upload(reason))
+                results.append(ScreenReading(position, method, decision["decision"], details))
+
     def add_block(key: str, block: Mapping, source: str = "") -> None:
         name = f"{source} / {key}" if source else key
         candidate = block.get("candidate_id")
         label = numbers.get(candidate, "Separate record") if isinstance(candidate, str) else scope
         if _conflicting_ids(candidate, block.get("example_id")):
             label = "Separate record"
+        if source == "Prepared" and key in local_screens.BY_KEY:
+            provider = local_screens.BY_KEY[key]
+            if not local_screen_readings.valid_record(key, block):
+                reason = provider.blocked or _token(block.get("blocker")) or local_screen_readings.INCOMPLETE
+                results.append(ScreenReading(label, name, "untested", (reason,)))
+                return
+            results.append(ScreenReading(label, name, block["status"], (provider.model, provider.limitation)))
+            if not legacy:
+                for i, item in enumerate(block["samples"], 1):
+                    position = numbers.get(item["candidate_id"], f"Record {i}")
+                    if _conflicting_ids(
+                        item["candidate_id"], item.get("example_id"), candidate, block.get("example_id")
+                    ):
+                        position = "Separate record"
+                    if item["status"] == "reported":
+                        details = tuple(local_screen_readings.fields(key, item["values"]))
+                    else:
+                        details = (_token(item.get("blocker")) or "No result for this candidate",)
+                    results.append(ScreenReading(position, name, item["status"], details))
+            return
         results.extend(_result_rows(label, name, block))
         if legacy:
             return
@@ -284,7 +331,9 @@ def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = 
                 present.add(key)
     for key, reason in skipped.items():
         if _token(key):
-            results.append(ScreenReading(scope, key, "skipped", (_token(reason) or "Reason unavailable",)))
+            provider = local_screens.BY_KEY.get(key)
+            detail = provider.blocked if provider and provider.blocked else _token(reason)
+            results.append(ScreenReading(scope, key, "skipped", (detail or "Reason unavailable",)))
     if isinstance(selected, list):
         for key in selected:
             if _token(key) and key not in present and key not in skipped:
