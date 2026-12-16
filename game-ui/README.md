@@ -16,7 +16,7 @@ Use **Browse by page** to list the controls for any of the 14 tool pages. **All 
 
 Choose a tool by name to work directly on Home. Switch tools with the dropdown or return to the list with **← All** or Escape. Choose **↗** to open a dedicated tab. Both views share the same controls, selections, and unsaved form values. The header arrows revisit previous panels, including tools opened inside Home. Returning to a panel does not repeat an export or reopen a file picker.
 
-Use **Results and checkpoint** on Home to open saved generation, screening, and refolding reports or inspect the configured molecular checkpoint and its revision. These shortcuts stay available when the server has no run controls.
+**Run from any page** stays at the top of every page. **Generation checkpoint** switches between Original RFD4 and Modified Low Toxic. Modified Low Toxic is available when the launcher was given a checkpoint file with `--modified-ckpt`. Select Proteina, geometry refinement, diversification, sequence redesign, any screens, any refolds, any results-page action, and any validation check, then **Run selected**. Screening can select every installed screen or the recommended ones for the saved run. These controls stay hidden when the server has no run controls.
 
 The four quick actions sit above **Find an option** on Home at all screen sizes. Power-Ups remains available through the tab rail and the Home directory.
 
@@ -31,7 +31,7 @@ Press `/` to find an option or provider. Use Shift+Enter for the first result on
 
 | Tab | Available options |
 | --- | --- |
-| [Home](http://127.0.0.1:4174/#home) | Start Proteina, any listed screen, or any listed refold for the saved run selected in Generation Results. Search the workspace, check library counts, or return to the synthetic cage. |
+| [Home](http://127.0.0.1:4174/#home) | The same run controls as every other page, plus search, library counts, and the synthetic cage. |
 | [Disease](http://127.0.0.1:4174/#disease) | Find a saved disease and select a target to see its structures. |
 | [Structures](http://127.0.0.1:4174/#structures) | Filter by source, open files or folders, or drop PDB and mmCIF files on the viewer. Use the arrows to step through local files. Clearing the browser list leaves the files on disk. |
 | [Atomic View](http://127.0.0.1:4174/#viewer) | Choose a representation or coordinate model. For annotated structures, show atoms, ribbons or both and switch ribbon colors. Adjust rotation, overlays and framing. |
@@ -53,7 +53,7 @@ The local file list lasts until you clear it or reload the page. You can add mor
 
 To make a video, choose a complete turn or frame playback in Dynamic Viewer. Frame playback requires a file containing multiple coordinate models. The selected model stays in sync with Atomic View. Choose 1–4 cycles within a clip of 1–30 seconds. The preview can repeat indefinitely. Keep the tab visible during export. The browser encodes the MP4 locally at 720 × 720 and 24 frames per second. A browser with WebCodecs H.264 encoding support is required. Rendering can take longer than the finished clip.
 
-Manual highlights are temporary. They clear when changing models or frames and leave coordinates and model inputs unchanged. Analysis tabs read saved outputs. Home is where a run starts: **Start** beside Proteina generates into `home-proteina` inside the selected saved run, and **Start** beside each screen or refold runs that one method on the same run. The button stays on Starting until the execution reports back. Saved text previews are limited to 96 KiB and CSV previews to 50 rows. Local text reports of up to 2 MiB can be opened in the browser.
+Manual highlights are temporary. They clear when changing models or frames and leave coordinates and model inputs unchanged. Analysis tabs read saved outputs. **Run from any page** is where a run starts, on every page. **Generation checkpoint** chooses Original RFD4 or, when a checkpoint file was given to the launcher, Modified Low Toxic. Select Proteina, refinement, diversification, sequence redesign, any screens, any refolds, any results action, and any validation check, then **Run selected**. Proteina generates into `home-proteina` inside the selected saved run. Refinement and sequence redesign start from the one generated structure in that run. Each selected screen, refold, results action, or validation check runs that one method. The status stays on Running until each execution reports back. Saved text previews are limited to 96 KiB and CSV previews to 50 rows. Local text reports of up to 2 MiB can be opened in the browser.
 
 ### AI search
 
@@ -81,7 +81,7 @@ In PDF Report, **Select matching** and **Deselect matching** apply to the filter
 
 ### Archive and file limits
 
-Refresh from Disease, Structures or Results reads the archive. A Home start writes into the selected run: Proteina adds `home-proteina`, and a screen or refold writes that method’s result. The structure index covers up to 160 files in `disease_runs/generations/` plus the project example. The viewer accepts up to 12 MiB per file. Local files must be uncompressed. Results lists runs even when none of their structures are in the index.
+Refresh from Disease, Structures or Results reads the archive. **Run selected** writes into the selected run from whichever page is open: Proteina adds `home-proteina`, a results action that produces text adds `home-results`, and each selected screen, refold, or validation check writes that method’s result. The structure index covers up to 160 files in `disease_runs/generations/` plus the project example. The viewer accepts up to 12 MiB per file. Local files must be uncompressed. Results lists runs even when none of their structures are in the index.
 
 The viewer assets are served from the checkout. The settings endpoints are restricted to the loopback origin used by this launcher.
 

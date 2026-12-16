@@ -341,6 +341,15 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 .option-filter:focus-within kbd, .option-filter:has(input:not(:placeholder-shown)) kbd { display: none; }
 #option-search { padding-inline: 35px 9px; min-height: 41px; }
 .home-start { margin-bottom: 14px; }
+.page-run {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 8px 10px 10px;
+  background: #0c1c24;
+  border-bottom: 1px solid #284852;
+}
+.classic .page-run { background: var(--paper, #f4f7f8); border-bottom-color: #d5e0e6; }
 .run-availability { padding: 10px 12px; margin-bottom: 14px; border-left: 2px solid var(--amber); background: #10242e; }
 .run-availability .overline { margin: 0; font-size: 11px; color: var(--amber); }
 .classic .run-availability { background: var(--raised); }
@@ -352,10 +361,10 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
   text-transform: uppercase;
   color: var(--amber);
 }
-.start-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 0; }
-.start-row > span { flex: 1; min-width: 0; font-size: 13px; }
-.start-row .action { flex: none; min-width: 72px; }
+#checkpoint-choice { margin-bottom: 6px; }
+#run-selected { margin-top: 8px; }
 .start-list { max-height: 220px; overflow: auto; padding-bottom: 6px; }
+.start-list .check-line { margin: 0; padding: 4px 2px; }
 #option-list h3 {
   display: flex;
   align-items: center;

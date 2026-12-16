@@ -66,6 +66,48 @@
         <button class="square-button" id="close-panel" type="button" aria-label="Close panel" title="Close panel (Escape)"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
       </header>
       <div class="panel-scroll" id="panel-scroll">
+        <section class="run-availability" id="run-availability" aria-labelledby="run-availability-title">
+          <h3 class="overline" id="run-availability-title">Runs</h3>
+          <p id="run-availability-message" class="feedback" role="status">Checking available controls…</p>
+        </section>
+        <section class="home-start page-run" id="home-start" aria-labelledby="home-start-title" hidden>
+          <h3 id="home-start-title">Run from any page</h3>
+          <label class="field" for="checkpoint-choice">Generation checkpoint</label>
+          <select id="checkpoint-choice" disabled>
+            <option value="original">Original RFD4</option>
+          </select>
+          <p id="checkpoint-note" class="input-help"></p>
+          <p id="start-run" class="input-help">Select a saved run in Generation Results.</p>
+          <p class="input-help">These choices stay on every page. They are the screens, refolds, generation modes, results actions, and validation checks from the disease panel. Select any of them, then run that selection on the saved run.</p>
+          <p id="start-status" class="feedback" role="status"></p>
+          <details class="shortcuts" open>
+            <summary>Generation</summary>
+            <label class="check-line" for="start-proteina"><input type="checkbox" id="start-proteina" data-kind="proteina"><span id="start-proteina-label">Proteina</span></label>
+            <div id="start-design-list" class="start-list"></div>
+          </details>
+          <details class="shortcuts" id="start-screens">
+            <summary>Screening · <span id="start-screen-count">0</span></summary>
+            <div class="folder-tools">
+              <button type="button" class="action" id="screens-all">Select installed</button>
+              <button type="button" class="action" id="screens-recommended">Select recommended</button>
+              <button type="button" class="action" id="screens-none">Clear</button>
+            </div>
+            <div id="start-screen-list" class="start-list"></div>
+          </details>
+          <details class="shortcuts" id="start-refolds">
+            <summary>Refolding · <span id="start-refold-count">0</span></summary>
+            <div id="start-refold-list" class="start-list"></div>
+          </details>
+          <details class="shortcuts" id="start-results">
+            <summary>Results actions · <span id="start-results-count">0</span></summary>
+            <div id="start-results-list" class="start-list"></div>
+          </details>
+          <details class="shortcuts">
+            <summary>Validation · <span id="start-validation-count">0</span></summary>
+            <div id="start-validation-list" class="start-list"></div>
+          </details>
+          <button type="button" class="action primary" id="run-selected">Run selected</button>
+        </section>
         <section class="panel-content" id="home" role="tabpanel" aria-labelledby="tab-home" tabindex="0">
           <div id="home-menu">
             <div class="quick-actions" id="quick-actions" role="group" aria-label="Quick actions">
@@ -80,7 +122,7 @@
                 <button type="button" class="action" data-tool="results"><canvas class="icon" data-icon="results" aria-hidden="true"></canvas>Generation results</button>
                 <button type="button" class="action" data-tool="screening"><canvas class="icon" data-icon="screen" aria-hidden="true"></canvas>Screening results</button>
                 <button type="button" class="action" data-tool="refolding"><canvas class="icon" data-icon="refold" aria-hidden="true"></canvas>Refolding results</button>
-                <button type="button" class="action" data-tool="model"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>View checkpoint</button>
+                <button type="button" class="action" data-tool="model"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>Research models</button>
               </div>
             </section>
             <div class="option-browser">
@@ -95,25 +137,6 @@
               </select>
             </div>
             <p id="option-status" class="feedback" role="status"></p>
-            <section class="run-availability" id="run-availability" aria-labelledby="run-availability-title">
-              <h3 class="overline" id="run-availability-title">Runs</h3>
-              <p id="run-availability-message" class="feedback" role="status">Checking available controls…</p>
-            </section>
-            <section class="home-start" aria-labelledby="home-start-title" hidden>
-              <h3 id="home-start-title">Start a run</h3>
-              <p id="start-run" class="input-help">Select a saved run in Generation Results.</p>
-              <p class="input-help">Proteina writes home-proteina inside that run. Each screen and each refold writes its own result there. The button waits until that execution reports back.</p>
-              <p id="start-status" class="feedback" role="status"></p>
-              <div id="start-proteina"></div>
-              <details class="shortcuts" id="start-screens">
-                <summary>Screening · <span id="start-screen-count">0</span></summary>
-                <div id="start-screen-list" class="start-list"></div>
-              </details>
-              <details class="shortcuts" id="start-refolds">
-                <summary>Refolding · <span id="start-refold-count">0</span></summary>
-                <div id="start-refold-list" class="start-list"></div>
-              </details>
-            </section>
             <div id="option-list"></div>
             <button type="button" class="action" id="show-cage" hidden>Show synthetic cage</button>
           </div>

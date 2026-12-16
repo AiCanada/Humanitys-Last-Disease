@@ -20,7 +20,18 @@ import zstandard
 from library import scan_library
 
 from reports import list_reports, read_report
-from rfproteina.disease.home_start import offerings, start_proteina, start_refold, start_screen
+from rfproteina.disease.home_start import (
+    checkpoint_choices,
+    offerings,
+    plan_for,
+    start_design,
+    start_proteina,
+    start_refold,
+    start_results,
+    start_screen,
+    start_validation,
+    usable_checkpoint,
+)
 from rfproteina.disease.key_store import KeySlot, load_key_slots, load_model_choices, save_key_slots, save_model_choices
 from rfproteina.disease.machines import discover_remote_machines
 from rfproteina.disease.research import (
@@ -95,8 +106,9 @@ def _generation_model() -> dict[str, str]:
 
 
 class GameServer(ThreadingHTTPServer):
-    def __init__(self, port: int):
+    def __init__(self, port: int, modified_ckpt: Path | None = None):
         super().__init__((HOST, port), Handler)
+        self.modified_ckpt = usable_checkpoint(modified_ckpt)
         self.host = f"{HOST}:{self.server_port}"
         self.origin = f"http://{self.host}"
         self.settings_lock = Lock()
@@ -184,31 +196,34 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         try:
             self._check_host()
-            if self.path in STATIC:
-                path, mime = STATIC[self.path]
-                self._send(path.read_bytes(), mime)
-            elif self.path == "/assets/secondary.js":
+            path = self.path.split("?", 1)[0]
+            if path in STATIC:
+                file_path, mime = STATIC[path]
+                self._send(file_path.read_bytes(), mime)
+            elif path == "/assets/secondary.js":
                 self._send(SECONDARY_STRUCTURE_SCRIPT.encode(), "application/javascript; charset=utf-8")
-            elif self.path == "/api/settings":
+            elif path == "/api/settings":
                 self._settings()
-            elif self.path == "/api/ai/providers":
+            elif path == "/api/ai/providers":
                 self._ai_providers()
-            elif self.path == "/api/library":
+            elif path == "/api/library":
                 folders = {}
                 catalog, structures = scan_library(REPOSITORY, run_folders=folders)
                 with self.server.library_lock:
                     self.server.structures = structures
                     self.server.runs = folders
                 self._json(catalog)
-            elif self.path.startswith("/api/structure/"):
-                self._structure(self.path.removeprefix("/api/structure/"))
-            elif self.path.startswith("/api/view/"):
-                self._structure(self.path.removeprefix("/api/view/"), display=True)
-            elif self.path.startswith("/api/reports/"):
-                self._reports(self.path.removeprefix("/api/reports/"))
-            elif self.path == "/api/starts":
-                self._json(offerings())
-            elif self.path == "/api/machines":
+            elif path.startswith("/api/structure/"):
+                self._structure(path.removeprefix("/api/structure/"))
+            elif path.startswith("/api/view/"):
+                self._structure(path.removeprefix("/api/view/"), display=True)
+            elif path.startswith("/api/reports/"):
+                self._reports(path.removeprefix("/api/reports/"))
+            elif path == "/api/starts":
+                self._json({**offerings(), "checkpoints": checkpoint_choices(self.server.modified_ckpt)})
+            elif path == "/api/plan":
+                self._plan()
+            elif path == "/api/machines":
                 self._json(
                     {"system": platform.system(), "processors": os.cpu_count(), "hosts": discover_remote_machines()}
                 )
@@ -361,18 +376,40 @@ class Handler(BaseHTTPRequestHandler):
             ) from error
         self._send(payload, "application/pdf")
 
+    def _plan(self) -> None:
+        from urllib.parse import parse_qs
+
+        query = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "", max_num_fields=4)
+        run_id = query.get("runId", [""])[0]
+        if not isinstance(run_id, str) or not run_id:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Select a saved run.")
+        try:
+            folder = self._run_folder(run_id)
+            listed = plan_for(folder)
+        except (FileNotFoundError, OSError) as error:
+            raise RequestError(HTTPStatus.NOT_FOUND, "Refresh the archive and select the run again.") from error
+        except ValueError as error:
+            raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from error
+        self._json(listed)
+
     def _start(self, data: dict) -> None:
-        if set(data) - {"kind", "method", "runId"}:
-            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose Proteina, a screen, or a refold.")
+        if set(data) - {"kind", "method", "runId", "checkpoint"}:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose something this page can run.")
         kind = data.get("kind")
         method = data.get("method", "")
         run_id = data.get("runId")
-        if kind not in {"proteina", "screen", "refold"} or not isinstance(method, str) or not isinstance(run_id, str):
-            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose Proteina, a screen, or a refold.")
+        checkpoint = data.get("checkpoint", "original")
+        known = {"proteina", "screen", "refold", "design", "results", "validation"}
+        if kind not in known or not isinstance(method, str) or not isinstance(run_id, str):
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose something this page can run.")
         if kind == "proteina" and method:
-            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose Proteina, a screen, or a refold.")
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose something this page can run.")
         if kind != "proteina" and not method:
-            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose Proteina, a screen, or a refold.")
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose something this page can run.")
+        if "checkpoint" in data and kind not in {"proteina", "design"}:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose something this page can run.")
+        if not isinstance(checkpoint, str) or checkpoint not in {"original", "modified"}:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose Original RFD4 or Modified Low Toxic.")
         try:
             folder = self._run_folder(run_id)
         except (FileNotFoundError, OSError) as error:
@@ -381,11 +418,17 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.CONFLICT, "A start is already running.")
         try:
             if kind == "proteina":
-                sentence = start_proteina(folder)
+                sentence = start_proteina(folder, model=checkpoint, modified_ckpt=self.server.modified_ckpt)
+            elif kind == "design":
+                sentence = start_design(folder, method, model=checkpoint, modified_ckpt=self.server.modified_ckpt)
             elif kind == "screen":
                 sentence = start_screen(folder, method)
-            else:
+            elif kind == "refold":
                 sentence = start_refold(folder, method)
+            elif kind == "results":
+                sentence = start_results(folder, method)
+            else:
+                sentence = start_validation(folder, method)
         except ValueError as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from error
         finally:
@@ -462,8 +505,20 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=4174, help="Loopback port for the game UI")
+    parser.add_argument(
+        "--modified-ckpt",
+        type=Path,
+        default=None,
+        help="Disease checkpoint file. When that file is present, Home can generate with Modified Low Toxic.",
+    )
     args = parser.parse_args()
-    with GameServer(args.port) as server:
+    modified = usable_checkpoint(args.modified_ckpt)
+    if args.modified_ckpt is not None and modified is None:
+        print(
+            "Modified Low Toxic needs a checkpoint file, so Original RFD4 is the model this page can generate with.",
+            flush=True,
+        )
+    with GameServer(args.port, modified) as server:
         print(f"PROJECT H.U.M.A.N game UI · {server.origin}/", flush=True)
         with suppress(KeyboardInterrupt):
             server.serve_forever()

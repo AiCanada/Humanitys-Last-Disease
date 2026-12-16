@@ -414,6 +414,10 @@
     ["Saved results", "Find a report", "results", "report-search", "search filename PDF CSV JSON"],
     ["Saved results", "Use matches for PDF", "results", "results-to-pdf", "select multiple results"],
     ["Settings", "Molecular checkpoint", "model", "checkpoint", "model revision"],
+    ["Runs", "Generation checkpoint", "home", "checkpoint-choice", "original modified switch"],
+    ["Runs", "Run selected", "home", "run-selected", "screen refold generation validation"],
+    ["Runs", "Select installed screens", "home", "screens-all", "all screens"],
+    ["Runs", "Select recommended screens", "home", "screens-recommended", "recommended"],
     ["Viewer", "Representation", "viewer", "display-style", "display style cartoon wireframe ball stick space filling"],
     ["Viewer", "Rotation speed", "viewer", "speed", "slow normal fast"],
     ["Viewer", "Auto-rotate", "viewer", "auto-spin", "spin pause resume motion"],
@@ -1081,52 +1085,116 @@
       : "Select a saved run in Generation Results.";
   }
 
-  function startRow(kind, item) {
-    const row = node("div", "", "start-row");
-    const control = node("button", "Start", "action");
-    control.type = "button";
-    control.dataset.kind = kind;
-    if (kind !== "proteina") control.dataset.method = item.id;
-    control.setAttribute("aria-label", "Start " + item.label);
-    control.addEventListener("click", () => void beginStart(control));
-    row.append(node("span", item.label), control);
+  function startChoice(kind, item) {
+    const row = node("label", "", "check-line");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.dataset.kind = kind;
+    box.dataset.method = item.id;
+    box.setAttribute("aria-label", item.label);
+    row.append(box, node("span", item.label));
     return row;
   }
 
+  function boxes(kind) {
+    return [...document.querySelectorAll(`#home-start input[data-kind="${kind}"]`)];
+  }
+
+  function setChecks(kind, mode) {
+    for (const box of boxes(kind)) {
+      if (box.disabled) {
+        box.checked = false;
+        continue;
+      }
+      box.checked = mode === "all" || (mode === "recommended" && box.dataset.recommended === "1");
+    }
+  }
+
+  function applyPlan(plan) {
+    for (const group of ["screen", "refold", "validation"]) {
+      const rows = plan[group === "screen" ? "screens" : group === "refold" ? "refolds" : "validation"] || [];
+      const byId = new Map(rows.map((item) => [item.id, item]));
+      for (const box of boxes(group)) {
+        const item = byId.get(box.dataset.method);
+        if (!item) continue;
+        box.disabled = item.installed === false;
+        box.dataset.recommended = item.recommended ? "1" : "";
+        box.title = item.reason || "";
+        if (box.disabled) box.checked = false;
+      }
+    }
+  }
+
+  function showCheckpoints(listed) {
+    const select = element("checkpoint-choice");
+    const choices = listed?.choices;
+    if (!Array.isArray(choices) || !choices.length) return;
+    const current = select.value;
+    select.replaceChildren(...choices.map((item) => {
+      const option = new Option(item.label, item.id);
+      option.disabled = item.available === false;
+      return option;
+    }));
+    const available = choices.filter((item) => item.available !== false).map((item) => item.id);
+    select.value = available.includes(current) ? current : (available.includes(listed.selected) ? listed.selected : available[0]);
+    select.disabled = available.length === 0;
+    element("checkpoint-note").textContent = listed.note || "";
+  }
+
   let starting = false;
-  async function beginStart(control) {
+  async function runSelected() {
     if (starting) return;
+    const chosen = [...document.querySelectorAll("#home-start input[type=checkbox]:checked")];
+    if (!chosen.length) {
+      feedback("start-status", "Select generation, a screen, a refold, a results action, or a validation check.", true);
+      return;
+    }
     const runId = window.gameRecords.selectedId();
     if (!runId) {
       feedback("start-status", "Select a saved run in Generation Results.", true);
       return;
     }
     starting = true;
-    control.disabled = true;
-    feedback("start-status", "Starting…");
-    const body = { kind: control.dataset.kind, runId };
-    if (control.dataset.method) body.method = control.dataset.method;
+    const button = element("run-selected");
+    button.disabled = true;
+    const lines = [];
     try {
-      const answer = await request("/api/start", { body });
-      feedback("start-status", answer.sentence || "Started.");
+      for (let index = 0; index < chosen.length; index += 1) {
+        const box = chosen[index];
+        feedback("start-status", `Running ${index + 1} of ${chosen.length}…`);
+        const body = { kind: box.dataset.kind, runId };
+        if (box.dataset.method) body.method = box.dataset.method;
+        if (body.kind === "proteina" || body.kind === "design") body.checkpoint = element("checkpoint-choice").value;
+        const answer = await request("/api/start", { body });
+        lines.push(answer.sentence || "Started.");
+      }
+      feedback("start-status", lines.join(" "));
     } catch (error) {
-      feedback("start-status", error.message || "That did not start.", true);
+      lines.push(error.message || "That did not start.");
+      feedback("start-status", lines.join(" "), true);
     } finally {
       starting = false;
-      control.disabled = false;
+      button.disabled = false;
     }
   }
 
   async function loadStarts() {
     try {
       const data = await request("/api/starts");
-      element("start-proteina").replaceChildren(startRow("proteina", data.proteina));
-      element("start-screen-list").replaceChildren(...data.screens.map((item) => startRow("screen", item)));
-      element("start-refold-list").replaceChildren(...data.refolds.map((item) => startRow("refold", item)));
+      element("start-proteina-label").textContent = data.proteina.label;
+      showCheckpoints(data.checkpoints);
+      element("start-design-list").replaceChildren(...data.designs.map((item) => startChoice("design", item)));
+      element("start-screen-list").replaceChildren(...data.screens.map((item) => startChoice("screen", item)));
+      element("start-refold-list").replaceChildren(...data.refolds.map((item) => startChoice("refold", item)));
+      element("start-results-list").replaceChildren(...data.results.map((item) => startChoice("results", item)));
+      element("start-validation-list").replaceChildren(...data.validation.map((item) => startChoice("validation", item)));
       element("start-screen-count").textContent = String(data.screens.length);
       element("start-refold-count").textContent = String(data.refolds.length);
+      element("start-results-count").textContent = String(data.results.length);
+      element("start-validation-count").textContent = String(data.validation.length);
+      if (latestPlan) usePlan(latestPlan);
       element("run-availability").hidden = true;
-      document.querySelector(".home-start").hidden = false;
+      element("home-start").hidden = false;
     } catch (error) {
       const unsupported = [404, 405, 501].includes(error.status);
       element("run-availability-message").textContent = unsupported
@@ -1138,7 +1206,34 @@
   for (const control of refreshButtons) control.addEventListener("click", loadLibrary);
   element("refresh-machines").addEventListener("click", () => void loadMachines(true));
   machineSearch.addEventListener("input", renderMachines);
-  window.addEventListener("game-run", showSelectedRun);
+  element("run-selected").addEventListener("click", () => void runSelected());
+  element("screens-all").addEventListener("click", () => setChecks("screen", "all"));
+  element("screens-recommended").addEventListener("click", () => setChecks("screen", "recommended"));
+  element("screens-none").addEventListener("click", () => setChecks("screen", "none"));
+  window.addEventListener("game-run", () => {
+    showSelectedRun();
+    void loadPlan();
+  });
+
+  let plannedRun = "";
+  let latestPlan = null;
+  function usePlan(plan) {
+    applyPlan(plan);
+    setChecks("screen", "recommended");
+    setChecks("validation", "recommended");
+  }
+  async function loadPlan() {
+    const runId = window.gameRecords.selectedId();
+    if (!runId || runId === plannedRun) return;
+    try {
+      const plan = await request("/api/plan?runId=" + encodeURIComponent(runId));
+      plannedRun = runId;
+      latestPlan = plan;
+      if (document.querySelector("#start-screen-list input")) usePlan(plan);
+    } catch (error) {
+      if (error.status !== 404) feedback("start-status", error.message || "The run plan could not be read.", true);
+    }
+  }
   renderOptions();
   restoreTab();
   setupAI(request, feedback);

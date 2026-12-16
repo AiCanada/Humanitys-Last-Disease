@@ -4,7 +4,17 @@ from pathlib import Path
 
 import pytest
 
-from rfproteina.disease.home_start import offerings, start_proteina, start_refold, start_screen
+from rfproteina.disease.home_start import (
+    checkpoint_choices,
+    offerings,
+    plan_for,
+    start_design,
+    start_proteina,
+    start_refold,
+    start_results,
+    start_screen,
+    usable_checkpoint,
+)
 
 
 def test_offerings_split_screens_from_refolds():
@@ -17,6 +27,10 @@ def test_offerings_split_screens_from_refolds():
     assert "ligand_alerts" in screen_ids
     assert listed["screens"]
     assert all(row["label"] for row in listed["screens"])
+    assert [row["id"] for row in listed["designs"]] == ["refine", "diversify", "sequence"]
+    assert "results-fasta" in {row["id"] for row in listed["results"]}
+    assert "structure_files" in {row["id"] for row in listed["validation"]}
+    assert screen_ids.isdisjoint({row["id"] for row in listed["results"]})
 
 
 def test_proteina_starts_from_the_one_condition_spec(tmp_path, monkeypatch):
@@ -41,8 +55,53 @@ def test_proteina_starts_from_the_one_condition_spec(tmp_path, monkeypatch):
         "out_dir=home-proteina",
         "+disease.host=local",
     ]
+    assert "Original RFD4" in sentence
     assert "process 99" in sentence
     assert "home-proteina" in sentence
+    assert str(tmp_path) not in sentence
+    assert "Users" not in sentence
+
+
+def test_modified_checkpoint_generates_only_when_the_file_is_present(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "binder.yaml").write_text("name: binder\n", encoding="utf-8")
+    missing = tmp_path / "absent.ckpt"
+    assert usable_checkpoint(missing) is None
+    assert checkpoint_choices(missing)["choices"][1]["available"] is False
+    with pytest.raises(ValueError, match="Original RFD4 is the model"):
+        start_proteina(run, model="modified", modified_ckpt=missing)
+    linked = tmp_path / "linked.ckpt"
+    linked.symlink_to(missing)
+    assert usable_checkpoint(linked) is None
+    ckpt = tmp_path / "low-toxic.ckpt"
+    ckpt.write_bytes(b"weights")
+    listed = checkpoint_choices(ckpt)
+    assert listed["choices"][1]["available"] is True
+    assert listed["note"] == "Modified Low Toxic uses low-toxic.ckpt."
+    assert str(tmp_path) not in listed["note"]
+    seen = {}
+
+    def fake_start(argv, *, cwd):
+        seen["argv"] = argv
+        seen["cwd"] = Path(cwd)
+        return 41
+
+    monkeypatch.setattr("rfproteina.disease.home_start.start_local", fake_start)
+    sentence = start_proteina(run, model="modified", modified_ckpt=ckpt)
+    assert seen["cwd"] == run.resolve()
+    assert seen["argv"][:5] == [
+        "rfd4-generate",
+        "inference_experiment=disease_binder",
+        "hf_ckpt_path=null",
+        f"ckpt_path={ckpt.resolve().parent}",
+        "ckpt_name=low-toxic.ckpt",
+    ]
+    assert "inputs=binder.yaml" in seen["argv"]
+    assert "Modified Low Toxic" in sentence
+    assert "ckpt_name=low-toxic.ckpt" in sentence
+    assert "hf_ckpt_path=null" in sentence
+    assert not any(part.startswith("ckpt_path=") for part in sentence.split())
     assert str(tmp_path) not in sentence
     assert "Users" not in sentence
 
@@ -66,6 +125,87 @@ def test_proteina_ignores_a_linked_spec(tmp_path):
     (run / "binder.yaml").symlink_to(other)
     with pytest.raises(ValueError, match="one condition spec"):
         start_proteina(run)
+
+
+def test_a_run_plan_keeps_recommendations_and_drops_paths(tmp_path, monkeypatch):
+    class Method:
+        key = "ligand_alerts"
+
+    class Choice:
+        method = Method()
+        installed = True
+        applicable = False
+        recommended = True
+        reason = f"Missing {tmp_path / 'complex.cif'}"
+
+    class Check:
+        key = "structure_files"
+        installed = True
+        recommended = True
+        reason = "Plain files found."
+
+    monkeypatch.setattr("rfproteina.disease.screen_panel.choices_for", lambda *_args, **_kwargs: (Choice(),))
+    monkeypatch.setattr(
+        "rfproteina.disease.validation_checks.plan_validation_checks", lambda *_args, **_kwargs: (Check(),)
+    )
+    run = tmp_path / "run"
+    run.mkdir()
+    listed = plan_for(run)
+    assert listed["screens"] == [{
+        "id": "ligand_alerts",
+        "installed": True,
+        "applicable": False,
+        "recommended": False,
+        "reason": "",
+    }]
+    assert listed["validation"][0]["recommended"] is True
+    assert str(tmp_path) not in str(listed)
+
+
+def test_refinement_starts_from_the_one_generated_structure(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    structure = run / "sample_generated.cif"
+    structure.write_text("data_sample\n", encoding="utf-8")
+    monkeypatch.setattr("rfproteina.disease.screen.designed_chain", lambda _folder: "B")
+    monkeypatch.setattr("rfproteina.disease.screen.sample_cifs", lambda _folder: {"sample": structure})
+    seen = {}
+
+    def prepare(data, destination, *, mode, designed_chain):
+        seen["mode"] = mode
+        seen["chain"] = designed_chain
+        seen["data"] = data
+        return ("Partial diffusion will refine the binder.", "rfd4-generate inputs=partial-refine.yaml out_dir=post-design")
+
+    monkeypatch.setattr("rfproteina.disease.design_spec.prepare_partial_diffusion", prepare)
+    monkeypatch.setattr("rfproteina.disease.home_start.start_local", lambda argv, *, cwd: seen.update(argv=argv, cwd=cwd) or 7)
+    sentence = start_design(run, "refine")
+    assert seen["mode"] == "refine"
+    assert seen["chain"] == "B"
+    assert seen["argv"][0] == "rfd4-generate"
+    assert "process 7" in sentence
+    assert str(tmp_path) not in sentence
+    monkeypatch.setattr("rfproteina.disease.screen.sample_cifs", lambda _folder: {})
+    with pytest.raises(ValueError, match="exactly one"):
+        start_design(run, "refine")
+
+
+def test_a_results_action_keeps_its_text_inside_the_run(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+
+    class Done:
+        sentence = "Prepared the binder sequence."
+        payload = ">binder\nACDE\n"
+        payload_name = "binder.fasta"
+
+    monkeypatch.setattr("rfproteina.disease.results_actions.perform", lambda *_args, **_kwargs: Done())
+    sentence = start_results(run, "results-fasta")
+    assert (run / "home-results" / "binder.fasta").read_text(encoding="utf-8") == ">binder\nACDE\n"
+    assert "home-results" in sentence
+    assert str(tmp_path) not in sentence
+    with pytest.raises(ValueError, match="listed results action"):
+        start_results(run, "not-a-button")
 
 
 def test_a_screen_start_uses_only_that_method(tmp_path, monkeypatch):

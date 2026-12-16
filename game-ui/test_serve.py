@@ -292,12 +292,45 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual([item["id"] for item in listed["refolds"]], ["esmfold2", "boltz2_msa", "opendde"])
         self.assertTrue(listed["screens"])
         self.assertNotIn("esmfold2", {item["id"] for item in listed["screens"]})
+        points = listed["checkpoints"]
+        self.assertEqual(points["selected"], "original")
+        self.assertEqual([item["id"] for item in points["choices"]], ["original", "modified"])
+        self.assertTrue(points["choices"][0]["available"])
+        self.assertFalse(points["choices"][1]["available"])
+        self.assertNotIn(str(root), json.dumps(points))
+        self.assertNotIn("\\", json.dumps(points))
+        self.assertEqual([item["id"] for item in listed["designs"]], ["refine", "diversify", "sequence"])
+        self.assertIn("results-fasta", {item["id"] for item in listed["results"]})
+        self.assertIn("structure_files", {item["id"] for item in listed["validation"]})
+        self.assertEqual(self.request("/api/plan")[0], 400)
         _, library = self.request("/api/library")
         run_id = library["runs"][0]["id"]
+        with patch("serve.plan_for", return_value={"screens": [], "refolds": [], "validation": []}) as planned:
+            status, plan = self.request("/api/plan?runId=" + run_id)
+        self.assertEqual(status, 200)
+        self.assertEqual(plan["screens"], [])
+        planned.assert_called_once()
+        with patch("serve.start_design", return_value="Proteina started, process 7.") as designed:
+            status, answer = self.request(
+                "/api/start",
+                {"kind": "design", "method": "refine", "runId": run_id, "checkpoint": "original"},
+            )
+        self.assertEqual(status, 200)
+        self.assertIn("process 7", answer["sentence"])
+        self.assertEqual(designed.call_args.kwargs["model"], "original")
+        self.assertNotIn(str(root), answer["sentence"])
         self.assertEqual(self.request("/api/start", {"kind": "proteina", "runId": run_id}, origin="http://127.0.0.1:9")[0], 403)
         self.assertEqual(self.request("/api/start", {"kind": "proteina", "runId": "missing"})[0], 404)
         self.assertEqual(self.request("/api/start", {"kind": "proteina", "method": "esmfold2", "runId": run_id})[0], 400)
         self.assertEqual(self.request("/api/start", {"kind": "screen", "method": "esmfold2", "runId": run_id})[0], 400)
+        self.assertEqual(
+            self.request("/api/start", {"kind": "screen", "method": "ligand_alerts", "runId": run_id, "checkpoint": "original"})[0],
+            400,
+        )
+        modified = self.request("/api/start", {"kind": "proteina", "runId": run_id, "checkpoint": "modified"})
+        self.assertEqual(modified[0], 400)
+        self.assertIn("Original RFD4", modified[1]["error"])
+        self.assertNotIn(str(root), modified[1]["error"])
         self.server.start_lock.acquire()
         try:
             status, busy = self.request("/api/start", {"kind": "proteina", "runId": run_id})
@@ -322,6 +355,52 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("one condition spec", refused["error"])
         self.assertNotIn(str(root), refused["error"])
+
+    def test_a_present_checkpoint_can_be_selected_for_generation(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("serve.REPOSITORY", root))
+        ckpt = root / "low-toxic.ckpt"
+        ckpt.write_bytes(b"weights")
+        server = self.enterContext(GameServer(0, ckpt))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        run = root / "disease_runs/generations/example/target/run"
+        run.mkdir(parents=True)
+        (run / "generation.json").write_text("{}", encoding="utf-8")
+        (run / "binder.yaml").write_text("name: binder\n", encoding="utf-8")
+
+        def ask(path: str, body: dict | None = None) -> tuple[int, dict]:
+            headers = {}
+            data = None
+            if body is not None:
+                headers = {"Content-Type": "application/json", "X-Game-UI": "1", "Origin": server.origin}
+                data = json.dumps(body).encode()
+            request = Request(server.origin + path, data=data, headers=headers)
+            try:
+                with urlopen(request, timeout=8) as reply:
+                    return reply.status, json.loads(reply.read().decode())
+            except HTTPError as error:
+                return error.code, json.loads(error.read().decode())
+
+        _, listed = ask("/api/starts")
+        self.assertTrue(listed["checkpoints"]["choices"][1]["available"])
+        self.assertEqual(listed["checkpoints"]["note"], "Modified Low Toxic uses low-toxic.ckpt.")
+        self.assertNotIn(str(root), json.dumps(listed["checkpoints"]))
+        _, library = ask("/api/library")
+        run_id = library["runs"][0]["id"]
+        with patch(
+            "serve.start_proteina",
+            return_value="Proteina started, process 41. Output goes to home-proteina in that run.",
+        ) as started:
+            status, answer = ask("/api/start", {"kind": "proteina", "runId": run_id, "checkpoint": "modified"})
+        self.assertEqual(status, 200)
+        self.assertIn("process 41", answer["sentence"])
+        self.assertNotIn(str(root), answer["sentence"])
+        started.assert_called_once()
+        self.assertEqual(started.call_args.kwargs["model"], "modified")
+        self.assertEqual(started.call_args.kwargs["modified_ckpt"], ckpt.resolve())
 
 
 if __name__ == "__main__":
