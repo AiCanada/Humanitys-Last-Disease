@@ -118,7 +118,7 @@ def catalog_entry(trio: StructureTrio, disease_token: str, complex_token: str) -
     }
 
 
-def render_structure_views(catalog: Sequence[dict[str, object]]) -> str:
+def render_structure_views(catalog: Sequence[dict[str, object]], *, cellgemma_token: str = "") -> str:
     """The three viewers, or nothing when this run has no generated structure."""
     if not catalog:
         return ""
@@ -131,6 +131,13 @@ def render_structure_views(catalog: Sequence[dict[str, object]]) -> str:
     picker = ""
     if len(catalog) > 1:
         picker = '<label class="atom-sample">Design ' f'<select id="atom-sample">{"".join(options)}</select></label>'
+    cellgemma_link = ""
+    if cellgemma_token:
+        hidden = "" if catalog[0]["complex_token"] == cellgemma_token else " hidden"
+        cellgemma_link = (
+            f'<a id="atom-cellgemma-result" href="#screen-cellgemma-result" '
+            f'data-structure-token="{escape(cellgemma_token)}"{hidden}>CellGemma result for this candidate</a>'
+        )
     payload = json.dumps(list(catalog), ensure_ascii=True).replace("<", "\\u003c")
     return f"""<section class="atom-views">
 <style>{_ATOM_STYLE}</style>
@@ -154,6 +161,8 @@ Orange carbon marks other atoms.</p>
 <p class="hint">Ligands, ions, and water use element colors. Inspect an atom for its component
 or its protein secondary-structure code and assignment source.</p></div>
 <p class="atom-title"></p>
+<p class="atom-tools"><a href="#original-structure-folding">Folding tools for original structures</a>
+{cellgemma_link}</p>
 <div class="atom-grid">
 {_figure("atom-disease", "Disease structure")}
 {_figure("atom-complex", "Disease structure with binder")}
@@ -203,6 +212,43 @@ def viewer_javascript() -> bytes | None:
     return _VIEWER_BYTES
 
 
+def _atom_preview(stage_id: str) -> str:
+    if stage_id not in {"atom-disease", "atom-complex", "atom-binder"}:
+        return ""
+    # Coordinate validation belongs to Move atom, not to the enclosing results form.
+    coordinates = "".join(
+        f'<label>{axis.upper()} (Å)<input class="atom-{axis}" type="text" inputmode="decimal" '
+        f'aria-describedby="{stage_id}-selection" aria-required="true" autocomplete="off" spellcheck="false" '
+        'disabled></label>'
+        for axis in "xyz"
+    )
+    binder_download = ""
+    if stage_id == "atom-binder":
+        binder_download = (
+            '\n<button type="button" class="atom-download-binder" disabled>'
+            "Download edited binder only</button>"
+        )
+    return f"""<details class="atom-preview" hidden>
+<summary aria-describedby="{stage_id}-caption">Edit atom preview <span class="atom-edits"></span></summary>
+<label class="atom-browse">Atom in view
+<input class="atom-index" type="range" min="0" max="0" step="1" value="0"
+ aria-describedby="{stage_id}-caption" disabled>
+<span class="atom-count" aria-hidden="true"></span></label>
+<p id="{stage_id}-selection" class="atom-selection"></p>
+<div class="atom-coordinates">{coordinates}</div>
+<div class="atom-tools">
+<button type="button" class="atom-apply" disabled>Move atom</button>
+<button type="button" class="atom-undo" disabled>Undo</button>
+<button type="button" class="atom-redo" disabled>Redo</button>
+<button type="button" class="atom-discard" disabled>Discard edits</button>
+<button type="button" class="atom-download" disabled>Download edited structure</button>{binder_download}
+</div>
+<p class="atom-feedback" role="status"></p>
+<p>Download a copy of the full structure before switching designs or models.
+Close the preview to see the original coordinates. Geometry is unchecked.</p>
+</details>"""
+
+
 def _figure(stage_id: str, caption: str) -> str:
     return (
         "<figure>"
@@ -214,6 +260,7 @@ def _figure(stage_id: str, caption: str) -> str:
         f'<div id="{stage_id}" class="atom-stage" role="img" aria-label="{escape(caption)}"></div>'
         '<p class="atom-tools"><button type="button" class="atom-reset">Reset view</button>'
         f'<button type="button" class="atom-full" aria-describedby="{stage_id}-caption" hidden>Full screen</button></p>'
+        f"{_atom_preview(stage_id)}"
         f'<p class="atom-legend atom-atomic-legend" hidden>{ATOMIC_DETAIL_LEGEND}</p>'
         f"{SECONDARY_STRUCTURE_NAVIGATOR}"
         '<p class="atom-status" role="status"></p>'
@@ -423,6 +470,20 @@ _ATOM_STYLE = """
 .atom-views .atom-atomic-legend { font-size: 12px; }
 .atom-views .atom-atomic-legend[hidden], .atom-views .atom-tools button[hidden] { display: none; }
 .atom-views .atom-tools button:focus-visible { outline: 2px solid #0b6e4f; outline-offset: 2px; }
+.atom-preview { border: 1px solid #cfdae4; border-radius: 8px; margin-bottom: 8px;
+  padding: 8px 10px; font-size: 12px; color: #395367; background: #f7f9fb; }
+.atom-preview summary { color: #145d76; cursor: pointer; font-weight: 700; }
+.atom-preview[open] { background: #f1faf9; border-color: #78b6ae; }
+.atom-preview p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.atom-browse { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.atom-browse input { flex: 1 1 6rem; min-width: 0; margin: 0; accent-color: #006457; }
+.atom-count { font-variant-numeric: tabular-nums; }
+.atom-edits, .atom-feedback { color: #006457; font-weight: 600; }
+.atom-coordinates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+.atom-coordinates label { display: grid; min-width: 0; }
+.atom-coordinates input { width: 100%; box-sizing: border-box; min-width: 0; font-size: 14px; }
+.atom-preview .atom-tools .atom-apply:enabled { background: #006457; border-color: #006457; color: white; }
+.atom-preview .atom-tools button:disabled { opacity: 0.55; cursor: default; }
 .atom-status, .atom-hover { min-height: 1.2em; margin: 4px 0 0; color: #3d4a57; font-size: 12px; }
 .atom-options { display: flex; align-items: end; flex-wrap: wrap; gap: 10px 20px; margin: 0 0 12px; }
 .atom-sample { display: grid; gap: 5px; min-width: 0; margin: 0; font-weight: 700; }
@@ -443,6 +504,7 @@ _VIEWER_SCRIPT = """
   }
   var catalog = JSON.parse(node.textContent || "[]");
   var picker = document.getElementById("atom-sample");
+  var cellgemmaLink = document.getElementById("atom-cellgemma-result");
   var colorMode = document.getElementById("atom-color-mode");
   var representation = document.getElementById("atom-representation");
   var secondary = window.rfSecondaryStructure;
@@ -458,10 +520,15 @@ _VIEWER_SCRIPT = """
   };
   var viewers = {};
   var navigators = {};
+  var previews = {};
   var repaint = {};
   var scenes = {};
   var cache = {};
   var ticket = 0;
+  cellgemmaLink?.addEventListener("click", function () {
+    var receipt = document.querySelector("#screen-cellgemma-result > details");
+    if (receipt) receipt.open = true;
+  });
   function field(name, cls) {
     return stages[name].parentNode.querySelector(cls);
   }
@@ -608,29 +675,34 @@ _VIEWER_SCRIPT = """
     scenes[name].paintDetailAtoms = paintDetailAtoms;
     function displayLayers() {
       var detail = atomicDetail(name);
+      var editing = previews[name]?.active();
       ribbons = layers.map(function (layer, i) {
+        if (editing) return null;
         return displayLayer(viewer, models[i], payloads[i], layer, i > 0, detail);
       });
       if (detail) paintDetailAtoms();
       var hasRibbon = ribbons.some(Boolean);
       field(name, ".atom-atomic-legend").hidden = !detail || !hasRibbon;
       var summary = count + (count === 1 ? " atom. " : " atoms. ");
-      if (detail) {
+      if (editing) {
+        summary += "Atom preview. Labels and bonds come from the original structure.";
+      } else if (detail) {
         summary += "Atoms are colored by element. Pin a residue or component to show its carbon atoms in gold.";
       } else if (hasRibbon && representation.value === "ribbons") {
         summary += "Point at a residue or component to inspect it.";
       } else {
         summary += "Every heavy atom is drawn. Point at an atom to name it.";
       }
-      if ((detail || colorMode.value === "secondary") && !hasAssignment) {
+      if (!editing && (detail || colorMode.value === "secondary") && !hasAssignment) {
         summary += " No protein secondary-structure assignment is available in this view.";
-      } else if (representation.value !== "atoms" && !hasRibbon) {
+      } else if (!editing && representation.value !== "atoms" && !hasRibbon) {
         summary += " No continuous ribbon is available.";
       }
       status.textContent = summary;
     }
     displayLayers();
     field(name, ".atom-atomic-detail").hidden = false;
+    if (previews[name]) field(name, ".atom-preview").hidden = false;
     repaint[name] = function () {
       ribbons.forEach(function (ribbon) { ribbon?.remove(); });
       if (!atomicDetail(name)) paint();
@@ -661,6 +733,7 @@ _VIEWER_SCRIPT = """
     viewer.setView(viewer._atomView);
   }
   function clearScene(name) {
+    previews[name]?.clear();
     delete repaint[name];
     delete scenes[name];
     field(name, ".atom-atomic-detail").hidden = true;
@@ -700,16 +773,222 @@ _VIEWER_SCRIPT = """
   function atomDescription(atom, modelName) {
     return (modelName ? modelName + " · " : "") + nameAtom(atom);
   }
+  function pinLabel(name, atom) {
+    var viewer = viewers[name];
+    if (!previews[name]?.active()) return secondary.addLabel(viewer, atom);
+    if (![atom.x, atom.y, atom.z].every(displayNumber)) return null;
+    return viewer.addLabel(clean(atom.atom || atom.elem, 8) || "Atom", {
+      position: {x: atom.x, y: atom.y, z: atom.z}, alignment: "bottomLeft",
+      fontSize: 13, fontColor: "white", backgroundColor: 0x006457
+    });
+  }
+  function displayNumber(value) {
+    return Number.isFinite(value) && Number.isFinite(Math.fround(value));
+  }
+  function readCoordinate(input) {
+    const value = input.value.trim();
+    return /^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:e[+-]?[0-9]+)?$/i.test(value) ? Number(value) : NaN;
+  }
+  // Each viewer owns its parsed display atoms. Never modify the shared payload.
+  function atomPreview(name, panel) {
+    const control = key => panel.querySelector(".atom-" + key);
+    const inputs = ["x", "y", "z"].map(control);
+    const slider = control("index");
+    const downloadButton = control("download");
+    const binderDownloadButton = control("download-binder");
+    const edits = new Map();
+    const undo = [], redo = [];
+    let downloading;
+    const active = () => panel.open && !panel.hidden;
+    const position = atom => [atom.x, atom.y, atom.z];
+    const same = (a, b) => a.every((value, i) => value === b[i]);
+    const pinned = () => active() && viewers[name]?._atomPin;
+    slider.addEventListener("input", () => {
+      const scene = scenes[name];
+      const index = Number(slider.value);
+      if (!active() || !scene?.atoms || !Number.isInteger(index) || index < 0 || index > scene.atoms.length) return;
+      scene.pick(index ? scene.atoms[index - 1] : null);
+    });
+    function updateDownload() {
+      const scene = scenes[name];
+      const disabled = !active() || !scene?.sourceToken || !edits.size || downloading === scene;
+      downloadButton.disabled = disabled;
+      if (binderDownloadButton) binderDownloadButton.disabled = disabled;
+    }
+    function sync(message = "") {
+      const atom = pinned();
+      const atoms = active() ? scenes[name].atoms : [];
+      const index = atom ? atoms.indexOf(atom) + 1 : 0;
+      slider.disabled = !atoms.length;
+      slider.max = String(atoms.length);
+      slider.value = String(index);
+      const count = index + " of " + atoms.length;
+      control("count").textContent = count;
+      slider.setAttribute("aria-valuetext", atom ? count + " · " + nameAtom(atom) : "No atom pinned");
+      const current = atom && position(atom);
+      const valid = current && current.every(displayNumber);
+      const original = valid && (edits.get(atom)?.original || current);
+      control("selection").textContent = valid
+        ? nameAtom(atom) + " · Original (Å) " + original.join(", ")
+        : atom ? "This atom has no usable coordinates." : "Click an atom or use the slider to pin one.";
+      inputs.forEach((input, i) => {
+        input.disabled = !valid;
+        input.value = valid ? String(current[i]) : "";
+      });
+      control("edits").textContent = edits.size
+        ? " · " + edits.size + (edits.size === 1 ? " atom moved" : " atoms moved") : "";
+      control("apply").disabled = !valid;
+      control("undo").disabled = !undo.length;
+      control("redo").disabled = !redo.length;
+      control("discard").disabled = !undo.length && !redo.length;
+      control("feedback").textContent = message;
+      updateDownload();
+    }
+    function refresh(message) {
+      const viewer = viewers[name];
+      repaint[name]();
+      // Label positions are copies, so a moved pin needs a new label.
+      if (viewer._atomLabel) viewer.removeLabel(viewer._atomLabel);
+      viewer._atomLabel = viewer._atomPin ? pinLabel(name, viewer._atomPin) : null;
+      viewer.render();
+      sync(message);
+    }
+    function move(atom, next) {
+      const original = edits.get(atom)?.original || position(atom);
+      if (same(original, next)) edits.delete(atom);
+      else edits.set(atom, {original, next});
+      [atom.x, atom.y, atom.z] = next;
+    }
+    function apply() {
+      const atom = pinned();
+      if (!atom || control("apply").disabled) return;
+      const before = position(atom);
+      const after = inputs.map(readCoordinate);
+      if (!after.every(displayNumber)) {
+        control("feedback").textContent = "Enter a finite number in the display range for each axis.";
+        inputs[after.findIndex(value => !displayNumber(value))].focus();
+        return;
+      }
+      if (same(before, after)) return sync("Position unchanged.");
+      undo.push({atom, before, after});
+      redo.length = 0;
+      move(atom, after);
+      refresh("Atom moved in this preview.");
+    }
+    function replay(from, to, key, message) {
+      if (!active() || !from.length) return;
+      const change = from.pop();
+      to.push(change);
+      move(change.atom, change[key]);
+      refresh(message + " " + nameAtom(change.atom));
+    }
+    function discard() {
+      for (const [atom, edit] of edits) [atom.x, atom.y, atom.z] = edit.original;
+      edits.clear();
+      undo.length = redo.length = 0;
+    }
+    async function download(button, binderOnly = false) {
+      if (button.disabled) return;
+      const scene = scenes[name];
+      const part = binderOnly ? "binder" : "structure";
+      const query = binderOnly ? "?scope=binder" : "";
+      // The text CIF parser uses zero-based source rows even when a pane filters atoms.
+      const changes = Array.from(edits, ([atom, {original, next: [x, y, z]}]) => (
+        {row: atom.serial, original, x, y, z}
+      ));
+      const feedback = control("feedback");
+      if (changes.some(({row}) => !Number.isSafeInteger(row) || row < 0)) {
+        feedback.textContent = "An edited atom could not be mapped to the source structure.";
+        return;
+      }
+      downloading = scene;
+      updateDownload();
+      feedback.textContent = "Preparing edited " + part + "…";
+      let message;
+      try {
+        const response = await fetch("/structure/edit/" + scene.sourceToken + query, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({edits: changes}),
+          redirect: "error"
+        });
+        const mime = response.headers.get("Content-Type")?.split(";")[0];
+        if (!response.ok) {
+          const fallback = {
+            404: "The source structure is no longer available.",
+            413: "There are too many edits for one download.",
+            422: "The edited coordinates could not be saved in the source format."
+          };
+          message = fallback[response.status] || "Could not download the edited " + part + ".";
+          if (response.status === 422 && mime === "text/plain") {
+            const reason = (await response.text()).trim();
+            if (reason && reason.length <= 200) message = reason;
+          }
+          return;
+        }
+        const extension = {"chemical/x-mmcif": "cif", "chemical/x-pdb": "pdb"}[mime];
+        if (!extension) throw new Error("Unexpected structure format.");
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "edited-" + part + "." + extension;
+        document.body.appendChild(link);
+        try {
+          link.click();
+        } finally {
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+        message = "Download started.";
+      } catch {
+        message ||= "Could not download the edited " + part + ".";
+      } finally {
+        if (downloading === scene) {
+          downloading = undefined;
+          updateDownload();
+          if (active()) feedback.textContent = message;
+        }
+      }
+    }
+    panel.addEventListener("toggle", () => {
+      if (panel.hidden || !repaint[name]) return;
+      for (const [atom, edit] of edits) [atom.x, atom.y, atom.z] = panel.open ? edit.next : edit.original;
+      refresh();
+    });
+    inputs.forEach(input => input.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      apply();
+    }));
+    control("apply").addEventListener("click", apply);
+    downloadButton.addEventListener("click", () => download(downloadButton));
+    binderDownloadButton?.addEventListener("click", () => download(binderDownloadButton, true));
+    control("undo").addEventListener("click", () => replay(undo, redo, "before", "Undid move for"));
+    control("redo").addEventListener("click", () => replay(redo, undo, "after", "Redid move for"));
+    control("discard").addEventListener("click", () => {
+      if (!active()) return;
+      discard();
+      refresh("All edits discarded.");
+    });
+    return {active, sync, clear() {
+      panel.hidden = true;
+      panel.open = false;
+      downloading = undefined;
+      discard();
+      sync();
+    }};
+  }
   function pinAtom(name, atom, modelName) {
     var viewer = viewers[name];
     var hover = field(name, ".atom-hover");
     clearPin(viewer);
     if (atom) {
       viewer._atomPin = atom;
-      viewer._atomLabel = secondary.addLabel(viewer, atom);
+      viewer._atomLabel = pinLabel(name, atom);
     }
     hover.dataset.pinned = atom ? atomDescription(atom, modelName) : "";
     hover.textContent = hover.dataset.pinned;
+    previews[name]?.sync();
     if (atomicDetail(name)) scenes[name].paintDetailAtoms();
     viewer.render();
   }
@@ -723,11 +1002,19 @@ _VIEWER_SCRIPT = """
     }, function () {
       if (scenes[name] === scene) hover.textContent = hover.dataset.pinned || "";
     });
-    viewer.setClickable(painted.sel, true, function (atom) {
+    function pick(pinned) {
       if (scenes[name] !== scene) return;
-      var pinned = viewer._atomPin === atom ? null : atom;
       navigators[name].select(pinned);
       pinAtom(name, pinned, modelName);
+    }
+    // Only single-model panes have previews. Keep the exact visible objects,
+    // including atoms without a residue entry, in the same order as the view.
+    if (previews[name]) {
+      scene.atoms = painted.atoms;
+      scene.pick = pick;
+    }
+    viewer.setClickable(painted.sel, true, function (atom) {
+      pick(viewer._atomPin === atom ? null : atom);
     });
     var entries = secondary.residues(model, payload.secondary_residues, painted.atoms);
     if (!modelName) return entries;
@@ -754,7 +1041,7 @@ _VIEWER_SCRIPT = """
         if (mine !== ticket) return;
         try {
           clearScene(name);
-          scenes[name] = {};
+          scenes[name] = {sourceToken: tokens.length === 1 ? tokens[0] : null};
           var models = payloads.map((payload, i) =>
             secondary.addModel(viewer, payload, selected[i], {altLoc: "*"}));
           viewer.setStyle({}, {});
@@ -832,6 +1119,7 @@ _VIEWER_SCRIPT = """
     var item = catalog[index];
     var mine = ++ticket;
     if (!item) return;
+    if (cellgemmaLink) cellgemmaLink.hidden = item.complex_token !== cellgemmaLink.dataset.structureToken;
     // Captions identify the new sample immediately. Retire its predecessor's
     // atoms and callbacks before the new requests have a chance to settle.
     names.forEach(function (name) {
@@ -876,6 +1164,8 @@ _VIEWER_SCRIPT = """
     navigators[name] = secondary.navigator(root, function (entry) {
       if (viewers[name]) pinAtom(name, entry && entry.atom, entry && entry.modelName);
     });
+    var panel = field(name, ".atom-preview");
+    if (panel) previews[name] = atomPreview(name, panel);
     field(name, ".atom-reset").addEventListener("click", function () { restore(viewers[name]); });
     var figure = stages[name].parentNode;
     var detailButton = field(name, ".atom-atomic-detail");

@@ -54,6 +54,7 @@ class FakePanel:
         self.closed = False
         self.rewinds = 0
         self.posts: list[dict[str, list[str]]] = []
+        self.structure_edits: list[tuple[str, bytes]] = []
         self.active = False
         #: Seconds each /progress answer is held back, to play a panel that is busy.
         self.progress_delay = 0.0
@@ -114,6 +115,15 @@ class FakePanel:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
                 kind = self.headers.get("Content-Type", "")
+                edit_path = "/structure/edit/0123456789abcdef"
+                if self.path == edit_path or self.path == f"{edit_path}?scope=binder":
+                    with panel.lock:
+                        panel.structure_edits.append((kind, raw))
+                    binder = self.path.endswith("?scope=binder")
+                    data = b"data_binder\n" if binder else b"data_edited\n"
+                    filename = "edited-binder.cif" if binder else "edited-structure.cif"
+                    self._send(data, "chemical/x-mmcif", attachment=filename)
+                    return
                 fields = parse_qs(raw.decode("utf-8", "replace")) if "urlencoded" in kind else {"raw": [str(len(raw))]}
                 with panel.lock:
                     panel.posts.append(fields)
@@ -143,11 +153,13 @@ class FakePanel:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
-            def _send(self, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
+            def _send(self, body: bytes, content_type: str = "text/html; charset=utf-8", *, attachment: str = "") -> None:
                 # A caller that gave up waiting is not a failure, as in the real panel.
                 try:
                     self.send_response(200)
                     self.send_header("Content-Type", content_type)
+                    if attachment:
+                        self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()

@@ -1222,7 +1222,9 @@ def test_a_submission_the_panel_will_not_read_is_bounded_not_allocated():
     assert ui._body_length(str(ui.POST_BYTE_LIMIT)) == ui.POST_BYTE_LIMIT
     assert ui._body_length(str(ui.POST_BYTE_LIMIT + 1)) is None
     assert ui._body_length("4000000000") is None
-    for bad in ("", "   ", "-1", "abc", "12abc", "0x10", "1e9", "+5", "1.5"):
+    assert ui._body_length("9" * 5_000) is None
+    assert ui._body_length("0" * 5_000 + "12") == 12
+    for bad in ("", "   ", "-1", "abc", "12abc", "0x10", "1e9", "+5", "1.5", "²", "١٢"):
         assert ui._body_length(bad) is None, bad
 
 
@@ -1263,7 +1265,8 @@ def test_a_hostile_content_length_is_refused_over_the_wire():
         assert session._server is not None, "the panel server never came up"
         port = session._server.server_address[1]
 
-        for header, expected in (("4000000000", 413), ("not-a-number", 400), ("-1", 400)):
+        attempts = (("4000000000", 413), ("9" * 5_000, 413), ("not-a-number", 400), ("-1", 400), ("²", 400))
+        for header, expected in attempts:
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             try:
                 connection.putrequest("POST", "/", skip_accept_encoding=True)

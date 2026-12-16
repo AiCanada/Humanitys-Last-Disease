@@ -162,3 +162,74 @@ def test_tox21_inconclusive_call_keeps_concentration_and_missing_is_never_inacti
     assert "inactive" not in " ".join(screen_board.catalogue_result_lines("tox21_interference", {
         "status": "partial", "conditions": [{"observations": [], "missing_sample_ids": [144204354]}],
     })).lower()
+
+
+def _cellgemma_record(**changes):
+    return {
+        "method": "cellgemma", "status": "reported", "candidate_id": "sample", "dataset": "sciplex",
+        "control_source": "supplied control file", "decoder_matches_perturbations": True,
+        "ended_with_stop_token": True, "control_assay_matched": True,
+        "up_count": 1, "down_count": 1, "first_gene": "ALPHA", "first_direction": "upregulated", "first_lfc": -0.25,
+        "genes": [
+            {"symbol": "ALPHA", "direction": "up", "model_rank": 0, "predicted_expression": 2.75, "predicted_lfc": -0.25},
+            {"symbol": "BETA", "direction": "down", "model_rank": 0, "predicted_expression": 0, "predicted_lfc": 0},
+        ],
+        **changes,
+    }
+
+
+def test_cellgemma_live_and_saved_gene_tables_distinguish_the_two_reference_points(tmp_path):
+    from rfproteina.disease import catalogue_history
+
+    record = _cellgemma_record()
+    result = {"id": "cellgemma", "status": "reported", "measurement": record}
+    catalogue_history.save(tmp_path, None, [result])
+    reopened, = catalogue_history.latest(tmp_path, None)
+    screen = {"method_selection": {"prepared_measurements": {"cellgemma": record}}}
+    assert "ALPHA" not in screen_board.catalogue_snapshot_html(screen, "other")
+    legacy = {**result, "measurement": {k: v for k, v in record.items() if k != "status"}}
+    for page in (ui._scientific_result_detail(result), ui._scientific_result_detail(reopened),
+                 ui._scientific_result_detail(legacy), screen_board.catalogue_snapshot_html(screen, "sample")):
+        reading = page.split("Technical record (JSON)")[0]
+        assert "CellGemma residuals by gene" in reading
+        assert "sciplex" in reading and "supplied control file" in reading
+        assert "Direction vs. dataset average" in reading and "Change from control" in reading
+        assert "normalized log-expression scale" in reading and "Ranks start at zero" in reading
+        assert '<th scope="row">ALPHA</th><td>Up</td><td>0</td><td>2.75</td><td>-0.25</td>' in reading
+        assert '<th scope="row">BETA</th><td>Down</td><td>0</td><td>0</td><td>0</td>' in reading
+    l1000 = screen_board.cellgemma_result_html(_cellgemma_record(dataset="l1000"))
+    assert "L1000 processed-expression scale" in l1000 and "normalized log-expression scale" not in l1000
+
+
+@pytest.mark.parametrize("qualifiers", [
+    {"ended_with_stop_token": False}, {"decoder_matches_perturbations": False},
+    {"control_assay_matched": False}, {"dataset": "unknown"},
+])
+def test_cellgemma_partial_result_preserves_directions_without_ineligible_estimates(qualifiers):
+    record = _cellgemma_record(status="partial", blocker="Incomplete <sample>", **qualifiers)
+    reading = screen_board.cellgemma_result_html(record)
+    assert "Partial result" in reading and "Incomplete &lt;sample&gt;" in reading
+    assert "ALPHA</th><td>Up" in reading and "BETA</th><td>Down" in reading
+    assert "Unavailable" in reading and "-0.25" not in reading and "2.75" not in reading
+
+
+def test_cellgemma_preview_suppresses_ambiguous_estimates_even_for_duplicates_beyond_the_table():
+    record = _cellgemma_record(status="partial", up_count=64)
+    first = record["genes"][0]
+    record["genes"].extend({**first, "symbol": f"GENE{n}", "model_rank": n} for n in range(1, 63))
+    record["genes"].append({**first, "model_rank": 63})
+    reading = screen_board.cellgemma_result_html(record)
+    assert 'ALPHA</th><td>Up</td><td>0</td><td>Unavailable</td><td>Unavailable</td>' in reading
+    assert "predicted change from" not in reading
+    assert "Showing 64 of 65 recorded entries" in reading and reading.count('scope="row"') == 64
+    assert 'GENE62</th><td>Up</td><td>62</td><td>2.75</td><td>-0.25</td>' in reading
+
+
+def test_cellgemma_table_does_not_invent_missing_or_invalid_readings():
+    bad = [{"symbol": "<tag>", "direction": "up", "model_rank": 0}]
+    reading = screen_board.cellgemma_result_html(_cellgemma_record(genes=bad))
+    assert "No per-gene results" in reading and "Showing 0 of 1" in reading
+    assert "<tag>" not in reading and "<table>" not in reading
+    for record in (_cellgemma_record(method="other"), _cellgemma_record(status="untested")):
+        reading = screen_board.cellgemma_result_html(record)
+        assert "<table>" not in reading and "ALPHA" not in reading and "-0.25" not in reading

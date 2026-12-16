@@ -60,6 +60,9 @@ LOOPBACK = frozenset({"127.0.0.1", "::1"})
 REDIRECTS = frozenset({301, 302, 303, 307, 308})
 MAX_LINE = 16384
 MAX_HEADER_BYTES = 65536
+STRUCTURE_EDIT_PREFIX = "/structure/edit/"
+# Match rfproteina.disease.structure_edit.MAX_EDIT_BYTES without importing the panel.
+MAX_STRUCTURE_EDIT_BYTES = 1024 * 1024
 HEADER_TIMEOUT = 30.0
 IDLE_TIMEOUT = 75.0
 #: Connections served at once. More than this is a fault somewhere, not a phone.
@@ -948,6 +951,12 @@ class Relay:
                 return text_response(403, "This request came from another site.")
         if request.method == "POST" and not self._same_origin(request):
             return text_response(403, "This form did not come from a Cell page.")
+        if (
+            request.method == "POST"
+            and request.path.startswith(STRUCTURE_EDIT_PREFIX)
+            and request.size > MAX_STRUCTURE_EDIT_BYTES
+        ):
+            return text_response(413, "The structure edits are larger than the panel accepts.")
         return None
 
     @staticmethod
@@ -1011,7 +1020,7 @@ class Relay:
     # --------------------------------------------------------------- panel
     def _panel(self, request: Request) -> Response:
         path = request.path
-        if request.method == "POST":
+        if request.method == "POST" and not path.startswith(STRUCTURE_EDIT_PREFIX):
             return self._action(request)
         if path == "/progress":
             return self._progress()
@@ -1044,11 +1053,17 @@ class Relay:
 
     def _asset(self, request: Request) -> Response:
         path = request.path
+        edit = request.method == "POST"
         key = (self.panel.port(), path)
         if path.startswith("/viewer/") and key in self._viewer:
             return self._viewer[key]
+        query = urlsplit(request.target).query if edit else ""
+        target = f"{path}?{query}" if query else path
         try:
-            answer = self.panel.fetch("GET", path, headers=self._forwarded(request))
+            answer = self.panel.fetch(
+                "POST" if edit else "GET", target, headers=self._forwarded(request),
+                body=request.body if edit else None,
+            )
         except (PanelGone, PanelSlow):
             return text_response(503, "The panel is not open.")
         if answer.status in REDIRECTS:
@@ -1071,7 +1086,11 @@ class Relay:
                 self._viewer.clear()
             self._viewer[key] = response
             return response
-        return Response(200, answer.body, answer.content_type)
+        attachment = answer.headers.get("content-disposition", "") if edit else ""
+        headers = []
+        if attachment and attachment.isascii() and attachment.isprintable():
+            headers.append(("Content-Disposition", attachment))
+        return Response(200, answer.body, answer.content_type, headers=headers)
 
     def _page(self, request: Request) -> Response:
         with self._nav:

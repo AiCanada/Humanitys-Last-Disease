@@ -1,16 +1,20 @@
 """The finished page draws the disease structure, the complex, and the binder."""
 
+import http.client
 import json
 import logging
 import re
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+import gemmi
 import pytest
 
+from rfproteina.disease.structure_edit import export_atom_edits
 from rfproteina.disease.structure_view import StructureTrio, render_structure_views, structure_trios
-from rfproteina.disease.ui import BrowserSession, OptionPanel, RestartFreshError
+from rfproteina.disease.ui import VALIDATION_SCOPE_ACTION, BrowserSession, OptionPanel, RestartFreshError
 
 _ATOM_HEADER = """\
 data_fixture
@@ -83,6 +87,210 @@ def _expect_missing(url: str) -> None:
     raise AssertionError(url)
 
 
+def test_atom_edit_download_uses_the_same_cif_snapshot_and_retains_other_rows(tmp_path: Path) -> None:
+    source = tmp_path / "ensemble.cif"
+    original = b"""data_fixture
+_struct.title 'Two frames'
+loop_
+_atom_site.id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.pdbx_PDB_model_num
+_atom_site.C_SEQ
+101 1 2 3 1 1
+203 4 5.000(11) 6 2 0
+42 7 8 9 2 0
+loop_
+_struct_conn.id
+_struct_conn.conn_type_id
+bond1 covale
+"""
+    source.write_bytes(original)
+    session = BrowserSession(opener=lambda _url: None)
+    session.note_structures([StructureTrio("test", "", source, ("A",), source, ("A",), ("B",))])
+    token = _catalog(session.done_page())[0]["complex_token"]
+    session._ensure()
+    try:
+        assert session._server is not None
+        url = f"http://127.0.0.1:{session._server.server_address[1]}/structure/edit/{token}"
+        view = session.structure_view(token)
+        assert view is not None
+        assert view["cif"].encode() == original
+        source.write_bytes(b"The file on disk subsequently changed.")
+        request = urllib.request.Request(
+            url,
+            json.dumps({"edits": [{"row": 1, "original": [4, 5, 6], "x": 11.25, "y": 5, "z": 13}]}).encode(),
+            {"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.headers.get_content_type() == "chemical/x-mmcif"
+            assert response.headers["Content-Disposition"] == 'attachment; filename="edited-structure.cif"'
+            result = gemmi.cif.read_string(response.read().decode()).sole_block()
+        assert [list(row) for row in result.find_mmcif_category("_atom_site.")] == [
+            ["101", "1", "2", "3", "1", "1"],
+            ["203", "11.25", "5.000(11)", "13.0", "2", "0"],
+            ["42", "7", "8", "9", "2", "0"],
+        ]
+        assert result.find_value("_struct.title") == "'Two frames'"
+        assert list(result.find_values("_struct_conn.conn_type_id")) == ["covale"]
+        assert source.read_bytes() == b"The file on disk subsequently changed."
+        assert session.structure_bytes(token) == original
+        oversized_row = urllib.request.Request(
+            url,
+            b'{"edits":[{"row":99,"original":[4,5,6],"x":1,"y":2,"z":3}]}',
+            {"Content-Type": "application/json"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            urllib.request.urlopen(oversized_row, timeout=5)
+        assert rejected.value.code == 422
+        mismatched_row = urllib.request.Request(
+            url,
+            b'{"edits":[{"row":1,"original":[1,2,3],"x":11.25,"y":5,"z":13}]}',
+            {"Content-Type": "application/json"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            urllib.request.urlopen(mismatched_row, timeout=5)
+        assert rejected.value.code == 422
+        assert b"does not match its source coordinates" in rejected.value.read()
+        conn = http.client.HTTPConnection("127.0.0.1", session._server.server_address[1], timeout=5)
+        try:
+            assert request.data is not None
+            conn.request(
+                "POST",
+                f"/structure/edit/{token}",
+                request.data,
+                {"Content-Type": "application/json", "Content-Length": str(len(request.data) + 1)},
+            )
+            assert conn.sock is not None
+            conn.sock.shutdown(socket.SHUT_WR)
+            assert conn.getresponse().status == 400
+        finally:
+            conn.close()
+        session.clear_closing()
+        with pytest.raises(urllib.error.HTTPError) as stale:
+            urllib.request.urlopen(request, timeout=5)
+        assert stale.value.code == 404
+    finally:
+        session.close()
+
+
+def test_pdb_atom_edit_changes_only_coordinates_in_the_selected_model() -> None:
+    first = b"ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\r\n"
+    second = b"ATOM      1  CA  ALA A   1       7.000  +8.000   9.000  1.00 20.00           C\r\n"
+    neighbor = b"ATOM      2  CB  ALA A   1       7.900   9.200   9.000  1.00 20.00           C\r\n"
+    source = (
+        b"MODEL        1\r\n"
+        + first
+        + b"ENDMDL\r\nMODEL        2\r\n"
+        + second
+        + neighbor
+        + b"CONECT    1    2\r\nENDMDL\r\nEND\r\n"
+    )
+    edit = {"row": 1, "original": [7, 8, 9], "x": 1.5, "y": 8, "z": -4.25}
+    extension, edited = export_atom_edits(source, {"edits": [edit]})
+    assert extension == "pdb"
+    assert edited == source.replace(second, second[:30] + b"   1.500  +8.000  -4.250" + second[54:])
+    with pytest.raises(ValueError, match="field width"):
+        export_atom_edits(source, {"edits": [{**edit, "x": 10_000}]})
+    with pytest.raises(ValueError, match="does not match its source coordinates"):
+        export_atom_edits(source, {"edits": [{**edit, "row": 0}]})
+
+
+def test_binder_edit_download_uses_registered_label_chains_and_models(tmp_path: Path) -> None:
+    source = tmp_path / "complex.cif"
+    original = """data_complex
+loop_
+_entity.id
+_entity.type
+1 polymer
+2 polymer
+3 polymer
+loop_
+_struct_asym.id
+_struct_asym.entity_id
+T 1
+B 2
+L 3
+loop_
+_atom_site.id
+_atom_site.label_asym_id
+_atom_site.auth_asym_id
+_atom_site.label_entity_id
+_atom_site.label_alt_id
+_atom_site.pdbx_PDB_model_num
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+11 T X 1 . 1 1.0 2.0 3.0
+12 'B' X 2 . 1 2.0 2.0 3.0
+13 B X 2 A 2 3.0 2.0 3.0
+14 B X 2 B 2 4.0 2.0 3.0
+15 L Y 3 . 2 5.0 2.0 3.0
+loop_
+_atom_site_anisotrop.id
+_atom_site_anisotrop.U[1][1]
+11 1.0
+13 2.0
+loop_
+_struct_conn.id
+_struct_conn.ptnr1_label_asym_id
+_struct_conn.ptnr2_label_asym_id
+within B L
+cross T B
+target T T
+"""
+    source.write_text(original, encoding="utf-8")
+    session = BrowserSession(opener=lambda _url: None)
+    session.note_structures([StructureTrio("test", "", source, ("T",), source, ("T",), ("B", "L"))])
+    token = _catalog(session.done_page())[0]["complex_token"]
+    session._ensure()
+    try:
+        assert session._server is not None
+        base = f"http://127.0.0.1:{session._server.server_address[1]}/structure/edit/{token}"
+        edit = {"row": 2, "original": [3, 2, 3], "x": 4.25, "y": 2, "z": 3}
+        headers = {"Content-Type": "application/json"}
+        data = json.dumps({"edits": [edit]}).encode()
+        binder_url = f"{base}?scope=binder"
+        request = urllib.request.Request(binder_url, data, headers)
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.headers.get_content_type() == "chemical/x-mmcif"
+            assert response.headers["Content-Disposition"] == 'attachment; filename="edited-binder.cif"'
+            result = gemmi.cif.read_string(response.read().decode()).sole_block()
+        assert [list(row) for row in result.find_mmcif_category("_atom_site.")] == [
+            ["12", "'B'", "X", "2", ".", "1", "2.0", "2.0", "3.0"],
+            ["13", "B", "X", "2", "A", "2", "4.25", "2.0", "3.0"],
+            ["14", "B", "X", "2", "B", "2", "4.0", "2.0", "3.0"],
+            ["15", "L", "Y", "3", ".", "2", "5.0", "2.0", "3.0"],
+        ]
+        assert list(result.find_values("_struct_conn.id")) == ["within"]
+        assert list(result.find_values("_atom_site_anisotrop.id")) == ["13"]
+        assert list(result.find_values("_struct_asym.id")) == ["B", "L"]
+        assert list(result.find_values("_entity.id")) == ["2", "3"]
+        with urllib.request.urlopen(urllib.request.Request(base, data, headers), timeout=5) as response:
+            complex_copy = gemmi.cif.read_string(response.read().decode()).sole_block()
+        assert list(complex_copy.find_values("_atom_site.id")) == ["11", "12", "13", "14", "15"]
+        assert list(complex_copy.find_values("_struct_conn.id")) == ["within", "cross", "target"]
+        assert source.read_text(encoding="utf-8") == original
+
+        target = json.dumps({"edits": [{**edit, "row": 0, "original": [1, 2, 3]}]}).encode()
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            urllib.request.urlopen(urllib.request.Request(binder_url, target, headers), timeout=5)
+        assert rejected.value.code == 422
+        assert b"every edited atom to be on a binder chain" in rejected.value.read()
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            urllib.request.urlopen(urllib.request.Request(f"{binder_url}&scope=other", data, headers), timeout=5)
+        assert rejected.value.code == 400
+        session.note_structures([StructureTrio("ambiguous", "", source, ("B",), source, ("B",), ("T",))])
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            urllib.request.urlopen(request, timeout=5)
+        assert rejected.value.code == 422
+        assert b"No unambiguous binder chains" in rejected.value.read()
+    finally:
+        session.mark_sent()
+        session.close()
+
+
 def test_pdb_source_pane_includes_its_ligand_and_excludes_other_author_chains(tmp_path: Path) -> None:
     output, disease = _prepare(tmp_path, "pdb-source")
     source = disease.with_suffix(".PDB")
@@ -144,6 +352,67 @@ def test_the_disease_view_uses_the_conditioned_label_chain(tmp_path: Path) -> No
     assert ">Disease structure</figcaption>" in page
     assert ">Disease structure with binder</figcaption>" in page
     assert ">Binder</figcaption>" in page
+
+
+@pytest.mark.parametrize(
+    "candidate_id, status, linked",
+    [
+        ("binder_0", "reported", True),
+        ("binder_0", "partial", True),
+        ("unmatched", "reported", False),
+        (None, "reported", False),
+        ("binder_0", "untested", False),
+    ],
+)
+def test_atomic_view_links_cellgemma_evidence_only_to_its_run_and_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    candidate_id: str | None,
+    status: str,
+    linked: bool,
+) -> None:
+    from rfproteina.disease import catalogue_history, screen_panel, screen_selection
+
+    first, _ = _prepare(tmp_path, "first")
+    second, _ = _prepare(tmp_path, "second")
+    method = next(method for method in screen_selection.METHODS if method.key == "cellgemma")
+    choice = screen_selection.Choice(method, False, False, False, "No local inference assets.")
+    monkeypatch.setattr(screen_panel, "choices_for", lambda *_: (choice,))
+    monkeypatch.setattr(screen_panel, "_kind", lambda _directory: "protein")
+    measurement = {
+        "method": "cellgemma",
+        "status": status,
+        "dataset": "sciplex",
+        "genes": [{"symbol": "ALPHA", "direction": "up", "model_rank": 0}],
+    }
+    if candidate_id is not None:
+        measurement["candidate_id"] = candidate_id
+    catalogue_history.save(second, None, [{"id": "cellgemma", "status": status, "measurement": measurement}])
+
+    session = BrowserSession(opener=lambda _url: None)
+    session.note_structures(
+        [
+            *structure_trios(first, entry_id="first", chain="C"),
+            *structure_trios(second, entry_id="second", chain="C"),
+        ]
+    )
+    session.note_validation_runs((second, first))
+    page = session.done_page()
+    displayed, matched = _catalog(page)[::2]
+    assert displayed["sample"] == matched["sample"] == "binder_0"
+    assert displayed["complex_token"] != matched["complex_token"]
+    link = re.search(r'<a\b[^>]*\bid="atom-cellgemma-result"[^>]*>', page)
+    if linked:
+        assert link is not None
+        assert f'data-structure-token="{matched["complex_token"]}"' in link[0]
+        assert 'href="#screen-cellgemma-result"' in link[0]
+        assert " hidden" in link[0]
+        assert 'id="screen-cellgemma-result"' in page
+    else:
+        assert link is None
+
+    session.run_results_action(VALIDATION_SCOPE_ACTION, ["validation_scope=1"])
+    assert 'id="atom-cellgemma-result"' not in session.done_page()
 
 
 def test_the_generated_target_is_used_when_the_input_lacks_that_chain(tmp_path: Path) -> None:
@@ -268,6 +537,8 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
     assert ">Binder</figcaption>" in page
     assert 'id="atom-sample"' in page
     assert "Every heavy atom is drawn." in section
+    assert 'href="#original-structure-folding"' in section
+    assert 'id="original-structure-folding"' in page
     assert "Dark green carbon is the binder." in section
     assert ".lchain" in section
     assert "{chain:" not in section
@@ -290,9 +561,21 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
     assert "Reset view" in section
     assert section.count('class="atom-atomic-detail"') == 7
     assert section.count('aria-pressed="false" hidden>Alternate Display</button>') == 7
+    assert section.count('<details class="atom-preview" hidden>') == 3
     for figure in section.split("<figure>")[1:]:
         pane = figure.partition("</figure>")[0]
         assert pane.index("Alternate Display</button>") < pane.index('class="atom-stage"')
+        if 'id="atom-af' in pane:
+            assert "Edit atom preview" not in pane
+        else:
+            assert "Edit atom preview" in pane
+            assert "Atom in view" in pane
+            assert 'class="atom-index" type="range" min="0" max="0" step="1"' in pane
+            assert "Download a copy of the full structure before switching designs or models." in pane
+            for axis in "xyz":
+                assert f'class="atom-{axis}" type="text" inputmode="decimal"' in pane
+            for label in ("Move atom", "Undo", "Redo", "Discard edits", "Download edited structure"):
+                assert f"disabled>{label}</button>" in pane
     assert "127.0.0.1:4187" not in section
     assert '<option value="secondary">Protein secondary structure</option>' in section
     assert 'id="atom-color-mode"' in section

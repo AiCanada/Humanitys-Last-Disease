@@ -20,6 +20,17 @@ function element(value = "") {
     addEventListener(event, callback) { this[event] = callback; }};
 }
 
+function previewPanel(name) {
+  const controls = new Map(["selection", "edits", "feedback", "apply", "undo", "redo", "discard", "download", "index", "count", "x", "y", "z"]
+    .map(key => [".atom-" + key, element()]));
+  if (name === "binder") controls.set(".atom-download-binder", element());
+  for (const key of ["x", "y", "z"]) {
+    const input = controls.get(".atom-" + key);
+    input.focus = () => { input.focused = true; };
+  }
+  return {...element(), querySelector: key => controls.get(key)};
+}
+
 function viewer(atomsFor) {
   return {
     models: [], labels: [], shapes: [], fits: 0,
@@ -60,16 +71,18 @@ function viewer(atomsFor) {
   };
 }
 
-function start(payloadFor = (_token, payload) => payload, atomsFor) {
+function start(payloadFor = (_token, payload) => payload, atomsFor, editResponse, cellgemmaToken) {
   const stages = new Map();
   const viewers = new Map();
   const byId = new Map();
+  const editRequests = [], downloads = [];
   for (const name of names) {
     const fields = new Map(["status", "hover", "detail", "reset", "models", "full"].map(key => [".atom-" + key, element()]));
     const detail = element();
     detail.setAttribute("aria-pressed", "false");
     fields.set(".atom-atomic-detail", detail);
     fields.set(".atom-atomic-legend", element());
+    if (!name.startsWith("af")) fields.set(".atom-preview", previewPanel(name));
     const controls = {"[data-secondary-position]": element("0"), "[data-secondary-value]": element()};
     fields.set("[data-secondary-navigator]", {...element(), hidden: true, querySelector: selector => controls[selector]});
     const figure = {...element(), querySelector: key => fields.get(key),
@@ -81,6 +94,9 @@ function start(payloadFor = (_token, payload) => payload, atomsFor) {
   const picker = element("0"), colorMode = element("role");
   byId.set("atom-sample", picker);
   byId.set("atom-color-mode", colorMode);
+  const cellgemmaLink = cellgemmaToken && {...element(), dataset: {structureToken: cellgemmaToken}};
+  const cellgemmaReceipt = element();
+  if (cellgemmaLink) byId.set("atom-cellgemma-result", cellgemmaLink);
   const representation = element("ribbons");
   byId.set("atom-representation", representation);
   const catalog = [0, 1].map(index => ({
@@ -97,10 +113,19 @@ function start(payloadFor = (_token, payload) => payload, atomsFor) {
       this.fullscreenElement = null;
       figure.fullscreenchange();
     },
-    getElementById: id => byId.get(id), querySelector: () => element(),
-    querySelectorAll: key => legends[key], createElement: () => element()};
+    getElementById: id => byId.get(id),
+    querySelector: selector => selector === "#screen-cellgemma-result > details" ? cellgemmaReceipt : element(),
+    querySelectorAll: key => legends[key], body: element(),
+    createElement(tag) {
+      return tag === "a" ? {...element(), click() { downloads.push(this.download); }, remove() {}} : element();
+    }};
   const requests = new Map();
-  function fetch(path) {
+  function fetch(path, options) {
+    if (path.startsWith("/structure/edit/")) {
+      const request = {path, options, edits: JSON.parse(options.body).edits};
+      editRequests.push(request);
+      return editResponse(request);
+    }
     assert.ok(path.startsWith("/structure/view/"));
     const token = path.split("/").at(-1);
     assert.ok(!requests.has(token), "reuse downloads across panes");
@@ -118,9 +143,11 @@ function start(payloadFor = (_token, payload) => payload, atomsFor) {
       return {getHex: () => style.colorscheme === "Jmol" ? 0xff0d0d : 0xa9a9a9};
     }};
   const window = {$3Dmol, addEventListener() {}};
+  const URL = {createObjectURL: () => "blob:edit", revokeObjectURL() {}};
   runInNewContext(secondaryScript, {window, document});
-  runInNewContext(script, {window, document, $3Dmol, fetch});
-  return {stages, viewers, requests, picker, colorMode, legends, representation};
+  runInNewContext(script, {window, document, $3Dmol, fetch, URL, setTimeout: callback => callback()});
+  return {stages, viewers, requests, picker, colorMode, legends, representation, editRequests, downloads,
+    cellgemmaLink, cellgemmaReceipt};
 }
 
 function traceAtoms() {
@@ -134,6 +161,359 @@ function tracePayload(token) {
   return {cif: token, secondary_structure: atoms.map(a => [a.serial, a.serial, a.code, 0, 0]),
     secondary_residues: atoms.map(a => [a.serial, "1", a.lchain, a.resi, [a.serial, a.serial]])};
 }
+
+test("the saved CellGemma link follows only its matched design and opens the existing receipt", () => {
+  const {cellgemmaLink, cellgemmaReceipt, picker} = start(undefined, undefined, undefined, "c1");
+  assert.equal(cellgemmaLink.hidden, true);
+  picker.value = "1";
+  picker.change();
+  assert.equal(cellgemmaLink.hidden, false);
+  cellgemmaLink.click();
+  assert.equal(cellgemmaReceipt.open, true);
+  picker.value = "0";
+  picker.change();
+  assert.equal(cellgemmaLink.hidden, true);
+});
+
+test("atom previews are reversible, local to one pane and preserve the camera and pin", async () => {
+  const {stages, viewers, requests, representation, colorMode} = start(tracePayload, traceAtoms);
+  const fields = stages.get("binder").fields, pane = viewers.get("binder");
+  const panel = fields.get(".atom-preview");
+  const control = key => panel.querySelector(".atom-" + key);
+  assert.equal(panel.hidden, true);
+  requests.forEach(release => release());
+  await settle();
+  assert.equal(panel.hidden, false);
+  panel.open = true;
+  panel.toggle();
+  assert.equal(control("apply").disabled, true);
+  assert.equal(pane.shapes.length, 0);
+  assert.equal(representation.value, "ribbons");
+  const [first, second] = pane.models[0].atoms;
+  assert.ok(first.style.sphere);
+  first.click(first);
+  assert.equal(control("x").value, "0");
+  control("x").value = "-1.25";
+  control("z").value = "0.4";
+  control("apply").click();
+  assert.deepEqual([first.x, first.y, first.z], [-1.25, 0, 0.4]);
+  assert.equal(pane.labels.length, 1);
+  assert.equal(pane.labels[0].style.position.x, -1.25);
+  assert.match(control("selection").textContent, /Original .*0, 0, 0/);
+  assert.equal(viewers.get("complex").models[0].atoms[0].x, 0);
+  assert.equal(viewers.get("af2").models[0].atoms[0].x, 0);
+  const slider = fields.get("[data-secondary-navigator]").querySelector("[data-secondary-position]");
+  slider.value = "2";
+  slider.input();
+  assert.equal(control("x").value, "3.7");
+  control("y").value = "1";
+  control("y").keydown({key: "Enter", preventDefault() {}});
+  assert.equal(second.y, 1);
+  assert.match(control("edits").textContent, /2 atoms moved/);
+  colorMode.value = "secondary";
+  colorMode.change();
+  assert.ok(second.style.sphere);
+  panel.open = false;
+  panel.toggle();
+  assert.equal(first.x, 0);
+  assert.equal(second.y, 0);
+  assert.equal(pane.shapes.length, 3);
+  assert.equal(pane.labels[0].style.position.y, 0);
+  panel.open = true;
+  panel.toggle();
+  assert.equal(first.x, -1.25);
+  assert.equal(second.y, 1);
+  fields.get(".atom-atomic-detail").click();
+  assert.equal(pane.shapes.length, 0);
+  control("undo").click();
+  assert.equal(second.y, 0);
+  assert.equal(control("y").value, "0");
+  control("undo").click();
+  assert.equal(first.x, 0);
+  assert.equal(control("edits").textContent, "");
+  assert.equal(control("undo").disabled, true);
+  control("redo").click();
+  assert.equal(first.x, -1.25);
+  assert.equal(pane._atomPin, second);
+  control("x").value = "4";
+  control("apply").click();
+  assert.equal(control("redo").disabled, true);
+  control("discard").click();
+  assert.equal(first.x, 0);
+  assert.equal(second.x, 3.7);
+  assert.equal(control("undo").disabled, true);
+  assert.equal(control("discard").disabled, true);
+  assert.equal(pane.fits, 1);
+  assert.equal(requests.size, 6);
+});
+
+test("the preview slider reaches individual visible atoms and synchronizes with pins and groups", async () => {
+  const {stages, viewers, requests} = start((token, payload) => ({
+    ...payload, secondary_structure: [], secondary_residues: [],
+    component_residues: [[0, "1", "A", "7", [0, 1], "ligand", "XYZ", "all"]],
+  }), () => ["A", "A", "B", "A", "A"].map((lchain, serial) => ({
+    atom: "C", elem: "C", serial, lchain, altLoc: serial === 3 ? "B" : "",
+    x: serial, y: 0, z: 0, bonds: [],
+  })));
+  requests.forEach(release => release());
+  await settle();
+  const pane = viewers.get("binder"), fields = stages.get("binder").fields;
+  const [first, second, , , last] = pane.models[0].atoms;
+  const panel = fields.get(".atom-preview"), control = key => panel.querySelector(".atom-" + key);
+  const index = control("index");
+  const group = fields.get("[data-secondary-navigator]").querySelector("[data-secondary-position]");
+  const select = n => { index.value = String(n); index.input(); };
+  panel.open = true;
+  panel.toggle();
+  assert.equal(index.max, "3", "other chains and suppressed alternate locations stay excluded");
+  assert.equal(index.value, "0");
+  assert.equal(index.disabled, false);
+  group.value = "1";
+  group.input();
+  assert.equal(pane._atomPin, first);
+  assert.equal(index.value, "1");
+  select(2);
+  assert.equal(pane._atomPin, second);
+  assert.equal(group.value, "1");
+  assert.equal(control("count").textContent, "2 of 3");
+  assert.match(index.getAttribute("aria-valuetext"), /2 of 3.*chain A.*XYZ 7/);
+  control("x").value = "2.5";
+  control("apply").click();
+  assert.equal(second.x, 2.5);
+  assert.equal(first.x, 0);
+  select(3);
+  assert.equal(pane._atomPin, last, "unannotated atoms remain selectable");
+  assert.equal(group.value, "0");
+  assert.equal(control("x").value, "4");
+  first.click(first);
+  assert.equal(index.value, "1");
+  panel.open = false;
+  panel.toggle();
+  assert.equal(index.disabled, true);
+  select(3);
+  assert.equal(pane._atomPin, first);
+  panel.open = true;
+  panel.toggle();
+  assert.equal(index.value, "1");
+  control("discard").click();
+  assert.equal(second.x, 1);
+  assert.equal(index.max, "3");
+  select(0);
+  assert.equal(pane._atomPin, null);
+  assert.equal(control("apply").disabled, true);
+  assert.equal(index.getAttribute("aria-valuetext"), "No atom pinned");
+  assert.equal(pane.fits, 1);
+  assert.equal(requests.size, 6);
+});
+
+test("invalid and unchanged positions leave coordinates and history untouched", async () => {
+  const {stages, viewers, requests} = start();
+  requests.forEach(release => release());
+  await settle();
+  const pane = viewers.get("complex"), panel = stages.get("complex").fields.get(".atom-preview");
+  const control = key => panel.querySelector(".atom-" + key);
+  const atom = pane.models[0].atoms[0];
+  atom.click(atom);
+  panel.open = true;
+  panel.toggle();
+  assert.equal(control("apply").disabled, false);
+  control("apply").click();
+  assert.match(control("feedback").textContent, /unchanged/);
+  control("x").value = "2";
+  for (const value of ["", "  ", "-", "1e", "NaN", "0x10", "1e309", "1e99"]) {
+    control("y").value = value;
+    control("apply").click();
+    assert.match(control("feedback").textContent, /finite number/);
+    assert.equal(control("y").focused, true);
+    assert.equal(atom.x, 0);
+    assert.equal(atom.y, 0);
+    assert.equal(control("undo").disabled, true);
+  }
+  atom.click(atom);
+  assert.equal(control("apply").disabled, true);
+  assert.equal(control("x").value, "");
+  assert.equal(pane.labels.length, 0);
+});
+
+test("Enter validates and applies coordinates without submitting the enclosing form", async () => {
+  const {stages, viewers, requests} = start();
+  requests.forEach(release => release());
+  await settle();
+  const pane = viewers.get("complex"), panel = stages.get("complex").fields.get(".atom-preview");
+  const control = key => panel.querySelector(".atom-" + key);
+  const atom = pane.models[0].atoms[0];
+  panel.open = true;
+  panel.toggle();
+  atom.click(atom);
+  let prevented = 0;
+  const pressEnter = () => control("x").keydown({key: "Enter", preventDefault: () => prevented++});
+  control("x").value = "1e";
+  pressEnter();
+  assert.match(control("feedback").textContent, /finite number/);
+  assert.equal(atom.x, 0);
+  control("x").value = " -1.25e+2 ";
+  control("y").value = "+.5";
+  control("z").value = "2.";
+  pressEnter();
+  assert.deepEqual([atom.x, atom.y, atom.z], [-125, 0.5, 2]);
+  assert.equal(prevented, 2);
+});
+
+test("switching models or designs drops preview edits and stale callbacks", async () => {
+  const {stages, viewers, requests, picker} = start((token, payload) => ({
+    ...payload, coordinate_models: [["4", [0, 3]], ["17", [4, 7]]],
+    coordinate_model_atoms: {header: token + "\n", bodies: ["first\n", "second\n"]},
+  }));
+  requests.forEach(release => release());
+  await settle();
+  const fields = stages.get("binder").fields, pane = viewers.get("binder");
+  const panel = fields.get(".atom-preview"), control = key => panel.querySelector(".atom-" + key);
+  const select = fields.get(".atom-models").children[0].children[0];
+  for (const change of [() => { select.value = "17"; select.change(); }, () => { picker.value = "1"; picker.change(); }]) {
+    panel.open = true;
+    panel.toggle();
+    const old = pane.models[0].atoms[0];
+    old.click(old);
+    control("x").value = "8";
+    control("apply").click();
+    assert.equal(old.x, 8);
+    change();
+    old.click(old);
+    assert.equal(panel.open, false);
+    assert.equal(control("index").disabled, true);
+    assert.equal(control("index").max, "0");
+    assert.equal(control("x").value, "");
+    assert.equal(control("undo").disabled, true);
+    assert.equal(control("edits").textContent, "");
+    assert.equal(pane._atomPin, null);
+  }
+  assert.equal(panel.hidden, true);
+  requests.forEach(release => release());
+  await settle();
+  assert.equal(panel.hidden, false);
+  assert.equal(pane.models[0].atoms[0].x, 0);
+});
+
+test("downloading from a filtered ensemble pane sends only applied source-row edits", async () => {
+  let reply;
+  const {stages, viewers, requests, editRequests, downloads} = start((token, payload) => ({
+    ...payload, coordinate_models: [["4", [0, 3]], ["17", [4, 7]]],
+    coordinate_model_atoms: {header: token + "\n", bodies: ["first\n", "second\n"]},
+  }), undefined, () => new Promise(resolve => { reply = resolve; }));
+  requests.forEach(release => release());
+  await settle();
+  const fields = stages.get("binder").fields, pane = viewers.get("binder");
+  const panel = fields.get(".atom-preview"), control = key => panel.querySelector(".atom-" + key);
+  const select = fields.get(".atom-models").children[0].children[0];
+  select.value = "17";
+  select.change();
+  panel.open = true;
+  panel.toggle();
+  const download = control("download");
+  assert.equal(download.disabled, true);
+  const anchor = pane.models[0].atoms[0];
+  anchor.click(anchor);
+  control("y").value = "-3.25";
+  control("apply").click();
+  control("x").value = "88";
+  assert.equal(download.disabled, false);
+  const saving = download.click();
+  assert.equal(download.disabled, true);
+  assert.equal(editRequests.length, 1);
+  const [request] = editRequests;
+  assert.equal(request.path, "/structure/edit/c0", "a binder pane exports the source complex");
+  assert.equal(request.options.method, "POST");
+  assert.equal(request.options.headers["Content-Type"], "application/json");
+  assert.deepEqual(request.edits, [{row: 4, original: [0, 0, 0], x: 0, y: -3.25, z: 0}]);
+  reply({ok: true, headers: {get: () => "chemical/x-mmcif"}, blob: async () => "edited"});
+  await saving;
+  assert.deepEqual(downloads, ["edited-structure.cif"]);
+  assert.equal(control("feedback").textContent, "Download started.");
+  assert.equal(control("x").value, "88", "in-progress input survives a download");
+  assert.equal(download.disabled, false);
+  control("apply").click();
+  control("undo").click();
+  control("undo").click();
+  assert.equal(download.disabled, true);
+  control("redo").click();
+  const pending = download.click();
+  control("redo").click();
+  assert.deepEqual([anchor.x, anchor.y, anchor.z], [88, -3.25, 0]);
+  select.value = "4";
+  select.change();
+  const [, previousModel] = editRequests;
+  assert.deepEqual(previousModel.edits, [{row: 4, original: [0, 0, 0], x: 0, y: -3.25, z: 0}]);
+  reply({ok: true, headers: {get: () => "chemical/x-mmcif"}, blob: async () => "edited"});
+  await pending;
+  assert.deepEqual(downloads, ["edited-structure.cif", "edited-structure.cif"]);
+  assert.equal(panel.open, false);
+  assert.equal(control("feedback").textContent, "");
+});
+
+test("the binder pane can download the edited binder and the full complex from the same preview", async () => {
+  let reply;
+  const {stages, viewers, requests, editRequests, downloads} = start(
+    undefined, undefined, () => new Promise(resolve => { reply = resolve; })
+  );
+  requests.forEach(release => release());
+  await settle();
+  const panel = stages.get("binder").fields.get(".atom-preview");
+  const control = key => panel.querySelector(".atom-" + key);
+  const binder = control("download-binder"), structure = control("download");
+  panel.open = true;
+  panel.toggle();
+  assert.equal(binder.disabled, true);
+  await binder.click();
+  assert.equal(editRequests.length, 0);
+  const atom = viewers.get("binder").models[0].atoms[0];
+  atom.click(atom);
+  control("z").value = "2.75";
+  control("apply").click();
+  assert.equal(binder.disabled, false);
+  const saving = binder.click();
+  assert.equal(binder.disabled, true);
+  assert.equal(structure.disabled, true);
+  await structure.click();
+  assert.equal(editRequests.length, 1);
+  assert.equal(editRequests[0].path, "/structure/edit/c0?scope=binder");
+  assert.deepEqual(editRequests[0].edits, [{row: 0, original: [0, 0, 0], x: 0, y: 0, z: 2.75}]);
+  const output = {ok: true, headers: {get: () => "chemical/x-mmcif"}, blob: async () => "edited"};
+  reply(output);
+  await saving;
+  assert.equal(binder.disabled, false);
+  assert.equal(structure.disabled, false);
+  const savingStructure = structure.click();
+  assert.equal(editRequests[1].path, "/structure/edit/c0");
+  assert.deepEqual(editRequests[1].edits, editRequests[0].edits);
+  reply(output);
+  await savingStructure;
+  assert.deepEqual(downloads, ["edited-binder.cif", "edited-structure.cif"]);
+});
+
+test("a refused download retains the preview and allows another attempt", async () => {
+  let attempts = 0;
+  const {stages, viewers, requests, downloads} = start(undefined, undefined, async () => {
+    if (++attempts === 1) return {ok: false, status: 422, headers: {get: () => "text/plain; charset=utf-8"},
+      text: async () => "An edit exceeds the PDB format's coordinate field width."};
+    return {ok: true, headers: {get: () => "chemical/x-pdb"}, blob: async () => "edited"};
+  });
+  requests.forEach(release => release());
+  await settle();
+  const panel = stages.get("disease").fields.get(".atom-preview");
+  const control = key => panel.querySelector(".atom-" + key);
+  const atom = viewers.get("disease").models[0].atoms[1];
+  panel.open = true;
+  panel.toggle();
+  atom.click(atom);
+  control("x").value = "2";
+  control("apply").click();
+  await control("download").click();
+  assert.match(control("feedback").textContent, /coordinate field width/);
+  assert.equal(control("download").disabled, false);
+  assert.equal(atom.x, 2);
+  await control("download").click();
+  assert.deepEqual(downloads, ["edited-structure.pdb"]);
+});
 
 test("all seven panes draw only their own ribbons and restore the original atoms without refetching", async () => {
   const {viewers, requests, picker, colorMode, representation} = start(tracePayload, traceAtoms);

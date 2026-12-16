@@ -328,6 +328,40 @@ class ProxyTest(unittest.TestCase):
         self.assertTrue(body.startswith(b"data_fake"))
         self.assertNotIn("content-encoding", headers)
 
+    def test_structure_edit_returns_an_attachment_without_advancing_the_panel(self) -> None:
+        step = self.panel.step
+        payload = b'{"edits":[{"row":0,"original":[0,0,0],"x":1,"y":2,"z":3}]}'
+        exports = (
+            ("", "edited-structure.cif", b"data_edited\n"),
+            ("?scope=binder", "edited-binder.cif", b"data_binder\n"),
+        )
+        for suffix, filename, expected in exports:
+            with self.subTest(suffix=suffix):
+                path = f"/structure/edit/0123456789abcdef{suffix}"
+                status, headers, data = self.relay.post(path, payload, kind="application/json")
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["content-type"], "chemical/x-mmcif")
+                self.assertEqual(headers["content-disposition"], f'attachment; filename="{filename}"')
+                self.assertEqual(data, expected)
+        self.assertEqual(self.panel.structure_edits, [("application/json", payload)] * len(exports))
+        self.assertEqual(self.panel.step, step)
+
+    def test_oversized_structure_edit_is_refused_before_the_body(self) -> None:
+        relay = RunningRelay("--panel-port", str(self.panel.port), "--no-discovery", "--max-upload-mb", "2")
+        self.addCleanup(relay.stop)
+        host = f"127.0.0.1:{relay.port}"
+        length = cell_relay.MAX_STRUCTURE_EDIT_BYTES + 1
+        before = list(self.panel.structure_edits)
+        for path, status in (("/structure/edit/0123456789abcdef", b"413"), ("/", b"100")):
+            head = (
+                f"POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {relay.origin}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {length}\r\nExpect: 100-continue\r\n\r\n"
+            )
+            with socket.create_connection(("127.0.0.1", relay.port), timeout=5) as raw, raw.makefile("rb") as reply:
+                raw.sendall(head.encode("ascii"))
+                self.assertEqual(reply.readline().split()[1], status, path)
+        self.assertEqual(self.panel.structure_edits, before)
+
     def test_static_files_and_icons(self) -> None:
         for path, kind in (("/cell/panel.js", "application/javascript"), ("/cell/panel.css", "text/css"),
                            ("/cell/app.webmanifest", "application/manifest+json"), ("/cell/icon-180.png", "image/png"),

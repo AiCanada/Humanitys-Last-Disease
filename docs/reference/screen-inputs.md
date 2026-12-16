@@ -14,6 +14,8 @@ axis with no input stays `untested`, and a bar with an untested axis never clear
 **Contents**
 
 - [Where the files go](#where-the-files-go)
+- [Preview atom positions on the results page](#preview-atom-positions-on-the-results-page)
+- [CellGemma residual gene response](#cellgemma-residual-gene-response)
 - [Ten catalogue additions for post-generation screening](#ten-catalogue-additions-for-post-generation-screening)
 - [sPyRMSD redocking controls](#spyrmsd-redocking-controls)
 - [ESP-Sim prealigned ligand comparison](#esp-sim-prealigned-ligand-comparison)
@@ -278,6 +280,39 @@ structures, 151 lacked a usable structure in the substance deposit, and 3 lacked
 assay record. These are counts of reference coverage. They do not estimate the accuracy of
 another assay or the probability that a new compound interferes.
 
+## Preview atom positions on the results page
+
+Under **Structures**, open **Edit atom preview** in the disease, complex or binder
+view. Click an atom to pin it. To reach an atom behind another one, focus the
+**Atom in view** slider and use the arrow keys. Each step selects one atom in
+the current view. The number shows its position in that view's list. Press Home
+on the slider to clear the pin.
+
+Change the X, Y or Z position in angstroms and select **Move atom** or press Enter.
+**Undo** and **Redo** follow the order of moves across atoms in that view.
+**Discard edits** clears the preview. **Reset view** resets the camera.
+
+Close the preview to see the original. Reopen it to see your changes. Switching
+designs or coordinate models, or reloading the page, clears the edits. Each view
+has its own preview. Retrieved overlays stay unchanged.
+
+Select **Download edited structure** to save a separate PDB or mmCIF in the
+source format. The download includes all chains in the source file, plus its
+bonds, annotations, and other coordinate models. PDB stores edited coordinates
+to three decimal places. The export checks each edited atom's original position
+against the source row. Geometry remains unchecked. Existing runs and scores
+describe the source structure.
+
+In the **Binder** view, **Download edited binder only** saves an mmCIF with the
+binder chains from every coordinate model and the edits from that preview. It
+keeps atom annotations and recorded connections within those chains. Use
+**Download edited structure** in the same pane for the full complex.
+
+**Folding tools for original structures** jumps to the existing controls for the
+saved structures listed on the page. RFD4-Proteina sequence prediction and
+refolding use their own prepared inputs. [Inverse folding](../how-to/partial-diffusion.md#inverse-folding) ·
+[Refolding](../how-to/refolding.md)
+
 ## CellGemma residual gene response
 
 This optional screen reports which genes the model expects to respond differently from
@@ -288,6 +323,14 @@ expression in the selected control profile. The units come from adjusting the RN
 the total amount read and applying a log scale. For example, a gene that usually rises
 sharply could rise just a little. It could have a minus sign in the list and a positive
 numerical change from the control.
+
+In current or saved results, expand **CellGemma residuals by gene** to see up to 64
+recorded entries. Ranks start at zero within each direction. **Unavailable** means
+the record lacks a usable estimate. A predicted zero appears as **0**.
+When a result in the current screening scope matches the displayed source candidate,
+**CellGemma result for this candidate** in the structure viewer opens that result.
+The table reports expression predictions only. It provides no atomic coordinates
+or recommended edits.
 
 CellGemma reads its local snapshot of `google/cellgemma-e4b`. Run the installer once from the repository root.
 

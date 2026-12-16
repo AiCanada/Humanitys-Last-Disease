@@ -141,6 +141,7 @@ from rfproteina.disease.screen_selection import Choice as ScreenChoice
 from rfproteina.disease.secondary_structure import secondary_structure_view
 from rfproteina.disease.shards import GENERATION_MODELS
 from rfproteina.disease.structure_csv import read_structure_ids
+from rfproteina.disease.structure_edit import MAX_EDIT_BYTES, export_atom_edits
 from rfproteina.disease.structure_view import (
     StructureTrio,
     catalog_entry,
@@ -157,6 +158,7 @@ from rfproteina.disease.structures import (
     structure_kind,
 )
 from rfproteina.disease.validation_checks import (
+    ValidationCandidate,
     ValidationChoice,
     candidate_validation_plan,
     run_validation_checks,
@@ -221,9 +223,12 @@ def _body_length(header: str) -> int | None:
     and one past :data:`POST_BYTE_LIMIT`.
     """
     text = (header or "").strip()
-    if not text.isdigit():
+    if not text.isascii() or not text.isdecimal():
         return None
-    length = int(text)
+    significant = text.lstrip("0") or "0"
+    if len(significant) > len(str(POST_BYTE_LIMIT)):
+        return None
+    length = int(significant)
     return length if length <= POST_BYTE_LIMIT else None
 
 
@@ -418,17 +423,23 @@ label.field span, .hint, .llm-saved { display: block; font-weight: 400; color: #
 [data-screening-methods] p[id^="screen-performance-"] {
   max-width: 85ch; margin-bottom: 1em; font-size: 14px; line-height: 1.5; color: #283e49; }
 .screen-validation { display: block; margin-top: .45em; color: #52616e; }
-.tox21-conditions > div, [data-candidate-decisions] { max-width: 100%; overflow-x: auto; }
-.tox21-conditions table, [data-candidate-decisions] table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tox21-conditions > div, .cellgemma-genes > div, [data-candidate-decisions] { max-width: 100%; overflow-x: auto; }
+.tox21-conditions table, .cellgemma-genes table, [data-candidate-decisions] table {
+  width: 100%; border-collapse: collapse; font-size: 14px; }
 .tox21-conditions th, .tox21-conditions td,
+.cellgemma-genes th, .cellgemma-genes td,
 [data-candidate-decisions] th, [data-candidate-decisions] td { padding: .45em .65em; text-align: left;
   border-bottom: 1px solid #d3dce2; vertical-align: top; }
+.cellgemma-genes td:nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; }
 [data-candidate-decisions] { margin: .6em 0; overflow-wrap: anywhere; }
 [data-candidate-decisions] caption { text-align: left; font-weight: 600; }
 [data-candidate-decisions] [data-decision=pass] { color: #006c5a; }
 [data-candidate-decisions] [data-decision=fail] { color: #9a3725; }
 [data-candidate-decisions] [data-decision=undecided] { color: #6c5014; }
-@media screen { [data-candidate-decisions] { max-height: 22rem; } }
+@media screen {
+  [data-candidate-decisions], .cellgemma-genes > div { max-height: 22rem; }
+  .cellgemma-genes thead th { position: sticky; top: 0; background: #f2f8f6; }
+}
 input[type=text], input[type=number], input[type=password], select, textarea {
   width: 100%; box-sizing: border-box; margin-top: 3px; padding: 6px 9px;
   border: 1px solid #b7c3ce; border-radius: 7px; background: #fff;
@@ -3196,6 +3207,27 @@ class BrowserSession:
         with self._lock:
             return view if generation == self._structure_generation else None
 
+    def edited_structure(self, token: str, payload: object, *, binder_only: bool = False) -> tuple[str, bytes] | None:
+        """Export edits to a finished structure snapshot from this session."""
+        with self._lock:
+            if self._shutdown or token not in self._files:
+                return None
+            generation = self._structure_generation
+            binder_chains = None
+            if binder_only:
+                options = {
+                    frozenset(labels) for item in self._catalog
+                    if item["complex_token"] == token and isinstance(labels := item["binder_chains"], list)
+                }
+                if len(options) != 1 or not (binder_chains := next(iter(options))):
+                    raise ValueError("No unambiguous binder chains are registered for this structure.")
+        source = self.structure_bytes(token)
+        if source is None:
+            return None
+        attachment = export_atom_edits(source, payload, binder_chains=binder_chains)
+        with self._lock:
+            return attachment if not self._shutdown and generation == self._structure_generation else None
+
     def token_for_text(self, text: str) -> str | None:
         """A token serving ``text`` straight from memory.
 
@@ -3248,6 +3280,7 @@ class BrowserSession:
             screens = list(self._screens)
             reports = [(token, name) for token, (name, _) in self._generation_reports.items()]
             catalog = list(self._catalog)
+            files = dict(self._files)
             result = self._action_result
             payload = self._payload
             payload_name = self._payload_name
@@ -3265,7 +3298,7 @@ class BrowserSession:
             refold_summary = dict(self._screen_refold_summary)
             scope_version = self._screen_scope_version
             toxscan_request = self._toxscan_request
-        structures = render_structure_views(catalog)
+        cellgemma_token = ""
         validation = ""
         if directories:
             from rfproteina.disease import screen_panel
@@ -3288,6 +3321,10 @@ class BrowserSession:
                 # A result from this session is still available if the directory was read-only.
                 current = {row["id"] for row in method_results}
                 visible_results = [row for row in history if row["id"] not in current] + method_results
+                if catalog and any(choice.method.key == "cellgemma" for choice in methods):
+                    if candidate is not None:
+                        candidates = (candidate.structure,) if candidate.structure is not None else ()
+                    cellgemma_token = _cellgemma_source_token(visible_results, candidates, catalog, files)
                 validation += _scientific_screen_panel(
                     methods, method_selection, visible_results, kind=kind, scope_version=scope_version,
                     directory=included[0], candidate_id=(candidate.example_id or "") if candidate else None,
@@ -3304,6 +3341,7 @@ class BrowserSession:
                 for result_row in method_results:
                     if result_row["id"] == "toxscan_fingerprint_ames" and result_row["status"] == "complete":
                         validation += _scientific_result_detail(result_row, previous_inputs=True)
+        structures = render_structure_views(catalog, cellgemma_token=cellgemma_token)
         if not lines and not screens and not structures and not validation and not reports:
             return _done_page()
         downloads = "".join(
@@ -3477,7 +3515,8 @@ class BrowserSession:
             def do_POST(self) -> None:
                 submitted = False
                 try:
-                    length = _body_length(self.headers.get("Content-Length", "0"))
+                    size = self.headers.get("Content-Length", "0").strip()
+                    length = _body_length(size)
                     if length is None:
                         # A header that is not a length, or a length past the
                         # bound. Either way nothing is read: the old line did
@@ -3485,7 +3524,14 @@ class BrowserSession:
                         # four gigabytes had the panel try to allocate four
                         # gigabytes, and a header that was not a number raised
                         # out of this handler instead of answering.
-                        self._refuse(413 if self.headers.get("Content-Length", "").strip().isdigit() else 400)
+                        self._refuse(413 if size.isascii() and size.isdecimal() else 400)
+                        return
+                    path, _, query = self.path.partition("?")
+                    if path.startswith("/structure/edit/"):
+                        if query not in ("", "scope=binder"):
+                            self._refuse(400)
+                            return
+                        self._edit_structure(path.removeprefix("/structure/edit/"), length, binder_only=bool(query))
                         return
                     raw = self.rfile.read(length)
                     fields = parse_submission(
@@ -3509,6 +3555,35 @@ class BrowserSession:
                 finally:
                     if submitted:
                         session.mark_sent()
+
+            def _edit_structure(self, token: str, length: int, *, binder_only: bool) -> None:
+                if length > MAX_EDIT_BYTES:
+                    self._refuse(413)
+                    return
+                if self.headers.get_content_type() != "application/json":
+                    self._refuse(415)
+                    return
+                raw = self.rfile.read(length)
+                if len(raw) != length:
+                    self._refuse(400)
+                    return
+                try:
+                    payload = json.loads(raw)
+                except (ValueError, RecursionError):
+                    self._refuse(400)
+                    return
+                try:
+                    attachment = session.edited_structure(token, payload, binder_only=binder_only)
+                except ValueError as error:
+                    self._send(str(error).encode("utf-8"), "text/plain; charset=utf-8", status=422)
+                    return
+                if attachment is None:
+                    self._missing()
+                    return
+                extension, data = attachment
+                content_type = "chemical/x-pdb" if extension == "pdb" else "chemical/x-mmcif"
+                filename = "edited-binder" if binder_only else "edited-structure"
+                self._send(data, content_type, attachment=f"{filename}.{extension}")
 
             def log_message(self, format: str, *args: object) -> None:
                 return
@@ -3563,12 +3638,13 @@ class BrowserSession:
                     return
 
             def _send(
-                self, body: bytes, content_type: str = "text/html; charset=utf-8", *, attachment: str = ""
+                self, body: bytes, content_type: str = "text/html; charset=utf-8", *, attachment: str = "",
+                status: int = 200,
             ) -> None:
                 # The browser often closes the POST while the terminal is still
                 # writing commands. That disconnect is not a failed run.
                 try:
-                    self.send_response(200)
+                    self.send_response(status)
                     self.send_header("Content-Type", content_type)
                     if attachment:
                         self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
@@ -6767,6 +6843,7 @@ def _scientific_result_detail(
         COMPOUND_PREDICTION_READERS,
         candidate_decisions_html,
         catalogue_result_lines,
+        cellgemma_result_html,
         recorded_observations_html,
         tox21_conditions_html,
     )
@@ -6809,7 +6886,10 @@ def _scientific_result_detail(
             reason = outcome.get("reason") or "This record contains no result to interpret."
             return (f'{verdicts}<details><summary>{_esc(caption)}</summary>{time}'
                     f'<p>{_esc(reason)}</p>{at_execution}</details>')
-        if imported_reference:
+        if method == "cellgemma":
+            # Earlier receipts can carry execution status on the outer result only.
+            reading = cellgemma_result_html({"status": outcome["status"], **measurement})
+        elif imported_reference:
             if measurement.get("method") == method:
                 reading = recorded_observations_html(measurement) or (
                     "<p>This record contains no result to interpret.</p>"
@@ -6851,6 +6931,29 @@ def _scientific_result_detail(
                                  f'<p><a href="{source}" target="_blank" rel="noopener">Published test results</a></p>')
     return (f'{verdicts}<details><summary>{_esc(caption)}</summary>{at_execution}'
             f'{endpoint_evidence}<pre>{_esc(body)}</pre></details>')
+
+
+def _cellgemma_source_token(
+    results: Sequence[dict], candidates: Sequence[ValidationCandidate],
+    catalog: Sequence[dict[str, object]], files: Mapping[str, Path],
+) -> str:
+    """Link the visible receipt only to the original structure it identifies in this scope."""
+    result = next((row for row in results if row["id"] == "cellgemma"), {})
+    measurement = result.get("measurement")
+    if not isinstance(measurement, Mapping) or measurement.get("method", "cellgemma") != "cellgemma":
+        return ""
+    status = result.get("status")
+    if status not in ("reported", "partial") or measurement.get("status", status) != status:
+        return ""
+    example = measurement.get("candidate_id")
+    if not isinstance(example, str) or not example:
+        return ""
+    matches = [candidate for candidate in candidates if candidate.example_id == example]
+    if len(matches) != 1:
+        return ""
+    paths = {_safe_resolve(path) for path in matches[0].files}
+    tokens = (str(item["complex_token"]) for item in catalog)
+    return next((token for token in tokens if files.get(token) in paths), "")
 
 
 def _scientific_screen_panel(
@@ -6896,6 +6999,8 @@ def _scientific_screen_panel(
         detail = _scientific_result_detail(
             outcome, previous_inputs=previous_inputs, method_label=choice.method.label, candidate_id=candidate_id,
         ) if outcome else ""
+        if key == "cellgemma" and detail:
+            detail = f'<div id="screen-cellgemma-result" tabindex="-1">{detail}</div>'
         if key == "toxscan" and choice.installed and kind == "ligand" and scope_version is not None:
             detail += ui_toxscan.controls(candidate_id is not None, toxscan_request)
         if not choice.installed:
@@ -7067,7 +7172,8 @@ def _results_tools(
     dynamics_on = " checked" if active == DYNAMICS_TAB else ""
     if not (binder_on or combined_on or human_on or dynamics_on):
         binder_on = " checked"
-    return f"""<section class="results-tools results-tabbed">
+    return f"""<section class="results-tools results-tabbed" id="original-structure-folding" tabindex="-1">
+<p class="hint">Folding tools use the original structures listed on this page.</p>
 <input type="radio" name="results-tab" id="results-tab-binder" value="binder"{binder_on}>
 <label for="results-tab-binder" class="results-tab">Binder only</label>
 <input type="radio" name="results-tab" id="results-tab-combined" value="combined"{combined_on}>

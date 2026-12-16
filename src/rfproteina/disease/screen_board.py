@@ -172,6 +172,10 @@ def _pknca_result_lines(record: Mapping) -> list[str]:
     return lines
 
 
+def _cellgemma_scale(dataset: str | None) -> str:
+    return "L1000 processed-expression scale" if dataset == "l1000" else "normalized log-expression scale"
+
+
 def _cellgemma_result_lines(record: Mapping) -> list[str]:
     context = _snapshot_sentence(
         "This sample used {control_source} with the {dataset} {decoder_family_label} assay decoder.", record)
@@ -222,8 +226,7 @@ def _cellgemma_result_lines(record: Mapping) -> list[str]:
     if (record.get("ended_with_stop_token") is True and record.get("decoder_matches_perturbations") is True
             and not scope_issues):
         control = "supplied control profile" if supplied else "reference control profile"
-        scale = ("L1000 processed-expression scale" if record.get("dataset") == "l1000"
-                 else "normalized log-expression scale")
+        scale = _cellgemma_scale(record.get("dataset"))
         lines.append(_snapshot_sentence(
             f"For that gene, the predicted change from the {control} was {{first_lfc}} "
             f"on the {scale}.", record))
@@ -234,6 +237,48 @@ def _cellgemma_result_lines(record: Mapping) -> list[str]:
             lines.append("The sample used its entire output allowance.")
         lines.append("This earlier record did not capture whether the sampled list finished.")
     return lines
+
+
+def cellgemma_result_html(record: Mapping) -> str:
+    """Keep the summary and per-gene preview on the same validated, bounded receipt."""
+    from rfproteina.disease.mcp_cellgemma import project_cellgemma
+
+    view = project_cellgemma(record)
+    summary = "".join(f"<p>{_esc(line)}</p>" for line in view["interpretation"])
+    if view["status"] == "untested":
+        return summary
+    genes = view.get("genes", [])
+    count = len(genes)
+    omitted = view.get("gene_rows_omitted", 0)
+    coverage = f" Showing {count} of {count + omitted} recorded entries." if omitted else ""
+    if not genes:
+        return summary + f'<p class="hint">No per-gene results are available.{coverage}</p>'
+
+    dataset = view.get("dataset")
+    control = view.get("control_source", "source unavailable")
+    context = f"Dataset — {dataset or 'unavailable'}. Control — {control}."
+    if any("predicted_expression" in gene for gene in genes):
+        context += f" Expression and change use the {_cellgemma_scale(dataset)}."
+    rows = []
+    for gene in genes:
+        expression = _snapshot_text(gene.get("predicted_expression")) or "Unavailable"
+        change = _snapshot_text(gene.get("predicted_lfc")) or "Unavailable"
+        rows.append(
+            f'<tr><th scope="row">{_esc(gene["symbol"])}</th><td>{_esc(gene["direction"].capitalize())}</td>'
+            f'<td>{gene["model_rank"]}</td><td>{expression}</td><td>{change}</td></tr>'
+        )
+    state = "Partial result" if view["status"] == "partial" else "Reported result"
+    return (
+        summary + '<details class="cellgemma-genes"><summary>CellGemma residuals by gene</summary>'
+        f'<p>{state}. {_esc(context)}{coverage}</p>'
+        '<p>Up and down compare each gene with the typical response in this dataset. '
+        'The change from the control can have the opposite sign. Ranks start at zero in each direction.</p>'
+        '<div tabindex="0" role="region" aria-label="CellGemma gene results"><table><thead><tr>'
+        '<th scope="col">Gene</th><th scope="col">Direction vs. dataset average</th>'
+        '<th scope="col">Rank in direction</th><th scope="col">Predicted expression</th>'
+        '<th scope="col">Change from control</th></tr></thead><tbody>'
+        + "".join(rows) + '</tbody></table></div></details>'
+    )
 
 
 def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
@@ -701,9 +746,13 @@ def catalogue_snapshot_html(screen: Mapping, candidate_id: str | None = None) ->
         label = BY_KEY[key].label
         candidate = _snapshot_text(record.get("candidate_id"))
         heading = f"{label} ({candidate})" if candidate else label
-        description = " ".join(catalogue_result_lines(key, record))
-        table = tox21_conditions_html(record) if key == "tox21_interference" else ""
-        items.append(f"<li><strong>{_esc(heading)}</strong> ({_esc(status)}). {_esc(description)}{table}</li>")
+        if key == "cellgemma":
+            reading = cellgemma_result_html(record)
+        else:
+            reading = _esc(" ".join(catalogue_result_lines(key, record)))
+            if key == "tox21_interference":
+                reading += tox21_conditions_html(record)
+        items.append(f"<li><strong>{_esc(heading)}</strong> ({_esc(status)}). {reading}</li>")
     if not items:
         return verdicts
     return (verdicts + '<section data-catalogue-history><h4>Previously recorded screening results</h4><ul>'
