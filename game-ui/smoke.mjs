@@ -1,4 +1,4 @@
-// Node 22+ and a running local game UI. Uses a fresh profile and permits only local GETs.
+// Node 22+ and a running local game UI. Allows local GETs and stubs AI requests.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {EventEmitter, once} from 'node:events';
@@ -47,6 +47,7 @@ async function smoke(binary, url) {
     await once(socket, 'open', {signal: AbortSignal.timeout(10000)});
     const events = new EventEmitter();
     let id = 0, errors = 0;
+    const aiRequests = [];
     function send(method, params = {}) {
       socket.send(JSON.stringify({id: ++id, method, params}));
     }
@@ -61,7 +62,19 @@ async function smoke(binary, url) {
       if (message.method === 'Runtime.exceptionThrown') errors++;
       if (message.method === 'Fetch.requestPaused') {
         const {request, requestId} = message.params;
-        if (request.method === 'GET' && new URL(request.url).origin === url.origin) {
+        const target = new URL(request.url);
+        const stub = (value, responseCode = 200) => send('Fetch.fulfillRequest', {
+          requestId, responseCode, responseHeaders: [{name: 'Content-Type', value: 'application/json'}],
+          body: Buffer.from(JSON.stringify(value)).toString('base64'),
+        });
+        if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/ai/providers') {
+          stub({providers: [{id: 'openai', label: 'OpenAI', model: 'test-openai'},
+            {id: 'claude', label: 'Claude', model: 'test-claude'}]});
+        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/ai/message') {
+          aiRequests.push(JSON.parse(request.postData));
+          if (aiRequests.length === 1) stub({error: 'Provider unavailable. Try again.'}, 502);
+          else stub({provider: 'claude', model: 'test-claude', reply: 'Maple Harbor <tag>'});
+        } else if (request.method === 'GET' && target.origin === url.origin) {
           send('Fetch.continueRequest', {requestId});
         } else {
           errors++;
@@ -71,6 +84,7 @@ async function smoke(binary, url) {
       events.emit(String(message.id ?? message.method), message);
     };
     await call('Page.enable');
+    await call('Emulation.setFocusEmulationEnabled', {enabled: true});
     await call('Browser.setDownloadBehavior', {behavior: 'deny'});
     await call('Runtime.enable');
     await call('Fetch.enable');
@@ -81,6 +95,7 @@ async function smoke(binary, url) {
       ]);
     }
     for (const [width, height] of [[1366, 820], [390, 844]]) {
+      aiRequests.length = 0;
       await call('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: width < 600});
       for (const reload of [false, true]) {
         await load(reload ? null : url.href);
@@ -89,15 +104,17 @@ async function smoke(binary, url) {
         });
         assert.equal(result.value, 'ok', `${width}px ${reload ? 'reload' : 'navigation'}: ${result.value}`);
       }
+      const prepared = {provider: 'claude', model: 'test-claude', message: 'Maple harbor\n\nSummarize as a title.'};
+      assert.deepEqual(aiRequests, [prepared, prepared], 'Only explicit AI sends should reach the provider endpoint');
       if (width === 1366 && process.argv.includes('--movie')) {
         const {result} = await call('Runtime.evaluate', {
           expression: `(${checkMovie})()`, returnByValue: true, awaitPromise: true,
         }, 120000);
         assert.equal(result.value, 'ok', result.value);
-        console.log('Alternate Display, PNG capture and 3-second MP4 metadata passed');
+        console.log('Viewer layers, multiple files, frame controls, PNG and MP4 exports passed');
       }
       assert.equal(errors, 0, 'Unexpected script error or blocked request');
-      console.log(`${width} × ${height} navigation passed`);
+      console.log(`${width} × ${height} navigation, report browsing and PDF controls passed`);
       await load('about:blank');
     }
     send('Browser.close');
@@ -123,6 +140,20 @@ async function checkMovie() {
   }
   if (el('movie-start').disabled) return 'Recording unavailable';
   if (!el('specimen-detail').textContent.includes('Alternate Display')) return 'Unexpected default view';
+  const change = (id, value) => {
+    el(id).value = value;
+    el(id).dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  if (!el('ribbon-options').hidden) {
+    if (el('ribbon-colors').value !== 'secondary') return 'original ribbon colors';
+    change('display-layers', 'atoms');
+    if (!el('atomic-legend').hidden) return 'atoms only';
+    change('display-layers', 'ribbons');
+    change('ribbon-colors', 'atomic');
+    if (el('atomic-legend').hidden || el('atomic-legend').dataset.palette !== 'atomic') return 'alternate colors';
+    change('ribbon-colors', 'secondary');
+    change('display-layers', 'both');
+  }
   el('movie-duration').value = '3';
   el('movie-start').click();
   while (window.gameMovie.recording) await pause();
@@ -144,6 +175,62 @@ async function checkMovie() {
   el('quick-png').click();
   for (let i = 0; el('quick-png').disabled && i < 50; i++) await pause();
   if (!el('snapshot-status').textContent.startsWith('PNG ready')) return 'PNG export';
+
+  // Use a synthetic, one-point trajectory. Local files never leave this page.
+  const frames = [1, 2, 3].map(i => [
+    'MODEL        ' + i,
+    'HETATM    1  C   LIG A   1       ' + i + '.000   0.000   0.000  1.00  0.00           C  ',
+    'ENDMDL',
+  ].join('\n')).join('\n') + '\nEND';
+  const files = new DataTransfer();
+  for (const name of ['first.pdb', 'second.pdb', 'skip.txt']) files.items.add(new File([frames], name));
+  el('tab-structures').click();
+  el('structure-file').files = files.files;
+  el('structure-file').dispatchEvent(new Event('change'));
+  const loaded = async name => {
+    for (let i = 0; i < 40 && el('specimen-title').textContent !== name; i++) await pause();
+    return el('specimen-title').textContent === name;
+  };
+  if (!await loaded('first.pdb') || el('local-file').length !== 2 || !el('file-status').textContent) return 'local files';
+  el('local-prev').click();
+  if (!await loaded('second.pdb')) return 'previous file';
+  el('local-remove').click();
+  if (!await loaded('first.pdb') || el('local-file').length !== 1) return 'remove file';
+  el('tab-dynamics').click();
+  if (el('frame-select').length !== 3 || el('frame-browser').hidden) return 'frame picker';
+  el('frame-prev').click();
+  if (el('frame-index').value !== '2') return 'frame wrap';
+  el('frame-next').click();
+  el('tab-viewer').click();
+  if (el('viewer-models').hidden || el('viewer-model').length !== 3) return 'viewer model list';
+  change('viewer-model', '2');
+  el('tab-dynamics').click();
+  if (el('frame-select').value !== '2') return 'shared frame selection';
+  change('frame-select', '1');
+  if (el('frame-index').value !== '1' || el('viewer-model').value !== '1') return 'frame selection';
+  change('frame-rate', '10');
+  el('frame-play').click();
+  if (el('frame-index').value !== '2') return 'play from selected frame';
+  el('frame-loop').click();
+  await pause();
+  await pause();
+  if (el('frame-play').textContent !== 'Play frames' || el('frame-index').value !== '2') return 'stop at end when repeat changes';
+  change('frame-rate', '22');
+  el('frame-play').click();
+  if (el('frame-index').value !== '0') return 'explicit replay from final frame';
+  for (let i = 0; i < 15 && el('frame-index').value !== '2'; i++) await pause();
+  if (el('frame-play').textContent !== 'Play frames' || el('frame-index').value !== '2') return 'one pass';
+  change('movie-mode', 'frames');
+  change('movie-duration', 'custom');
+  if (el('movie-custom').hidden) return 'custom duration';
+  change('movie-seconds', '1');
+  change('movie-cycles', '2');
+  el('movie-loop').click();
+  el('movie-start').click();
+  while (window.gameMovie.recording) await pause();
+  for (let i = 0; preview.duration !== 1 && i < 80; i++) await pause();
+  if (el('movie-download').hidden || !preview.loop || preview.duration !== 1 || el('frame-index').value !== '2')
+    return 'repeated frame clip or frame restoration';
   return 'ok';
 }
 
@@ -176,13 +263,152 @@ async function checkPage(reload, width) {
         bounds.top < other.bottom && bounds.bottom > other.top) return 'workspace title overlap';
   }
   for (const name of ['home', 'model', 'power', 'viewer', 'results', 'machines', 'disease', 'structures',
-    'screening', 'refolding', 'human', 'pdf', 'edits', 'dynamics']) {
+    'screening', 'refolding', 'human', 'pdf', 'edits', 'dynamics', 'longevity']) {
     if (!tabs.some(tab => id(tab) === name)) return 'missing ' + name;
   }
   const model = tabs.find(tab => id(tab) === 'model');
   if (reload) return active(model) ? 'ok' : 'Model was not restored';
   const home = tabs[0];
   if (id(home) !== 'home' || !active(home) || !visible(search)) return 'Home landing page';
+  if (!find('#home-menu #quick-actions') || find('.hud-footer #quick-actions, #quick-power') ||
+      !visible(find('.hud-footer #ai-toggle'))) return 'Home and footer actions';
+  const input = (field, value) => {
+    field.value = value;
+    field.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  const ai = find('#ai-panel');
+  const toggleAI = find('#ai-toggle');
+  const message = find('#ai-text');
+  const send = find('#ai-send');
+  const provider = find('#ai-provider');
+  const aiStatus = find('#ai-status');
+  const waitFor = async check => {
+    for (let i = 0; !check() && i < 60; i++) await new Promise(done => setTimeout(done, 25));
+    return check();
+  };
+  toggleAI.click();
+  if (!visible(ai) || document.activeElement !== message || find('#ai-query, #ai-mode, #ai-files')) return 'open AI composer';
+  const size = ai.offsetHeight;
+  find('#ai-resize').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+  if (ai.offsetHeight >= size) return 'resize message search';
+  find('#ai-fit').click();
+  if (ai.offsetHeight < size) return 'maximize message search';
+  find('#ai-fit').click();
+  const prepared = 'Maple harbor\n\nSummarize as a title.';
+  input(message, prepared);
+  if (!await waitFor(() => !provider.disabled) || !send.disabled) return 'select a configured provider';
+  provider.value = 'claude';
+  provider.dispatchEvent(new Event('change'));
+  input(message, '字'.repeat(4001));
+  if (!send.disabled || !find('#ai-send-help').textContent.includes('12 KB')) return 'AI message length limit';
+  input(message, prepared);
+  if (send.disabled) return 'enable Send';
+  send.click();
+  if (!message.readOnly || !send.disabled) return 'AI send pending';
+  find('#ai-form').dispatchEvent(new Event('submit', {cancelable: true}));
+  if (!await waitFor(() => aiStatus.dataset.error === 'true') || message.value !== prepared || send.disabled)
+    return 'preserve draft after AI error';
+  send.click();
+  const reply = find('#ai-reply');
+  if (!await waitFor(() => visible(reply)) || reply.textContent !== 'Maple Harbor <tag>' || reply.querySelector('tag'))
+    return 'display provider reply as text';
+  if (!find('#ai-reply-heading').textContent.includes('test-claude')) return 'show AI reply model';
+  find('#ai-close').click();
+  if (visible(ai) || !active(home) || document.activeElement !== toggleAI) return 'close message panel';
+  if (document.body.innerText.includes('Resource unavailable.')) return 'unexplained server error on Home';
+  input(search, 'saved');
+  for (const [name, destination] of [
+    ['results', '[data-records="generation"]'],
+    ['screening', '[data-records="screening"]'],
+    ['refolding', '[data-records="refolding"]'],
+    ['model', '#checkpoint'],
+  ]) {
+    const shortcut = find(`#home-review [data-tool="${name}"]`);
+    if (!visible(shortcut)) return 'missing Home review shortcut ' + name;
+    shortcut.focus();
+    shortcut.click();
+    const target = find(`#home-controls #${name} ${destination}`);
+    if (!active(home) || !target) return 'Home review ' + name;
+    if (name === 'model') {
+      await waitFor(() => !target.hidden);
+      if (!find('#checkpoint-name').textContent.trim()) return 'configured checkpoint name';
+    }
+    if (!visible(target)) return 'hidden Home review ' + name;
+    find('#home-back').click();
+    if (document.activeElement !== shortcut || search.value !== 'saved') return 'return to Home review ' + name;
+  }
+  input(search, '');
+  const browse = find('#option-page');
+  const filterPage = value => {
+    browse.value = value;
+    browse.dispatchEvent(new Event('change'));
+  };
+  for (const tab of tabs.slice(1)) {
+    filterPage(id(tab));
+    if (!option(id(tab)) || find('#option-list [data-tool]:not([data-tool="' + id(tab) + '"])') ||
+        !active(home)) return 'page directory ' + id(tab);
+  }
+  filterPage('all');
+  if (tabs.slice(1).some(tab => !option(id(tab))) || !active(home)) return 'all controls';
+  for (const shortcut of document.querySelectorAll('#option-list [data-tool][data-jump]')) {
+    if (shortcut.dataset.jump && !document.getElementById(shortcut.dataset.tool)
+        .contains(document.getElementById(shortcut.dataset.jump))) return 'missing jump destination';
+  }
+  find('#option-list [data-tool="machines"][data-jump="machine-explorer-title"]').click();
+  const folder = find('#machine-folder');
+  if (!active(home) || !visible(find('#machine-explorer-title')) || !folder.webkitdirectory) return 'local explorer';
+  const files = ['Folder/sub/first.txt', 'Folder/second.txt', 'Folder/memo.md'].map(path => {
+    const file = new File(['sample'], path.split('/').at(-1));
+    Object.defineProperty(file, 'webkitRelativePath', {value: path});
+    return file;
+  });
+  Object.defineProperty(folder, 'files', {value: files, configurable: true});
+  folder.dispatchEvent(new Event('change'));
+  delete folder.files;
+  const tree = find('#machine-files');
+  if (!find('#machine-files button') || tree.querySelectorAll('input').length !== 2) return 'directory listing';
+  find('#machine-files button').click();
+  if (!tree.textContent.includes('first.txt') || find('#machine-up').disabled) return 'browse folder';
+  find('#machine-up').click();
+  input(find('#machine-file-search'), '.txt');
+  find('#machine-select-matching').click();
+  if (tree.querySelectorAll(':checked').length !== 2) return 'recursive file selection';
+  find('#machine-clear-selection').click();
+  find('#machine-close-folder').click();
+  if (!find('#machine-browser').hidden || tree.childElementCount) return 'release folder';
+  find('#home-back').click();
+  filterPage('longevity');
+  find('#option-list [data-tool="longevity"][data-jump="longevity-search"]').click();
+  const references = find('#longevity-list');
+  if (!visible(references) || references.childElementCount !== 100 || references.querySelectorAll('a').length !== 200)
+    return 'longevity bibliography';
+  const year = find('#longevity-year');
+  year.selectedIndex = 1;
+  year.dispatchEvent(new Event('change'));
+  find('#longevity-select').click();
+  const checked = references.querySelectorAll(':checked').length;
+  if (!checked || checked !== references.querySelectorAll('li:not([hidden])').length || find('#longevity-export').disabled)
+    return 'filtered citation selection';
+  year.selectedIndex = 0;
+  year.dispatchEvent(new Event('change'));
+  find('#longevity-selected').click();
+  if (references.querySelectorAll('li:not([hidden])').length !== checked) return 'selected citations';
+  find('#longevity-clear').click();
+  if (!find('#longevity-export').disabled) return 'clear citation selection';
+  find('#home-back').click();
+  filterPage('dynamics');
+  find('#option-list [data-tool][data-jump="movie-cycles"]').click();
+  if (!active(home) || !visible(find('#movie-cycles'))) return 'inline clip settings';
+  const navigate = async direction => {
+    const changed = new Promise(resolve => window.addEventListener('popstate', resolve, {once: true}));
+    find('#panel-' + direction).click();
+    await Promise.race([changed, new Promise(resolve => setTimeout(resolve, 1500))]);
+  };
+  await navigate('back');
+  if (!active(home) || !visible(search) || browse.value !== 'dynamics') return 'inline history back';
+  await navigate('forward');
+  if (!active(home) || !visible(find('#movie-cycles')) || !find('#panel-forward').disabled) return 'inline history forward';
+  home.click();
   const theme = find('#theme-switch');
   const background = () => getComputedStyle(document.documentElement).backgroundColor;
   if (!visible(theme) || theme.ariaPressed !== 'true' || background() !== 'rgb(4, 8, 12)') return 'default dark colors';
@@ -261,6 +487,107 @@ async function checkPage(reload, width) {
   find('#tab-pdf').click();
   if (layout !== find('#pdf-layout') || layout.value !== 'classic') return 'shared PDF form';
   layout.value = before;
+  const pdfSearch = find('#pdf-search');
+  const filterReports = value => {
+    pdfSearch.value = value;
+    pdfSearch.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  const rows = find('#pdf-runs');
+  if (rows.childElementCount) {
+    const selected = () => rows.querySelectorAll(':checked').length;
+    if (selected() !== rows.childElementCount) find('#pdf-all').click();
+    filterReports('nonexistent-' + crypto.randomUUID());
+    if (!rows.hidden || selected() !== rows.childElementCount) return 'hidden PDF selections';
+    filterReports(rows.firstElementChild.textContent.trim());
+    const count = rows.querySelectorAll('label:not([hidden])').length;
+    find('#pdf-deselect-matching').click();
+    if (!count || selected() !== rows.childElementCount - count) return 'filtered clear';
+    find('#pdf-select-matching').click();
+    if (selected() !== rows.childElementCount) return 'filtered selection';
+    filterReports('');
+    find('#pdf-all').click();
+    const follow = find('#pdf-follow-run');
+    if (follow.checked || selected()) return 'clear reports';
+    const refresh = find('#results [data-refresh]');
+    refresh.click();
+    for (let i = 0; i < 100 && refresh.disabled; i++) await new Promise(done => setTimeout(done, 25));
+    if (refresh.disabled || follow.checked || selected()) return 'cleared PDF selection after refresh';
+    follow.click();
+    if (selected() !== 1) return 'follow saved run';
+    for (const inline of [true, false]) {
+      if (inline) {
+        home.click();
+        filterPage('results');
+        find('#option-list [data-tool="results"][data-jump="report-search"]').click();
+      } else find('#tab-results').click();
+      const type = find('#report-category');
+      if (!visible(type) || !visible(find('#report-search'))) return 'report directory';
+      type.value = 'all';
+      type.dispatchEvent(new Event('change'));
+      const runSearch = find('#run-search');
+      const bulk = find('#results-to-pdf');
+      runSearch.value = 'nonexistent-' + crypto.randomUUID();
+      runSearch.dispatchEvent(new Event('input'));
+      if (!bulk.disabled) return 'empty PDF matches';
+      runSearch.value = '';
+      runSearch.dispatchEvent(new Event('input'));
+      const total = find('#run-results').childElementCount;
+      if (bulk.disabled || !total) return 'result matches unavailable';
+      bulk.click();
+      if (!active(inline ? home : find('#tab-pdf')) || !visible(pdfSearch) || follow.checked ||
+        selected() !== total || pdfSearch.value !== '') return 'matching results to PDF';
+      follow.click();
+    }
+  }
+  find('#tab-human').click();
+  const transfer = new DataTransfer();
+  for (const text of ['first', 'second']) transfer.items.add(new File([text], text + '.txt'));
+  const picker = find('#local-human');
+  picker.files = transfer.files;
+  picker.dispatchEvent(new Event('change'));
+  if (!find('#record-dialog').open || find('#record-file').length !== 2) return 'report picker';
+  find('#record-next').click();
+  const record = find('#record-body');
+  for (let i = 0; i < 40 && record.textContent !== 'second'; i++) await new Promise(done => setTimeout(done, 25));
+  if (record.textContent !== 'second' || !find('#record-next').disabled) return 'report switching';
+  find('#record-close').click();
+
+  const tables = new DataTransfer();
+  const data = ['Name,Note', '"A, B","Line 1\nLine 2"', 'C,"She said ""yes"""'];
+  for (let i = 3; i <= 51; i++) data.push('row' + i + ',example');
+  tables.items.add(new File([data.join('\r\n')], 'quoted.csv'));
+  tables.items.add(new File(['A\tB\n123\t<tag>\n'], 'tab.tsv'));
+  tables.items.add(new File(['A,B\n1,2,3'], 'irregular.csv'));
+  tables.items.add(new File([JSON.stringify({columns: ['A'], rows: [['B']], moreRows: true})], 'limited.json'));
+  tables.items.add(new File(['{'], 'bad.json'));
+  picker.files = tables.files;
+  picker.dispatchEvent(new Event('change'));
+  const waitReport = async check => {
+    for (let i = 0; !check() && i < 60; i++) await new Promise(done => setTimeout(done, 25));
+    return check();
+  };
+  const grid = find('#record-grid');
+  const cells = () => [...grid.querySelectorAll('td')].map(cell => cell.textContent);
+  if (!await waitReport(() => visible(grid)) || grid.querySelectorAll('tbody tr').length !== 50 ||
+      cells()[0] !== 'A, B' || cells()[1] !== 'Line 1\nLine 2' || cells()[3] !== 'She said "yes"') return 'quoted CSV table';
+  find('#record-page-next').click();
+  if (cells()[0] !== 'row51' || !find('#record-page-next').disabled) return 'next rows';
+  find('#record-page-prev').click();
+  const rowFilter = find('#record-filter');
+  rowFilter.value = 'line 2';
+  rowFilter.dispatchEvent(new Event('input'));
+  if (cells().length !== 2 || visible(find('#record-pages'))) return 'table row filter';
+  find('#record-switch').click();
+  if (visible(grid) || !visible(record) || !record.textContent.includes('Line 2')) return 'report text';
+  find('#record-next').click();
+  if (!await waitReport(() => visible(grid)) || cells()[1] !== '<tag>' || grid.querySelector('tag')) return 'TSV text escaping';
+  find('#record-next').click();
+  if (!await waitReport(() => record.textContent.includes('1,2,3')) || visible(grid)) return 'irregular table text';
+  find('#record-next').click();
+  if (!await waitReport(() => visible(grid)) || !find('#record-count').textContent.includes('Preview limited')) return 'limited table';
+  find('#record-next').click();
+  if (!await waitReport(() => record.textContent.includes('invalid JSON')) || !rowFilter.disabled) return 'report error';
+  find('#record-close').click();
   home.click();
   if (width < 600) {
     const expand = find('#expand-panel');

@@ -23,7 +23,15 @@ from reports import list_reports, read_report
 from rfproteina.disease.home_start import offerings, start_proteina, start_refold, start_screen
 from rfproteina.disease.key_store import KeySlot, load_key_slots, load_model_choices, save_key_slots, save_model_choices
 from rfproteina.disease.machines import discover_remote_machines
-from rfproteina.disease.research import PROVIDER_LABELS, is_offered_model, model_choices, panel_model
+from rfproteina.disease.research import (
+    PROVIDER_LABELS,
+    checked_key,
+    complete_chat,
+    is_offered_model,
+    key_for_model,
+    model_choices,
+    panel_model,
+)
 from rfproteina.disease.secondary_structure import SECONDARY_STRUCTURE_SCRIPT, secondary_structure_view
 
 UI = Path(__file__).resolve().parent
@@ -31,6 +39,8 @@ REPOSITORY = UI.parent
 PROVIDERS = dict(PROVIDER_LABELS)
 HOST = "127.0.0.1"
 BODY_LIMIT = 16_384
+AI_MESSAGE_LIMIT = 12_000
+AI_SYSTEM_MESSAGE = "You are a general-purpose assistant. Follow your safety policies and answer the user's message."
 STATIC = {
     "/": (UI / "index.html", "text/html; charset=utf-8"),
     "/game.css": (UI / "game.css", "text/css; charset=utf-8"),
@@ -92,6 +102,7 @@ class GameServer(ThreadingHTTPServer):
         self.settings_lock = Lock()
         self.library_lock = Lock()
         self.pdf_lock = Lock()
+        self.ai_lock = Lock()
         self.revision_secret = secrets.token_bytes(32)
         self.structures = {}
         self.runs = {}
@@ -180,6 +191,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(SECONDARY_STRUCTURE_SCRIPT.encode(), "application/javascript; charset=utf-8")
             elif self.path == "/api/settings":
                 self._settings()
+            elif self.path == "/api/ai/providers":
+                self._ai_providers()
             elif self.path == "/api/library":
                 folders = {}
                 catalog, structures = scan_library(REPOSITORY, run_folders=folders)
@@ -211,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         try:
             self._check_host()
-            if self.path not in ("/api/keys", "/api/models", "/api/pdf", "/api/start"):
+            if self.path not in ("/api/keys", "/api/models", "/api/pdf", "/api/start", "/api/ai/message"):
                 raise RequestError(HTTPStatus.NOT_FOUND, "Resource unavailable.")
             if self.headers.get("Origin") != self.server.origin or self.headers.get("X-Game-UI") != "1":
                 raise RequestError(HTTPStatus.FORBIDDEN, "This action is available from the local game UI.")
@@ -220,6 +233,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._export_pdf(data)
             elif self.path == "/api/start":
                 self._start(data)
+            elif self.path == "/api/ai/message":
+                self._ai_message(data)
             elif self.path == "/api/keys":
                 self._json({"keys": self.server.update_key(data)})
             else:
@@ -242,6 +257,71 @@ class Handler(BaseHTTPRequestHandler):
                 keys = None
                 key_error = "The encrypted key store could not be read."
         self._json({"providers": providers, "keys": keys, "keyError": key_error, "checkpoint": _generation_model()})
+
+    def _ai_settings(self) -> tuple[dict[str, str], dict[str, tuple[KeySlot, ...]]]:
+        with self.server.settings_lock:
+            try:
+                return load_model_choices(), load_key_slots()
+            except (OSError, ValueError):
+                raise RequestError(
+                    HTTPStatus.INTERNAL_SERVER_ERROR, "AI settings could not be read. Check Power-Ups."
+                ) from None
+
+    def _ai_providers(self) -> None:
+        models, slots = self._ai_settings()
+        configured = []
+        for provider, label in PROVIDER_LABELS:
+            model = panel_model(provider, models)
+            try:
+                checked_key(provider, key_for_model(provider, model, key_slots=slots))
+            except ValueError:
+                continue
+            configured.append({"id": provider, "label": label, "model": model})
+        self._json({"providers": configured})
+
+    def _ai_message(self, data: dict) -> None:
+        provider, model, message = data.get("provider"), data.get("model"), data.get("message")
+        if (
+            data.keys() != {"provider", "model", "message"}
+            or not isinstance(provider, str)
+            or provider not in PROVIDERS
+            or not isinstance(model, str)
+            or not is_offered_model(provider, model)
+            or not isinstance(message, str)
+            or not message.strip()
+        ):
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Select an AI provider and enter a message.")
+        try:
+            size = len(message.encode("utf-8"))
+        except UnicodeError:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Enter a valid text message.") from None
+        if size > AI_MESSAGE_LIMIT:
+            raise RequestError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "The message exceeds 12,000 UTF-8 bytes.")
+
+        models, slots = self._ai_settings()
+        if model != panel_model(provider, models):
+            raise RequestError(
+                HTTPStatus.CONFLICT, "The provider model changed. Refresh the AI settings and try again."
+            )
+        try:
+            key = checked_key(provider, key_for_model(provider, model, key_slots=slots))
+        except ValueError:
+            raise RequestError(
+                HTTPStatus.CONFLICT, "Set a valid API key for the selected provider in Power-Ups."
+            ) from None
+        if not self.server.ai_lock.acquire(blocking=False):
+            raise RequestError(HTTPStatus.TOO_MANY_REQUESTS, "An AI message is already being sent.")
+        try:
+            reply = complete_chat(
+                provider, AI_SYSTEM_MESSAGE, message, api_keys={provider: key}, chat_models={provider: model}
+            )
+        except (OSError, ValueError):
+            raise RequestError(
+                HTTPStatus.BAD_GATEWAY, "The selected AI could not answer. Check its API key and model settings."
+            ) from None
+        finally:
+            self.server.ai_lock.release()
+        self._json({"provider": provider, "model": model, "reply": reply.replace(key, "[redacted]")})
 
     def _run_folder(self, run_id: str) -> Path:
         with self.server.library_lock:

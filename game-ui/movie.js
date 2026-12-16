@@ -2,6 +2,11 @@
 (() => {
   const control = (name) => document.getElementById("movie-" + name);
   const duration = control("duration");
+  const custom = control("custom");
+  const customSeconds = control("seconds");
+  const cycles = control("cycles");
+  const loop = control("loop");
+  const sampling = control("sampling");
   const start = control("start");
   const cancel = control("cancel");
   const download = control("download");
@@ -24,12 +29,32 @@
     status.dataset.error = String(error);
   }
 
+  function clipSeconds() {
+    const value = Number(duration.value === "custom" ? customSeconds.value : duration.value);
+    return Number.isInteger(value) && value >= 1 && value <= 30 ? value : null;
+  }
+
+  function showSampling() {
+    const seconds = clipSeconds();
+    const frames = viewer?.frameCount;
+    const perCycle = Math.floor(seconds * fps / Number(cycles.value));
+    sampling.hidden = !frames || !seconds || frames <= perCycle;
+    sampling.textContent = sampling.hidden ? "" :
+      "Each cycle will show " + perCycle + " of " + frames + " frames. A longer clip or fewer cycles shows more frames.";
+  }
+
   function controls() {
     start.hidden = Boolean(active);
     cancel.hidden = !active;
-    start.disabled = duration.disabled = loading || !available || !viewer || Boolean(active);
+    const locked = loading || !available || !viewer || Boolean(active);
+    start.disabled = duration.disabled = cycles.disabled = locked;
+    custom.hidden = duration.value !== "custom";
+    customSeconds.disabled = locked || custom.hidden;
+    loop.disabled = locked && !clipURL;
     download.hidden = !clipURL || Boolean(active);
-    if (preview) preview.hidden = download.hidden;
+    preview.hidden = download.hidden;
+    preview.loop = loop.checked;
+    showSampling();
   }
 
   function finish(job, text, error = false) {
@@ -47,9 +72,15 @@
 
   async function record() {
     if (loading || !available || !viewer || active) return;
-    const seconds = Number(duration.value);
-    if (!Number.isFinite(seconds) || seconds < 1 || seconds > 30) {
-      message("Choose a duration from 1 to 30 seconds.", true);
+    const seconds = clipSeconds();
+    if (seconds === null) {
+      message("Enter a whole number of seconds from 1 to 30.", true);
+      customSeconds.focus();
+      return;
+    }
+    const repeats = Number(cycles.value);
+    if (!Number.isInteger(repeats) || repeats < 1 || repeats > 4) {
+      message("Choose 1 to 4 cycles.", true);
       return;
     }
 
@@ -94,7 +125,10 @@
           await new Promise(requestAnimationFrame);
           if (active !== job) return;
         } while (encoder.encodeQueueSize > 5);
-        viewer.turn(i ? 360 / count : 0);
+        // Keep the total duration fixed. Each cycle starts at zero and
+        // excludes its endpoint so a looping preview has no duplicate frame.
+        const phase = ((i * repeats) % count) / count;
+        viewer.turn(i ? 360 * repeats / count : 0, phase);
         const source = viewer.canvas;
         if (!source.width || !source.height) throw new Error("Viewer canvas unavailable");
         const scale = size / Math.max(source.width, source.height);
@@ -127,6 +161,11 @@
 
   start.addEventListener("click", record);
   cancel.addEventListener("click", stop);
+  duration.addEventListener("change", controls);
+  cycles.addEventListener("change", showSampling);
+  control("mode").addEventListener("change", showSampling);
+  customSeconds.addEventListener("input", showSampling);
+  loop.addEventListener("change", () => { preview.loop = loop.checked; });
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
   window.addEventListener("pagehide", stop);
   controls();
@@ -153,6 +192,7 @@
       if (available) message("Render the current view locally. Keep this tab visible.");
     },
     get recording() { return Boolean(active); },
+    get seconds() { return clipSeconds(); },
     cancel: stop,
   };
 })();

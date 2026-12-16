@@ -21,6 +21,11 @@
   const frameIndex = el("frame-index");
   const framePlay = el("frame-play");
   const frameRate = el("frame-rate");
+  const frameSelect = el("frame-select");
+  const modelSelect = el("viewer-model");
+  const frameLoop = el("frame-loop");
+  const layers = el("display-layers");
+  const ribbonColors = el("ribbon-colors");
   const movieMode = el("movie-mode");
   const angle = el("turn-angle");
   const snapshotButtons = document.querySelectorAll("[data-snapshot]");
@@ -111,9 +116,11 @@
     const locked = !live || movie.recording;
     updateSnapshots();
     for (const button of [spin, zoomIn, zoomOut, reset, style, speed, autoSpin, resetButton, picking,
-      angle, el("dynamic-spin"), movieMode, el("mark-color")]) button.disabled = locked;
+      angle, el("dynamic-spin"), movieMode, el("mark-color"), el("dynamic-reset"), layers, ribbonColors]) button.disabled = locked;
     autoSpin.checked = el("dynamic-spin").checked = live && spinning;
-    for (const control of [frameIndex, framePlay, frameRate]) control.disabled = locked || frameIds.length < 2;
+    for (const control of [frameIndex, framePlay, frameRate, frameLoop, frameSelect, modelSelect, el("frame-prev"), el("frame-next")]) {
+      control.disabled = locked || frameIds.length < 2;
+    }
     host.inert = movie.recording;
     stage.dataset.mode = live ? "live" : "still";
     if (live) stage.tabIndex = 0;
@@ -146,14 +153,19 @@
     if (!polymer && style.value === "cartoon") style.value = "auto";
     const mode = style.value === "auto" ? (polymer && atoms.length > 900 ? "cartoon" : "ball") : style.value;
     const space = document.querySelector(".space");
+    const canDrawRibbon = mode === "alternate" && payload && atoms.some(atom => secondary.get(atom));
+    el("ribbon-options").hidden = !canDrawRibbon;
     if (mode === "alternate") {
       secondary.atomicBackground(viewer, space, true);
-      if (payload) {
-        // Keep Alternate Display geometry with the original Structure View colors.
+      if (canDrawRibbon && layers.value !== "atoms") {
         const { scale, opacity } = secondary.atomicRibbons;
-        ribbons = secondary.drawRibbons(viewer, model, payload, { scale, opacity, colorMode: "secondary", visibleAtoms: atoms });
+        const palette = ribbonColors.value === "atomic" ? secondary.atomicRibbons.palette : undefined;
+        ribbons = secondary.drawRibbons(viewer, model, payload, { scale, opacity, palette, visibleAtoms: atoms });
       }
       secondary.paintAtomicLayer(viewer, { model }, ribbons, new Set(marks));
+      if (ribbons && layers.value === "ribbons" && !picking.checked) {
+        viewer.setStyle({ model, predicate: atom => ribbons.atoms.has(atom) && !secondary.component(atom) }, {});
+      }
     } else {
       space.style.background = "";
       viewer.setViewStyle({});
@@ -175,6 +187,7 @@
       }
     }
     el("atomic-legend").hidden = !ribbons;
+    el("atomic-legend").dataset.palette = ribbonColors.value;
     model.setClickable({}, picking.checked, toggleMark);
     if (marks.length) {
       const highlighted = new Set(marks);
@@ -202,7 +215,13 @@
     undo = [];
     currentFrame = 0;
     angle.value = 0;
+    el("angle-label").value = "0°";
     frameIds = data ? secondary.modelIds(data) : Array.from({ length: model.getNumFrames() }, (_, i) => i + 1);
+    el("viewer-models").hidden = el("frame-browser").hidden = frameIds.length < 2;
+    const choices = document.createDocumentFragment();
+    frameIds.forEach((id, i) => choices.append(new Option(data ? "Model " + id : "Frame " + (i + 1), i)));
+    modelSelect.replaceChildren(choices.cloneNode(true));
+    frameSelect.replaceChildren(choices);
     frameIndex.max = Math.max(0, frameIds.length - 1);
     movieMode.lastElementChild.disabled = frameIds.length < 2;
     movieMode.value = "turn";
@@ -284,6 +303,7 @@
 
   function updateFrames() {
     frameIndex.value = currentFrame;
+    modelSelect.selectedIndex = frameSelect.selectedIndex = currentFrame;
     el("frame-status").textContent = frameIds.length > 1
       ? "Frame " + (currentFrame + 1) + " of " + frameIds.length
       : "Single model · Open a multi-model file to play frames.";
@@ -320,23 +340,37 @@
       return true;
     } catch {
       stopPlayback();
-      frameIndex.value = currentFrame;
+      updateFrames();
       el("frame-status").textContent = "This frame could not be displayed.";
       return false;
     }
   }
-  frameIndex.oninput = () => { stopPlayback(); showFrame(Number(frameIndex.value)); };
+  function seek(index) {
+    stopPlayback();
+    showFrame((index + frameIds.length) % frameIds.length);
+  }
+  frameIndex.oninput = () => seek(Number(frameIndex.value));
+  frameSelect.onchange = () => seek(frameSelect.selectedIndex);
+  modelSelect.onchange = () => seek(modelSelect.selectedIndex);
+  el("frame-prev").onclick = () => seek(currentFrame - 1);
+  el("frame-next").onclick = () => seek(currentFrame + 1);
+  const fps = () => Math.max(1, Math.min(60, Math.round(frameRate.valueAsNumber || 4)));
+  frameRate.onchange = () => { frameRate.value = fps(); };
   framePlay.onclick = () => {
     if (playTimer) return stopPlayback();
     framePlay.textContent = "Pause frames";
-    function advance() {
-      if (showFrame((currentFrame + 1) % frameIds.length)) {
-        playTimer = setTimeout(advance, 1000 / Number(frameRate.value));
-      }
+    const atEnd = () => !frameLoop.checked && currentFrame === frameIds.length - 1;
+    function advance(first = false) {
+      // Only an explicit Play can restart from the end after Repeat is turned off.
+      if (!first && atEnd()) return stopPlayback();
+      if (!showFrame((currentFrame + 1) % frameIds.length)) return;
+      if (atEnd()) return stopPlayback();
+      playTimer = setTimeout(advance, 1000 / fps());
     }
-    advance();
+    advance(true);
   };
   angle.oninput = () => {
+    el("angle-label").value = angle.value + "°";
     setRotation(false);
     viewer.setView(initialView);
     viewer.rotate(Number(angle.value), "y");
@@ -346,17 +380,20 @@
   function connectRecorder() {
     movie.connect({
       canvas: host.querySelector("canvas"),
+      get frameCount() { return movieMode.value === "frames" ? frameIds.length : 0; },
       begin() {
         if (!activeModel) return false;
         stopPlayback();
-        capture = { view: viewer.getView(), spinning, frame: currentFrame, angle: 0 };
+        capture = { view: viewer.getView(), spinning, frame: currentFrame };
         spinning = false;
         updateControls();
       },
-      turn(delta) {
-        capture.angle += delta;
+      turn(delta, phase) {
         if (movieMode.value === "frames") {
-          frameAt(Math.min(frameIds.length - 1, Math.floor(capture.angle * frameIds.length / 360)));
+          const index = Math.floor(phase * frameIds.length);
+          // A held pose must also be drawn on the current WebGL buffer.
+          if (index === currentFrame) viewer.render();
+          else frameAt(index);
         } else {
           // rotate() redraws the displayed canvas immediately.
           viewer.rotate(delta, "y");
@@ -424,6 +461,7 @@
 
   function resetView() {
     angle.value = 0;
+    el("angle-label").value = "0°";
     setRotation(false);
     viewer.setView(initialView);
   }
@@ -433,9 +471,12 @@
   zoomOut.addEventListener("click", () => viewer.zoom(1 / 1.17));
   reset.addEventListener("click", resetView);
   resetButton.addEventListener("click", resetView);
+  el("dynamic-reset").addEventListener("click", resetView);
   autoSpin.addEventListener("change", () => setRotation(autoSpin.checked));
   speed.addEventListener("change", updateControls);
   style.addEventListener("change", repaint);
+  layers.addEventListener("change", repaint);
+  ribbonColors.addEventListener("change", repaint);
   document.getElementById("reticle-toggle").addEventListener("change", (event) => {
     document.getElementById("reticle").hidden = !event.target.checked;
   });
@@ -480,7 +521,10 @@
   });
   coarsePointer.addEventListener("change", updateControls);
   motion.addEventListener("change", (event) => {
-    if (event.matches) setRotation(false);
+    if (!event.matches) return;
+    stopPlayback();
+    if (capture) capture.spinning = false;
+    setRotation(false);
   });
   window.gameViewer = { load, showCage, editing, setLoading };
 })();

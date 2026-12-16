@@ -13,9 +13,18 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from library import RECORD_LIMIT
-from serve import GameServer
+from serve import AI_SYSTEM_MESSAGE, GameServer
 
-from rfproteina.disease.key_store import KeySlot, key_directory, load_key_slots, load_model_choices, save_api_keys
+from rfproteina.disease.key_store import (
+    KeySlot,
+    key_directory,
+    load_key_slots,
+    load_model_choices,
+    save_api_keys,
+    save_key_slots,
+    save_model_choices,
+)
+from rfproteina.disease.research import model_choices, panel_model
 
 
 class SettingsTest(unittest.TestCase):
@@ -37,7 +46,7 @@ class SettingsTest(unittest.TestCase):
                 "X-Game-UI": "1",
                 "Origin": origin or self.server.origin,
             }
-            data = json.dumps(body).encode()
+            data = json.dumps(body, ensure_ascii=False).encode()
         request = Request(self.server.origin + path, data=data, headers=headers)
         try:
             reply = urlopen(request, timeout=4)
@@ -93,6 +102,75 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(load_model_choices(), update)
         _, after = self.request("/api/settings")
         self.assertEqual(after["providers"][0]["selected"], chosen)
+
+    def test_ai_lists_configured_defaults_and_sends_with_the_matching_key(self) -> None:
+        settings = {"RFD4_KEY_DIR": str(key_directory()), "OPENAI_API_KEY": "test-env-only"}
+        self.enterContext(patch.dict(os.environ, settings, clear=True))
+        model = model_choices("grok")[1][0]
+        save_model_choices({"grok": model})
+        save_key_slots({"grok": (KeySlot("test-general-key", ""), KeySlot("test-model-key", model))})
+        complete = self.enterContext(
+            patch("rfproteina.disease.research._request_completion", return_value="Reply: test-model-key")
+        )
+
+        status, catalog = self.request("/api/ai/providers")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            catalog,
+            {
+                "providers": [
+                    {"id": "grok", "label": "Grok", "model": model},
+                    {"id": "openai", "label": "OpenAI", "model": panel_model("openai")},
+                ]
+            },
+        )
+        complete.assert_not_called()
+
+        message = "  Review this message.\nLeave the formatting intact.  "
+        status, answer = self.request("/api/ai/message", {"provider": "grok", "model": model, "message": message})
+        self.assertEqual(status, 200)
+        self.assertEqual(answer, {"provider": "grok", "model": model, "reply": "Reply: [redacted]"})
+        complete.assert_called_once_with("grok", "test-model-key", AI_SYSTEM_MESSAGE, message, {"grok": model})
+
+    def test_ai_rejects_untrusted_requests_oversized_text_and_stale_choices(self) -> None:
+        self.enterContext(patch.dict(os.environ, {"RFD4_KEY_DIR": str(key_directory())}, clear=True))
+        save_api_keys({"grok": "test-general-key"})
+        complete = self.enterContext(patch("rfproteina.disease.research._request_completion"))
+        message = {"provider": "grok", "model": panel_model("grok"), "message": "Hello"}
+        self.assertEqual(self.request("/api/ai/message", message, origin="http://127.0.0.1:9999")[0], 403)
+        for payload, expected in (
+            ({**message, "message": " \t "}, 400),
+            ({**message, "run": "local-record"}, 400),
+            ({**message, "provider": "invalid"}, 400),
+            ({**message, "model": "invalid"}, 400),
+            ({**message, "model": model_choices("grok")[1][0]}, 409),
+            ({**message, "message": "é" * 6_001}, 413),
+            ({**message, "provider": "openai", "model": panel_model("openai")}, 409),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(self.request("/api/ai/message", payload)[0], expected)
+        complete.assert_not_called()
+
+    def test_ai_send_limits_concurrency_and_keeps_provider_errors_private(self) -> None:
+        self.enterContext(patch.dict(os.environ, {"RFD4_KEY_DIR": str(key_directory())}, clear=True))
+        save_api_keys({"grok": "test-general-key"})
+        model = panel_model("grok")
+        message = {"provider": "grok", "model": model, "message": "Hello"}
+        complete = self.enterContext(
+            patch("rfproteina.disease.research._request_completion", side_effect=ValueError("Private upstream detail"))
+        )
+        with self.server.ai_lock:
+            self.assertEqual(self.request("/api/ai/message", message)[0], 429)
+        complete.assert_not_called()
+        status, answer = self.request("/api/ai/message", message)
+        self.assertEqual(status, 502)
+        self.assertNotIn("Private upstream detail", json.dumps(answer))
+        complete.side_effect = None
+        complete.return_value = "Next reply"
+        self.assertEqual(
+            self.request("/api/ai/message", message),
+            (200, {"provider": "grok", "model": model, "reply": "Next reply"}),
+        )
 
     def test_library_serves_the_tracked_example_without_a_client_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp, patch("library.generation_archive_root", return_value=Path(temp)):
