@@ -523,10 +523,18 @@ def inject(html: bytes) -> bytes:
     """Add the phone tags and the Cell script to one panel page."""
     lowered = html.lower()
     head = lowered.rfind(b"</head>")
-    if head != -1:
-        html = html[:head] + HEAD_SNIPPET.encode("utf-8") + html[head:]
-        lowered = html.lower()
     tail = lowered.rfind(b"</body>")
-    if tail != -1:
-        html = html[:tail] + BODY_SNIPPET.encode("utf-8") + html[tail:]
-    return html
+    del lowered
+    if head == tail == -1:
+        return html
+    # Both offsets refer to the original page. Join views of it once so
+    # a long report doesn't require several full-size intermediate copies.
+    page = memoryview(html)
+    parts = []
+    start = 0
+    for offset, snippet in sorted(((head, HEAD_SNIPPET), (tail, BODY_SNIPPET))):
+        if offset != -1:
+            parts.extend((page[start:offset], snippet.encode("utf-8")))
+            start = offset
+    parts.append(page[start:])
+    return b"".join(parts)

@@ -1,12 +1,62 @@
 import contextlib
 import os
+from collections.abc import Callable, Iterable
 from functools import wraps
 from pathlib import Path
+from typing import TYPE_CHECKING as _TYPE_CHECKING
+from typing import Any
 
 import numpy as np
-import torch
-from beartype.typing import Any, Callable, Iterable
 from toolz import merge_with
+
+if _TYPE_CHECKING:
+    import torch
+
+    from rfproteina.utils._dtype import ensure_dtype
+
+# Keep the existing star-import surface, including both deferred names.
+__all__ = [
+    "Any",
+    "Callable",
+    "Iterable",
+    "Path",
+    "at_least_one_exists",
+    "concat_dicts",
+    "contextlib",
+    "default",
+    "design_output_dir",
+    "do_nothing",
+    "ensure_dir",
+    "ensure_dtype",
+    "exactly_one_exists",
+    "exists",
+    "listmap",
+    "listmap_with_idx",
+    "merge_with",
+    "np",
+    "os",
+    "run_once",
+    "torch",
+    "true_with_prob",
+    "validate_design_id",
+    "wraps",
+]
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()).union(__all__))
+
+
+def __getattr__(name: str) -> object:
+    """Load the tensor helper and its runtime annotations only when requested."""
+    if name in {"ensure_dtype", "torch"}:
+        from rfproteina.utils import _dtype
+
+        # Pickled references must remain readable by older workers.
+        _dtype.ensure_dtype.__module__ = __name__
+        globals().update(ensure_dtype=_dtype.ensure_dtype, torch=_dtype.torch)
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def run_once(fn: Callable) -> Callable:
@@ -149,11 +199,6 @@ def true_with_prob(p: float | np.ndarray, rng: np.random.Generator | None = None
         if np.any(mask):
             result[mask] = rng.random(size=np.count_nonzero(mask)) < p_arr[mask]
         return result
-
-
-def ensure_dtype(tensor: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-    """Convert tensor to target dtype if it's not already that dtype."""
-    return tensor if tensor.dtype == dtype else tensor.to(dtype)
 
 
 def ensure_dir(path: "str | os.PathLike") -> Path:

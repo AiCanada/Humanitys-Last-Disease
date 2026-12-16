@@ -82,6 +82,21 @@ _LABEL_LIGHT = ParagraphStyle("Label on dark", parent=_LABEL, textColor=HexColor
 _OVERVIEW = "GENERATION AND PER-TARGET RESULTS"
 
 
+class _ReportParagraph(Paragraph):
+    """Reuse a cell's line breaks while ReportLab measures, paginates and draws it."""
+
+    _wrapped_width: float | None = None
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        # Our text and styles stay fixed. Paragraph.wrap uses only the width,
+        # but split() can discard blPara, or create a new part with its own lines.
+        if self._wrapped_width == availWidth and hasattr(self, "blPara"):
+            return self.width, self.height
+        size = super().wrap(availWidth, availHeight)
+        self._wrapped_width = size[0] or None
+        return size
+
+
 def _text(
     value: object, style: ParagraphStyle = _BODY, *, destination: str = "", anchor: str = "", emphasize: bool = False
 ) -> Paragraph:
@@ -93,7 +108,7 @@ def _text(
         clean = f'<link href="#{destination}">{clean}</link>'
     if anchor:
         clean = f'<a name="{anchor}"/>{clean}'
-    return Paragraph(clean, style)
+    return _ReportParagraph(clean, style)
 
 
 def _table(
@@ -803,7 +818,7 @@ def _metric_lines(fields: Sequence[str]) -> Iterator[str]:
 def _detail_blocks(lines: Iterable[str], *, width: int, limit: int) -> Iterator[Paragraph]:
     """Keep a method and status beside each portion of even a very long observation."""
     for batch in batched(lines, limit):
-        block = Paragraph("<br/>".join(batch), _READING)
+        block = _ReportParagraph("<br/>".join(batch), _READING)
         while block.wrap(width, 300)[1] > 300:
             first, block = block.split(width, 300)
             yield first
@@ -831,7 +846,7 @@ def _outcome_color(result: str) -> str:
 def _record_result(result: str) -> Paragraph:
     color = _outcome_color(result)
     label = text_markup(_display_label(scrub_for_upload(result)))
-    return Paragraph(f'<font color="{color}">&#8226; &nbsp;{label}</font>', _OUTCOME)
+    return _ReportParagraph(f'<font color="{color}">&#8226; &nbsp;{label}</font>', _OUTCOME)
 
 
 def _count_strip(labels: tuple[str, ...], counts: tuple[int | None, ...]) -> Table:
@@ -912,7 +927,7 @@ def _record_rows(index: int, run: RunReport, review_layout: bool) -> Iterator[_R
         fields = record.details or ("No additional values",)
         for start, detail in enumerate(_detail_blocks(_metric_lines(fields), width=264, limit=8)):
             continuation = "  ·  continued" if start else ""
-            name = Paragraph(
+            name = _ReportParagraph(
                 f'<b>{text_markup(method)}</b><br/><font color="#006c5a" size="8">{scope}{continuation}</font>',
                 _RECORD,
             )
@@ -963,7 +978,7 @@ def _record_table(
     links = f'<link href="#screen-run-{index}"><u>Back to run {index:02}</u></link>'
     if review_layout:
         links += f' &nbsp; / &nbsp; <link href="#{_OVERVIEW}"><u>Overview</u></link>'
-    back = Paragraph(links, _RIGHT_LABEL)
+    back = _ReportParagraph(links, _RIGHT_LABEL)
     # ReportLab carries the dividing rule over an ordinary page split. Restore it on a refilled table too.
     divider = HexColor("#d1dfd9")
     continued = [("LINEABOVE", (0, first), (-1, first), 0.35, divider)] if pending else []

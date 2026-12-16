@@ -1510,6 +1510,45 @@ def _screenable_directory(directory: Path, filenames: Sequence[str] | None, prep
     return _is_generation_directory(directory) or (prepared is not None and prepared(directory, filenames))
 
 
+def _walk_with_links(
+    directory: Path, on_error: Callable[[OSError], None]
+) -> Iterator[tuple[Path, list[str], list[str], list[str]]]:
+    """Top-down Path.walk semantics, retaining possible links from the same scan.
+
+    DirEntry usually knows whether an entry is a link without a second
+    filesystem call. Keep links among the filenames and never descend into them.
+    """
+    pending = [directory]
+    while pending:
+        current = pending.pop()
+        try:
+            entries = os.scandir(current)
+        except OSError as exc:
+            on_error(exc)
+            continue
+        dirs, files, links = [], [], []
+        with entries:
+            for entry in entries:
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    is_dir = False
+                if is_dir:
+                    dirs.append(entry.name)
+                    continue
+                files.append(entry.name)
+                try:
+                    if not entry.is_symlink():
+                        continue
+                except OSError:
+                    # Let the caller check the path when the scan cannot tell.
+                    pass
+                links.append(entry.name)
+        yield current, dirs, files, links
+        # The caller sorts and prunes dirs in place before resuming the walk.
+        pending.extend(current / name for name in reversed(dirs))
+
+
 def walk_for_screens(
     directory: Path, *, prepared: _PreparedRun | None = None, on_error: Callable[[OSError], None] | None = None
 ) -> Iterator[tuple[Path, list[str]]]:
@@ -1526,12 +1565,7 @@ def walk_for_screens(
     """
     if not directory.is_dir():
         return
-    try:
-        walker = directory.walk(top_down=True, on_error=on_error or _ignore_screen_walk, follow_symlinks=False)
-    except OSError as exc:
-        if on_error is not None:
-            on_error(exc)
-        return
+    walker = _walk_with_links(directory, on_error or _ignore_screen_walk)
     try:
         root = directory.resolve()
     except (OSError, RuntimeError):
@@ -1539,11 +1573,10 @@ def walk_for_screens(
     visited = 0
     abandoned = False
     asked = 0
-    for dirpath, dirnames, filenames in walker:
+    for current, dirnames, filenames, links in walker:
         visited += 1
         if visited > _SCREEN_WALK_CAP:
             raise ScreenWalkTruncatedError([], visited - 1)
-        current = Path(dirpath)
         try:
             depth = len(current.relative_to(directory).parts)
         except ValueError:
@@ -1559,7 +1592,7 @@ def walk_for_screens(
         # depth cap already asks whether a pruned subtree hides a run; these ask
         # the same question, against the same small budget, and the answer rides
         # on the existing truncation signal rather than on a new one.
-        unread = [current / name for name in dirnames if name not in _SKIP_SCREEN_WALK and name not in kept]
+        unread = [current / name for name in dirnames if name not in _SKIP_SCREEN_WALK and name.startswith(".")]
         # A walk that does not follow links counts a symlink to a directory as a
         # file, so it arrives among the filenames and never in `dirnames` at
         # all: that is the entry an archive on another volume is linked in as.
@@ -1568,7 +1601,7 @@ def walk_for_screens(
         # ordinary layout, and asking about it called every such sweep partial.
         unread.extend(
             current / name
-            for name in filenames
+            for name in links
             if name not in _SKIP_SCREEN_WALK
             and _is_linked_dir(current / name)
             and not _read_under_its_own_name(root, current / name)

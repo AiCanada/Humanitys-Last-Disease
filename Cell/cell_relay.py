@@ -26,6 +26,7 @@ Standard library only. Runs with the Windows Python; the program runs in WSL.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
 import hashlib
 import http.client
@@ -43,6 +44,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from http import HTTPStatus
+from typing import BinaryIO
 from urllib.parse import parse_qs, urlsplit
 
 import cell_pages
@@ -125,12 +127,17 @@ class HttpError(Exception):
         self.status = status
 
 
-class PanelGone(Exception):
+class PanelGoneError(Exception):
     """No panel is listening: none is known, or the known port refused the connection."""
 
 
-class PanelSlow(Exception):
+class PanelSlowError(Exception):
     """The panel accepted the connection and then did not answer in time, or broke off."""
+
+
+# Keep existing imports and exception handlers working.
+PanelGone = PanelGoneError
+PanelSlow = PanelSlowError
 
 
 @dataclass
@@ -237,7 +244,7 @@ def host_of(value: str) -> str:
     return value.rsplit(":", 1)[0].rstrip(".") if value.count(":") == 1 else value.rstrip(".")
 
 
-def read_head(reader, max_body: int) -> Request | None:
+def read_head(reader: BinaryIO, max_body: int) -> Request | None:
     """Read one request line and its headers. ``None`` means the caller closed the connection.
 
     The body is not read here. A request that will be refused is refused before
@@ -297,7 +304,7 @@ def read_head(reader, max_body: int) -> Request | None:
     )
 
 
-def read_body(reader, client: socket.socket, request: Request) -> None:
+def read_body(reader: BinaryIO, client: socket.socket, request: Request) -> None:
     """Read the body the head announced, for a request that has been admitted."""
     if not request.size:
         return
@@ -492,7 +499,7 @@ def panel_shaped(data: object) -> bool:
     marks its answer ``cell``. That one is not a panel, and adopting it would
     point this relay at another relay.
     """
-    return isinstance(data, dict) and PROGRESS_KEYS <= data.keys() and "cell" not in data
+    return isinstance(data, dict) and data.keys() >= PROGRESS_KEYS and "cell" not in data
 
 
 def is_panel(port: int) -> bool:
@@ -596,14 +603,14 @@ class Panel:
         if port is None:
             port = self.port()
         if port is None:
-            raise PanelGone
+            raise PanelGoneError
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
         try:
             try:
                 connection.connect()
             except OSError as error:
                 self._forget(port)
-                raise PanelGone from error
+                raise PanelGoneError from error
             sock = connection.sock
             sock.settimeout(timeout)
             if timeout is None:
@@ -617,7 +624,7 @@ class Panel:
                 response = connection.getresponse()
                 data = response.read()
             except (OSError, ValueError, http.client.HTTPException) as error:
-                raise PanelSlow from error
+                raise PanelSlowError from error
             found = {name.casefold(): value for name, value in response.getheaders()}
             return Answer(response.status, found, data)
         finally:
@@ -635,9 +642,9 @@ class Panel:
             return Look("gone")
         try:
             data = json.loads(self.fetch("GET", "/progress", timeout=3.0, port=port).body)
-        except PanelGone:
+        except PanelGoneError:
             return Look("gone")
-        except (PanelSlow, ValueError):
+        except (PanelSlowError, ValueError):
             data = None
         if not panel_shaped(data):
             now = time.monotonic()
@@ -861,10 +868,8 @@ class Relay:
             return
         finally:
             self._slots.release()
-            try:
+            with contextlib.suppress(OSError):
                 client.close()
-            except OSError:
-                pass
 
     def _refuse(self, client: socket.socket, response: Response, request: Request | None = None) -> None:
         self._write(client, request, response, keep_alive=False)
@@ -912,8 +917,15 @@ class Relay:
         head += "".join(f"{name}: {value}\r\n" for name, value in headers) + "\r\n"
         if request is not None and request.method == "HEAD":
             body = b""
+        header = head.encode("latin-1", errors="replace")
         try:
-            client.sendall(head.encode("latin-1", errors="replace") + body)
+            # Keep small replies in one write, but avoid copying a whole
+            # download into a second buffer just to prepend its headers.
+            if len(body) <= 64 * 1024:
+                client.sendall(header + body)
+            else:
+                client.sendall(header)
+                client.sendall(body)
         except OSError:
             pass
 
@@ -1064,7 +1076,7 @@ class Relay:
                 "POST" if edit else "GET", target, headers=self._forwarded(request),
                 body=request.body if edit else None,
             )
-        except (PanelGone, PanelSlow):
+        except (PanelGoneError, PanelSlowError):
             return text_response(503, "The panel is not open.")
         if answer.status in REDIRECTS:
             # The panel answers an address it does not know with its current page.
@@ -1117,9 +1129,9 @@ class Relay:
             headers["X-Cell-No-Rewind"] = "1"
             try:
                 answer = self.panel.fetch("GET", f"/step/{current}", headers=headers, timeout=8.0)
-            except PanelGone:
+            except PanelGoneError:
                 return redirect("/cell/")
-            except PanelSlow:
+            except PanelSlowError:
                 return html_response(BUSY_PAGE, 503)
         return self._from_panel(answer)
 
@@ -1181,7 +1193,7 @@ class Relay:
         try:
             try:
                 answer = self.panel.fetch("POST", target, headers=headers, body=body, timeout=None, port=pending.port)
-            except (PanelGone, PanelSlow):
+            except (PanelGoneError, PanelSlowError):
                 pending.finish("/cell/")
                 return
             if answer.status in REDIRECTS:
@@ -1214,7 +1226,9 @@ class Relay:
                 "busy": look.kind == "slow",
                 "step": look.step,
                 "progress": (
-                    {name: look.data.get(name) for name in PROGRESS_FIELDS} if look.kind == "open" and look.data else None
+                    {name: look.data.get(name) for name in PROGRESS_FIELDS}
+                    if look.kind == "open" and look.data
+                    else None
                 ),
             },
             "output": self.program.output(int(since) if DIGITS.match(since) else 0),

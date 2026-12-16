@@ -18,6 +18,7 @@ import re
 import subprocess
 import threading
 import time
+from itertools import islice
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 #: The program prints each of these once, as a whole line, when it starts. They are
@@ -70,7 +71,7 @@ class Program:
         self._ended: float | None = None
         self._code: int | None = None
         self._stopping = False
-        self._lines: collections.deque[tuple[int, str]] = collections.deque(maxlen=MAX_LINES)
+        self._lines: collections.deque[str] = collections.deque(maxlen=MAX_LINES)
         self._seq = 0
         self._partial = ""
         self._home: str | None = None
@@ -200,14 +201,17 @@ class Program:
     def _add(self, text: str) -> None:
         """Keep one finished output line. The caller holds the lock."""
         self._seq += 1
-        self._lines.append((self._seq, text[:MAX_LINE_CHARS]))
+        self._lines.append(text[:MAX_LINE_CHARS])
 
     def _line(self, text: str) -> None:
-        text = ANSI.sub("", text).rstrip()
-        found = PID_LINE.match(text)
-        if found and self._linux_pid is None:
-            self._linux_pid = int(found.group(1))
-            return
+        if "\x1b" in text:
+            text = ANSI.sub("", text)
+        text = text.rstrip()
+        if self._linux_pid is None:
+            found = PID_LINE.match(text)
+            if found:
+                self._linux_pid = int(found.group(1))
+                return
         if self._panel_port is None:
             panel = PANEL_LINE.match(text)
             if panel and 0 < int(panel.group(1)) < 65536:
@@ -226,21 +230,22 @@ class Program:
         A carriage return restarts the line only once something is written after it.
         One at the very end is kept, so the text before it stays visible until then.
         """
-        head, found, tail = text.rstrip("\r").rpartition("\r")
-        return tail if found else head or tail
+        if "\r" not in text:
+            return text
+        return text.rstrip("\r").rpartition("\r")[2]
 
     def _feed(self, text: str) -> None:
         """Add output text. A carriage return restarts the line, as a terminal does."""
         with self._lock:
-            # Joined before the line ends are normalised: a read can end between
-            # the carriage return and the line feed of one line ending.
-            pieces = (self._partial + text).replace("\r\n", "\n").split("\n")
-            self._partial = pieces.pop()
-            for piece in pieces:
-                self._line(self._overwritten(piece))
-            head, found, tail = self._partial.rpartition("\r")
-            if found and tail:
-                self._partial = tail
+            # Join before normalising CRLF because a pair may span reads.
+            self._partial += text
+            if "\n" in text:
+                pieces = self._partial.replace("\r\n", "\n").split("\n")
+                self._partial = pieces.pop()
+                for piece in pieces:
+                    self._line(self._overwritten(piece))
+            if "\r" in self._partial and not self._partial.endswith("\r"):
+                self._partial = self._partial.rpartition("\r")[2]
             self._partial = self._partial[-MAX_LINE_CHARS:]
 
     def _read(self, proc: subprocess.Popen[bytes]) -> None:
@@ -275,7 +280,11 @@ class Program:
             reset = since > self._seq
             if reset:
                 since = 0
-            lines = [text for seq, text in self._lines if seq > since][-MAX_BATCH:]
+            # _add numbers every retained line consecutively. Read just the
+            # requested tail, including when the caller missed a full batch.
+            count = min(MAX_BATCH, self._seq - since)
+            lines = list(islice(reversed(self._lines), count))
+            lines.reverse()
             partial = ANSI.sub("", self._partial.rstrip("\r"))
             return {"lines": lines, "next": self._seq, "partial": partial, "reset": reset}
 

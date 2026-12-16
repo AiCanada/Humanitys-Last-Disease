@@ -67,6 +67,39 @@ def _content_destinations(pdf, page):
     return [pdf.get_page_number(link["/Dest"][0].get_object()) for link in _content_links(page)]
 
 
+def test_report_paragraph_reuses_only_a_valid_layout_at_the_same_width():
+    from rfproteina.disease.generation_report_pdf import _text
+
+    paragraph = _text("Long label with multiple words " * 8)
+    size = paragraph.wrap(95, 500)
+    lines = paragraph.blPara
+    assert paragraph.wrap(95, 1) == size
+    assert paragraph.blPara is lines
+    assert paragraph.split(95, 1) == []
+    assert paragraph.wrap(95, 500) == size
+    assert paragraph.blPara is not lines
+    assert paragraph.wrap(220, 500)[1] < size[1]
+
+
+@pytest.mark.parametrize("review_layout", [True, False])
+def test_cached_report_layout_matches_fresh_line_breaks_byte_for_byte(monkeypatch, review_layout):
+    from reportlab import rl_config
+    from reportlab.platypus import Paragraph
+
+    from rfproteina.disease import generation_report_pdf as renderer
+
+    # Stabilize timestamps and PDF IDs only for this comparison.
+    monkeypatch.setattr(rl_config, "invariant", 1)
+    readings = tuple(
+        ScreenReading(f"Item {n}", "A & B <saved>", "recorded", ("note = " + "long text " * 12, f"count = {n}"))
+        for n in range(35)
+    )
+    report = GenerationReport("Example", (replace(sample_report().runs[0], readings=readings),))
+    actual = render_generation_report_pdf(report, (), review_layout=review_layout)
+    monkeypatch.setattr(renderer, "_ReportParagraph", Paragraph)
+    assert actual == render_generation_report_pdf(report, (), review_layout=review_layout)
+
+
 @pytest.mark.parametrize("review_layout", [False, True])
 def test_benchmark_summary_keeps_nine_digit_counts_on_one_line(review_layout):
     benchmark = Benchmark("Archive", "Trial", 123456789, 987654321, "Example")

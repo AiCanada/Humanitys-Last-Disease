@@ -4,7 +4,12 @@ import {DATASETS,CRITERIA,PASS_CHECKS,PASS_CONTEXT,keyOf,select,aggregate,defaul
 
 const $=id=>document.getElementById(id);
 const esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const fmt=(v,n=1)=>v==null?'—':v.toLocaleString('en-US',{maximumFractionDigits:n,minimumFractionDigits:n});
+const formatters=new Map();
+function fmt(v,n=1){
+  if(v==null)return '—';
+  if(!formatters.has(n))formatters.set(n,new Intl.NumberFormat('en-US',{maximumFractionDigits:n,minimumFractionDigits:n}));
+  return formatters.get(n).format(v);
+}
 const defaultState=()=>({dataset:'ppi',criterion:'ppi',condition:'paper',metric:'clustered',targetMetric:'clustered',af3:true,log:true,sort:'rate',target:'',selected:'',targetModels:null,hidden:new Set()});
 let state=defaultState(), data, current=[];
 const mode=g=>DATASETS[state.dataset].modes[g.dataset];
@@ -47,7 +52,21 @@ function render(){
   $('criteria-detail').textContent=PASS_CONTEXT[state.criterion];
   $('clear-target').hidden=!state.target;
   $('download').disabled=!rows.length;
-  drawScatter(current);drawRanking(current);drawDetail();drawTargets();saveView();
+  drawOverview();drawTargets();saveView();
+}
+
+function drawOverview(){
+  drawScatter(current);drawRanking(current);drawDetail();
+}
+
+// Opening a method changes its highlight and dialog, not the target comparison.
+function selectMethod(key){
+  hideTip();
+  if(state.selected!==key){
+    state.selected=key;
+    drawOverview();
+  }
+  refreshTargetWidth();
 }
 
 function shape(g,x,y,size=6){
@@ -58,12 +77,13 @@ function shape(g,x,y,size=6){
   return s;
 }
 
+const scatterWidth=()=>Math.max(390,Math.min(690,$('scatter').clientWidth));
 function drawScatter(groups){
   const gs=groups.filter(g=>g.throughput!=null&&g.throughput>0);
   const unavailable=groups.length-gs.length;
   $('plot-note').textContent=`Recorded warm generation includes sequence design and internal folding/selection. Common AF3 ${state.af3?'included':'excluded'}.${unavailable?` ${unavailable} configuration lacks complete timing; its pass rate remains in the comparison.`:''}`;
   if(!gs.length){$('scatter').innerHTML='<p class="empty">No configurations with complete timing for these filters.</p>';return}
-  const W=Math.max(390,Math.min(690,$('scatter').clientWidth)),H=405,L=60,R=28,T=34,B=57,w=W-L-R,h=H-T-B;
+  const W=scatterWidth(),H=405,L=60,R=28,T=34,B=57,w=W-L-R,h=H-T-B;
   let xmin=state.log?Math.pow(10,Math.floor(Math.log10(Math.min(...gs.map(g=>g.throughput))))):0;
   let xmax=Math.max(...gs.map(g=>g.throughput))*1.18;
   if(state.log)xmax=Math.pow(10,Math.ceil(Math.log10(xmax)*2)/2);
@@ -96,13 +116,13 @@ function drawScatter(groups){
     const g=groups.find(g=>g.key===el.dataset.point);
     el.addEventListener('pointerenter',e=>showTip(e,g));el.addEventListener('pointermove',positionTip);
     el.addEventListener('pointerleave',hideTip);el.addEventListener('focus',e=>showTip(e,g));el.addEventListener('blur',hideTip);
-    const choose=()=>{state.selected=g.key===state.selected?'':g.key;render()};el.addEventListener('click',choose);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}});
+    const choose=()=>selectMethod(g.key===state.selected?'':g.key);el.addEventListener('click',choose);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}});
   });
 }
 
 function drawRanking(groups){
 $('ranking').innerHTML=groups.length?groups.map(g=>`<button class="rank-row ${state.selected===g.key?'selected':''}" data-key="${esc(g.key)}" aria-pressed="${state.selected===g.key}"><div><div class="method-name"><i style="background:${color(g)};border-radius:${data.models[g.model].family==='hallucination'?'1':'50'}%"></i>${esc(name(g))}</div><div class="method-note">${esc(recipe(g))} · ${g.solved}/${g.targets} solved</div><div class="rank-bar"><span style="width:${g[state.metric]}%;background:${color(g)}"></span></div></div><div class="rank-number">${fmt(g[state.metric])}%<small>${g.efficiency==null?'Timing unavailable':fmt(state.metric==='clustered'?g.efficiency:g.ordinaryEfficiency)+' / GPU-h'}</small></div></button>`).join(''):'<p class="empty">No matching methods in this snapshot. Try another conditioning mode or reset.</p>';
-  document.querySelectorAll('[data-key]').forEach(el=>el.addEventListener('click',()=>{state.selected=state.selected===el.dataset.key?'':el.dataset.key;render()}));
+  document.querySelectorAll('[data-key]').forEach(el=>el.addEventListener('click',()=>selectMethod(state.selected===el.dataset.key?'':el.dataset.key)));
 }
 
 function drawDetail(){
@@ -116,7 +136,7 @@ function drawDetail(){
     ${protocol.note?`<p class="protocol-note">${esc(protocol.note)}</p>`:''}
     <div class="kpis">${kpi(`${g.passes.toLocaleString()} / ${g.attempts.toLocaleString()}`,'Passing originals')}${kpi(g.clusters.toLocaleString(),'Distinct passing folds')}${kpi(`${g.solved} / ${g.targets}`,'Tasks with any pass')}${kpi(fmt(g.seconds)+' s',`GPU seconds / attempt${state.af3?' · with AF3':''}`)}${kpi(fmt(g.efficiency),'Mean unique passers / GPU-hour')}</div>
     <button id="hide-method" class="quiet">Hide this configuration</button>`;
-  $('close-detail').onclick=()=>{state.selected='';render()};$('hide-method').onclick=()=>{state.hidden.add(g.key);state.selected='';render()};
+  $('close-detail').onclick=()=>selectMethod('');$('hide-method').onclick=()=>{state.hidden.add(g.key);state.selected='';render()};
   if(!dialog.open)dialog.showModal();
 }
 
@@ -124,10 +144,19 @@ function targetGroups(){
   const rows=select(data.rows,{...state,target:''},data.models);
   return aggregate(rows,state.af3).sort((a,b)=>b[state.metric]-a[state.metric]);
 }
-function targetRows(){
+function selectedTargetGroups(all=targetGroups()){
+  return all.filter(g=>state.targetModels.has(g.key));
+}
+function targetRows(groups=selectedTargetGroups()){
   const q=$('target-search').value.trim().toLowerCase();
-  return targetGroups().filter(g=>state.targetModels?.has(g.key)).flatMap(g=>g.rows)
+  return groups.flatMap(g=>g.rows)
     .filter(r=>(r.target+' '+(data.labels[r.target]||'')).toLowerCase().includes(q));
+}
+// The target SVG can stretch to its container. Preserve that layout update
+// after resizing even when only the overview controls have changed.
+let targetWidth;
+function refreshTargetWidth(){
+  if(targetWidth!==undefined&&targetWidth!==$('target-chart').clientWidth)drawTargets();
 }
 function drawTargets(){
   const metric=TARGET_METRICS[state.targetMetric],value=r=>targetValue(r,state.targetMetric,state.af3);
@@ -137,7 +166,7 @@ function drawTargets(){
   // Start with a manageable comparison; every configuration is available below.
   if(state.targetModels===null)state.targetModels=defaultComparators(all,state.metric);
   $('target-models').innerHTML=all.map(g=>`<label><input type="checkbox" data-target-model="${esc(g.key)}" ${state.targetModels.has(g.key)?'checked':''}><i style="background:${color(g)}"></i><span>${esc(name(g))}<small>${esc(recipe(g))}</small></span></label>`).join('');
-  const groups=all.filter(g=>state.targetModels.has(g.key)),rows=targetRows();
+  const groups=selectedTargetGroups(all),rows=targetRows(groups);
   const targets=[...new Set(rows.map(r=>r.target))].sort();
   $('target-selection-count').textContent=`· ${groups.length} of ${all.length}`;
   $('target-download').disabled=!rows.length;
@@ -145,9 +174,14 @@ function drawTargets(){
   document.querySelectorAll('[data-target-model]').forEach(el=>el.onchange=()=>{
     el.checked?state.targetModels.add(el.dataset.targetModel):state.targetModels.delete(el.dataset.targetModel);drawTargets();
   });
-  if(!groups.length||!targets.length){$('target-chart').innerHTML='<p class="empty">Select models and a matching target to compare.</p>';return}
+  if(!groups.length||!targets.length){
+    targetWidth=undefined;
+    $('target-chart').innerHTML='<p class="empty">Select models and a matching target to compare.</p>';
+    return;
+  }
   const H=390,L=64,R=20,T=24,B=86,h=H-T-B;
-  const slot=Math.max(42,groups.length*6+14),W=Math.max($('target-chart').clientWidth,targets.length*slot+L+R);
+  targetWidth=$('target-chart').clientWidth;
+  const slot=Math.max(42,groups.length*6+14),W=Math.max(targetWidth,targets.length*slot+L+R);
   const step=(W-L-R)/targets.length,bw=Math.min(25,(step-14)/groups.length);
   const peak=Math.max(0,...rows.map(value).filter(v=>v!=null));
   const unit=metric.percent?5:10**Math.floor(Math.log10(peak||1));
@@ -156,26 +190,33 @@ function drawTargets(){
   let svg=`<svg width="${W}" height="${H}" role="img" aria-label="${metric.label} by target"><text class="axis-label" x="${L}" y="13">${metric.axis}</text>`;
   const digits=max<1?Math.ceil(-Math.log10(max/5)):1;
   for(let i=0;i<=5;i++){const value=max*i/5;svg+=`<line x1="${L}" y1="${y(value)}" x2="${W-R}" y2="${y(value)}" class="grid-line"/><text x="${L-9}" y="${y(value)+4}" class="tick" text-anchor="end">${fmt(value,value%1?digits:0)}${metric.percent?'%':''}</text>`}
+  // Keep the source row for each interactive bar. Missing results draw text only.
+  const barRows=[];
   targets.forEach((t,ti)=>{
     const mid=L+step*(ti+.5);
     svg+=`<text transform="translate(${mid} ${T+h+18}) rotate(-40)" text-anchor="end" class="target-tick">${esc(data.labels[t]||t)}</text>`;
     groups.forEach((g,gi)=>{
       const r=g.rows.find(r=>r.target===t),x=mid-groups.length*bw/2+gi*bw+1,width=bw-2;
       if(!r){svg+=`<text class="tick" x="${x+width/2}" y="${T+h-4}" text-anchor="middle">—</text>`;return}
+      barRows.push(r);
       const v=value(r),label=v==null?'Timing unavailable':fmt(v)+(metric.percent?'%':'');
       svg+=`<g data-cell="${esc(g.key)}" data-target="${esc(t)}" data-value="${v??''}" role="button" tabindex="0" aria-label="${esc(name(g)+', '+recipe(g)+', '+t+', '+metric.label+' '+label)}"><rect x="${x}" y="${T}" width="${width}" height="${h}" fill="transparent"/>${v==null?`<text class="tick" x="${x+width/2}" y="${T+h-4}" text-anchor="middle">—</text>`:`<rect class="target-bar" x="${x}" y="${y(v)}" width="${width}" height="${h*v/max}" fill="${color(g)}"/>${v===0?`<line x1="${x}" x2="${x+width}" y1="${y(0)}" y2="${y(0)}" stroke="${color(g)}" stroke-width="2"/>`:''}`}</g>`;
     });
   });
   $('target-chart').innerHTML=svg+`<text class="axis-label" x="${L+(W-L-R)/2}" y="${H-4}" text-anchor="middle">Targets</text></svg>`;
-  bindTargetEvents(groups);
+  bindTargetEvents(barRows);
 }
 
-function bindTargetEvents(groups){
-  document.querySelectorAll('[data-cell]').forEach(el=>{
-    const g=groups.find(g=>g.key===el.dataset.cell), r=g.rows.find(r=>r.target===el.dataset.target);
-    const single=r?aggregate([r],state.af3)[0]:null;
-    el.addEventListener('pointerenter',e=>{if(single)showTip(e,single,el.dataset.target)});el.addEventListener('pointermove',positionTip);el.addEventListener('pointerleave',hideTip);
-    el.addEventListener('focus',e=>{if(single)showTip(e,single,el.dataset.target)});el.addEventListener('blur',hideTip);
+function bindTargetEvents(barRows){
+  $('target-chart').querySelectorAll('[data-cell]').forEach((el,i)=>{
+    const row=barRows[i];
+    let single;
+    const show=e=>{
+      single??=aggregate([row],state.af3)[0];
+      showTip(e,single,row.target);
+    };
+    el.addEventListener('pointerenter',show);el.addEventListener('pointermove',positionTip);el.addEventListener('pointerleave',hideTip);
+    el.addEventListener('focus',show);el.addEventListener('blur',hideTip);
     const choose=()=>{state.target=el.dataset.target;state.selected=el.dataset.cell;render()};el.onclick=choose;
     el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}};
   });
@@ -185,7 +226,12 @@ function showTip(e,g,target=''){
   $('tooltip').innerHTML=`<strong>${esc(name(g))}</strong><p>${esc(recipe(g))}${target?' · '+esc(data.labels[target]||target):''}</p><div class="tt-metrics">${target?`<span>${TARGET_METRICS[state.targetMetric].label}</span><b>${fmt(targetValue(g.rows[0],state.targetMetric,state.af3))}${TARGET_METRICS[state.targetMetric].percent?'%':''}</b>`:''}<span>Passing originals</span><b>${g.passes} / ${g.attempts}</b><span>Passing clusters</span><b>${g.clusters}</b><span>Unclustered / clustered</span><b>${fmt(g.raw)}% / ${fmt(g.clustered)}%</b><span>Designs / 10 GPU-min</span><b>${fmt(g.throughput)}</b><span>Unique passers / GPU-h</span><b>${fmt(g.efficiency)}</b></div>`;
   $('tooltip').hidden=false;positionTip(e);
 }
-function positionTip(e){const b=e.currentTarget?.getBoundingClientRect(),x=e.clientX??b?.right??0,y=e.clientY??b?.top??0,tip=$('tooltip');tip.style.left=Math.max(8,Math.min(x+14,innerWidth-tip.offsetWidth-10))+'px';tip.style.top=Math.max(8,Math.min(y+14,innerHeight-tip.offsetHeight-10))+'px'}
+function positionTip(e){
+  const b=e.clientX==null||e.clientY==null?e.currentTarget?.getBoundingClientRect():null;
+  const x=e.clientX??b?.right??0,y=e.clientY??b?.top??0,tip=$('tooltip');
+  tip.style.left=Math.max(8,Math.min(x+14,innerWidth-tip.offsetWidth-10))+'px';
+  tip.style.top=Math.max(8,Math.min(y+14,innerHeight-tip.offsetHeight-10))+'px';
+}
 function hideTip(){$('tooltip').hidden=true}
 function saveView(){const p=new URLSearchParams();for(const k of ['dataset','criterion','condition','metric','targetMetric','af3','log','sort','target'])p.set(k,state[k]);history.replaceState(null,'',location.pathname+'?'+p.toString())}
 function restoreView(){const p=new URLSearchParams(location.search);if(p.get('dataset') in DATASETS)state.dataset=p.get('dataset');state.criterion=DATASETS[state.dataset].criterion;
@@ -207,21 +253,30 @@ function saveCSV(rows,filename){
 }
 
 try{
-  const response=await fetch(new URL('./data.json',import.meta.url),{cache:'no-store'});if(!response.ok)throw Error(`Snapshot HTTP ${response.status}`);data=await response.json();
+  // Revalidate the public snapshot on every visit, allowing a 304 when unchanged.
+  const response=await fetch(new URL('./data.json',import.meta.url),{cache:'no-cache'});if(!response.ok)throw Error(`Snapshot HTTP ${response.status}`);data=await response.json();
   restoreView();controls();render();
   $('download-all').onclick=e=>{e.preventDefault();saveCSV(data.rows,`benchmarks-all-${data.meta.snapshot}.csv`)};
   $('datasets').onclick=e=>{const b=e.target.closest('[data-dataset]');if(!b)return;state={...defaultState(),dataset:b.dataset.dataset,criterion:DATASETS[b.dataset.dataset].criterion,af3:state.af3,metric:state.metric,targetMetric:state.targetMetric,log:state.log};$('target-search').value='';controls();render();$('ranking').scrollTop=0};
   for(const k of ['condition','criterion','sort'])$(k).onchange=()=>{state[k]=$(k).value;state.selected='';if(k!=='sort')state.targetModels=null;render();$('ranking').scrollTop=0};
-  for(const k of ['af3','log'])$(k).onchange=()=>{state[k]=$(k).checked;render()};
+  $('af3').onchange=()=>{state.af3=$('af3').checked;render()};
+  $('log').onchange=()=>{state.log=$('log').checked;hideTip();drawScatter(current);refreshTargetWidth();saveView()};
   document.querySelectorAll('[data-metric]').forEach(b=>b.onclick=()=>{state.metric=b.dataset.metric;state.targetModels=null;controls();render()});
   document.querySelectorAll('[data-target-metric]').forEach(b=>b.onclick=()=>{state.targetMetric=b.dataset.targetMetric;hideTip();drawTargets();saveView()});
   $('target-search').oninput=drawTargets;$('clear-target').onclick=()=>{state.target='';render()};
   $('target-select-all').onclick=()=>{state.targetModels=new Set(targetGroups().map(g=>g.key));drawTargets()};
   $('target-select-none').onclick=()=>{state.targetModels=new Set();drawTargets()};
   $('target-download').onclick=()=>download(targetRows(),true);
-  $('detail').addEventListener('cancel',e=>{e.preventDefault();state.selected='';render()});
+  $('detail').addEventListener('cancel',e=>{e.preventDefault();selectMethod('')});
   $('reset').onclick=()=>{state=defaultState();$('target-search').value='';controls();render()};$('download').onclick=()=>download();
   window.addEventListener('site-theme-change',render);
-  let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>drawScatter(current),100)});
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideTip();state.selected='';render()}});
+  let resizeTimer;
+  window.addEventListener('resize',()=>{
+    clearTimeout(resizeTimer);
+    resizeTimer=setTimeout(()=>{
+      const plot=$('scatter').querySelector('svg');
+      if(plot&&plot.viewBox.baseVal.width!==scatterWidth())drawScatter(current);
+    },100);
+  });
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')selectMethod('')});
 }catch(error){$('scatter').innerHTML=`<p class="empty">Unable to load the benchmark snapshot. ${esc(error.message)}<br>Serve this directory over HTTP; direct file previews cannot fetch the data.</p>`;console.error(error)}

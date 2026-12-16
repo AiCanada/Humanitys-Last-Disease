@@ -13,6 +13,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -23,10 +24,13 @@ import time
 import webbrowser
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from email import message_from_bytes
+from email.feedparser import BytesFeedParser
+from functools import lru_cache
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import islice
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import parse_qs, urlencode
 
 from rfproteina.disease import ui_toxscan
@@ -357,7 +361,7 @@ h2 { margin: 0 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em;
 /* Keep both file controls level when a caption wraps. Two extra tracks hold
    a retained filename list and its Clear checkbox after a validation error. */
 .row.uploads { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
-.uploads > div { display: grid; grid-row: span 5; grid-template-rows: subgrid;
+.uploads > div:not(.ticks) { display: grid; grid-row: span 5; grid-template-rows: subgrid;
   min-width: 0; overflow-wrap: anywhere; }
 .uploads label.field { display: grid; grid-row: span 3; grid-template-rows: subgrid; }
 .uploads input[type=file] { display: block; width: 100%; min-width: 0; max-width: 100%; }
@@ -2565,6 +2569,12 @@ class _HotspotPage:
             return body
 
 
+@lru_cache(maxsize=1)
+def _viewer_etag(script: bytes) -> str:
+    """Hash only the bundled, session-independent script, once per build."""
+    return f'"{hashlib.sha256(script).hexdigest()}"'
+
+
 class BrowserSession:
     """One localhost page. Each submit waits until the next page, or until close.
 
@@ -3426,7 +3436,7 @@ class BrowserSession:
                     if script is None:
                         self._missing()
                         return
-                    self._send(script, "application/javascript")
+                    self._send(script, "application/javascript", etag=_viewer_etag(script))
                     return
                 if path.startswith("/structure/hotspot/"):
                     choice_view = session.hotspot_structure(path.removeprefix("/structure/hotspot/"))
@@ -3533,9 +3543,9 @@ class BrowserSession:
                             return
                         self._edit_structure(path.removeprefix("/structure/edit/"), length, binder_only=bool(query))
                         return
-                    raw = self.rfile.read(length)
-                    fields = parse_submission(
-                        raw,
+                    fields = _read_submission(
+                        self.rfile,
+                        length,
                         self.headers.get("Content-Type", ""),
                         session.upload_dir(),
                     )
@@ -3639,17 +3649,32 @@ class BrowserSession:
 
             def _send(
                 self, body: bytes, content_type: str = "text/html; charset=utf-8", *, attachment: str = "",
-                status: int = 200,
+                status: int = 200, etag: str = "",
             ) -> None:
                 # The browser often closes the POST while the terminal is still
                 # writing commands. That disconnect is not a failed run.
                 try:
+                    # Only the static viewer opts in. Pages, downloads and
+                    # data are still private to this session and never stored.
+                    if etag and any(
+                        item.strip() in ("*", etag, "W/" + etag)
+                        for header in self.headers.get_all("If-None-Match", [])
+                        for item in header.split(",")
+                    ):
+                        status = 304
                     self.send_response(status)
+                    if etag:
+                        self.send_header("ETag", etag)
+                        self.send_header("Cache-Control", "private, no-cache")
+                    else:
+                        self.send_header("Cache-Control", "no-store")
+                    if status == 304:
+                        self.end_headers()
+                        return
                     self.send_header("Content-Type", content_type)
                     if attachment:
                         self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
                         self.send_header("X-Content-Type-Options", "nosniff")
-                    self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
@@ -3738,7 +3763,7 @@ def render_options(
     if form.pick:
         kept_structures += f'<input type="hidden" name="pick" value="{_esc(form.pick)}">\n'
     shown_out = display_directory(form.out_dir)
-    shown_download = display_directory(form.out_dir if form.download_dir is None else form.download_dir)
+    shown_download = shown_out if form.download_dir is None else display_directory(form.download_dir)
     # Named, not created. Drawing this page must not write into the folder on
     # screen: the file list offers a `parent` row, so looking around with `..`
     # would otherwise leave a `generations` directory in every folder visited.
@@ -3782,9 +3807,7 @@ You can leave the disease field blank.</p>
 <span>First column only, one PDB ID, AlphaFold ID or UniProt accession per row. A header is optional.
 UniProt accessions request the published AlphaFold F1 model.</span></label>
 {csv_upload}</div>
-</div>
-<div class="row">
-<div class="ticks">
+<div class="ticks wide">
 <label><input type="checkbox" name="confirm_inference" value="yes"{_on(form.confirm_inference)}>
 Confirm inference without another prompt (useful for uploaded targets)</label>
 </div>
@@ -5964,7 +5987,7 @@ _WIN_DRIVE = re.compile(r"^([A-Za-z]):[/\\](.*)$")
 _WSL_MOUNT = re.compile(r"/mnt/([A-Za-z])(?:/(.*))?$")
 
 
-def display_directory(text: str) -> str:
+def display_directory(text: str, *, already_resolved: bool = False) -> str:
     """Complete path for the Structures Directory fields, using forward slashes.
 
     A Windows drive path is shown as ``A:/...``. A WSL mount ``/mnt/a/...`` is
@@ -5984,7 +6007,9 @@ def display_directory(text: str) -> str:
     if windows:
         return _drive_text(windows.group(1), windows.group(2).replace("\\", "/"))
     try:
-        resolved = Path(raw).expanduser().resolve()
+        resolved = Path(raw)
+        if not already_resolved or not resolved.is_absolute() or raw != text:
+            resolved = resolved.expanduser().resolve()
     except (OSError, RuntimeError, ValueError):
         # RuntimeError and ValueError as well as OSError, because neither of the
         # two calls on this line raises only OSError. On POSIX
@@ -6123,24 +6148,44 @@ def _is_file(path: Path) -> bool:
 
 
 def _list_children(root: Path, limit: int) -> list[tuple[str, Path]]:
-    found: list[Path] = []
+    # Reuse the directory's type information. On a mounted drive a separate
+    # stat for each of the first 2,000 entries can dominate the entire page.
+    usable: list[tuple[os.DirEntry[str], str]] = []
     try:
-        for child in root.iterdir():
-            found.append(child)
-            if len(found) >= _SCAN_CAP:
-                break
+        with os.scandir(root) as entries:
+            for child in islice(entries, _SCAN_CAP):
+                try:
+                    kind = "dir" if child.is_dir() else "file"
+                except OSError:
+                    # Pathlib treats some errors (e.g. a symlink loop) as
+                    # non-directories. Preserve its answer for these cases.
+                    kind = _entry_kind(Path(child))
+                    if kind is None:
+                        continue
+                usable.append((child, kind))
     except OSError:
         return []
-    classified = [(child, _entry_kind(child)) for child in found]
-    # An entry the filesystem will not classify is left out rather than guessed.
-    # Calling an unstattable directory a file put a row on the page that
-    # announced itself as clickable and then did nothing: `choose_output_entry`
-    # tests the same stat, fails it the same way, and hands back the form
-    # unchanged, so the hint counted a folder as a file and the click was inert
-    # with nothing saying why. A row that cannot be acted on is not offered.
-    usable = [(child, kind) for child, kind in classified if kind is not None]
     usable.sort(key=lambda item: (item[1] != "dir", item[0].name.casefold()))
-    return [(kind, _safe_resolve(child)) for child, kind in usable[:limit]]
+    rows = []
+    for entry, _ in usable:
+        if limit >= 0 and len(rows) >= limit:
+            break
+        # A readable directory can still deny access to its children. Only
+        # check the rows we are about to offer, skipping inaccessible paths.
+        child = Path(entry)
+        kind = _entry_kind(child)
+        if kind is None:
+            continue
+        # The parent was resolved once by list_output_entries. Windows also
+        # needs resolve() for junctions and other reparse points.
+        try:
+            resolve = os.name == "nt" or not root.is_absolute() or entry.is_symlink()
+        except OSError:
+            resolve = True
+        if resolve:
+            child = _safe_resolve(child)
+        rows.append((kind, child))
+    return rows if limit >= 0 else rows[:limit]
 
 
 def _entry_kind(path: Path) -> str | None:
@@ -6158,21 +6203,16 @@ def _ignore_walk_error(_error: OSError) -> None:
 
 def _search_output(root: Path, needle: str, limit: int) -> list[tuple[str, Path]]:
     found: list[tuple[str, Path]] = []
-    seen = 0
-    for dirpath, dirnames, filenames in root.walk(top_down=True, on_error=_ignore_walk_error, follow_symlinks=False):
-        seen += 1
-        if seen > _WALK_CAP:
-            break
+    walk = root.walk(top_down=True, on_error=_ignore_walk_error, follow_symlinks=False)
+    for dirpath, dirnames, filenames in islice(walk, _WALK_CAP):
         dirnames[:] = [name for name in dirnames if name not in _SKIP_WALK and not name.startswith(".")]
-        current = Path(dirpath)
-        ranked = [("dir", name) for name in dirnames] + [("file", name) for name in filenames]
-        ranked.sort(key=lambda item: (item[0] != "dir", item[1].casefold()))
-        for kind, name in ranked:
-            if needle not in name.casefold():
-                continue
-            found.append((kind, _safe_resolve(current / name)))
-            if len(found) >= limit:
-                return found
+        # Keep the walk order intact. Only matching names need sorting.
+        for kind, names in (("dir", dirnames), ("file", filenames)):
+            matches = (name for name in names if needle in name.casefold())
+            for name in sorted(matches, key=str.casefold):
+                found.append((kind, _safe_resolve(dirpath / name)))
+                if len(found) >= limit:
+                    return found
     return found
 
 
@@ -6244,7 +6284,7 @@ def _output_file_buttons(rows: tuple[tuple[str, str], ...], selected: str) -> st
     selected_key = str(_safe_resolve(Path(_process_path(selected)))) if selected else ""
     parts: list[str] = []
     for kind, path in rows:
-        shown = display_directory(path)
+        shown = display_directory(path, already_resolved=True)
         label = f"..  {shown}" if kind == "parent" else shown
         pressed = ' aria-pressed="true"' if kind == "file" and path == selected_key else ""
         parts.append(
@@ -6586,10 +6626,22 @@ def parse_submission(raw: bytes, content_type: str, uploads: Path | None = None)
     value, so every reader downstream sees an ordinary string and the form still
     round-trips through argv. A new file selection replaces the saved one.
     """
+    return _read_submission(io.BytesIO(raw), len(raw), content_type, uploads)
+
+
+def _read_submission(reader: BinaryIO, length: int, content_type: str, uploads: Path | None) -> dict[str, list[str]]:
+    """Feed the MIME parser without copying the whole POST into a second message."""
     if "multipart/form-data" not in content_type.casefold():
-        return parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
-    head = b"MIME-Version: 1.0\r\nContent-Type: " + content_type.encode("utf-8") + b"\r\n\r\n"
-    message = message_from_bytes(head + raw)
+        return parse_qs(reader.read(length).decode("utf-8", errors="replace"), keep_blank_values=True)
+    parser = BytesFeedParser()
+    parser.feed(b"MIME-Version: 1.0\r\nContent-Type: " + content_type.encode("utf-8") + b"\r\n\r\n")
+    while length > 0:
+        chunk = reader.read(min(length, 64 * 1024))
+        if not chunk:
+            break
+        parser.feed(chunk)
+        length -= len(chunk)
+    message = parser.close()
     fields: dict[str, list[str]] = {}
     chosen: dict[str, list[str]] = {}
     for part in message.walk():

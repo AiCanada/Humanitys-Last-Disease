@@ -23,7 +23,9 @@ import threading
 import time
 import unittest
 import zlib
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 HERE = Path(__file__).resolve().parent
 CELL = HERE.parent
@@ -35,6 +37,7 @@ import cell_relay  # noqa: E402
 from fake_panel import FakePanel  # noqa: E402
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_T = TypeVar("_T")
 
 
 def free_port() -> int:
@@ -65,7 +68,8 @@ class RunningRelay:
             except OSError:
                 pass
             if self.proc.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError("relay did not start: " + (self.proc.stderr.read().decode() if self.proc.stderr else ""))
+                detail = self.proc.stderr.read().decode() if self.proc.stderr else ""
+                raise RuntimeError("relay did not start: " + detail)
             time.sleep(0.1)
 
     @property
@@ -103,7 +107,7 @@ class RunningRelay:
             self.proc.stderr.close()
 
 
-def wait_for(check, seconds: float = 15.0, every: float = 0.1):
+def wait_for(check: Callable[[], _T], seconds: float = 15.0, every: float = 0.1) -> _T:
     deadline = time.monotonic() + seconds
     while True:
         value = check()
@@ -140,6 +144,41 @@ class UnitTest(unittest.TestCase):
         self.assertLess(out.index(b"<script>1</script>"), out.index(b"/cell/panel.js"))
         self.assertEqual(out.count(b"/cell/panel.js"), 1)
         self.assertEqual(cell_pages.inject(b"plain text"), b"plain text")
+
+    def test_phone_tags_preserve_original_bytes_and_use_last_closing_tag(self) -> None:
+        head = cell_pages.HEAD_SNIPPET.encode()
+        body = cell_pages.BODY_SNIPPET.encode()
+        payload = b"\xc3\xa9" * 75000
+        for original, expected in (
+            (b"</HEAD>", head + b"</HEAD>"),
+            (b"</body></Body>", b"</body>" + body + b"</Body>"),
+            (b"</body></head>", body + b"</body>" + head + b"</head>"),
+            (b"</HeAd>" + payload + b"</BODY>", head + b"</HeAd>" + payload + body + b"</BODY>"),
+        ):
+            self.assertEqual(cell_pages.inject(original), expected)
+
+    def test_large_download_writes_the_original_buffer_after_the_headers(self) -> None:
+        class Client:
+            def __init__(self) -> None:
+                self.sent: list[bytes] = []
+
+            def sendall(self, chunk: bytes) -> None:
+                self.sent.append(chunk)
+
+        relay = cell_relay.Relay.__new__(cell_relay.Relay)
+        client = Client()
+        payload = bytes(range(256)) * 1024
+        reply = cell_relay.Response(200, payload, "application/octet-stream")
+        request = cell_relay.Request("GET", "/", "/", {}, {}, True)
+        relay._write(client, request, reply, keep_alive=True)
+        header, body = client.sent
+        self.assertTrue(header.endswith(b"\r\n\r\n"))
+        self.assertIn(f"Content-Length: {len(payload)}\r\n".encode(), header)
+        self.assertIs(body, payload)
+        client.sent.clear()
+        request.method = "HEAD"
+        relay._write(client, request, reply, keep_alive=True)
+        self.assertEqual(client.sent, [header])
 
     def test_icon_is_a_valid_png(self) -> None:
         for size in (48, 180, 512):
@@ -282,7 +321,9 @@ class ProxyTest(unittest.TestCase):
             self.assertEqual(self.relay.request("POST", "/", b"a=1", {**plain, "Origin": origin})[0], 403, origin)
         self.assertEqual(self.relay.request("POST", "/", b"a=1", {**plain, "Referer": "http://evil.example/x"})[0], 403)
         self.assertEqual(len(self.panel.posts), before)
-        status, headers, _body = self.relay.request("POST", "/", b"a=1", {**plain, "Referer": self.relay.origin + "/step/0"})
+        status, headers, _body = self.relay.request(
+            "POST", "/", b"a=1", {**plain, "Referer": self.relay.origin + "/step/0"}
+        )
         self.assertEqual(status, 303)
         named = {"Origin": "http://phone.example:8765", "Host": "phone.example:8765"}
         status, headers, _body = self.relay.post("/", b"a=1", named)
@@ -639,7 +680,10 @@ class ProgramTest(unittest.TestCase):
             self.assertEqual(relay.post("/", b"a=1")[1]["location"], "/step/1")
             self.assertTrue(json.loads(relay.post("/cell/stdin", b"line=hello+phone")[2])["ok"])
             seen = report["output"]["next"]
-            wait_for(lambda: any("heard: hello phone" in line for line in relay.status(f"?since={seen}")["output"]["lines"]), 10)
+            wait_for(
+                lambda: any("heard: hello phone" in line for line in relay.status(f"?since={seen}")["output"]["lines"]),
+                10,
+            )
             self.assertEqual(json.loads(relay.get("/cell/log")[2])["lines"], [])
             self.assertTrue(json.loads(relay.post("/cell/stop")[2])["ok"])
             ended = wait_for(lambda: (r := relay.status())["program"]["state"] == "exited" and r, 20)
@@ -801,6 +845,9 @@ class RealPanelTest(unittest.TestCase):
                 harness.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 pass
+            else:
+                if harness.stdout is not None:
+                    harness.stdout.close()
 
 
 if __name__ == "__main__":

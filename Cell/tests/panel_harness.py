@@ -61,7 +61,10 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--pages",
         default="options,confirm,structures",
-        help=f"comma-separated pages, shown in order and repeated when steps run past them. Known: {', '.join(PAGE_NAMES)}",
+        help=(
+            "comma-separated pages, shown in order and repeated when steps run past them. "
+            f"Known: {', '.join(PAGE_NAMES)}"
+        ),
     )
     parser.add_argument(
         "--out-dir",
@@ -196,7 +199,9 @@ def main() -> int:
                 )
                 fields = session.exchange(html, step=index)
                 say("POST", step=index, answered=answered, fields=redact_fields(fields))
-                ticks = int(round(arguments.delay / arguments.tick)) if arguments.delay > 0 and arguments.tick > 0 else 0
+                ticks = (
+                    int(round(arguments.delay / arguments.tick)) if arguments.delay > 0 and arguments.tick > 0 else 0
+                )
                 action = ui.RECORDS_ACTION if answered % 2 else ui.DOWNLOAD_ACTION
                 for done in range(1, ticks + 1):
                     session.note_progress(done, ticks, f"harness step {index}", action)
@@ -210,7 +215,7 @@ def main() -> int:
                     index = 0
                 else:
                     index += 1
-        except BaseException as error:  # noqa: BLE001 - reported by the main thread
+        except BaseException as error:  # Reported by the main thread.
             failure.append(error)
         finally:
             finished.set()

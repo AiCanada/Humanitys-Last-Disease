@@ -153,7 +153,9 @@ class FakePanel:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
-            def _send(self, body: bytes, content_type: str = "text/html; charset=utf-8", *, attachment: str = "") -> None:
+            def _send(
+                self, body: bytes, content_type: str = "text/html; charset=utf-8", *, attachment: str = ""
+            ) -> None:
                 # A caller that gave up waiting is not a failure, as in the real panel.
                 try:
                     self.send_response(200)
