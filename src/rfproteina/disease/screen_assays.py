@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections import Counter
 from pathlib import Path
 from types import ModuleType
@@ -12,8 +11,6 @@ from typing import TYPE_CHECKING
 
 from rfproteina.disease import (
     badapple2,
-    canagliflozin,
-    cellprofiler_stain,
     crest,
     cypstrate,
     dimorphite,
@@ -22,10 +19,6 @@ from rfproteina.disease import (
     httk,
     jazzy,
     ligand_inputs,
-    openantigens,
-    p2rank,
-    pksim,
-    propka,
     screen_retirement,
     scscore,
     spyrmsd_pose,
@@ -39,18 +32,12 @@ if TYPE_CHECKING:
 # The first existing file is authoritative, including an unreadable file.
 FILES = {
     badapple2.METHOD_ID: badapple2.SOURCES,
-    canagliflozin.METHOD_ID: (canagliflozin.MANIFEST,),
     toxscan.METHOD_ID: (toxscan.MANIFEST, toxscan.SOURCE_FILE, "ligand_candidates.tsv"),
     toxscan_ames.METHOD_ID: (toxscan_ames.TABLE,),
-    cellprofiler_stain.METHOD_ID: (cellprofiler_stain.MANIFEST,),
-    pksim.METHOD_ID: (pksim.MANIFEST,),
     httk.METHOD_ID: (httk.MANIFEST,),
     cypstrate.METHOD_ID: (cypstrate.MANIFEST,),
     dimorphite.METHOD_ID: (dimorphite.MANIFEST,),
-    p2rank.METHOD_ID: (p2rank.MANIFEST,),
-    propka.METHOD_ID: (propka.MANIFEST,),
     crest.METHOD_ID: (crest.MANIFEST,),
-    openantigens.METHOD_ID: (openantigens.MANIFEST, "generation.json"),
     fastsolv.METHOD_ID: (fastsolv.MANIFEST, "ligand_candidates.tsv", "ligand_smiles.txt"),
     jazzy.METHOD_ID: jazzy.SOURCES,
     espsim.METHOD_ID: (espsim.MANIFEST,),
@@ -59,36 +46,28 @@ FILES = {
     "posebusters": ("ligand_candidates.sdf",),
     "octant": ("ligand_candidates.tsv", "ligand_smiles.txt"),
     "bindingdb_exact": ("ligand_candidates.tsv", "ligand_smiles.txt"),
-    "bindingdb_fingerprint": ("ligand_candidates.tsv", "ligand_smiles.txt"),
-    "gtopdb": ("ligand_candidates.tsv", "ligand_smiles.txt"),
     "bayesherg": ("ligand_candidates.tsv", "ligand_smiles.txt"),
-    "bindingdb_forest": ("ligand_candidates.tsv", "ligand_smiles.txt"),
     "bindingdb_chemprop": ("ligand_candidates.tsv", "ligand_smiles.txt"),
     "toxicology_table": ("toxicology.tsv", "toxicology.csv"),
     "openfe": ("openfe_inputs.json",),
-    "pmx": ("pmx_inputs.json",),
 }
 PURPOSE = {
     "posebusters": "Check the internal geometry of the nominated 3D ligand with PoseBusters in molecule mode.",
     "octant": "Look up the nominated compound in the installed Octant CYP3A4 measurements.",
     "bindingdb_exact": "Read BindingDB measurements matched to the nominated compound's full InChIKey.",
-    "bindingdb_fingerprint": "Review measured BindingDB neighbours with their fingerprint similarities.",
-    "gtopdb": "Review reported secondary pharmacology for similar compounds from GtoPdb.",
     "bayesherg": (
         "Prioritize hERG patch-clamp testing for nominated small molecules. The upstream licence restricts "
         "weights and model-derived findings to noncommercial use. https://github.com/GIST-CSBL/BayeshERG#license"
     ),
-    "bindingdb_forest": "Review panel estimates and training-set similarity from the installed ExtraTrees model.",
     "bindingdb_chemprop": "Review panel estimates and training-set similarity from the installed Chemprop model.",
     "toxicology_table": "Read the supplied panel concentrations with their units and qualifiers.",
     "openfe": "Verify the supplied completed OpenFE complex and solvent legs.",
-    "pmx": "Verify one completed pmx BAR report against both sets of work measurements.",
 }
-LOOKUPS = {"octant", "bindingdb_exact", "bindingdb_fingerprint", "gtopdb"}
-EXACT_LOOKUPS = {"octant", "bindingdb_exact"}
-REGRESSORS = {"bindingdb_forest": "forest", "bindingdb_chemprop": "chemprop"}
+EXACT_LOOKUPS = frozenset({"octant", "bindingdb_exact"})
+LOOKUPS = EXACT_LOOKUPS
+REGRESSORS = {"bindingdb_chemprop": "chemprop"}
 MOLECULAR_QUERIES = LOOKUPS | REGRESSORS.keys()
-READERS = {"openfe", "pmx", "toxicology_table"} | LOOKUPS
+READERS = {"openfe", "toxicology_table"} | LOOKUPS
 
 
 def _unique(pairs: list) -> dict:
@@ -99,6 +78,9 @@ def _unique(pairs: list) -> dict:
 
 
 def inputs(directory: Path, key: str) -> dict:
+    screen_retirement.require_active((key,))
+    if key != "openfe":
+        raise ValueError(f"Unknown result manifest: {key}")
     path = directory / FILES[key][0]
     if path.is_symlink() or not path.is_file():
         raise ValueError("The result manifest must be a regular local file.")
@@ -107,22 +89,15 @@ def inputs(directory: Path, key: str) -> dict:
     if len(raw) > 64 * 1024:
         raise ValueError("The result manifest exceeds 64 KiB.")
     entry = json.loads(raw, object_pairs_hook=_unique)
-    expected = (
-        {"candidate_id", "ligand_a", "ligand_b", "results"}
-        if key == "openfe"
-        else {"candidate_id", "report", "forward", "reverse"}
-    )
+    expected = {"candidate_id", "ligand_a", "ligand_b", "results"}
     if not isinstance(entry, dict) or entry.keys() != expected:
         raise ValueError("The result manifest must identify the candidate and the required source files.")
     for name in expected - {"results"}:
         if not isinstance(entry[name], str) or entry[name].strip() != entry[name] or not 0 < len(entry[name]) <= 255:
             raise ValueError("The result manifest contains an invalid identifier.")
-    if key == "openfe":
-        names = entry["results"]
-        if not isinstance(names, list) or not 2 <= len(names) <= 32:
-            raise ValueError("Supply between two and 32 completed OpenFE result files.")
-    else:
-        names = [entry["report"], entry["forward"], entry["reverse"]]
+    names = entry["results"]
+    if not isinstance(names, list) or not 2 <= len(names) <= 32:
+        raise ValueError("Supply between two and 32 completed OpenFE result files.")
     if not all(
         isinstance(n, str) and n and len(n) <= 255 and n not in {".", ".."} and not any(c in n for c in "/\\:\x00")
         for n in names
@@ -152,6 +127,7 @@ def _result_rows(key: str, samples: list[dict]) -> dict:
 
 
 def _lookup(key: str, smiles: str) -> dict:
+    screen_retirement.require_active((key,))
     if key == "ligand_alerts":
         from rfproteina.disease import ligand_alerts
 
@@ -164,25 +140,7 @@ def _lookup(key: str, smiles: str) -> dict:
     from rfproteina.disease import ligand_safety, octant
     from rfproteina.disease.ligand_regressor import default_subset
 
-    if key == "gtopdb":
-        subset = Path(os.environ["DATA_PATH"]) / "gtopdb" / "gtopdb_offtarget_subset.tsv"
-        profile = ligand_safety.offtarget_profile(smiles, subset)
-        if profile.analogues:
-            return {
-                "provider_method": profile.method,
-                "reference_compounds": profile.analogues,
-                "reference_target_families": profile.families,
-            }
-    elif key == "bindingdb_fingerprint":
-        profile = ligand_safety.nearest_measured_neighbours(smiles, default_subset())
-        if any(profile.neighbours.values()):
-            return {
-                "provider_method": profile.method,
-                "reference_neighbours": profile.neighbours,
-                "fingerprint": profile.fingerprint,
-                "min_similarity": profile.min_similarity,
-            }
-    else:
+    if key in EXACT_LOOKUPS:
         if key == "octant":
             subset = octant.installed_subset()
             if subset is None:
@@ -192,9 +150,11 @@ def _lookup(key: str, smiles: str) -> dict:
             panel = ligand_safety.measured_nm_from_bindingdb(smiles, default_subset())
         if any(r.get("value_nm") is not None or r.get("opinions") for r in panel.axes.values()):
             result = {"provider_method": panel.method, "unit": panel.unit, "axes": panel.axes}
-            if key in EXACT_LOOKUPS and panel.inchikey:
+            if panel.inchikey:
                 result["inchikey_sha256"] = hashlib.sha256(panel.inchikey.encode("ascii")).hexdigest()
             return result
+    else:
+        raise ValueError(f"Unknown lookup method: {key}")
     return {"blocker": "no_matching_reference_measurements"}
 
 
@@ -206,6 +166,8 @@ def lookup_digest(method: str, scope: str, samples: list[dict]) -> str:
 
 def _ligand_rows(directory: Path, key: str, example: str | None) -> dict:
     from rfproteina.disease import ligand_regressor
+
+    screen_retirement.require_active((key,))
 
     model = None
     if key in REGRESSORS:
@@ -390,12 +352,6 @@ def measure(directory: Path, key: str, example: str | None, *, expected_target: 
         return result
     if key == "bayesherg":
         return _bayesherg(directory, example)
-    if key == cellprofiler_stain.METHOD_ID:
-        return cellprofiler_stain.measure(directory, example)
-    if key == pksim.METHOD_ID:
-        return pksim.measure(directory, example)
-    if key == canagliflozin.METHOD_ID:
-        return canagliflozin.screen_run(directory, example)
     if key == toxscan.METHOD_ID:
         return toxscan.screen_run(directory, example)
     if key == toxscan_ames.METHOD_ID:
@@ -406,14 +362,8 @@ def measure(directory: Path, key: str, example: str | None, *, expected_target: 
         return cypstrate.measure(directory, example)
     if key == dimorphite.METHOD_ID:
         return dimorphite.screen_run(directory, example)
-    if key == p2rank.METHOD_ID:
-        return p2rank.screen_run(directory)
-    if key == propka.METHOD_ID:
-        return propka.screen_run(directory, example)
     if key == crest.METHOD_ID:
         return crest.screen_run(directory, example)
-    if key == openantigens.METHOD_ID:
-        return openantigens.screen_run(directory, example, expected_target=expected_target)
     if key == fastsolv.METHOD_ID:
         return fastsolv.screen_run(directory, example)
     if key == jazzy.METHOD_ID:
@@ -433,14 +383,9 @@ def measure(directory: Path, key: str, example: str | None, *, expected_target: 
     entry = inputs(directory, key)
     if example is not None and entry["candidate_id"] != example:
         raise ValueError("The result manifest names another candidate.")
-    if key == "openfe":
-        from rfproteina.disease.openfe_results import read_openfe_rbfe
+    from rfproteina.disease.openfe_results import read_openfe_rbfe
 
-        record = read_openfe_rbfe(entry["ligand_a"], entry["ligand_b"], [directory / n for n in entry["results"]])
-    else:
-        from rfproteina.disease.pmx_results import read_pmx_bar
-
-        record = read_pmx_bar(*(directory / entry[n] for n in ("report", "forward", "reverse")))
+    record = read_openfe_rbfe(entry["ligand_a"], entry["ligand_b"], [directory / n for n in entry["results"]])
     return {"method": key, "status": "reported", "candidate_id": entry["candidate_id"], "result": record}
 
 

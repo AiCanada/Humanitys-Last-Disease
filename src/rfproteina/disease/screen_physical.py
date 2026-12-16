@@ -17,8 +17,8 @@ if TYPE_CHECKING:
     from biotite.structure import AtomArray
 
 SEQUENCE = {"gravy", "protein_composition", "protein_charge"}
-COORDINATES = {"psea", "clashes", "bond_length"}
-METHODS = SEQUENCE | COORDINATES | {"ligand_composition", "sequence_diversity"}
+COORDINATES = {"clashes", "bond_length"}
+METHODS = SEQUENCE | COORDINATES | {"ligand_composition"}
 CHAIN_PLANNING_LIMIT = 16 * 1024 * 1024
 POLYPEPTIDE_WARNINGS = {
     "protein_composition": "modified_form_requires_mass_confirmation",
@@ -142,16 +142,6 @@ class Structures:
             return {"method": key, "status": "untested", "blocker": RETIRED_NO_SIGNAL}
         if key not in METHODS:
             return {"method": key, "status": "untested", "blocker": "unknown_measurement"}
-        if key == "sequence_diversity":
-            from rfproteina.disease.diversity import design_diversity
-
-            polymers = self.polypeptides()
-            pairs = [(name, polymer.sequence if polymer else None) for name, polymer in polymers.items()]
-            diversity = design_diversity(pairs)
-            if diversity is None:
-                return {"method": key, "status": "untested", "blocker": "requires_two_readable_designed_chains"}
-            status = "partial" if diversity.get("unreadable_designs") else "reported"
-            return {"method": key, "status": status, "cohort": diversity}
         measurements = []
         if key in POLYPEPTIDE_WARNINGS:
             for name, polymer in self.polypeptides().items():
@@ -166,7 +156,7 @@ class Structures:
         else:
             for name, path in self.paths.items():
                 try:
-                    values = _structure(key, path, self.chain_ids[name] if key == "psea" else None)
+                    values = _structure(key, path)
                 except (ImportError, OSError, KeyError, ValueError, RuntimeError, IndexError):
                     values = {}
                 measurements.append({"example_id": name, **values})
@@ -222,30 +212,6 @@ def _coordinate_atoms(path: Path, text: str) -> AtomArray | None:
         return None
 
 
-def psea_chain(atoms: AtomArray, requested: str | None) -> tuple[AtomArray | None, int]:
-    """Identify the protein chain and its longest observed stretch of consecutive C-alpha residues."""
-    import numpy as np
-    from biotite.structure import filter_amino_acids
-
-    ca = filter_amino_acids(atoms) & (atoms.atom_name == "CA") & np.isfinite(atoms.coord).all(axis=1)
-    if not ca.any():
-        return None, 0
-    labels = atoms.chain_iid if "chain_iid" in atoms.get_annotation_categories() else atoms.chain_id
-    available = set(labels[ca])
-    if requested:
-        chain = requested if requested in available else requested.split("_", 1)[0]
-    else:
-        chain = next(iter(available)) if len(available) == 1 else None
-    if chain not in available:
-        return None, 0
-    selected = labels == chain
-    residues = atoms.res_id[ca & selected]
-    # Biotite returns coil by convention for at most five residues.
-    breaks = np.flatnonzero(np.diff(residues) != 1) + 1
-    longest = int(np.diff(np.r_[0, breaks, len(residues)]).max())
-    return atoms[selected], longest
-
-
 def has_clash_pair(atoms: AtomArray) -> bool:
     """Require at least one pair that the native clash measurement could count."""
     import numpy as np
@@ -272,7 +238,9 @@ def has_measurable_bonds(atoms: AtomArray) -> bool:
     return bool(np.isfinite(atoms.coord[endpoints]).all())
 
 
-def _structure(key: str, path: Path, chain: str | None = None) -> dict:
+def _structure(key: str, path: Path) -> dict:
+    if key in RETIRED_METHOD_IDS:
+        return {}
     if key == "ligand_composition":
         text = screen._design_text(path)
         return modality.identified_component_weight(screen._chem_components(text)) if text else {}
@@ -280,30 +248,18 @@ def _structure(key: str, path: Path, chain: str | None = None) -> dict:
     atoms = _coordinate_atoms(path, text) if text else None
     if atoms is None:
         return {}
-    if key == "psea":
-        from rfproteina.metrics.sse_metrics import compute_sse_distribution
-
-        atoms, span = psea_chain(atoms, chain)
-        if atoms is None:
-            return {}
-        values = compute_sse_distribution(atoms)
-        values = {k: v for k, v in values.items() if k in ("helix_fraction", "sheet_fraction", "loop_fraction")}
-        values = {k: float(v) for k, v in values.items() if math.isfinite(v)}
-        if values:
-            values["longest_consecutive_ca"] = span
-            if span <= 5:
-                values["input_warning"] = "short_or_discontinuous_ca_trace"
-        return values
-    elif key == "bond_length":
+    if key == "bond_length":
         from rfproteina.metrics.design_metrics import compute_bond_length_stats
 
         if not has_measurable_bonds(atoms):
             return {}
         values = compute_bond_length_stats(atoms)
-    else:
+    elif key == "clashes":
         from rfproteina.metrics.design_metrics import compute_clash_stats
 
         if not has_clash_pair(atoms):
             return {}
         values = compute_clash_stats(atoms, threshold=screen._CLASH_THRESHOLD)
+    else:
+        return {}
     return {k: float(v) for k, v in values.items() if isinstance(v, Real) and math.isfinite(v)}

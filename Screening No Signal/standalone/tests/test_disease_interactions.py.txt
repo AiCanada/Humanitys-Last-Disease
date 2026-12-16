@@ -1,0 +1,14 @@
+def test_prolif_cli_accepts_one_rdkit_pose_and_honours_the_engine(tmp_path, capsys):
+    import json
+
+    from scripts.screen_pose_safety import main
+
+    pytest.importorskip("prolif")
+    protein, ligand = _stacked_over_phe(tmp_path)
+    mol = Chem.MolFromPDBFile(str(ligand), removeHs=False)
+    sdf = tmp_path / "pose.sdf"
+    Chem.MolToMolFile(mol, str(sdf))
+    assert main(["ifp", str(protein), str(sdf), "--engine", "prolif"]) == 0
+    record = json.loads(capsys.readouterr().out)["measured"]
+    assert record["method"] == ix.METHOD_PROLIF and record["counts"]["pi_stacking"] == 1
+    assert ix.fingerprint(protein, mol, prefer_prolif=True).engine == "prolif"

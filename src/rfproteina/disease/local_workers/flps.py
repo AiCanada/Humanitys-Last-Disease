@@ -7,7 +7,9 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from collections import Counter
 from collections.abc import Iterator
+from itertools import zip_longest
 from pathlib import Path
 from textwrap import wrap
 
@@ -62,8 +64,65 @@ def full_reference(archive: zipfile.ZipFile, target: str) -> bytes:
     return data
 
 
+def compare_reference(expected: bytes, observed: bytes, *, masked: bool = False) -> tuple[dict, dict]:
+    """Keep the ordered release check separate from diagnostics that ignore line order."""
+    left, right = expected.splitlines(), observed.splitlines()
+    check = {"expected": len(left), "observed": len(right)}
+    if left != right:
+        check["first_difference"] = next(
+            i for i, (a, b) in enumerate(zip_longest(left, right), 1) if a != b
+        )
+    # Subtract counts, not sets. Distributed files can contain duplicate records.
+    delta = Counter(left)
+    delta.subtract(right)
+    details = {
+        "reference_sha256": hashlib.sha256(expected).hexdigest(),
+        "output_sha256": hashlib.sha256(observed).hexdigest(),
+        "missing_lines": sum(n for n in delta.values() if n > 0),
+        "extra_lines": sum(-n for n in delta.values() if n < 0),
+        "reordered_only": left != right and not any(delta.values()),
+    }
+    if left == right and expected != observed:
+        details["line_endings_only"] = True
+    if masked:
+        # Do not index by identifier. Some headers occur more than once.
+        headers = bodies = 0
+        for a, b in zip_longest(left, right):
+            if a != b:
+                if a is not None and b is not None and a.startswith(b">") and b.startswith(b">"):
+                    headers += 1
+                else:
+                    bodies += 1
+        details.update(changed_header_lines=headers, other_changed_lines=bodies)
+    return check, details
+
+
+def _native_cases(entries: list[str], raw: bytes, kind: str) -> Iterator[dict]:
+    """Reject unrelated rows before treating a missing label as an empty result."""
+    inputs = {}
+    for entry in entries:
+        header, *lines = entry.splitlines() or [""]
+        fields = header.split()
+        value = "".join(lines)
+        if not fields or fields[0] in inputs or not value:
+            raise ValueError("Invalid or duplicate fLPS control")
+        inputs[fields[0]] = value
+    if len(inputs) != 4:
+        raise ValueError("Incomplete fLPS control set")
+    by_name: dict[str, list[bytes]] = {label: [] for label in inputs}
+    for line in raw.splitlines(keepends=True):
+        label = line.split(b"\t", 1)[0].decode()
+        if label not in by_name:
+            raise ValueError("Unexpected fLPS control label")
+        by_name[label].append(line)
+    for label, value in inputs.items():
+        native = annotations(b"".join(by_name[label]), label, len(value))
+        yield {"kind": kind, "value": value, "expected": native}
+
+
 def reference() -> Iterator[dict]:
     checks = {}
+    diagnostics = {}
     with zipfile.ZipFile("source/fLPS2examples.zip") as archive, tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / "fLPS2examples"
         for name in ("YEAST.fasta", "YEAST.fasta.COMPOSITION", "human.promoters.fasta"):
@@ -81,30 +140,20 @@ def reference() -> Iterator[dict]:
                            check=True, timeout=900)
             output, = set(folder.iterdir()) - before
             target, = [p for p in archive.namelist() if p.startswith("fLPS2examples/output/" + pattern)]
-            expected = full_reference(archive, target).splitlines()
-            observed = output.read_bytes().splitlines()
-            checks[pattern.rstrip(".")] = check = {"expected": len(expected), "observed": len(observed)}
-            if expected != observed:
-                pairs = zip(expected, observed, strict=False)
-                i = next((i for i, (x, y) in enumerate(pairs) if x != y), min(len(expected), len(observed)))
-                check["first_difference"] = i + 1
+            key = pattern.rstrip(".")
+            checks[key], diagnostics[key] = compare_reference(
+                full_reference(archive, target), output.read_bytes(), masked="masked" in flags,
+            )
         # Report distribution differences independently of whether the program
         # reproduces this binary on the ordinary single-candidate input path.
-        yield {"reference_files": checks}
+        yield {"reference_files": checks, "reference_diagnostics": diagnostics}
         for name, kind in (("YEAST", "protein"), ("human.promoters", "dna")):
             fasta = folder / "input" / f"{name}.fasta"
             part = Path(tmp) / "native-check.fasta"
-            part.write_text("".join(">" + entry for entry in fasta.read_text().split(">")[1:5]))
+            entries = fasta.read_text().split(">")[1:5]
+            part.write_text("".join(">" + entry for entry in entries))
             raw = run(part, ["-n"] if kind == "dna" else [])
-            by_name = {}
-            for line in raw.splitlines(keepends=True):
-                by_name.setdefault(line.split(b"\t")[0].decode(), []).append(line)
-            for entry in fasta.read_text().split(">")[1:5]:
-                header, *lines = entry.splitlines()
-                value = "".join(lines)
-                label = header.split()[0]
-                native = annotations(b"".join(by_name.get(label, [])), label, len(value))
-                yield {"kind": kind, "value": value, "expected": native}
+            yield from _native_cases(entries, raw, kind)
 
 
 if __name__ == "__main__":

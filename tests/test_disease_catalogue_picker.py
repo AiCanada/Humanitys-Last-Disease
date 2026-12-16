@@ -15,14 +15,15 @@ EXPECTED = {
     "tcplfit2", "chembl_structure_check", "biogen_solubility", "usalign", "msbuddy",
     "pknca", "dssp4", "copairs", "thunor", "pybmds", "tox21_interference", "cellgemma",
 }
-LIGAND_PROVIDERS = {"bbbscope", "liability_predictor", "amesformer", "ocular_toxicity_qsar",
+LIGAND_PROVIDERS = {"bbbscope", "liability_predictor", "amesformer",
                     "carcpnu", "lilly_medchem_rules"}
-CHAIN_PROVIDERS = {"flps", "metapredict", "aiki_sol", "picalculax"}
+CHAIN_PROVIDERS = {"metapredict", "aiki_sol", "picalculax"}
 
 
 def test_catalogue_methods_have_optional_cards_with_distinct_inputs_and_operations(tmp_path):
     expected = EXPECTED | LIGAND_PROVIDERS | CHAIN_PROVIDERS
     assert set(catalogue_methods.BY_KEY) == expected
+    assert set(catalogue_methods.HISTORY_BY_KEY) == expected | {"flps", "ocular_toxicity_qsar"}
     choices = screen_selection.plan(tmp_path, "ligand", available=dict.fromkeys(expected, True))
     assert {c.method.key for c in choices} == expected
     page = ui._scientific_screen_panel(choices, None, [])

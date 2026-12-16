@@ -32,15 +32,39 @@ def test_board_keeps_censored_measurements_and_native_subject_units():
 
 def test_all_catalogue_snapshot_labels_include_blockers_without_provider_execution():
     saved = {"method_selection": {"prepared_measurements": {
-        key: {"status": "untested", "blocker": "Missing reference file."} for key in catalogue_methods.BY_KEY
+        key: {"status": "untested", "blocker": "Missing reference file."} for key in catalogue_methods.HISTORY_BY_KEY
     }}}
     html = screen_board.catalogue_snapshot_html(saved)
-    assert html.count("Missing reference file.") == len(catalogue_methods.BY_KEY)
-    for method in catalogue_methods.SCREENS:
+    assert html.count("Missing reference file.") == len(catalogue_methods.HISTORY_BY_KEY)
+    for method in catalogue_methods.HISTORY_BY_KEY.values():
         assert method.label in html
     skipped = {"method_selection": {"skipped": {"copairs": "The profile table was missing."}}}
     assert "The profile table was missing." in screen_board.catalogue_snapshot_html(skipped)
     assert not screen_board.catalogue_snapshot_html(skipped, "compound A")
+
+
+def test_mixed_legacy_receipt_reopens_without_restoring_retired_checkboxes(tmp_path, monkeypatch):
+    from rfproteina.disease import catalogue_history, mcp_api
+
+    (tmp_path / "generation.json").write_text('{"binder_kind":"ligand"}')
+    (tmp_path / "ligand_candidates.tsv").write_text("candidate_id\tsmiles\ncompound\tCCO\n")
+    monkeypatch.setenv("RFD4_MCP_ROOTS", str(tmp_path))
+    retired = {"flps", "ocular_toxicity_qsar"}
+    old = [{"id": key, "status": "untested", "reason": f"Missing file for {key}."}
+           for key in sorted(retired | {"pknca"})]
+    with monkeypatch.context() as before:
+        before.setattr(catalogue_history, "BY_KEY", catalogue_methods.HISTORY_BY_KEY)
+        assert catalogue_history.save(tmp_path, None, old)
+    assert catalogue_history.save(tmp_path, None, [row for row in old if row["id"] in retired]) is None
+    saved = catalogue_history.latest(tmp_path, None)
+    public = mcp_api.call_tool("read_screening_history", {"directory": str(tmp_path)})["results"]
+    assert {row["id"] for row in saved} == {row["id"] for row in public} == retired | {"pknca"}
+    choices = screen_selection.plan(tmp_path, "ligand", available=dict.fromkeys(retired | {"pknca"}, True))
+    html = ui._scientific_screen_panel(choices, None, saved)
+    assert "data-retired-screen-history" in html and "1 listed" in html and 'value="pknca"' in html
+    for key in retired:
+        assert f'Missing file for {key}.' in html and f'value="{key}"' not in html
+    assert "data-retired-screen-history" not in ui._scientific_screen_panel(choices, None, [])
 
 
 def test_standalone_finished_run_reopens_saved_values_and_respects_candidate(tmp_path, monkeypatch):

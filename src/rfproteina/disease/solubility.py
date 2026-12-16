@@ -135,6 +135,12 @@ def _protein_sol_fasta(text: str) -> dict[str, str]:
     return {key: "".join(parts) for key, parts in entries.items()}
 
 
+def valid_protein_sol_values(score: object, population: object, percent: object, pi: object) -> bool:
+    """Check the native scales identically when reading a file or replaying a receipt."""
+    return all(type(value) in (int, float) and 0 <= value <= maximum
+               for value, maximum in ((score, 1), (population, 1), (percent, 100), (pi, 14)))
+
+
 def _protein_sol_predictions(report: str) -> dict[str, dict[str, float]]:
     fields: list[str] = []
     predictions: dict[str, dict[str, float]] = {}
@@ -157,7 +163,7 @@ def _protein_sol_predictions(report: str) -> dict[str, dict[str, float]]:
         score, population, percent, pi = (
             float(row[key]) for key in ("scaled-sol", "population-sol", "percent-sol", "pI")
         )
-        if not (0 <= score <= 1 and 0 <= population <= 1 and 0 <= percent <= 100 and 0 <= pi <= 14):
+        if not valid_protein_sol_values(score, population, percent, pi):
             raise ValueError("Invalid Protein-Sol measurement")
         predictions[identifier] = {
             "score": score,
@@ -187,9 +193,10 @@ def read_solubility(directory: Path, *, candidate: str | None = None) -> dict[st
         return {"solubility_blocker": "solubility_unreadable"}
     if size > SOLUBILITY_FILE_LIMIT:
         return {"solubility_blocker": "solubility_too_large"}
-    rows = _rows(path)
-    if rows is None:
+    parsed = _rows(path)
+    if parsed is None:
         return {"solubility_blocker": "solubility_unreadable"}
+    rows, repeated_notes = parsed
     if not rows:
         return {"solubility_blocker": "solubility_not_reported"}
     # The native Aggrescan3D CSV contains a separate score for each residue.
@@ -207,6 +214,7 @@ def read_solubility(directory: Path, *, candidate: str | None = None) -> dict[st
         if not rows:
             return {"solubility_blocker": "solubility_candidate_missing"}
     scored: list[dict[str, object]] = []
+    attributable: list[dict[str, object]] = []
     unparsed: list[str] = []
     incomplete = 0
     for row in rows:
@@ -224,6 +232,13 @@ def read_solubility(directory: Path, *, candidate: str | None = None) -> dict[st
         if name is not None:
             found["candidate_id"] = name
         scored.append(found)
+        # Ordinary readings use the first filled alias. A class verdict
+        # also needs an unambiguous original citation and class note.
+        if not repeated_notes and all(
+            len({row[key] for key in aliases if _filled(row, key)}) <= 1
+            for aliases in (_SOURCE_COLUMNS, _NOTE_COLUMNS)
+        ):
+            attributable.append(found)
     if unparsed:
         return {"solubility_blocker": "cell_unparsed", "unparsed_columns": sorted(set(unparsed))}
     if not scored:
@@ -234,6 +249,11 @@ def read_solubility(directory: Path, *, candidate: str | None = None) -> dict[st
         # the same as a table that held nothing, and silence about it would
         # make a partial read look complete.
         record["incomplete_rows"] = incomplete
+    else:
+        from rfproteina.disease import rdkit_solubility
+
+        if proof := rdkit_solubility.evidence(directory, attributable):
+            record["rdkit_test"] = proof
     return record
 
 
@@ -351,14 +371,8 @@ def _table_path(directory: Path) -> Path | None:
     return None
 
 
-def _rows(path: Path) -> list[dict[str, str]] | None:
-    """Rows with normalised keys, or None when the file did not parse.
-
-    The three refusals here are the ones that change an answer rather than
-    withhold it, and each was a real defect in a sibling reader before it was
-    one here: a repeated column, a header holding nothing this reads, a row
-    with a surplus field, and a quote left open.
-    """
+def _rows(path: Path) -> tuple[list[dict[str, str]], bool] | None:
+    """Return normalised rows and whether any note header repeats, before DictReader merges cells."""
     try:
         with path.open("rb") as stream:
             data = stream.read(SOLUBILITY_FILE_LIMIT + 1)
@@ -369,7 +383,7 @@ def _rows(path: Path) -> list[dict[str, str]] | None:
         return None
     lines = _table_lines(text)
     if not lines:
-        return []
+        return [], False
     dialect = csv.excel_tab if "\t" in lines[0] else csv.excel
     try:
         reader = csv.DictReader(io.StringIO("\n".join(lines)), dialect=dialect, restkey=_EXTRA, strict=True)
@@ -389,17 +403,17 @@ def _rows(path: Path) -> list[dict[str, str]] | None:
                     if isinstance(key, str) and key != _EXTRA
                 }
             )
-        return found
+        return found, _duplicate_keys(names, _NOTE_COLUMNS)
     except csv.Error:
         return None
 
 
-def _duplicate_keys(fieldnames: Sequence[str]) -> bool:
-    """Refuse a repeated column this reader uses. A repeated notes column stays."""
+def _duplicate_keys(fieldnames: Sequence[str], columns: Sequence[str] = _USED_COLUMNS) -> bool:
+    """Detect repeated headers after normalising their names."""
     seen: set[str] = set()
     for raw in fieldnames:
         key = _column_key(raw)
-        if key not in _USED_COLUMNS:
+        if key not in columns:
             continue
         if key in seen:
             return True

@@ -252,23 +252,103 @@ def test_saved_report_rejects_altered_provenance_and_pocket_fields(prepared, mon
         assert projected["pockets"] == []
 
 
-def test_picker_checks_receptor_without_running_java_and_standalone_reports_it(prepared, monkeypatch, capsys):
-    from rfproteina.disease import screen_selection
+def test_retired_picker_and_command_never_run_java(prepared, monkeypatch, capsys):
+    from rfproteina.disease import screen_assays, screen_selection
     from scripts import screen_extras
 
     available = {p2rank.METHOD_ID: True}
     monkeypatch.setattr(p2rank, "_predict", _forbid_provider)
     arguments = ["p2rank", str(prepared)]
     (prepared / p2rank.MANIFEST).unlink()
-    (missing,) = screen_selection.plan(prepared, "ligand", available=available)
-    assert missing.installed and not missing.applicable and not missing.recommended
-    assert screen_extras.main(arguments) == 2
-    assert json.loads(capsys.readouterr().out)["blocker"] == "p2rank_manifest_missing"
+    assert screen_selection.plan(prepared, "ligand", available=available) == ()
+    assert p2rank.screen_run(prepared)["blocker"] == "p2rank_manifest_missing"
 
     _manifest(prepared)
-    (ready,) = screen_selection.plan(prepared, "ligand", available=available)
-    assert ready.installed and ready.applicable and ready.recommended
+    assert p2rank.prepare(prepared).residue_ids
+    assert screen_selection.plan(prepared, "ligand", available=available) == ()
+    with pytest.raises(ValueError, match="Retired screening methods.*p2rank"):
+        screen_assays.measure(prepared, "p2rank", None)
+    with pytest.raises(SystemExit) as stopped:
+        screen_extras.main(arguments)
+    assert stopped.value.code == 2 and "was retired" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("table", [_HEADER + _FIRST + _SECOND, _HEADER, b""], ids=["ranked", "empty", "failed"])
+def test_receptor_map_never_produces_ligand_decisions_in_any_selection(prepared, monkeypatch, table):
+    from rfproteina.disease import mcp_api, screen_assays, screen_decisions, screen_panel
+
+    monkeypatch.setattr(p2rank, "_predict", lambda _receptor: table)
+    key = p2rank.METHOD_ID
+    shared = p2rank.screen_run(prepared)
+    assert shared["scope"] == "receptor" and "candidate_id" not in shared
+    assert shared["status"] == ("complete" if table else "untested")
+    assert len(shared["pockets"]) == (2 if table == _HEADER + _FIRST + _SECOND else 0)
+    for example in (None, "a", "b"):
+        assert screen_assays.safe_measure(prepared, key, example) == {
+            "method": key, "status": "untested", "blocker": "retired_no_signal",
+        }
+        report = p2rank.screen_run(prepared, candidate=example)
+        assert report == shared
+        selection = {"selected": [key], "attempted": [key], "prepared_measurements": {key: report}}
+        if example is not None:
+            selection["candidate_id"] = example
+        raw = {"method_selection": selection}
+        public = mcp_api._verdict(raw, include_record=True)
+        panel = screen_panel._redact_fresh_assay(key, report)
+        assert panel["scope"] == "receptor" and panel["pockets"] == shared["pockets"]
+        assert not screen_decisions.evaluate(key, panel, example=example)
+        for view in (raw, public, public["record"]):
+            receipt = screen_decisions.cli_measurement(view, key)
+            assert receipt["scope"] == "receptor" and receipt["status"] == shared["status"]
+            assert receipt["receptor_sha256"] == shared["receptor_sha256"]
+            assert receipt["pockets"] == shared["pockets"]
+            assert "candidate_id" not in receipt
+            assert not screen_decisions.evaluate(key, receipt, example=example)
+            assert not screen_decisions.from_screen(view)
+            assert not screen_decisions.recorded(view)
+
+
+@pytest.mark.parametrize("injection", ["candidate_id", "observations"])
+@pytest.mark.parametrize("example", [None, "a"])
+@pytest.mark.parametrize(("decision", "basis"), [("undecided", "none"), ("pass", "approved"), ("fail", "approved")])
+def test_a_saved_ligand_label_cannot_be_attached_to_a_receptor_map(
+    prepared, monkeypatch, injection, example, decision, basis,
+):
+    from rfproteina.disease import mcp_api, screen_decisions, screen_panel
 
     monkeypatch.setattr(p2rank, "_predict", lambda _receptor: _HEADER + _FIRST)
-    assert screen_extras.main(arguments) == 0
-    assert json.loads(capsys.readouterr().out) == p2rank.screen_run(prepared)
+    key = p2rank.METHOD_ID
+    shared = p2rank.screen_run(prepared)
+    assert shared["status"] == "complete"
+    report = dict(shared)
+    if injection == "candidate_id":
+        report["candidate_id"] = "a"
+    else:
+        report["observations"] = [{"candidate_id": "a", "endpoint": "probability", "value": 1.0}]
+    # The undecided row matches what the generic observation reader would have emitted.
+    saved = [{"candidate_id": "a", "decision": decision, "basis": basis, "reason": "Needs criteria"}]
+    assert screen_decisions.validated(saved) == saved
+    selection = {
+        "selected": [key], "attempted": [key], "prepared_measurements": {key: report},
+        "candidate_decisions": {key: saved},
+    }
+    if example is not None:
+        selection["candidate_id"] = example
+    raw = {"method_selection": selection}
+    assert not screen_decisions.evaluate(key, report, example=example)
+    assert not screen_decisions.replay(key, report, saved, example=example)
+    assert not screen_decisions.from_screen(raw)
+    assert not screen_decisions.recorded(raw)
+    public = mcp_api._verdict(raw, include_record=True)
+    panel = screen_panel._redact_fresh_assay(key, report)
+    assert "candidate_id" not in panel and "observations" not in panel
+    assert panel["scope"] == "receptor" and panel["pockets"] == shared["pockets"]
+    assert not screen_decisions.evaluate(key, panel, example=example)
+    for view in (public, public["record"]):
+        assert key not in view["method_selection"].get("candidate_decisions", {})
+        receipt = screen_decisions.cli_measurement(view, key)
+        assert "candidate_id" not in receipt and "observations" not in receipt
+        assert receipt["scope"] == "receptor" and receipt["receptor_sha256"] == shared["receptor_sha256"]
+        assert receipt["pockets"] == shared["pockets"]
+        assert not screen_decisions.from_screen(view)
+        assert not screen_decisions.recorded(view)

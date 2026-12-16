@@ -16,10 +16,7 @@ from pathlib import Path
 from rfproteina.disease import (
     badapple2,
     binder_refolds,
-    canagliflozin,
     catalogue_methods,
-    cellprofiler_runtime,
-    cellprofiler_stain,
     crest,
     cypstrate,
     cypstrate_runtime,
@@ -29,21 +26,15 @@ from rfproteina.disease import (
     espsim,
     fastsolv,
     httk,
+    httk_review,
     jazzy,
     ligand_alerts,
     ligand_ames,
     ligand_caco2,
-    ligand_dili,
     ligand_microsomal_clearance,
     ligand_solubility,
     local_screens,
     molprobity_geometry,
-    openantigens,
-    p2rank,
-    peptide_rbc,
-    pksim,
-    pksim_runtime,
-    propka,
     qupkake,
     screen_assays,
     screen_criteria,
@@ -57,7 +48,6 @@ from rfproteina.disease import (
     sygma_engine,
     toxscan,
     toxscan_ames,
-    vina_pose,
 )
 from rfproteina.disease.catalogue_screen import InputError
 
@@ -141,14 +131,6 @@ METHODS = (
         "Estimate how readily the compound may cross a layer of cells and whether one direction is favoured.",
     ),
     Method(
-        ligand_dili.METHOD_ID,
-        "ADMET-AI drug-induced liver injury prediction",
-        LIGAND,
-        SMILES,
-        "CPU classification ensemble",
-        "Prioritize liver-safety follow-up for systemically exposed small-molecule leads.",
-    ),
-    Method(
         "qupkake",
         "QupKake microscopic pKa",
         LIGAND,
@@ -173,45 +155,12 @@ METHODS = (
         "Identify possible metabolites for analytical confirmation.",
     ),
     Method(
-        "vina_pose",
-        "AutoDock Vina supplied-pose score",
-        LIGAND,
-        ("vina_poses.json",),
-        "CPU pose scoring",
-        "Review an explicitly prepared small-molecule pose.",
-        False,
-    ),
-    Method(
-        p2rank.METHOD_ID,
-        "P2Rank receptor binding pockets",
-        LIGAND,
-        (p2rank.MANIFEST,),
-        "Local CPU pocket prediction",
-        "Rank candidate pockets for the explicitly nominated receptor when choosing a binding site.",
-    ),
-    Method(
-        propka.METHOD_ID,
-        "PROPKA structure-conditioned pKa",
-        ("protein", "peptide", "ligand"),
-        (propka.MANIFEST,),
-        "Local CPU pKa calculation",
-        "Estimate group pKa on the nominated structure for pH-dependent assay planning.",
-    ),
-    Method(
         crest.METHOD_ID,
         "CREST conformer sampling",
         LIGAND,
         (crest.MANIFEST,),
         "Local CPU conformer search",
         "Sample alternative conformations of one nominated ligand for later modeling.",
-    ),
-    Method(
-        openantigens.METHOD_ID,
-        "OpenAntigens human target evidence",
-        PROTEIN,
-        (openantigens.MANIFEST,),
-        "Local reference lookup",
-        "Review human target topology and public structure or assembly evidence before experimental validation.",
     ),
     Method(
         fastsolv.METHOD_ID,
@@ -236,30 +185,6 @@ METHODS = (
         (espsim.MANIFEST,),
         "Local CPU comparison of one aligned pair",
         "Compare a nominated ligand pose and its prealigned reference on two separate similarity scales.",
-    ),
-    Method(
-        cellprofiler_stain.METHOD_ID,
-        "CellProfiler regional DAB staining",
-        (),
-        (cellprofiler_stain.MANIFEST,),
-        "CPU brightfield image analysis",
-        "Compare staining in annotated regions of candidate and control images from human tissue or chip experiments.",
-    ),
-    Method(
-        canagliflozin.METHOD_ID,
-        "Canagliflozin gut, liver and kidney reference control",
-        LIGAND,
-        (canagliflozin.MANIFEST,),
-        "Local CPU SBML simulation",
-        "Run the published canagliflozin reference scenario to check absorption, metabolism and renal elimination.",
-    ),
-    Method(
-        pksim.METHOD_ID,
-        "PK-Sim whole-body exposure",
-        LIGAND,
-        (pksim.MANIFEST,),
-        "Local CPU pharmacokinetic simulation",
-        "Simulate concentration over time for a small molecule with a prepared human PBPK model.",
     ),
     Method(
         httk.METHOD_ID,
@@ -295,30 +220,12 @@ METHODS = (
         "Measure heavy-atom displacement from a matched experimental ligand pose in its receptor frame.",
     ),
     Method(
-        "prodigy_affinity",
-        "PRODIGY supplied protein-pair estimate",
-        PROTEIN,
-        ("prodigy_partners.json",),
-        "CPU structure calculation",
-        "Review the two partners identified in the run's settings.",
-        False,
-    ),
-    Method(
         delphi_psr.METHOD_ID,
         "DELPHI antibody polyreactivity (PSR)",
         ("protein",),
         (delphi_inputs.MANIFEST,),
         "CPU sequence classifier",
         "Prioritize experimental polyreactivity testing for explicitly paired antibody variable domains.",
-    ),
-    Method(
-        peptide_rbc.METHOD_ID,
-        "Supplied peptide red-cell compatibility evidence",
-        ("peptide",),
-        (peptide_rbc.MANIFEST,),
-        "Local result reader",
-        "Review supplied red-cell measurements for nominated therapeutic peptide candidates.",
-        operation="native_result_reader",
     ),
     Method(
         molprobity_geometry.METHOD_ID,
@@ -369,10 +276,10 @@ METHODS += tuple(
     )
     for screen in catalogue_methods.SCREENS
 )
-NATIVE_IDS = tuple(method.key for method in METHODS if method.key not in screen_retirement.RETIRED_METHOD_IDS)
+METHODS = tuple(method for method in METHODS if method.key not in screen_retirement.RETIRED_METHOD_IDS)
+NATIVE_IDS = tuple(method.key for method in METHODS)
 _PURPOSES = {
     "dockq": "Review stored DockQ with the reference complex and the model-to-reference chain assignment.",
-    "prolif": "Review stored ProLIF interaction types with their ligand pose, partner and frame.",
     "geometric_fingerprint": "Review stored geometric contacts with the ligand pose and distance definition.",
     "fnat": "Review the native contact fraction with its reference interface and chain correspondence.",
     "interface_geometry": "Review the stored interface measurement with the identities of both partners.",
@@ -381,16 +288,8 @@ _PURPOSES = {
     "foldseek_search": "Review the recorded structural match with the query chain and reference database.",
     "foldseek_clustering": "Review the recorded Foldseek cluster against its input cohort and clustering settings.",
     "mmseqs": "Review the recorded alignment with its query chain, coverage and human reference release.",
-    "anarcii": "Review the stored domain annotation with its chain identity and numbering scheme.",
-    "antibody_chemistry": (
-        "Review the stored chemical observations with the annotated antibody domain and numbering scheme."
-    ),
-    "deepsp": "Review stored DeepSP descriptors with their model release and paired-chain identities.",
-    "deepviscosity": "Review the recorded viscosity endpoint with its concentration and formulation conditions.",
     "alchemlyb": "Review thermodynamic integration with the transformation, simulation states and uncertainty.",
     "dynamics": "Review stored trajectory statistics with the atom selection, trajectory and sampling interval.",
-    "hpa": "Read a saved observation about how much protein is in the liquid part of blood.",
-    "string_network": "Read a saved observation about a protein's listed partners.",
     "uniref": "Read a saved observation about a group of human proteins with similar sequences.",
     "ensembl_paralog": "Read a saved comparison of proteins made by related human genes.",
     "plasma_fold": "Read a saved comparison of blood protein levels between groups.",
@@ -403,32 +302,24 @@ _PURPOSES = {
     "gravy": "Measure mean hydropathy of the designed chain for comparison with handling and solubility observations.",
     "protein_composition": "Calculate residue counts and the expected unmodified mass for identity checks.",
     "protein_charge": "Estimate the designed chain's isoelectric point and charge at pH 7.4.",
-    "psea": "Measure helix, sheet and loop fractions in the supplied coordinates.",
     "clashes": "Check the supplied coordinates for unusually close atomic contacts.",
     "bond_length": "Check observed bond lengths against the element-dependent geometry rules.",
     "ligand_composition": "Read the ligand component's formula weight for chemical identity checks.",
-    "sequence_diversity": "Count distinct designed chains before choosing replicate samples for a bench panel.",
 }
 _REQUIREMENTS = {
     "esmfold2": "Requires the configured ESMFold2 refolding runtime.",
     "boltz2_msa": "Requires the configured Boltz-2 refolding runtime and alignment inputs.",
     "opendde": "Requires the configured OpenDDE refolding runtime.",
-    cellprofiler_stain.METHOD_ID: "Requires Pillow, NumPy and the pinned CellProfiler image on a local Docker engine.",
     "ligand_alerts": "Requires RDKit's molecular descriptors and FilterCatalog support.",
-    "aggrescan3d": "Requires the Aggrescan3D executable on the service path.",
     "bayesherg": "Requires release weights under BAYESHERG_ROOT and the BAYESHERG_PYTHON interpreter.",
     "bindingdb_chemprop": "Requires Chemprop and the trained graph-model files in the configured model directory.",
     "alchemlyb": "Requires an importable alchemlyb installation in this runtime.",
-    "pmx": "Requires PyMBAR, NumPy and SciPy in the result reader's runtime.",
     "cath_s95": "Requires Foldseek, the CATH S95 database and its domain list.",
     "gearnet": "Requires PyTorch, the GearNet classifier checkpoint and its label mapping.",
     "qupkake": "Requires the configured QupKake runtime, microscopic pKa checkpoints and xTB.",
     dimorphite.METHOD_ID: "Requires Dimorphite-DL 2.1.0 with its verified bundled rules and RDKit in this runtime.",
     badapple2.METHOD_ID: "Requires the verified Badapple 2 snapshot, its local HierS runtime, and RDKit.",
-    p2rank.METHOD_ID: "Requires the verified P2Rank 2.5.1 release, compatible Java and Gemmi in this runtime.",
-    propka.METHOD_ID: "Requires PROPKA 3.5.1 with the verified parameter files and Gemmi in this runtime.",
     crest.METHOD_ID: "Requires the verified CREST 3.0.2 Linux release and RDKit in this runtime.",
-    openantigens.METHOD_ID: "Requires the verified local OpenAntigens human reference snapshot.",
     fastsolv.METHOD_ID: "Requires four verified fastsolv checkpoints and the local CPU descriptor runtime.",
     jazzy.METHOD_ID: "Requires the isolated Jazzy 0.1.4 CPU runtime with its pinned RDKit and Kallisto versions.",
     espsim.METHOD_ID: "Requires the verified ESP-Sim 0.0.1 scoring sources and the local scientific Python runtime.",
@@ -437,15 +328,12 @@ _REQUIREMENTS = {
     "ligand_solubility": "Requires the ADMET-AI regression ensemble and its endpoint definitions.",
     ligand_ames.METHOD_ID: "Requires the verified local ADMET-AI classification ensemble and AMES definition.",
     ligand_caco2.METHOD_ID: "Requires the verified local AstraZeneca checkpoint and a compatible CPU runtime.",
-    ligand_dili.METHOD_ID: "Requires the verified local ADMET-AI classification ensemble and DILI definition.",
     ligand_microsomal_clearance.METHOD_ID: (
         "Requires the verified local ADMET-AI regression ensemble and human microsomal clearance definition."
     ),
     "sygma": "Requires RDKit and the released SyGMa rule tables.",
     spyrmsd_pose.METHOD: "Requires the spyrmsd extra with RDKit and a working graph backend.",
     scscore.METHOD_ID: "Requires RDKit, NumPy and the verified SCScore 1024-bit Boolean checkpoint.",
-    pksim.METHOD_ID: "Requires RDKit and the supported local PK-Sim simulation runtime.",
-    canagliflozin.METHOD_ID: "Requires the pinned canagliflozin SBML model and local simulation runtime.",
     toxscan.METHOD_ID: "Requires RDKit for matching a nominated compound to a saved ToxScan CSV.",
     toxscan_ames.METHOD_ID: "Requires RDKit and the locally trained, verified ToxScan Ames fingerprint model.",
     httk.METHOD_ID: "Requires RDKit, a compatible local EPA httk R runtime and its verified reference data.",
@@ -459,7 +347,7 @@ METHODS += tuple(
         (),
         "CPU structure measurement" if source.key in screen_physical.METHODS else "Stored evidence review",
         _PURPOSES.get(source.key, "Review this producer's recorded observations for the selected candidate."),
-        source.priority or source.key in screen_criteria.RECORDED_REVIEWS,
+        source.priority or source.key in screen_criteria.CONDITIONAL_REVIEWS,
         "structure_measurement" if source.key in screen_physical.METHODS else "recorded_evidence",
     )
     for source in screen_inventory.SOURCES
@@ -517,7 +405,7 @@ def _with_installation(choice: Choice, available: bool) -> Choice:
             reason = f"This screen cannot run with the current setup. {required} {reason}"
     # The recommended-mode draft assumes all providers are present. Recheck
     # when it resolves installations as well as in a direct picker preview.
-    automatic = usable and (available or choice.method.key not in screen_criteria.RECORDED_REVIEWS)
+    automatic = usable and (available or choice.method.key not in screen_criteria.CONDITIONAL_REVIEWS)
     return replace(
         choice, installed=usable, recommended=automatic and choice.recommended,
         producer_installed=available if recorded else None, reason=reason,
@@ -590,37 +478,27 @@ def installations(keys: set[str] | None = None) -> dict[str, bool]:
     probes = {
         **{screen.key: screen.installed for screen in catalogue_methods.SCREENS},
         **{key: lambda key=key: binder_refolds.installed(key) for key in binder_refolds.METHODS},
-        cellprofiler_stain.METHOD_ID: lambda: _modules("PIL.Image", "numpy") and cellprofiler_runtime.installed(),
-        pksim.METHOD_ID: lambda: _modules("rdkit") and pksim_runtime.installed(),
-        canagliflozin.METHOD_ID: canagliflozin.installed,
         toxscan.METHOD_ID: toxscan.installed,
         toxscan_ames.METHOD_ID: toxscan_ames.installed,
         httk.METHOD_ID: httk.asset_available,
         delphi_psr.METHOD_ID: delphi_psr.asset_available,
         molprobity_geometry.METHOD_ID: molprobity_geometry.asset_available,
-        peptide_rbc.METHOD_ID: lambda: True,
         "ligand_alerts": rdkit_alerts,
         "ligand_solubility": lambda: admet(ligand_solubility.verified_assets),
         ligand_ames.METHOD_ID: lambda: admet(ligand_ames.verified_assets),
         ligand_caco2.METHOD_ID: ligand_caco2.asset_available,
-        ligand_dili.METHOD_ID: lambda: admet(ligand_dili.verified_assets),
         ligand_microsomal_clearance.METHOD_ID: lambda: admet(ligand_microsomal_clearance.verified_assets),
         "sygma": sygma,
         "qupkake": lambda: _modules("rdkit") and _worker_ready(qupkake._runtime(), "qupkake"),
         dimorphite.METHOD_ID: dimorphite.installed,
         badapple2.METHOD_ID: badapple2.installed,
-        p2rank.METHOD_ID: p2rank.installed,
-        propka.METHOD_ID: propka.installed,
         crest.METHOD_ID: crest.installed,
-        openantigens.METHOD_ID: openantigens.installed,
         fastsolv.METHOD_ID: fastsolv.installed,
         jazzy.METHOD_ID: jazzy.installed,
         espsim.METHOD_ID: espsim.installed,
-        "vina_pose": lambda: _modules("gemmi") and bool(vina_pose.installed_executable()),
         spyrmsd_pose.METHOD: spyrmsd_pose.installed,
         scscore.METHOD_ID: scscore_model.installed,
         cypstrate.METHOD_ID: cypstrate_runtime.installed,
-        "prodigy_affinity": lambda: _modules("Bio", "prodigy_prot", "freesasa"),
         "protein_sol": lambda: True,
         "solubility": lambda: True,
     }
@@ -647,12 +525,8 @@ def _regular(path: Path) -> bool:
 
 
 _READ_LIMIT = 16 * 1024 * 1024
-_RUN_LEVEL = {"toxicology_table", openantigens.METHOD_ID, canagliflozin.METHOD_ID}
-_PREPARED_STRUCTURES = {"vina_pose", "prodigy_affinity"}
+_RUN_LEVEL = {"toxicology_table"}
 _CRITERIA = {
-    cellprofiler_stain.METHOD_ID: screen_criteria.cellprofiler_staining,
-    pksim.METHOD_ID: screen_criteria.pksim_exposure,
-    canagliflozin.METHOD_ID: screen_criteria.canagliflozin_reference,
     toxscan.METHOD_ID: screen_criteria.toxscan_export,
     toxscan_ames.METHOD_ID: screen_criteria.toxscan_local_ames,
     httk.METHOD_ID: screen_criteria.httk_exposure,
@@ -661,10 +535,7 @@ _CRITERIA = {
     scscore.METHOD_ID: screen_criteria.scscore_comparison,
     dimorphite.METHOD_ID: screen_criteria.dimorphite_nominations,
     badapple2.METHOD_ID: screen_criteria.badapple2_nominations,
-    p2rank.METHOD_ID: screen_criteria.p2rank_nomination,
-    propka.METHOD_ID: screen_criteria.propka_nomination,
     crest.METHOD_ID: screen_criteria.crest_nomination,
-    openantigens.METHOD_ID: screen_criteria.openantigens_target,
     fastsolv.METHOD_ID: screen_criteria.fastsolv_conditions,
     jazzy.METHOD_ID: screen_criteria.jazzy_nominations,
     espsim.METHOD_ID: screen_criteria.espsim_pair,
@@ -674,7 +545,6 @@ _CRITERIA = {
     "ligand_solubility": screen_criteria.admet_solubility,
     ligand_ames.METHOD_ID: screen_criteria.admet_ames,
     ligand_caco2.METHOD_ID: screen_criteria.caco2_permeability,
-    ligand_dili.METHOD_ID: screen_criteria.admet_dili,
     ligand_microsomal_clearance.METHOD_ID: screen_criteria.admet_microsomal_clearance,
 }
 
@@ -699,9 +569,7 @@ def _input_requirement(directory: Path, method: Method, kind: str, example: str 
             return str(exc)
         return None
     inputs = method.inputs
-    if method.key == openantigens.METHOD_ID:
-        return None  # The archived run or job can identify the target without a separate nomination.
-    if method.key in {delphi_psr.METHOD_ID, molprobity_geometry.METHOD_ID, peptide_rbc.METHOD_ID}:
+    if method.key in {delphi_psr.METHOD_ID, molprobity_geometry.METHOD_ID}:
         return None  # These readers check their authoritative input and its own bounds.
     if method.key in {"posebusters", "qupkake", "sygma"}:
         return None  # Each provider inspects its manifest and selected molecular source together.
@@ -742,11 +610,9 @@ def plan(
     evidence = evidence if evidence is not None else screen_inventory.Evidence(directory, example, kind=kind)
     from rfproteina.disease.validation_checks import _candidates, _inventory
 
-    needs_structure = screen_physical.METHODS | _PREPARED_STRUCTURES | {"solubility", "protein_sol", "posebusters"}
+    needs_structure = screen_physical.METHODS | {"solubility", "protein_sol", "posebusters"}
     if kind in PROTEIN:
         needs_structure = needs_structure | {molprobity_geometry.METHOD_ID}
-    if kind == "peptide" and _regular(directory / peptide_rbc.MANIFEST):
-        needs_structure = needs_structure | {peptide_rbc.METHOD_ID}
     candidates = () if needs_structure.isdisjoint(available) else _candidates(_inventory(directory))
     has_structure = any(c.example_id and (example is None or c.example_id == example) for c in candidates)
     candidate = next((c for c in candidates if c.example_id == example), None) if example else None
@@ -757,6 +623,12 @@ def plan(
         method = definition
         decision = None
         installed = available[method.key]
+        if method.key == httk.METHOD_ID and httk_review.supplied(directory):
+            method = replace(
+                method, inputs=httk_review.INPUTS, operation="native_result_reader", default=True,
+                workload="Local EPA httk result review",
+                purpose="Review the recorded reference data and exposure summaries without a new simulation.",
+            )
         if method.operation == "recorded_evidence" and method.key in screen_assays.FILES:
             names = screen_assays.FILES[method.key]
             supplied = any((directory / name).exists() or (directory / name).is_symlink() for name in names)
@@ -780,7 +652,7 @@ def plan(
                         else "CPU ligand geometry checks"
                     ),
                     purpose=screen_assays.PURPOSE[method.key],
-                    default=method.key in {"posebusters", "openfe", "pmx", "toxicology_table"}
+                    default=method.key in {"posebusters", "openfe", "toxicology_table"}
                     or method.key in screen_assays.EXACT_LOOKUPS,
                 )
         if method.operation == "structure_measurement":
@@ -789,7 +661,7 @@ def plan(
                 missing = "Requires a " + " or ".join(method.kinds) + " candidate."
             elif not has_structure:
                 missing = "Requires a generated structure for this candidate."
-            elif method.key in {"ligand_composition", "sequence_diversity", *screen_physical.POLYPEPTIDE_WARNINGS}:
+            elif method.key in {"ligand_composition", *screen_physical.POLYPEPTIDE_WARNINGS}:
                 try:
                     decision = (
                         screen_criteria.ligand_component(structures, _READ_LIMIT) if method.key == "ligand_composition"
@@ -812,7 +684,7 @@ def plan(
             if method.kinds and kind not in method.kinds:
                 missing = "Requires a " + " or ".join(method.kinds) + " candidate."
             elif (coverage := evidence.coverage(
-                source, include_values=method.key in screen_criteria.RECORDED_REVIEWS,
+                source, include_values=method.key in screen_criteria.CONDITIONAL_REVIEWS,
             ))["status"] == "recorded":
                 missing = None
                 if coverage.get("unmatched_observations") or coverage.get("candidate_scope_unverified"):
@@ -823,7 +695,7 @@ def plan(
                     decision = screen_criteria.recorded_pose_checks(evidence, {c.example_id for c in candidates})
                 elif method.key == "stereochemistry":
                     decision = screen_criteria.recorded_stereochemistry(evidence)
-                elif method.key in screen_criteria.RECORDED_REVIEWS:
+                elif method.key in screen_criteria.CONDITIONAL_REVIEWS:
                     decision = screen_criteria.recorded_review(evidence, coverage, method.purpose)
                 else:
                     total = sum(coverage[k] for k in ("sample_observations", "metric_cells", "attached_observations"))
@@ -840,7 +712,13 @@ def plan(
         else:
             try:
                 missing = _input_requirement(directory, method, kind, example)
-                if missing is None and method.key in screen_criteria.PREPARED_CATALOGUE:
+                if missing is None and method.key == httk.METHOD_ID and method.operation == "native_result_reader":
+                    report = httk_review.read(directory, example)
+                    if httk_review.eligible(report):
+                        decision = screen_criteria.Decision(True, True, method.purpose)
+                    else:
+                        missing = "Check the EPA httk archive, its matching nominations and the original manifest."
+                elif missing is None and method.key in screen_criteria.PREPARED_CATALOGUE:
                     decision = screen_criteria.prepared_catalogue(method.key, evidence, _READ_LIMIT)
                 elif missing is None and method.key == "qupkake":
                     decision = screen_criteria.qupkake_nominations(directory, example, _READ_LIMIT)
@@ -850,18 +728,13 @@ def plan(
                     decision = screen_criteria.posebusters_nominations(directory, example, _READ_LIMIT)
                 elif missing is None and method.key in screen_assays.MOLECULAR_QUERIES:
                     decision = screen_criteria.reference_nominations(method.key, directory, example, _READ_LIMIT)
-                elif missing is None and method.key in {"openfe", "pmx"}:
+                elif missing is None and method.key == "openfe":
                     decision = screen_criteria.completed_result(method.key, evidence, _READ_LIMIT)
                 elif missing is None and method.key == "toxicology_table":
                     decision = screen_criteria.supplied_panel(directory)
-                elif missing is None and method.key in _PREPARED_STRUCTURES and has_structure:
-                    decision = screen_criteria.prepared_structure(method.key, structures, _READ_LIMIT)
                 elif missing is None and method.key == "solubility":
                     generated_ids = {c.example_id for c in candidates if c.example_id}
                     decision = screen_criteria.supplied_solubility(directory, example, generated_ids)
-                elif missing is None and method.key == peptide_rbc.METHOD_ID:
-                    ids = screen_criteria.peptide_rbc_candidate_ids(candidates)
-                    decision = screen_criteria.peptide_rbc_observations(directory, example, ids)
                 elif missing is None and method.key == molprobity_geometry.METHOD_ID:
                     decision = screen_criteria.molprobity_geometry_inputs(directory, example, candidates)
                 elif missing is None and method.key == "protein_sol":
@@ -873,20 +746,12 @@ def plan(
                     decision = _CRITERIA[method.key](directory, example)
                 if decision is not None and not decision.applicable:
                     missing = decision.reason
-                if (
-                    missing is None
-                    and method.key in _PREPARED_STRUCTURES
-                    and not has_structure
-                ):
-                    missing = "Requires a generated structure for this candidate."
             except (ImportError, AttributeError, OSError, ValueError, csv.Error, RuntimeError):
                 missing = "The candidate inputs could not be inspected."
         applicable = missing is None
         reason = missing or (decision.reason if decision is not None else method.purpose)
         resolved = decision is not None and decision.resolved
         default = method.default
-        if method.key in _PREPARED_STRUCTURES:
-            default = _regular(directory / method.inputs[0])
         if decision is not None:
             default = default and decision.recommended
         choice = Choice(method, installed, applicable, applicable and default, reason, resolved)

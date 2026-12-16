@@ -74,6 +74,10 @@ def _layers(verified_bytes: bytes) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
     return tuple(layers)
 
 
+def fingerprint_spec() -> dict:
+    return {"type": "Morgan bit vector", "radius": 2, "bits": 1024, "chirality": True}
+
+
 def score(molecules: dict[str, Chem.Mol]) -> tuple[dict[str, float | str], dict]:
     """Fingerprint each distinct nominated form once, then run the released network in batch."""
     from rdkit import rdBase
@@ -111,5 +115,5 @@ def score(molecules: dict[str, Chem.Mol]) -> tuple[dict[str, float | str], dict]
         "device": "cpu",
         "rdkit": rdBase.rdkitVersion,
         "numpy": np.__version__,
-        "fingerprint": {"type": "Morgan bit vector", "radius": 2, "bits": 1024, "chirality": True},
+        "fingerprint": fingerprint_spec(),
     }

@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import math
 import re
 import statistics
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from datetime import timedelta
 from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .catalogue_screen import CatalogueScreen, InputError, local_file
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from pandas import DataFrame
 
 
 def _table(directory: Path, manifest: dict, field: str, required: Sequence[str]) -> Iterator[dict[str, str]]:
@@ -210,6 +217,60 @@ def _copairs_inputs(directory: Path, manifest: dict) -> tuple[list[dict], list[l
     return metadata, vectors
 
 
+def _retrieval_counts(
+    paired: DataFrame, meta: DataFrame, similarity: Callable[[ndarray], ndarray],
+) -> tuple[int, int]:
+    """Use the same cosine ranking keys as copairs 0.6.0, before its positive-first tie break."""
+    import numpy as np
+
+    plates = meta["plate_id"].to_numpy()
+    labels = meta["candidate_id"].to_numpy()
+    perfect = tied = 0
+    for row in paired.itertuples():
+        i = row.Index
+        others = np.flatnonzero(plates != plates[i])
+        same = labels[others] == labels[i]
+        if len(others) != row.n_total_pairs or same.sum() != row.n_pos_pairs:
+            raise InputError("The ranked profiles do not match the cross-plate comparisons.")
+        # The package ranks float32 (1 - similarity), not unrounded dot products.
+        keys = np.float32(1) - similarity(np.column_stack((np.full_like(others, i), others)))
+        if not np.isfinite(keys).all():
+            raise InputError("A cross-plate similarity was not finite.")
+        repeats, comparisons = keys[same], keys[~same]
+        if repeats.max() < comparisons.min():
+            perfect += 1
+        elif np.intersect1d(repeats, comparisons).size:
+            tied += 1
+    return perfect, tied
+
+
+def copairs_values(report: Mapping) -> dict:
+    """Validate the original, unrounded retrieval measurements before a decision or history projection."""
+    condition = report.get("condition_id")
+    if (report.get("distance") != "cosine" or report.get("tool_version") != "0.6.0"
+            or not isinstance(condition, str) or not condition.strip() or len(condition) > 256):
+        return {}
+    counts = ("candidate_profiles", "scored_candidate_profiles", "comparison_profiles", "feature_count",
+              "perfect_profiles", "tied_profiles")
+    if any(type(report.get(k)) is not int for k in counts):
+        return {}
+    total, scored, other, features, perfect, tied = (report[k] for k in counts)
+    if not (1 <= scored <= total and total >= 2 and other > 0 and total + other <= 1024
+            and 1 <= features <= 512 and 0 <= tied <= scored and 0 <= perfect <= scored - tied):
+        return {}
+    values = report.get("profile_average_precisions")
+    mean = report.get("mean_average_precision")
+    if (not isinstance(values, list) or len(values) != scored
+            or any(type(x) not in (float, int) or not 0 < x <= 1 for x in values)
+            or type(mean) not in (float, int) or mean != statistics.mean(values)
+            or not perfect <= values.count(1) <= perfect + tied
+            or report.get("status") != ("reported" if scored == total else "partial")):
+        return {}
+    return {k: report[k] for k in (
+        *counts, "condition_id", "distance", "tool_version", "profile_average_precisions", "mean_average_precision",
+    )}
+
+
 def copairs(directory: Path, manifest: dict) -> dict:
     """Calculate cross-plate replicate retrieval at one specified assay condition."""
     import numpy as np
@@ -223,9 +284,10 @@ def copairs(directory: Path, manifest: dict) -> dict:
     target = meta[meta["candidate_id"] == manifest["candidate_id"]]
     matrix = np.asarray(vectors)
     try:
-        scored = profile_map.average_precision(
+        scored, pairs = profile_map.average_precision(
             meta, matrix, pos_sameby=["candidate_id"], pos_diffby=["plate_id"],
             neg_sameby=[], neg_diffby=["candidate_id", "plate_id"], distance="cosine", progress_bar=False,
+            return_pairs=True,
         )
     except UnpairedException:
         raise InputError("The selected condition has no usable cross-plate comparison pairs.") from None
@@ -234,10 +296,13 @@ def copairs(directory: Path, manifest: dict) -> dict:
     values = [_number(v) for v in paired["average_precision"]]
     if not values or any(not 0 <= v <= 1 for v in values):
         raise InputError("No valid candidate retrieval score with both replicate and comparison pairs.")
+    perfect, tied = _retrieval_counts(paired, meta, pairs["similarity"])
     return {
         "status": "reported" if len(values) == len(target) else "partial", "condition_id": condition,
         "candidate_profiles": len(target), "scored_candidate_profiles": len(values),
         "comparison_profiles": len(meta) - len(target), "feature_count": len(features),
+        "profile_average_precisions": values, "perfect_profiles": perfect, "tied_profiles": tied,
+        "profiles_sha256": hashlib.sha256(local_file(directory, manifest["profiles_file"]).read_bytes()).hexdigest(),
         "mean_average_precision": statistics.mean(values), "distance": "cosine", "tool_version": version("copairs"),
     }
 
@@ -254,7 +319,7 @@ def _thunor_settings(directory: Path, manifest: dict) -> None:
         raise InputError("Supply the exact drug1 label of the zero-dose controls.")
 
 
-def _thunor_inputs(directory: Path, manifest: dict) -> tuple[io.StringIO, dict[str, int], list[int]]:
+def _thunor_inputs(directory: Path, manifest: dict) -> tuple[io.StringIO, dict[str, dict[str, int]], str]:
     """Validate the selected wells and controls without fitting growth rates."""
     _thunor_settings(directory, manifest)
     plate, line = manifest["plate_id"], manifest["cell_line"]
@@ -264,13 +329,13 @@ def _thunor_inputs(directory: Path, manifest: dict) -> tuple[io.StringIO, dict[s
     writer.writeheader()
     identities, timepoints = {}, {}
     control_labels = set()
-    counts = {"treated": 0, "control": 0}
+    wells: dict[str, dict[str, int]] = {"treated": {}, "control": {}}
     for row in _table(directory, manifest, "counts_file", _COUNTS_COLUMNS):
         if row["upid"] != plate:
             continue
-        match = re.fullmatch(r"([A-Za-z]{1,2})0*([1-9][0-9]{0,2})", row["well"])
+        match = re.fullmatch(r"([A-Pa-p])0*([1-9]|1[0-9]|2[0-4])", row["well"])
         if not match:
-            raise InputError("Use a Vanderbilt HTS alphanumeric well position.")
+            raise InputError("Use a Vanderbilt HTS well position within the 16 by 24 plate.")
         well = row["well"] = match[1].upper() + match[2]
         concentration = _number(row["drug1.conc"])
         identity = (row["cell.line"], row["drug1"], concentration, row["drug1.units"])
@@ -291,25 +356,106 @@ def _thunor_inputs(directory: Path, manifest: dict) -> tuple[io.StringIO, dict[s
             continue
         if row["drug1.units"] != "M":
             raise InputError("Use Vanderbilt HTS molar (M) units for selected wells.")
-        if any(value and key.startswith("drug") and key.endswith(".conc") and key != "drug1.conc"
-               and _number(value) != 0 for key, value in row.items()):
-            raise InputError("Select single-agent treated wells and zero-dose controls.")
+        for key, value in row.items():
+            if key in {"time.units", "time.unit", "time_units", "time_unit"} and value.strip().lower() not in {
+                "", "h", "hr", "hrs", "hour", "hours",
+            }:
+                raise InputError("Thunor time values must be in hours.")
+            if (key.startswith("drug") and key.endswith(".conc") and key != "drug1.conc"
+                    and value and _number(value) != 0):
+                raise InputError("Select single-agent treated wells and zero-dose controls.")
+            if key != "drug1" and re.fullmatch(r"drug[0-9]+", key) and value.strip() and not row.get(key + ".conc"):
+                raise InputError("A second named treatment is missing its concentration.")
         time = _number(row["time"])
         if time < 0 or _number(row["cell.count"]) <= 0:
             raise InputError("DIP rates need positive cell counts at nonnegative times in hours.")
-        times = timepoints.setdefault(well, set())
-        if time in times:
+        # Match Thunor's microsecond precision before checking for duplicates.
+        try:
+            instant = timedelta(hours=time)
+        except OverflowError:
+            raise InputError("Time exceeds the supported measurement range.") from None
+        times = timepoints.setdefault(well, {})
+        if instant in times:
             raise InputError("Duplicate measurement for the same plate, well and time.")
-        times.add(time)
+        times[instant] = {key: row[key] for key in _COUNTS_COLUMNS}
         if len(times) > 512 or len(timepoints) > 384:
             raise InputError("Supply up to 384 selected wells with at most 512 time points per well.")
-        if len(times) == 1:
-            counts["control" if concentration == 0 else "treated"] += 1
-        writer.writerow(row)
-    if not all(counts.values()) or any(len(t) < 2 for t in timepoints.values()):
+        wells["control" if concentration == 0 else "treated"][well] = len(times)
+    if not all(wells.values()) or any(len(t) < 2 for t in timepoints.values()):
         raise InputError("Need a treated well and a matched zero-dose control with repeated counts for each.")
+    # The treated fit can discard an initial segment. Always supply chronological readings.
+    for well in sorted(timepoints):
+        writer.writerows(timepoints[well][t] for t in sorted(timepoints[well]))
     raw.seek(0)
-    return raw, counts, [len(times) for times in timepoints.values()]
+    return raw, wells, control_labels.pop()
+
+
+def _thunor_rates(frame: DataFrame | None, group: str, manifest: dict, wells: dict[str, int]) -> dict[str, float]:
+    """A rate belongs to one selected well. A matching number of returned rows alone is insufficient."""
+    from thunor.io import PlateMap
+
+    plate = manifest["plate_id"]
+    layout = PlateMap(width=24, height=16)
+    wanted = {f"{plate}__{layout.well_name_to_id(w)}": w for w in wells}
+    rates = {}
+    for row in (() if frame is None else frame.reset_index().to_dict("records")):
+        well = wanted.pop(row.get("well_id"), None)
+        if (well is None or row.get("plate") != plate or row.get("cell_line") != manifest["cell_line"]):
+            raise InputError("A fitted well does not match the selected plate, group and cell line.")
+        if group == "treated":
+            dose = row.get("dose")
+            if (row.get("drug") != (manifest["candidate_id"],) or row.get("well_num") != layout.well_name_to_id(well)
+                    or not isinstance(dose, tuple) or len(dose) != 1
+                    or not math.isclose(_number(dose[0]), float(manifest["concentration_molar"]), rel_tol=1e-14)):
+                raise InputError("The fitted treatment or concentration does not match the selected well.")
+        rate = row.get("dip_rate")
+        if type(rate) in (float, int) and math.isfinite(rate):
+            rates[well] = rate
+    if not rates:
+        raise InputError(f"Thunor did not return valid {group} well rates.")
+    return rates
+
+
+def thunor_values(report: Mapping) -> dict:
+    """Reconstruct the two matched medians from the saved per-well observations."""
+    if report.get("tool_version") != "0.3.3":
+        return {}
+    for key in ("plate_id", "cell_line", "control_label"):
+        text = report.get(key)
+        if (not isinstance(text, str) or len(text) > 256 or not text.isprintable()
+                or (key != "control_label" and not text.strip())):
+            return {}
+    dose = report.get("concentration_molar")
+    if type(dose) not in (float, int) or not 0 < dose < math.inf:
+        return {}
+    fields = ["plate_id", "cell_line", "control_label", "concentration_molar", "tool_version",
+              "timepoints_per_well_range", "two_timepoint_wells"]
+    lengths = {}
+    complete = True
+    for group in ("treated", "control"):
+        names = [f"{group}_{k}" for k in (
+            "wells", "fitted_wells", "timepoints", "well_rates", "median_doublings_per_hour",
+        )]
+        total, fitted, times, rates, median = (report.get(k) for k in names)
+        if (type(total) is not int or type(fitted) is not int or not 1 <= fitted <= total <= 384
+                or not isinstance(times, dict) or len(times) != total or lengths.keys() & times.keys()
+                or any(not isinstance(w, str) or not re.fullmatch(r"[A-P](?:[1-9]|1[0-9]|2[0-4])", w)
+                       or type(t) is not int or not 2 <= t <= 512 for w, t in times.items())
+                or not isinstance(rates, dict) or len(rates) != fitted or not rates.keys() <= times.keys()
+                or any(type(r) not in (float, int) or not -math.inf < r < math.inf for r in rates.values())
+                or type(median) not in (float, int) or not -math.inf < median < math.inf
+                or median != statistics.median(rates.values())):
+            return {}
+        fields.extend(names)
+        lengths.update(times)
+        complete &= fitted == total
+    span = report.get("timepoints_per_well_range")
+    if (span != [min(lengths.values()), max(lengths.values())] or any(type(v) is not int for v in span)
+            or type(report.get("two_timepoint_wells")) is not int
+            or report["two_timepoint_wells"] != sum(t == 2 for t in lengths.values())
+            or report.get("status") != ("reported" if complete else "partial")):
+        return {}
+    return {k: report[k] for k in fields}
 
 
 def thunor(directory: Path, manifest: dict) -> dict:
@@ -317,7 +463,8 @@ def thunor(directory: Path, manifest: dict) -> dict:
     from thunor.dip import dip_rates
     from thunor.io import PlateFileParseException, read_vanderbilt_hts
 
-    raw, counts, lengths = _thunor_inputs(directory, manifest)
+    raw, wells, label = _thunor_inputs(directory, manifest)
+    lengths = [t for group in wells.values() for t in group.values()]
     plate, line = manifest["plate_id"], manifest["cell_line"]
     dose = float(manifest["concentration_molar"])
     try:
@@ -327,17 +474,18 @@ def thunor(directory: Path, manifest: dict) -> dict:
     output = {
         "status": "reported", "cell_line": line, "plate_id": plate, "concentration_molar": dose,
         "timepoints_per_well_range": [min(lengths), max(lengths)], "two_timepoint_wells": lengths.count(2),
-        "tool_version": version("thunor"),
+        "tool_version": version("thunor"), "control_label": label,
+        "counts_sha256": hashlib.sha256(local_file(directory, manifest["counts_file"]).read_bytes()).hexdigest(),
     }
     for group, frame in (("treated", treated), ("control", controls)):
-        rates = [] if frame is None else [float(v) for v in frame["dip_rate"].dropna() if math.isfinite(v)]
-        if not rates or len(rates) > counts[group]:
-            raise InputError(f"Thunor did not return valid {group} well rates.")
-        if len(rates) != counts[group]:
+        rates = _thunor_rates(frame, group, manifest, wells[group])
+        if len(rates) != len(wells[group]):
             output["status"] = "partial"
-        output[f"{group}_wells"] = counts[group]
+        output[f"{group}_wells"] = len(wells[group])
         output[f"{group}_fitted_wells"] = len(rates)
-        output[f"{group}_median_doublings_per_hour"] = statistics.median(rates)
+        output[f"{group}_timepoints"] = wells[group]
+        output[f"{group}_well_rates"] = rates
+        output[f"{group}_median_doublings_per_hour"] = statistics.median(rates.values())
     return output
 
 

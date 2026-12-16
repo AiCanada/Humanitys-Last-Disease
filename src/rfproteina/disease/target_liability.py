@@ -97,8 +97,9 @@ _STRING_NETWORK = "physical"
 #: protein at a time. ``target_taxon`` keeps it to human paralogs.
 _COMPARA = (
     "https://rest.ensembl.org/homology/symbol/homo_sapiens/"
-    "{gene}?type=paralogues;content-type=application/json;target_taxon=" + _HUMAN
+    "{gene}?type=paralogues;content-type=application/json;target_taxon=" + _HUMAN + ";sequence=none;cigar_line=0"
 )
+_GENE_LOOKUP = "https://rest.ensembl.org/lookup/symbol/homo_sapiens/{gene}?content-type=application/json"
 #: Compara returns every paralog its gene trees hold, at any identity, and most
 #: of them are not a cross-reactivity question: ERBB2 has 53 paralogs whose
 #: median identity is 17.4 per cent. A count is therefore an evolutionary
@@ -333,6 +334,9 @@ def _compara_record(singleton: dict[str, object], read: ReadJson, accession: str
         return singleton
     try:
         examined, scored = _compara_paralogs(read, gene)
+    except _AmbiguousComparaGeneError:
+        singleton["compara_blocker"] = "compara_gene_ambiguous"
+        return singleton
     except LookupMissError:
         singleton["compara_blocker"] = "gene_not_in_compara"
         return singleton
@@ -393,6 +397,32 @@ def _primary_symbol(read: ReadJson, accession: str) -> str | None:
     return _gene_symbol(results[0]) or None
 
 
+class _AmbiguousComparaGeneError(ValueError):
+    """More than one gene tree was returned and the intended tree could not be verified."""
+
+
+def _resolve_compara_tree(read: ReadJson, gene: str, trees: list) -> dict:
+    """Disambiguate symbol aliases by the stable ID of the exact human gene."""
+    try:
+        record = read(_GENE_LOOKUP.format(gene=_quote(gene)))
+    except (LookupMissError, *_UNAVAILABLE) as error:
+        raise _AmbiguousComparaGeneError(gene) from error
+    if (not isinstance(record, dict) or record.get("species") != "homo_sapiens"
+            or record.get("object_type") != "Gene" or record.get("display_name") != gene
+            or record.get("db_type") != "core" or not isinstance(record.get("id"), str)
+            or not re.fullmatch(r"ENSG[0-9]{11}", record["id"])):
+        raise _AmbiguousComparaGeneError(gene)
+    gene_id = record["id"]
+    matches = [tree for tree in trees if isinstance(tree, dict) and tree.get("id") == gene_id]
+    if len(matches) != 1 or not isinstance(matches[0].get("homologies"), list):
+        raise _AmbiguousComparaGeneError(gene)
+    for pair in matches[0]["homologies"]:
+        source = pair.get("source") if isinstance(pair, dict) else None
+        if not isinstance(source, dict) or source.get("id") != gene_id:
+            raise _AmbiguousComparaGeneError(gene)
+    return matches[0]
+
+
 def _compara_paralogs(read: ReadJson, gene: str) -> tuple[int, list[tuple[float, str]]]:
     """How many paralogs Compara holds for a gene, and their identities.
 
@@ -406,8 +436,9 @@ def _compara_paralogs(read: ReadJson, gene: str) -> tuple[int, list[tuple[float,
     if not isinstance(data, list) or not data:
         # No gene tree for this symbol. Not the same as no paralogs.
         raise LookupMissError(gene)
-    first = data[0]
-    homologies = first.get("homologies") if isinstance(first, dict) else None
+    # ALB can return two distinct IDs in either order, including an empty tree.
+    tree = data[0] if len(data) == 1 else _resolve_compara_tree(read, gene, data)
+    homologies = tree.get("homologies") if isinstance(tree, dict) else None
     if not isinstance(homologies, list):
         raise ValueError("Compara returned no homologies list")
     scored: list[tuple[float, str]] = []

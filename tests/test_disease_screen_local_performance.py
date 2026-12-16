@@ -84,12 +84,13 @@ def test_stored_readings_and_uninstalled_producers_never_probe_local_bundle(monk
 
 
 def test_selected_results_capture_run_start_evidence_even_if_a_model_disappears(tmp_path, monkeypatch):
-    root = _bundle(tmp_path, monkeypatch, "forest", {"bsep": _score("bsep", "forest", 0.42)})
+    root = _bundle(tmp_path, monkeypatch, "chemprop", {"bsep": _score("bsep", "chemprop", 0.42)})
     (tmp_path / "generation.json").write_text('{"binder_kind":"ligand"}')
     (tmp_path / "ligand_candidates.tsv").write_text("candidate_id\tsmiles\ncompound\tCCO\n")
     monkeypatch.setenv("RFD4_MCP_ROOTS", str(tmp_path))
     monkeypatch.setattr(screen_selection, "installations", lambda keys: dict.fromkeys(keys, True))
-    expected = screen_performance.for_method("bindingdb_forest", "compute")
+    assert "bindingdb_forest" not in screen_selection.METHOD_IDS
+    expected = screen_performance.for_method("bindingdb_chemprop", "compute")
 
     def remove_model_on_first_screen(line):
         if line.startswith("Running RDKit"):
@@ -97,20 +98,22 @@ def test_selected_results_capture_run_start_evidence_even_if_a_model_disappears(
 
     request = {
         "directory": str(tmp_path),
-        "methods": ["ligand_alerts", "bindingdb_forest", "molprobity_geometry"],
+        "methods": ["ligand_alerts", "bindingdb_chemprop", "molprobity_geometry"],
         "include_performance": True,
     }
+    with pytest.raises(ValueError, match="Retired screening methods.*bindingdb_forest"):
+        mcp_api.call_tool("run_selected_screens", {**request, "methods": ["bindingdb_forest"]})
     reply = mcp_api.call_tool("run_selected_screens", request, on_line=remove_model_on_first_screen)
     rows = {row["id"]: row for row in reply["results"]}
     assert set(rows) == set(request["methods"]) and all(row["performance"]["basis"] for row in rows.values())
     assert rows["ligand_alerts"]["status"] == "reported"
     assert rows["molprobity_geometry"]["status"] == "inapplicable"
-    assert rows["bindingdb_forest"]["status"] == "untested"
-    assert rows["bindingdb_forest"]["performance"] == expected and "BSEP 0.42" in expected["summary"]
-    assert screen_performance.for_method("bindingdb_forest", "compute")["status"] == "not_verified"
+    assert rows["bindingdb_chemprop"]["status"] == "untested"
+    assert rows["bindingdb_chemprop"]["performance"] == expected and "BSEP 0.42" in expected["summary"]
+    assert screen_performance.for_method("bindingdb_chemprop", "compute")["status"] == "not_verified"
     tool = next(t for t in load_mcp_server()._TOOLS if t["name"] == "run_selected_screens")
     jsonschema.validate(request, tool["inputSchema"])
     jsonschema.validate(reply, tool["outputSchema"])
-    del rows["bindingdb_forest"]["performance"]["basis"]
+    del rows["bindingdb_chemprop"]["performance"]["basis"]
     with pytest.raises(jsonschema.ValidationError, match="basis"):
         jsonschema.validate(reply, tool["outputSchema"])

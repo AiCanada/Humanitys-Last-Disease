@@ -16,13 +16,72 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from rfproteina.disease.catalogue_screen import InputError
+from rfproteina.disease.catalogue_screen import InputError, _unique_keys
+from rfproteina.disease.screen_retirement import RETIRED_METHOD_IDS
 
 LIGANDS = ("ligand_candidates.tsv", "ligand_smiles.txt")
 INTERFERENCE = ("firefly", "nano", "redox", "thiol", "ampc", "cruzain")
 CARCPNU_ORGANS = ("liver", "lung", "stomach", "breast")
 CARCPNU_SEEDS = tuple(str(i) for i in range(42, 47))
 MAX_RESULTS_BYTES = 8 * 1024 * 1024
+FLPS_NATIVE_CASES = 8
+FLPS_LINES = {
+    "YEAST.9130": 64157, "YEAST.9406": 375, "YEAST.9298": 308993,
+    "YEAST.9490": 56649, "human.promoters.9455": 126201,
+}
+# The installed executable lives outside the source checkout. Pin it and both
+# reference distributions to the exact files checked for this release.
+FLPS_ASSET_SHA256 = {
+    "fLPS2programs/bin/linux/fLPS2": "cb4d4f85556f1a84b35520dfe1a5b68cfb39dbefeaac8f599213600341e808b5",
+    "source/fLPS2programs.tar.gz": "75750a82094d9c40ba26cf483b2315b3a91da5031b0bc6315c296da6cc0388b8",
+    "source/fLPS2examples.zip": "3b66c044b0811f415933c115daf8e2c05eb97119ec5d9ea68db2b80b92a82fa4",
+    "fLPS2examples.tar.gz": "75690eed3ff5c6692ea1ac747aca34d460bb9e5c84bc7d1b7504823a63195438",
+}
+FLPS_REFERENCE_SHA256 = {
+    "YEAST.9130": "4e536e9d2c95d8cf33ccb2ac98654b2ed4a9e52c918cf9f485138a56a87620bf",
+    "YEAST.9406": "bf229d6a5cf0c1cc322c57076462e94aef7710cb64611d11c3015b50eadcaa4f",
+    "YEAST.9298": "0a1803f889045ffe176c9784635ce9efe4ed68787bf6c34be0c934fbfb6819b4",
+    "YEAST.9490": "c02bea42c979ddf8bb4ca1b34cde8a78c4a77ec6bb2cff90bdb70d6aa8754a23",
+    "human.promoters.9455": "4eeac82e52553797b90e61b7eb8adfa789081ab8ea74ec36ce9d811d3c64c022",
+}
+
+
+def matches_flps_release(files: object) -> bool:
+    """Require all five ordered comparisons. Equal lengths alone cannot override a first difference."""
+    return (
+        isinstance(files, dict)
+        and files == {name: {"expected": lines, "observed": lines} for name, lines in FLPS_LINES.items()}
+        and all(type(count) is int for check in files.values() for count in check.values())
+    )
+
+
+def matches_flps_record(record: dict) -> bool:
+    """Require agreement between ordered comparisons, raw file identities and line diagnostics."""
+    diagnostics = record.get("reference_diagnostics")
+    if (not matches_flps_release(record.get("reference_files")) or not isinstance(diagnostics, dict)
+            or diagnostics.keys() != FLPS_REFERENCE_SHA256.keys()):
+        return False
+    for name, digest in FLPS_REFERENCE_SHA256.items():
+        entry = diagnostics[name]
+        if not isinstance(entry, dict) or entry.get("reference_sha256") != digest:
+            return False
+        output = entry.get("output_sha256")
+        if not isinstance(output, str) or not re.fullmatch(r"[0-9a-f]{64}", output):
+            return False
+        counts = {"missing_lines", "extra_lines"}
+        if name == "YEAST.9490":
+            counts.update(("changed_header_lines", "other_changed_lines"))
+        fields = counts | {"reference_sha256", "output_sha256", "reordered_only"}
+        if output != digest:
+            # Only the worker's direct comparison of the two complete line lists
+            # can attest to an otherwise identical file with different line endings.
+            if entry.get("line_endings_only") is not True:
+                return False
+            fields.add("line_endings_only")
+        if (entry.keys() != fields or entry["reordered_only"] is not False
+                or any(type(entry[k]) is not int or entry[k] != 0 for k in counts)):
+            return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -177,6 +236,8 @@ class LocalScreen:
         if self.blocked or not self.revision or not os.access(self.python, os.X_OK):
             raise InputError(self.requirement)
         files = {name: file_hash(self.root / name) for name in (*self.assets, "environment.lock")}
+        if self.key == "flps" and any(files.get(name) != sha for name, sha in FLPS_ASSET_SHA256.items()):
+            raise InputError("The installed fLPS program or reference files differ from the pinned release.")
         files["worker"] = file_hash(self.worker)
         files["python"] = file_hash(self.python)
         files["adapter"] = file_hash(Path(__file__))
@@ -197,7 +258,15 @@ class LocalScreen:
         if self.blocked:
             return False
         try:
-            record = json.loads(read_regular(self.root / "verified.json", 65536, "verification", ValueError))
+            raw = read_regular(self.root / "verified.json", 65536, "verification", ValueError)
+            record = json.loads(raw, object_pairs_hook=_unique_keys)
+            if self.key == "flps" and not (
+                isinstance(record, dict) and "blocker" not in record and "native_cases_matched" not in record
+                and record.get("comparisons") == FLPS_NATIVE_CASES
+                and record.get("history_replay") is True
+                and matches_flps_record(record)
+            ):
+                return False
             return (isinstance(record, dict) and record.get("status") == "verified"
                     and type(record.get("comparisons")) is int and record["comparisons"] > 0
                     and record.get("identity") == self.identity())
@@ -327,12 +396,14 @@ class LocalScreen:
         return False
 
     def run(self, directory: Path, candidate: str | None) -> dict:
-        from rfproteina.disease import corpus_provenance
+        from rfproteina.disease import corpus_provenance, screen_retirement
 
         receipt = {"method": self.key, "operation": self.operation, "model": self.model,
                    "limitation": self.limitation, "corpus_provenance": corpus_provenance.declare(self.key)}
         if candidate is not None:
             receipt["candidate_id"] = candidate
+        if self.key in screen_retirement.RETIRED_METHOD_IDS:
+            return {**receipt, "status": "untested", "blocker": self.blocked or screen_retirement.RETIRED_NO_SIGNAL}
         try:
             rows = self.inputs(directory, candidate)
             if not self.installed():
@@ -392,7 +463,7 @@ def valid_annotations(values: dict) -> bool:
                     and re.fullmatch(r"\{[A-Z,]+\}", r["signature"]) for r in regions))
 
 
-SCREENS = (
+_PROVIDERS = (
     LocalScreen(
         "bbbscope", "BBBScope", ("ligand",),
         "Estimate blood-brain barrier permeability and check similarity to the training molecules.",
@@ -407,8 +478,7 @@ SCREENS = (
         "flps", "fLPS 2.0", ("protein", "peptide", "nucleic"),
         "Locate compositionally biased intervals in a protein or DNA chain.",
         "fLPS 2.0 default windows", "158f85624ffd3df856f5b953c9bc860bbc52b9a6",
-        ("fLPS2programs/bin/linux/fLPS2", "source/fLPS2programs.tar.gz", "source/fLPS2examples.zip",
-         "fLPS2examples.tar.gz"),
+        tuple(FLPS_ASSET_SHA256),
         ("length", "regions", "annotations"),
         "An enriched region describes sequence composition. Its effect on function requires separate evidence.",
         "https://github.com/pmharrison/flps2",
@@ -502,4 +572,6 @@ SCREENS = (
         "https://github.com/EBjerrum/pICalculax",
     ),
 )
-BY_KEY = {screen.key: screen for screen in SCREENS}
+# BY_KEY includes archival providers used to validate previously saved receipts.
+BY_KEY = {screen.key: screen for screen in _PROVIDERS}
+SCREENS = tuple(screen for screen in _PROVIDERS if screen.key not in RETIRED_METHOD_IDS)

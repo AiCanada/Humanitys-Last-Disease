@@ -307,13 +307,12 @@ def _provider(name: str) -> bool:
         return offtarget.mmseqs_available() and (
             _configured_file("HUMAN_PROTEOME") or tables.downloaded_proteome() is not None
         )
-    if name in {"bindingdb", "bindingdb_fingerprint"}:
+    if name == "bindingdb":
         try:
             subset = ligand_regressor.default_subset()
         except ligand_regressor.RegressorCorpusError:
             return False
-        required = ligand_safety._BINDINGDB_NEEDED + (("smiles",) if name == "bindingdb_fingerprint" else ())
-        return _modules("rdkit") and _table_available(subset, required)
+        return _modules("rdkit") and _table_available(subset, ligand_safety._BINDINGDB_NEEDED)
     if name == "gtopdb":
         data = os.environ.get("DATA_PATH")
         return bool(data and _modules("rdkit") and _table_available(
@@ -518,6 +517,68 @@ class Evidence:
             result["candidate_scope_unverified"] = True
         if include_values:
             result.update(observations=observations, omitted_observations=total - len(observations))
+        if (include_values and count
+                and source.key in ("contact_surface", "dockq", "fnat", "mmseqs", "uniref", "ensembl_paralog")):
+            from rfproteina.disease import (
+                contact_surface_review,
+                dockq_review,
+                ensembl_review,
+                fnat_review,
+                mmseqs_review,
+                uniref_review,
+            )
+
+            reviewer = {
+                "dockq": dockq_review, "fnat": fnat_review, "uniref": uniref_review, "ensembl_paralog": ensembl_review,
+                "mmseqs": mmseqs_review, "contact_surface": contact_surface_review,
+            }[source.key]
+            archive = self.directory / reviewer.ARCHIVE
+            if archive.exists() or archive.is_symlink():
+                result.update(reviewer.review(self.directory, result, self.example))
+        if source.key == "alchemlyb" and include_values and count:
+            from rfproteina.disease import alchemtest_review
+
+            archive = self.directory / alchemtest_review.ARCHIVE
+            if archive.exists() or archive.is_symlink():
+                result.update(alchemtest_review.review(self.directory, result, self.example))
+        if source.key == "cath_s95" and include_values and count:
+            from rfproteina.disease import cath_s95_review
+
+            archive = self.directory / cath_s95_review.ARCHIVE
+            if archive.exists() or archive.is_symlink():
+                result.update(cath_s95_review.review(self.directory, result, self.example))
+        if source.key == "gearnet" and include_values and count:
+            from rfproteina.disease import gearnet_review
+
+            archive = self.directory / gearnet_review.ARCHIVE
+            if archive.exists() or archive.is_symlink():
+                result.update(gearnet_review.review(self.directory, result, self.example))
+        if source.key == "plasma_fold" and include_values and count:
+            from rfproteina.disease import plasma_fold_review
+
+            archive = self.directory / plasma_fold_review.ARCHIVE
+            if archive.exists() or archive.is_symlink():
+                result.update(plasma_fold_review.review(self.directory, result, self.example))
+        if source.key == "foldseek_search" and include_values and count:
+            from rfproteina.disease import foldseek_tm_review
+
+            archive = self.directory / foldseek_tm_review.ARCHIVE
+            if archive.exists() or archive.is_symlink():
+                result.update(foldseek_tm_review.review(self.directory, result, self.example))
+        if source.key == "bindingdb_chemprop" and include_values and count:
+            from rfproteina.disease import chemprop_review
+
+            archive = self.directory / chemprop_review.ARCHIVE
+            if archive.exists() or archive.is_symlink():
+                result.update(chemprop_review.review(self.directory, result, self.example))
+        if source.key == "bayesherg" and include_values and count:
+            from rfproteina.disease import bayesherg_review
+
+            archive = self.directory / bayesherg_review.ARCHIVE
+            if archive.exists() or archive.is_symlink() or any(
+                isinstance(row, dict) and ("source_sha256" in row or "structure_sha256" in row) for row in raw
+            ):
+                result.update(bayesherg_review.review(self.directory, result, self.example))
         if source.key == "chembl_panel" and (review := self._chembl_review) is not None:
             if "export_blocker" in review:
                 result.update(review)

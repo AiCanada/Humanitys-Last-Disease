@@ -233,6 +233,39 @@ def test_screen_rows_preserve_method_units_and_skip_private_data(tmp_path):
     assert all(term not in str(rows) for term in ("private", "8888", "9999"))
 
 
+@pytest.mark.parametrize(
+    ("endpoint", "value"),
+    [("ca_rmsd", 0.0), ("ca_rmsd", 2.6275938580511138e-06), ("ca_rmsd_to_input.rmsd", 1.3765298717771657e-05)],
+)
+def test_saved_ca_rmsd_keeps_full_precision_in_both_report_rows(tmp_path, endpoint, value):
+    _sample(tmp_path, "one")
+    _json(
+        tmp_path / "screen.json",
+        {
+            "call": "untested",
+            "samples": [{"example_id": "one", "ca_rmsd": value, "sequence_identity": 0.123456789}],
+            "method_selection": {
+                "selected": ["ca_rmsd"],
+                "recorded_evidence": {
+                    "ca_rmsd": {
+                        "status": "recorded",
+                        "observations": [{"candidate_id": "one", "endpoint": endpoint, "value": value}],
+                    }
+                },
+            },
+        },
+    )
+    (run,) = build_generation_report(None, [RunInput(tmp_path)]).runs
+    sample = [row for row in run.readings if row.scope == "Sample 1"]
+    (evaluation,) = [row for row in sample if row.method == "Evaluation"]
+    (observation,) = [row for row in sample if row.method == "Recorded / ca_rmsd"]
+    assert f"ca_rmsd = {value}" in evaluation.details
+    assert "sequence_identity = 0.12345679" in evaluation.details
+    assert f"value = {value}" in observation.details
+    assert evaluation.outcome == observation.outcome == "Recorded"
+    assert all(row.outcome not in {"pass", "fail"} for row in sample)
+
+
 def test_legacy_and_mixed_archives_keep_results_at_their_recorded_scope(tmp_path):
     inputs = []
     for index in range(2):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from numbers import Real
 from pathlib import Path
@@ -153,6 +154,77 @@ def prepare(directory: Path, candidate: str | None) -> Comparison:
     )
 
 
+def _ranks(samples: list[dict]) -> dict[float, int]:
+    scores = sorted({row["scscore"] for row in samples})
+    return {value: rank for rank, value in enumerate(scores, 1)}
+
+
+def checked_samples(report: Mapping, candidate: str | None) -> list[dict]:
+    """Check saved scores and reconstruct ranks only within the original complete comparison."""
+    samples = report.get("samples")
+    size = report.get("comparison_size")
+    single = candidate is not None
+    provider = report.get("provider")
+    evidence = report.get("decision_evidence")
+    if (
+        report.get("method") != METHOD or report.get("endpoint") != ENDPOINT
+        or report.get("unit") != "SCScore" or report.get("scale") != [1, 5]
+        or any(type(v) is not int for v in report["scale"])
+        or report.get("scope") != ("candidate" if single else "comparison")
+        or report.get("candidate_scope_unverified") or "blocker" in report
+        or not isinstance(evidence, Mapping) or evidence.get("resolves_comparison", False) is not False
+        or report.get("corpus_provenance") != declare(METHOD, against=ENDPOINT)
+        or type(size) is not int or not 2 <= size <= _MAX_CANDIDATES
+        or not isinstance(samples, list) or len(samples) != (1 if single else size)
+        or type(report.get("attempted")) is not int or report["attempted"] != len(samples)
+        or type(report.get("scored")) is not int or not 0 < report["scored"] <= len(samples)
+        or not isinstance(provider, Mapping)
+        or provider.get("model") != scscore_model.MODEL or provider.get("device") != "cpu"
+        or provider.get("revision") != scscore_model.REVISION
+        or provider.get("weights_sha256") != scscore_model.SHA256
+        or provider.get("fingerprint") != scscore_model.fingerprint_spec()
+        or provider["fingerprint"]["chirality"] is not True
+    ):
+        return []
+    complete = report["scored"] == len(samples)
+    if report.get("status") != ("scored" if complete else "partial"):
+        return []
+    names = set()
+    compounds = {}
+    count = 0
+    for row in samples:
+        if not isinstance(row, dict) or row.get("method") != METHOD:
+            return []
+        name, graph = row.get("candidate_id"), row.get("compound_id")
+        if (not isinstance(name, str) or not _CANDIDATE.fullmatch(name) or name in names
+                or (single and name != candidate)):
+            return []
+        names.add(name)
+        if "comparison_rank" in row and (single or not complete):
+            return []
+        if "compound_id" in row and (
+            not isinstance(graph, str) or not re.fullmatch("smiles_sha256_[0-9a-f]{64}", graph)
+        ):
+            return []
+        value = row.get("scscore")
+        if row.get("status") == "scored":
+            if not graph or "blocker" in row or type(value) not in (int, float) or not 1 <= value <= 5:
+                return []
+            count += 1
+        elif row.get("status") != "untested" or "scscore" in row or not row.get("blocker"):
+            return []
+        if graph and compounds.setdefault(graph, value) != value:
+            return []
+    if count != report["scored"] or (not single and len(compounds) < 2):
+        return []
+    if complete and not single:
+        ranks = _ranks(samples)
+        if any(type(r.get("comparison_rank")) is not int or r["comparison_rank"] != ranks[r["scscore"]]
+               for r in samples):
+            return []
+    return samples
+
+
 def measure(directory: Path, candidate: str | None = None) -> dict:
     """Report attributed scores. Only a complete comparison receives within-group ranks."""
     samples = []
@@ -218,8 +290,7 @@ def measure(directory: Path, candidate: str | None = None) -> dict:
     if report["scored"] == len(samples):
         report["status"] = "scored"
         if candidate is None:
-            scores = sorted({row["scscore"] for row in samples})
-            ranks = {value: rank for rank, value in enumerate(scores, 1)}
+            ranks = _ranks(samples)
             for row in samples:
                 row["comparison_rank"] = ranks[row["scscore"]]
     elif report["scored"]:

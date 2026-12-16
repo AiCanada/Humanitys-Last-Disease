@@ -167,9 +167,6 @@ def test_admet_display_matches_the_installed_release_when_available():
     ("jazzy", "published_benchmark", "9.19 kJ/mol", "gas-to-water"),
     ("crest", "reference_dependent", "quick conformer search", "shapes of this one molecule"),
     ("espsim", "published_benchmark", "charge", "prealigned"),
-    ("propka", "published_benchmark", "protein residue", "Titrating that group"),
-    ("p2rank", "published_benchmark", "within 4 A of a ligand atom", "dents on a protein surface"),
-    ("openantigens", "source_evidence", "5,328", "Only a binding experiment does"),
 ])
 def test_new_screens_keep_benchmark_scope_and_experimental_application(key, status, scope, application):
     method = next(method for method in screen_selection.METHODS if method.key == key)
@@ -182,11 +179,19 @@ def test_new_screens_keep_benchmark_scope_and_experimental_application(key, stat
         assert urlsplit(evidence["source"]).scheme == "https"
 
 
-def test_retired_metfrag_benchmark_remains_available_for_historical_reports():
-    assert "metfrag" not in screen_selection.METHOD_IDS
+@pytest.mark.parametrize(("key", "status", "scope", "application"), [
+    ("metfrag", "published_benchmark", "30 of 473", "reference sample"),
+    ("propka", "published_benchmark", "protein residue", "Titrating that group"),
+    ("p2rank", "published_benchmark", "within 4 A of a ligand atom", "dents on a protein surface"),
+    ("openantigens", "source_evidence", "5,328", "Only a binding experiment does"),
+])
+def test_retired_benchmarks_remain_available_for_historical_reports(key, status, scope, application):
+    assert key in screen_retirement.RETIRED_METHOD_IDS and key not in screen_selection.METHOD_IDS
+    with pytest.raises(ValueError, match=f"Retired screening methods.*{key}"):
+        screen_selection.select((), "explicit", [key])
     for installed in (False, True):
-        evidence = screen_performance.for_method("metfrag", "compute", installed=installed)
-        assert evidence["status"] == "published_benchmark"
-        assert "30 of 473" in f"{evidence['summary']} {evidence['basis']}"
-        assert "reference sample" in evidence["interpretation"]
+        evidence = screen_performance.for_method(key, "compute", installed=installed)
+        assert evidence["status"] == status
+        assert scope in f"{evidence['summary']} {evidence['basis']}"
+        assert application in evidence["interpretation"]
         assert urlsplit(evidence["source"]).scheme == "https"

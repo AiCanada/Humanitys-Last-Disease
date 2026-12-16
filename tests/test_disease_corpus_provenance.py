@@ -88,7 +88,7 @@ def _slugs_the_package_names() -> set[str]:
     }
 
     return {
-        *catalogue_methods.BY_KEY,
+        *catalogue_methods.HISTORY_BY_KEY,
         *binder_refolds.METHODS,
         badapple2.METHOD,
         canagliflozin.METHOD,

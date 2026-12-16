@@ -12,7 +12,6 @@ installed, and say so plainly when it is not.
 Examples::
 
     python scripts/screen_extras.py interface run/binder_0.cif --binder A
-    python scripts/screen_extras.py prodigy run/complex.cif --binder H,L --target A
     python scripts/screen_extras.py ligand "CCOc1ccccc1C(=O)N"
     python scripts/screen_extras.py admet-solubility "CC(=O)Oc1ccccc1C(=O)O"
     python scripts/screen_extras.py qupkake "c1ccncc1"
@@ -30,7 +29,7 @@ import sys
 from pathlib import Path
 
 from rfproteina.disease import interface_quality, ligand_alerts, mhc_tables, synthesis
-from rfproteina.disease.prodigy import METHOD, AffinityInputError, Partners, predict_file
+from rfproteina.disease.screen_retirement import RETIRED_METHOD_IDS
 
 
 def _print(payload: object) -> int:
@@ -45,26 +44,6 @@ def _interface(args: argparse.Namespace) -> int:
     except interface_quality.InterfaceUnreadableError as error:
         return _print({"error": str(error)}) or 2
     return _print({"measured": measured.as_record(), "verdicts": interface_quality.verdicts(measured)})
-
-
-def _prodigy(args: argparse.Namespace) -> int:
-    try:
-        partners = Partners.parse(
-            {
-                "binder_chains": [chain.strip() for chain in args.binder.split(",")],
-                "target_chains": [chain.strip() for chain in args.target.split(",")],
-                "temperature_c": args.temperature_c,
-                "chain_namespace": args.chain_namespace,
-                "model_index": args.model_index,
-                "altloc": args.altloc,
-            }
-        )
-    except AffinityInputError as error:
-        _print({"method": METHOD, "status": "untested", "blocker": str(error)})
-        return 2
-    record = predict_file(Path(args.structure), partners)
-    _print(record)
-    return 0 if record["status"] == "predicted" else 2
 
 
 def _ligand(args: argparse.Namespace) -> int:
@@ -104,22 +83,6 @@ def _sygma(args: argparse.Namespace) -> int:
         result = ligand_metabolites.profile(rows, phase1=args.phase1_cycles, phase2=args.phase2_cycles)
     _print(result)
     return 0 if result["status"] == "complete" else 2
-
-
-def _cellprofiler(args: argparse.Namespace) -> int:
-    from rfproteina.disease.cellprofiler_stain import measure
-
-    result = measure(args.directory, args.candidate)
-    _print(result)
-    return 0 if result["status"] == "reported" else 2
-
-
-def _pksim(args: argparse.Namespace) -> int:
-    from rfproteina.disease.pksim import measure
-
-    result = measure(args.directory, args.candidate)
-    _print(result)
-    return 0 if result["status"] == "simulated" else 2
 
 
 def _httk(args: argparse.Namespace) -> int:
@@ -205,42 +168,10 @@ def _toxscan_handoff(args: argparse.Namespace) -> int:
     return _print(result)
 
 
-def _canagliflozin(args: argparse.Namespace) -> int:
-    from rfproteina.disease.canagliflozin import screen_run
-
-    result = screen_run(args.directory)
-    _print(result)
-    return 0 if result["status"] == "complete" else 2
-
-
-def _openantigens(args: argparse.Namespace) -> int:
-    from rfproteina.disease.openantigens import screen_run
-
-    result = screen_run(args.directory)
-    _print(result)
-    return 0 if result["status"] == "reported" else 2
-
-
 def _crest(args: argparse.Namespace) -> int:
     from rfproteina.disease.crest import screen_run
 
     result = screen_run(args.directory, args.candidate)
-    _print(result)
-    return 0 if result["status"] == "complete" else 2
-
-
-def _propka(args: argparse.Namespace) -> int:
-    from rfproteina.disease.propka import screen_run
-
-    result = screen_run(args.directory, args.candidate)
-    _print(result)
-    return 0 if result["status"] == "complete" else 2
-
-
-def _p2rank(args: argparse.Namespace) -> int:
-    from rfproteina.disease.p2rank import screen_run
-
-    result = screen_run(args.directory)
     _print(result)
     return 0 if result["status"] == "complete" else 2
 
@@ -301,7 +232,8 @@ def _synthesis(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     arguments = sys.argv[1:] if argv is None else argv
-    if arguments and arguments[0] in {"tnp", "metfrag"}:
+    aliases = {"tnp": "tnp_profile", "prodigy": "prodigy_affinity"}
+    if arguments and aliases.get(arguments[0], arguments[0]) in RETIRED_METHOD_IDS:
         parser.error(f"{arguments[0]} was retired after the no-useful-signal review. See Screening No Signal.")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -314,16 +246,6 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--target", default="", help="comma separated target chain ids, default every other chain")
     one.set_defaults(run=_interface)
 
-    affinity = sub.add_parser("prodigy", help="estimate affinity between two protein partners")
-    affinity.add_argument("structure", help="PDB or mmCIF, optionally gzip or zstd compressed")
-    affinity.add_argument("--binder", required=True, help="comma-separated binder chain identifiers")
-    affinity.add_argument("--target", required=True, help="comma-separated target chain identifiers")
-    affinity.add_argument("--temperature-c", type=float, default=25.0, help="Celsius for deriving Kd (default 25)")
-    affinity.add_argument("--chain-namespace", choices=("author", "label"), default="author")
-    affinity.add_argument("--model-index", type=int, help="one-based model ordinal for an ensemble")
-    affinity.add_argument("--altloc", help="alternate-location identifier when residues have multiple conformers")
-    affinity.set_defaults(run=_prodigy)
-
     two = sub.add_parser("ligand", help="RDKit PAINS, BRENK and NIH alerts plus drug-likeness")
     two.add_argument("smiles")
     two.set_defaults(run=_ligand)
@@ -333,20 +255,10 @@ def main(argv: list[str] | None = None) -> int:
     protonation.add_argument("--candidate", help="report only this named nomination in ligand_candidates.tsv")
     protonation.set_defaults(run=_dimorphite)
 
-    pockets = sub.add_parser("p2rank", help="rank binding pockets on an explicitly nominated protein receptor")
-    pockets.add_argument("directory", type=Path, help="run directory with p2rank.json and the nominated receptor")
-    pockets.set_defaults(run=_p2rank)
-    pka = sub.add_parser("propka", help="estimate ionizable group pKa on a nominated structure")
-    pka.add_argument("directory", type=Path, help="run directory with propka.json and the nominated PDB")
-    pka.add_argument("--candidate", help="require the manifest to name this candidate")
-    pka.set_defaults(run=_propka)
     conformers = sub.add_parser("crest", help="sample conformers of a nominated 3D ligand")
     conformers.add_argument("directory", type=Path, help="run directory with crest.json and the nominated SDF")
     conformers.add_argument("--candidate", help="require the manifest to name this candidate")
     conformers.set_defaults(run=_crest)
-    reference = sub.add_parser("canagliflozin_pbpk", help="simulate the oral canagliflozin reference control")
-    reference.add_argument("directory", type=Path, help="run directory containing canagliflozin_pbpk.json")
-    reference.set_defaults(run=_canagliflozin)
     toxicity = sub.add_parser("toxscan", help="read a saved ToxScan platform export for a nominated small molecule")
     toxicity.add_argument("directory", type=Path, help="run directory containing toxscan.json and toxscan.csv")
     toxicity.add_argument("--candidate", help="require the ToxScan nomination to match this candidate ID")
@@ -365,9 +277,6 @@ def main(argv: list[str] | None = None) -> int:
     attach.add_argument("--candidate", required=True, help="exact candidate ID in the nomination table")
     attach.add_argument("--expected-structure-sha256", help="require the structure digest from the prepared request")
     attach.set_defaults(run=_toxscan_handoff)
-    antigens = sub.add_parser("openantigens", help="review public evidence for a known human run target")
-    antigens.add_argument("directory", type=Path, help="run directory containing a target or openantigens.json")
-    antigens.set_defaults(run=_openantigens)
     organic = sub.add_parser("fastsolv", help="estimate solubility in nominated pure organic solvents")
     organic.add_argument("directory", type=Path, help="run directory with fastsolv.json and nominated solutes")
     organic.add_argument("--candidate", help="evaluate only this named candidate from ligand_candidates.tsv")
@@ -381,7 +290,9 @@ def main(argv: list[str] | None = None) -> int:
     overlap.add_argument("--candidate", help="require the manifest to name this candidate")
     overlap.set_defaults(run=_espsim)
     assay_history = sub.add_parser("badapple2", help="read historical assay evidence for nominated ligand scaffolds")
-    assay_history.add_argument("directory", type=Path, help="run directory with ligand_candidates.tsv or ligand_smiles.txt")
+    assay_history.add_argument(
+        "directory", type=Path, help="run directory with ligand_candidates.tsv or ligand_smiles.txt"
+    )
     assay_history.add_argument("--candidate", help="report only this named nomination in ligand_candidates.tsv")
     assay_history.set_defaults(run=_badapple2)
 
@@ -391,16 +302,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     complexity.add_argument("--candidate", help="report only this member of the nominated comparison")
     complexity.set_defaults(run=_scscore)
-
-    stains = sub.add_parser("cellprofiler", help="compare regional DAB staining in candidate and control images")
-    stains.add_argument("directory", type=Path, help="run directory containing cellprofiler.json and the image inputs")
-    stains.add_argument("--candidate", help="report only the named candidate's comparisons")
-    stains.set_defaults(run=_cellprofiler)
-
-    pbpk = sub.add_parser("pksim", help="simulate exposure from a prepared human small-molecule PK-Sim model")
-    pbpk.add_argument("directory", type=Path, help="run directory with the PK-Sim manifest and molecular nominations")
-    pbpk.add_argument("--candidate", help="simulate only this named candidate")
-    pbpk.set_defaults(run=_pksim)
 
     httk = sub.add_parser("httk", aliases=["epa_httk"], help="estimate adult human steady-state plasma exposure")
     httk.add_argument("directory", type=Path, help="run directory containing httk.json and ligand_candidates.tsv")

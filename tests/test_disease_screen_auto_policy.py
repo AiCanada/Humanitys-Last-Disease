@@ -113,8 +113,20 @@ def test_review_uses_selected_scope_and_rejects_mixed_sources(tmp_path):
     assert _plan(tmp_path, "ca_rmsd", kind="protein", example="sample").recommended
 
 
-@pytest.mark.parametrize("key", ["bindingdb_fingerprint", "gtopdb", "bindingdb_chemprop",
-                                 "bindingdb_forest", "bayesherg"])
+@pytest.mark.parametrize("key", ["bindingdb_fingerprint", "gtopdb", "bindingdb_forest"])
+def test_retired_lookup_cannot_be_selected_with_saved_or_fresh_inputs(tmp_path, key):
+    _candidate(tmp_path)
+    _attach(tmp_path, key, [_observation()])
+    assert key not in screen_criteria.RECORDED_REVIEWS
+    assert screen_selection.plan(tmp_path, "ligand", available={key: True}) == ()
+    (tmp_path / "ligand_candidates.tsv").write_text("candidate_id\tsmiles\nsample\tCCO\n")
+    assert screen_selection.plan(tmp_path, "ligand", available={key: True}) == ()
+    assert _plan(tmp_path, "bindingdb_exact").method.key == "bindingdb_exact"
+    with pytest.raises(ValueError, match=f"Retired screening methods.*{key}"):
+        screen_selection.execution_plan(tmp_path, "ligand", "explicit", [key])
+
+
+@pytest.mark.parametrize("key", ["bindingdb_chemprop", "bayesherg"])
 def test_fresh_operation_never_inherits_review_eligibility(tmp_path, key):
     pytest.importorskip("rdkit")
     _candidate(tmp_path)
@@ -125,15 +137,20 @@ def test_fresh_operation_never_inherits_review_eligibility(tmp_path, key):
     assert choice.method.operation != "recorded_evidence" and not choice.recommended
 
 
-def test_pmx_work_files_require_manual_selection_even_with_stored_values(tmp_path):
+def test_retired_pmx_work_files_and_stored_values_cannot_reactivate_the_reader(tmp_path):
     _candidate(tmp_path)
     _attach(tmp_path, "pmx", [_observation()])
-    assert _plan(tmp_path, "pmx").recommended
+    assert "pmx" not in screen_criteria.RECORDED_REVIEWS
+    assert screen_selection.plan(tmp_path, "ligand", available={"pmx": True}) == ()
     for name in ("report.txt", "a.dat", "b.dat"):
         (tmp_path / name).write_text("test\n")
     _manifest(tmp_path, "pmx_inputs", report="report.txt", forward="a.dat", reverse="b.dat")
-    row = _plan(tmp_path, "pmx")
-    assert row.applicable and not row.recommended and "BAR" in row.reason
+    assert screen_selection.plan(tmp_path, "ligand", available={"pmx": True}) == ()
+    with pytest.raises(ValueError, match="Retired screening methods.*pmx"):
+        screen_selection.execution_plan(tmp_path, "ligand", "explicit", ["pmx"])
+    _attach(tmp_path, "alchemlyb", [_observation()])
+    row = _plan(tmp_path, "alchemlyb")
+    assert row.applicable and row.recommended and row.method.operation == "recorded_evidence"
 
 
 def test_prepared_native_results_check_actual_candidate_rows_and_exclusions(tmp_path):

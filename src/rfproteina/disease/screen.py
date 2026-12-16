@@ -78,7 +78,6 @@ from rfproteina.disease.liability import (
 )
 from rfproteina.disease.modality import modality_phrase, modality_record
 from rfproteina.disease.oligo import NUCLEIC_LIABILITY_AXES, measure_nucleic_liability
-from rfproteina.disease.prodigy import RunAffinity
 from rfproteina.disease.provenance import code_version
 from rfproteina.disease.publish import scrub_for_upload, scrubbed_json, write_text_atomically
 from rfproteina.disease.refold import read_criteria, refold_report, row_pass_flag, trace_metric_kind
@@ -96,7 +95,6 @@ from rfproteina.disease.threshold_provenance import (
     provenance_of,
 )
 from rfproteina.disease.toxicology import measure_toxicology
-from rfproteina.disease.vina_pose import RunPoses
 from rfproteina.inference_utils.generation_plan import PLAN_FILENAME, read_requested_designs
 from rfproteina.utils.metric_thresholds import MetricThreshold
 from rfproteina.utils.metrics_files import PENDING, PRIMARY, MetricsBlocker, job_tables, verified_sources, wide_csv_rows
@@ -528,7 +526,6 @@ def screen_generation(
         delphi_psr,
         ligand_ames,
         ligand_caco2,
-        ligand_dili,
         ligand_microsomal_clearance,
         molprobity_geometry,
     )
@@ -561,19 +558,11 @@ def screen_generation(
     rows, metrics_blocker = _metrics_table(output_dir, metrics_path)
     rows = _with_refold_columns(output_dir, metrics_path, rows)
     evidence = _read_evidence(output_dir)
-    affinity = RunAffinity.configured(output_dir) if "prodigy_affinity" in active else None
-    vina = RunPoses.configured(output_dir) if "vina_pose" in active else None
-    if vina is not None and kind != "ligand" and vina.blocker is None:
-        vina.blocker = "ligand_binder_kind_required"
-    if affinity is not None and kind not in _LIABILITY_KINDS and affinity.blocker is None:
-        affinity.blocker = "protein_binder_kind_required"
     samples, chains, coverage_rows = _sample_measurements(
         output_dir,
         rows,
         chemical=kind in _LIABILITY_KINDS,
         kind=kind,
-        affinity=affinity,
-        vina=vina,
     )
     liability, class_i_scan = _apply_sequence_liability(
         output_dir,
@@ -699,10 +688,6 @@ def screen_generation(
         record["requested_designs_blocker"] = "generation_plan_unreadable"
     if selection_record is not None:
         record["method_selection"] = selection_record
-    if affinity is not None:
-        record["prodigy_affinity"] = affinity.as_record()
-    if vina is not None:
-        record["vina_pose"] = vina.as_record()
     if metrics_blocker is not None:
         # Why the per-design table yielded nothing. An empty read used to be
         # the same record as a run that was never scored, so a table refused
@@ -756,19 +741,13 @@ def screen_generation(
     # New optional screens require the selection workflow. A legacy direct call
     # must not silently acquire another model workload.
     if kind == "ligand" and selection_record is not None:
-        for provider in (ligand_ames, ligand_caco2, ligand_dili, ligand_microsomal_clearance):
+        for provider in (ligand_ames, ligand_caco2, ligand_microsomal_clearance):
             if provider.METHOD_ID in active:
                 record[provider.METHOD_ID] = provider.screen_run(output_dir)
     if kind == "protein" and selection_record is not None and delphi_psr.METHOD_ID in active:
         record[delphi_psr.METHOD_ID] = delphi_psr.screen_run(output_dir)
     if kind in ("protein", "peptide") and selection_record is not None and molprobity_geometry.METHOD_ID in active:
         record[molprobity_geometry.METHOD_ID] = molprobity_geometry.screen_run(output_dir)
-    if kind == "peptide" and selection_record is not None and peptide_rbc.METHOD_ID in active:
-        from rfproteina.disease.screen_criteria import peptide_rbc_known_candidates
-
-        record[peptide_rbc.METHOD_ID] = peptide_rbc.screen_run(
-            output_dir, known_candidates=peptide_rbc_known_candidates(output_dir),
-        )
     from rfproteina.disease import ligand_metabolites, qupkake
 
     pka = (qupkake.screen_run(output_dir, kind=kind, use_defaults=selection_record is not None)
@@ -797,7 +776,14 @@ def screen_generation(
     if mismatch is not None:
         record["job_mismatch"] = mismatch
     if selection_record is not None:
-        from rfproteina.disease import catalogue_methods, openantigens, screen_assays, screen_inventory, screen_physical
+        from rfproteina.disease import (
+            catalogue_methods,
+            httk,
+            httk_review,
+            screen_assays,
+            screen_inventory,
+            screen_physical,
+        )
 
         selection_record["recorded_evidence"] = {
             c.method.key: selection_evidence.coverage(screen_inventory.BY_KEY[c.method.key], include_values=True)
@@ -805,8 +791,8 @@ def screen_generation(
         }
         selection_record["prepared_measurements"] = {
             c.method.key: (
-                screen_assays.safe_measure(output_dir, c.method.key, None, expected_target=target_id or None)
-                if c.method.key == openantigens.METHOD_ID
+                httk_review.read(output_dir, screen_candidate)
+                if c.method.key == httk.METHOD_ID and c.method.operation == "native_result_reader"
                 else screen_assays.safe_measure(output_dir, c.method.key, None)
             )
             for c in choices if c.method.key in active and c.method.key in screen_assays.FILES
@@ -915,12 +901,14 @@ def _supplied_inputs(output_dir: Path) -> list[dict[str, object]]:
     For manifests with bounded readers, the inventory follows the same rules
     as the screen when it encounters an oversized file or a symlink.
     """
-    from rfproteina.disease import cellprofiler_stain, httk
+    from rfproteina.disease import cellprofiler_stain, httk, httk_review
 
     bounded = {
         cellprofiler_stain.MANIFEST: cellprofiler_stain.read_manifest,
         delphi_inputs.MANIFEST: delphi_inputs.read_manifest,
         httk.MANIFEST: httk.read_manifest,
+        httk_review.MANIFEST: httk_review.manifest_bytes,
+        httk_review.RESULTS: httk_review.result_bytes,
         peptide_rbc.MANIFEST: peptide_rbc.read_manifest,
     }
     try:
@@ -2849,8 +2837,6 @@ def _sample_measurements(
     *,
     chemical: bool = False,
     kind: str | None = None,
-    affinity: RunAffinity | None = None,
-    vina: RunPoses | None = None,
 ) -> tuple[list[dict[str, object]], list[tuple[str, str | None]], list[dict[str, str]]]:
     """One record per generated CIF, in filename order, and each design's chain.
 
@@ -2877,10 +2863,6 @@ def _sample_measurements(
         row, row_reason = bindings[path]
         interest, chain_reason = _interest_for_row(row, rows)
         text = _cif_text(path)
-        if affinity is not None:
-            affinity.observe(ids[index], text)
-        if vina is not None:
-            vina.observe(ids[index], text)
         sequence = _sequence_block(
             path,
             interest,
@@ -2925,12 +2907,6 @@ def _sample_measurements(
             item["row_blocker"] = row_reason
         item["interface_quality"] = interface_quality
         samples.append(item)
-    if affinity is not None:
-        for example_id in refused:
-            affinity.observe(example_id, None, blocker="structure_unreadable")
-    if vina is not None:
-        for example_id in refused:
-            vina.observe(example_id, None)
     if paths:
         for example_id in refused:
             # A design in the folder that this screen could not decode. It
@@ -3703,7 +3679,7 @@ def _mhc_class_i_block(
 
 
 def _optional_metric(row: dict[str, str], column: str) -> float | None:
-    """A finite metrics cell rounded to four decimals. A missing column is null, not a pass."""
+    """Keep the input RMSD at source precision and the existing four-decimal sequence identity."""
     if column not in row:
         return None
     raw = row.get(column)
@@ -3713,9 +3689,13 @@ def _optional_metric(row: dict[str, str], column: str) -> float | None:
     if text.casefold() in {"", "nan", "none", "null", "na", "."}:
         return None
     try:
-        return _round4(float(text))
+        value = float(text)
     except ValueError:
         return None
+    if column == _CA_RMSD_COLUMN:
+        # A small positive displacement must not become a recorded zero in screen.json.
+        return value if math.isfinite(value) and value >= 0 else None
+    return _round4(value)
 
 
 def _chain_of_interest(rows: list[dict[str, str]]) -> str | None:

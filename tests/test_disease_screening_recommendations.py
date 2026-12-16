@@ -22,12 +22,14 @@ def test_therapeutic_recommendations_follow_only_the_selected_molecules(tmp_path
     }}), encoding="utf-8")
     oral = _plan(tmp_path, keys, "A")
     assert all(row.recommended for row in oral.values())
-    assert "Oral" in oral["ligand_caco2"].reason and "Systemic" in oral["ligand_dili"].reason
+    assert set(oral) == {"ligand_caco2", "ligand_microsomal_clearance"}
+    assert "Oral" in oral["ligand_caco2"].reason
     for scope in ("B", None):
         rows = _plan(tmp_path, keys, scope)
         assert all(row.applicable and not row.recommended and "Non-systemic" in row.reason for row in rows.values())
-        assert set(screen_selection.select(tuple(rows.values()), "all_installed")) == set(keys)
-    unavailable = _plan(tmp_path, {"ligand_dili": False}, "A")["ligand_dili"]
+        assert set(screen_selection.select(tuple(rows.values()), "all_installed")) == set(oral)
+    assert not _plan(tmp_path, {"ligand_dili": False}, "A")
+    unavailable = _plan(tmp_path, {"ligand_caco2": False}, "A")["ligand_caco2"]
     assert unavailable.applicable and not unavailable.installed and not unavailable.recommended
     table.write_text("candidate_id\tsmiles\nA\tCC[NH3+]\n", encoding="utf-8")
     assert all(not r.recommended and "charged form" in r.reason for r in _plan(tmp_path, keys, "A").values())
@@ -38,9 +40,12 @@ def test_systemic_cyp_hypothesis_and_conflicting_or_incomplete_scope(tmp_path):
     (tmp_path / "cypstrate.json").write_text(json.dumps({"systemic": True, "candidates": {"A": ["3A4"]}}))
     methods = {"ligand_dili": True, "ligand_caco2": True}
     scoped = _plan(tmp_path, methods, "A")
-    assert scoped["ligand_dili"].recommended and not scoped["ligand_caco2"].recommended
-    assert not _plan(tmp_path, methods)["ligand_dili"].recommended
-    assert not _plan(tmp_path, methods, "B")["ligand_dili"].recommended
+    assert set(scoped) == {"ligand_caco2"} and not scoped["ligand_caco2"].recommended
+    facts, issue = screening_context.for_candidates(tmp_path, ("A", "B"))
+    assert issue is None and [item.systemic for item in facts] == [True, None]
+    for scope in (None, "B"):
+        rows = _plan(tmp_path, methods, scope)
+        assert set(rows) == {"ligand_caco2"} and not rows["ligand_caco2"].recommended
     (tmp_path / screening_context.MANIFEST).write_text('{"candidates":{"A":{"systemic":false}}}')
     assert all(not r.recommended and "conflicting" in r.reason for r in _plan(tmp_path, methods, "A").values())
 
@@ -50,7 +55,8 @@ def test_systemic_cyp_hypothesis_and_conflicting_or_incomplete_scope(tmp_path):
 def test_invalid_intent_preserves_manual_eligibility(tmp_path, content):
     (tmp_path / "ligand_candidates.tsv").write_text("candidate_id\tsmiles\nA\tCCO\n")
     (tmp_path / screening_context.MANIFEST).write_text(content)
-    row = _plan(tmp_path, {"ligand_dili": True}, "A")["ligand_dili"]
+    assert not _plan(tmp_path, {"ligand_dili": True}, "A")
+    row = _plan(tmp_path, {"ligand_caco2": True}, "A")["ligand_caco2"]
     assert row.installed and row.applicable and not row.recommended and screening_context.MANIFEST in row.reason
 
 
@@ -77,5 +83,6 @@ def test_picker_never_refits_bar_to_render_a_checkbox(tmp_path, monkeypatch):
         "candidate_id": "A", "report": "report.txt", "forward": "forward.dat", "reverse": "reverse.dat",
     }))
     monkeypatch.setattr(screen_assays, "safe_measure", lambda *args: pytest.fail("BAR ran during planning"))
-    row = _plan(tmp_path, {"pmx": True})["pmx"]
-    assert row.applicable and not row.recommended and "BAR" in row.reason
+    assert not _plan(tmp_path, {"pmx": True})
+    with pytest.raises(ValueError, match="Retired screening methods.*pmx"):
+        screen_assays.inputs(tmp_path, "pmx")

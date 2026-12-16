@@ -1,6 +1,6 @@
 # Screen inputs
 
-Screens retired after the no-useful-signal review are listed in [Screening No Signal](../../Screening%20No%20Signal/README.md). New runs do not select or run them. Historical records can still be read.
+The [picker](#choose-scientific-screens-for-a-finished-candidate) lists 79 active screens. The [retirement record](../../Screening%20No%20Signal/README.md) lists the 33 standalone screens excluded from new runs. Their archived results retain their original measurements and decisions. The historical input examples below describe earlier versions.
 
 The disease panel (`human`) screens a finished design against a set of liability axes and
 writes the verdict to `screen.json` beside the designs. Most of those axes read a file
@@ -15,19 +15,12 @@ axis with no input stays `untested`, and a bar with an untested axis never clear
 
 - [Where the files go](#where-the-files-go)
 - [Ten catalogue additions for post-generation screening](#ten-catalogue-additions-for-post-generation-screening)
-- [PRODIGY protein-pair affinity](#prodigy-protein-pair-affinity)
-- [OpenAntigens human target evidence](#openantigens-human-target-evidence)
-- [P2Rank receptor pockets](#p2rank-receptor-pockets)
-- [AutoDock Vina fixed-pose score](#autodock-vina-fixed-pose-score)
 - [sPyRMSD redocking controls](#spyrmsd-redocking-controls)
 - [ESP-Sim prealigned ligand comparison](#esp-sim-prealigned-ligand-comparison)
 - [Badapple 2 historical scaffold assay evidence](#badapple-2-historical-scaffold-assay-evidence)
 - [SCScore synthetic complexity](#scscore-synthetic-complexity)
 - [CYPstrate substrate profiling](#cypstrate-substrate-profiling)
 - [EPA httk steady-state exposure screen](#epa-httk-steady-state-exposure-screen)
-- [PK-Sim human organ exposure](#pk-sim-human-organ-exposure)
-- [Canagliflozin gut, liver and kidney reference control](#canagliflozin-gut-liver-and-kidney-reference-control)
-- [CellProfiler chromogenic tissue and chip imaging](#cellprofiler-chromogenic-tissue-and-chip-imaging)
 - [Small-molecule aqueous solubility](#small-molecule-aqueous-solubility)
 - [fastsolv organic-solvent solubility](#fastsolv-organic-solvent-solubility)
 - [Jazzy hydration and hydrogen-bond descriptors](#jazzy-hydration-and-hydrogen-bond-descriptors)
@@ -36,17 +29,12 @@ axis with no input stays `untested`, and a bar with an untested axis never clear
 - [Local ToxScan study fingerprint model for Ames](#local-toxscan-study-fingerprint-model-for-ames)
 - [Human liver microsomal clearance](#human-liver-microsomal-clearance)
 - [Small-molecule Caco-2 permeability and efflux](#small-molecule-caco-2-permeability-and-efflux)
-- [Small-molecule drug-induced liver injury](#small-molecule-drug-induced-liver-injury)
 - [DELPHI paired-antibody polyreactivity](#delphi-paired-antibody-polyreactivity)
-- [Therapeutic peptide red-cell assay evidence](#therapeutic-peptide-red-cell-assay-evidence)
 - [MolProbity whole-model geometry](#molprobity-whole-model-geometry)
 - [Dimorphite-DL ligand protonation states](#dimorphite-dl-ligand-protonation-states)
 - [CREST ligand conformer sampling](#crest-ligand-conformer-sampling)
-- [PROPKA structure-dependent pKa](#propka-structure-dependent-pka)
 - [QupKake microscopic pKa](#qupkake-microscopic-pka)
 - [SyGMa human metabolite predictions](#sygma-human-metabolite-predictions)
-- [MetFrag measured spectrum comparison](#metfrag-measured-spectrum-comparison)
-- [Therapeutic Nanobody Profiler](#therapeutic-nanobody-profiler)
 - [How a verdict is reached](#how-a-verdict-is-reached)
 - [Class I and class II predictor tables](#class-i-and-class-ii-predictor-tables)
 - [ImmuScope study benchmarks](#immuscope-study-benchmarks)
@@ -62,6 +50,22 @@ axis with no input stays `untested`, and a bar with an untested axis never clear
 - [Supplied scores and curated evidence](#supplied-scores-and-curated-evidence)
 - [Command-line flags](#command-line-flags)
 - [Every blocker, and what to do about it](#every-blocker-and-what-to-do-about-it)
+
+**Archived inputs for retired screens**
+
+- [PRODIGY protein-pair affinity](#prodigy-protein-pair-affinity)
+- [OpenAntigens human target evidence](#openantigens-human-target-evidence)
+- [P2Rank receptor pockets](#p2rank-receptor-pockets)
+- [AutoDock Vina fixed-pose score](#autodock-vina-fixed-pose-score)
+- [PK-Sim human organ exposure](#pk-sim-human-organ-exposure)
+- [Canagliflozin gut, liver and kidney reference control](#canagliflozin-gut-liver-and-kidney-reference-control)
+- [CellProfiler chromogenic tissue and chip imaging](#cellprofiler-chromogenic-tissue-and-chip-imaging)
+- [Small-molecule drug-induced liver injury](#small-molecule-drug-induced-liver-injury)
+- [Therapeutic peptide red-cell assay evidence](#therapeutic-peptide-red-cell-assay-evidence)
+- [PROPKA structure-dependent pKa](#propka-structure-dependent-pka)
+- [MetFrag measured spectrum comparison](#metfrag-measured-spectrum-comparison)
+- [Therapeutic Nanobody Profiler](#therapeutic-nanobody-profiler)
+- [Other retired screens and preserved results](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review)
 
 ```{important}
 These axes are **not** [pass criteria](metrics.md#pass-criteria). They have no YAML config,
@@ -100,33 +104,24 @@ object must start the file.
 | `ligand_candidates.tsv` or `ligand_smiles.txt` | optional Jazzy hydration free energy and hydrogen-bond strengths for nominated neutral ligands |
 | `dimorphite.json` and either `ligand_candidates.tsv` or `ligand_smiles.txt` | Dimorphite-DL ligand protonation states for a specified pH window |
 | `crest.json` and a nominated three-dimensional ligand SDF | optional conformer ensemble for one explicitly prepared molecular state |
-| `propka.json` and a nominated PDB | optional structure-dependent pKa estimates for ionizable protein residues and recognized ligand groups |
 | `qupkake.json` and a nominated ligand input | QupKake microscopic pKa for individual proton transfers in a ligand run |
 | `sygma.json` and a nominated ligand input | SyGMa ranked human metabolite structures and their predicted formation pathways |
 | `metfrag.json`, a product-ion TSV and a nominated ligand input | optional MetFrag comparison of candidate structures with one measured MS/MS spectrum |
 | `ligand_candidates.tsv` or `ligand_smiles.txt` | optional ADMET-AI Ames probability for a nominated small-molecule lead |
 | `ligand_candidates.tsv` or `ligand_smiles.txt` | optional ADMET-AI human liver microsomal intrinsic clearance prediction for nominated small molecules |
 | `ligand_candidates.tsv` or `ligand_smiles.txt` | optional AstraZeneca Caco-2 permeability and efflux model scores for nominated small molecules |
-| `ligand_candidates.tsv` or `ligand_smiles.txt` | optional ADMET-AI drug-induced liver injury classifier scores for nominated small molecules |
 | `delphi_pairs.tsv` | optional DELPHI PSR three-column nominations of paired antibody variable domains |
-| `peptide_rbc_evidence.tsv` | optional previously measured red-cell assay observations for identified peptide candidates and formulations |
 | generated `*_generated.cif`, `.cif.gz`, or `.cif.zst` | optional local MolProbity backbone, rotamer, and all-atom geometry for a finished protein or peptide model |
-| `solubility.tsv` | supplied solubility and aggregation scores, reported and not judged |
+| `solubility.tsv` | supplied solubility and aggregation scores, with an optional separate check of RDKit test labels |
 | `seq_prediction.txt` | native Protein-Sol report for the matching sample sequences |
-| `prodigy_partners.json` | optional protein-pair affinity estimates for each generated structure |
-| regular job record or `openantigens.json` | optional human target topology and public evidence availability for the canonical UniProt accession |
-| `p2rank.json` and a nominated receptor PDB or mmCIF | optional small-molecule pocket predictions for a supplied protein receptor |
-| `vina_poses.json` | optional empirical score of an explicitly selected small-molecule pose in each finished structure |
 | `spyrmsd_controls.json` | symmetry-corrected ligand pose RMSD for nominated redocking controls |
 | `espsim.json` and two prealigned ligand SDFs | optional shape and electrostatic comparison of a nominated candidate and reference pose |
 | `ligand_candidates.tsv` or `ligand_smiles.txt` | optional Badapple 2 historical assay evidence for nominated ligand scaffolds |
 | `scscore_comparison.json` and `ligand_candidates.tsv` | synthetic-complexity tie-break for an explicitly comparable set of small molecules |
 | `cypstrate.json` and molecular nominations | human CYP substrate classifications for the isoforms named for each systemic small molecule |
 | `httk.json` and `ligand_candidates.tsv` | adult human plasma steady-state estimates at a fixed reference intake for substances covered by EPA httk |
-| `pksim.json` and molecular nominations | individual human concentration–time profiles from a registered PK-Sim project |
-| `canagliflozin_pbpk.json` | run-level nomination of the published canagliflozin oral reference simulation |
+| `httk_review.json`, `httk_results.json` and `ligand_candidates.tsv` | review a saved EPA httk batch and check its human assay inputs |
 | `toxscan.json`, `toxscan.csv` and `ligand_candidates.tsv` | one nominated molecule matched to a saved ToxScan result |
-| `cellprofiler.json`, RGB fields and region masks | regional DAB intensity in candidate-stained tissue or chip images and matched reagent controls |
 | `paralog_coevolution.tsv` | a co-evolution note stored on `paralog` |
 | `axis_evidence.json` | any axis, as a curated judgement |
 
@@ -178,16 +173,31 @@ For example, a ligand run with a named entry in `ligand_candidates.tsv` can supp
 | `biogen_solubility.json` | `dataset_file` points to the original `ADME_public_set_3521.csv`. Supply `compound_id` from its `Internal ID` column and a named ligand nomination. The reader checks the release hash, chemical form and stereochemistry. A blank entry stays untested and keeps this screen out of automatic selection. |
 | `usalign.json` | Supply `structure`, `reference`, `query_chain`, `reference_chain` and `reference_id`. When a generated candidate inventory exists, the query must be a file listed for that candidate. For a standalone structure, the filename identifies the candidate. The report retains both chain-length-normalized scores, both coverage fractions and the distance error for matched residues. |
 | `msbuddy.json` | `summary_file` points to the native CLI export `msbuddy_result_summary.tsv`. Supply `msbuddy_version` and a named neutral, single-component ligand. Use the feature's native `identifier` as `candidate_id`. The reader preserves the top five formula ranks when available. The native estimated error applies to the first formula. |
-| `pknca.json` | `results` is a CSV export with `Analyte`, `Subject`, `start`, `end`, `PPTESTCD`, `PPORRES` and `PPORRESU`. Supply `analyte`, `pknca_version` and `time_unit`. Match the analyte to the candidate or include its explicit `candidate_id` column. Use study subject codes. The reader keeps exclusions and reports each subject and interval separately. |
+| `pknca.json` | `results` is a CSV export with `Analyte`, `Subject`, `start`, `end`, `PPTESTCD`, `PPORRES` and `PPORRESU`. Supply `analyte`, `pknca_version` and `time_unit`. Match the analyte to the candidate or include its explicit `candidate_id` column. Use study subject codes and one treatment and occasion per subject and interval. Preserve the native `exclude` column. The reader retains `auclast`, `cmax`, `tmax`, `tfirst` and `tlast` with their original units and exclusions. A peak concentration alone is still a measurement. |
 | `dssp4.json` | `structure` points to the nominated candidate's coordinates. Both structure tools accept PDB, mmCIF and gzip- or Zstandard-compressed mmCIF. The same generated-file or standalone filename rule used by US-align applies. DSSP reports residue counts by assignment and chain for the model it read. |
-| `copairs.json` | `profiles_file` is a CSV or TSV with one row per well, `candidate_id`, `condition_id`, `plate_id`, `well_id` and numeric features. Supply a single `condition_id` and a list of `feature_columns`. Include candidate repeats on distinct plates and observations of other treatments on a different plate from the candidate well being scored. |
+| `copairs.json` | `profiles_file` is a CSV or TSV with one row per well, `candidate_id`, `condition_id`, `plate_id`, `well_id` and numeric features. Supply a single `condition_id` and a list of `feature_columns`. Include candidate repeats on distinct plates and observations of other treatments on a different plate from each candidate well. The separate retrieval check needs all candidate wells to have both kinds of comparison. A drawing alone cannot provide these observations. |
 | `thunor.json` | `counts_file` is a Vanderbilt HTS CSV or TSV with `upid`, `well`, `cell.line`, `drug1`, `drug1.conc`, `drug1.units`, `time` and `cell.count`. Supply `plate_id`, `cell_line` and a positive `concentration_molar`. The treated `drug1` label must equal the candidate ID and `drug1.units` must be `M`. Select a zero-dose control and supply repeated counts in hours. Use `control_label` when selecting a named vehicle control. |
-| `pybmds.json` | `dataset` points to a JSON object with matching `candidate_id`, endpoint `name`, `dose_units`, and parallel arrays `doses`, `ns` and `incidences`. Include a zero-dose control. The reported fit uses a dichotomous logistic model with 10% extra risk and one-sided 95% confidence limits. |
+| `pybmds.json` | `dataset` points to a JSON object with matching `candidate_id`, endpoint `name`, `dose_units`, and parallel arrays `doses`, `ns` and `incidences`. Include a zero-dose control. The reported fit uses a dichotomous logistic model with 10% extra risk and one-sided 95% confidence limits. The separate goodness-of-fit check uses the recorded counts for this endpoint. A structure alone cannot supply those counts. |
 
 The `catalogue-screens` Python extra supplies the Python calculation packages and RDKit.
 US-align and DSSP use local `USalign` and `mkdssp` 4.x executables. The tcplfit2 and PKNCA
 readers use the original fitted results. The msbuddy reader takes the producer's formula
 rankings. The Biogen reader requires a local copy of the source release.
+
+### DSSP 4 file coverage
+
+The file check compares observed amino acid positions in the mmCIF coordinates
+with the rows in a completed [DSSP table](https://pdb-redo.eu/dssp/about).
+Every observed position must have a row to pass. An omitted position fails
+the check. An unassigned row counts as present. Shape counts remain separate.
+
+The program matches chain, author residue number and insertion code. It excludes
+positions with no coordinates. Empty tables, inconsistent identifiers, unsupported
+mappings and older results containing only totals give no coverage verdict.
+For single-chain generated files missing the
+[residue index](https://mmcif.wwpdb.org/dictionaries/mmcif_pdbx_v50.dic/Categories/pdbx_poly_seq_scheme.html),
+the program can append it to a temporary copy when the atom and polymer records
+agree exactly. The original file remains unchanged.
 
 ### US-align protein topology comparison
 
@@ -462,6 +472,10 @@ Solubility at a specified pH or temperature, the behavior of a formulation and
 prospective prediction error require separate evidence. This measurement has no
 pass threshold. [AqSolDB dataset](https://doi.org/10.7910/DVN/OVHAW8) ·
 [ADMET-AI endpoint definitions](https://github.com/swansonk14/admet_ai/blob/main/admet_ai/resources/data/admet.csv)
+
+The [archived teaching comparison](#admet-ai-archived-comparisons) reports
+whether the prediction is above or below −4 log₁₀(mol/L). The reference line
+has no effect on the screening verdict.
 
 `inputs` maps every nomination to its compound ID or a blocker. Equivalent isomeric
 SMILES share a result, including equivalent atom orderings and atom-map annotations.
@@ -804,6 +818,23 @@ at 0.5. A missing or invalid compound result is reported separately. Neither
 AmesFormer-Pro nor ToxScan supplies the cutoff for this model. The existing
 verdict stays unchanged.
 
+### ADMET-AI archived comparisons
+
+The [published tutorial](https://link.springer.com/article/10.1186/s13321-026-01289-0)
+uses green for an Ames probability below 0.5 and red at or above 0.5. Its
+solubility plot uses a separate reference at −4 log₁₀(mol/L). The two
+comparisons below use the nominated chemical form in each archived generation.
+Both official screens leave the verdict undecided.
+
+| Generation | Ames probability | Tutorial color | Predicted log₁₀(mol/L) | Relative to −4 |
+| --- | ---: | --- | ---: | --- |
+| G002 | 0.297346 | Green | −0.417382 | Above |
+| G001 | 0.576309 | Red | −7.272260 | Below |
+
+The examples are rounded for display. Compare the original numbers before
+rounding. Match each input to its compound ID within that method's receipt.
+A different screen's verdict on the same file does not apply here.
+
 ## Human liver microsomal clearance
 
 Use this optional screen to prioritize human liver microsomal stability assays
@@ -858,6 +889,11 @@ candidate's explanation follows its compound ID. A zero prediction keeps its
 value and unit. A missing, duplicate or invalid result shows that the candidate
 has no attributable prediction. Both cases remain undecided.
 
+The archived clearance check illustrates the difference between a partial
+batch and an untested request. The batch had six valid readings and four
+invalid results. Three separate requests returned no attributable prediction.
+None of these seven missing values counts as a zero or a failed structure.
+
 ## Small-molecule Caco-2 permeability and efflux
 
 Select **AstraZeneca Caco-2 permeability and efflux** for a small-molecule
@@ -909,61 +945,67 @@ compound ID. The report and MCP view do not include raw graphs.
 finite score and `unique_complete` counts those with both. A missing or
 unusable head is `untested` with a blocker. A report with scores but incomplete
 coverage is `partial`. No threshold or change to the existing verdict applies.
+Candidate readings keep each score at its recorded precision and remain
+undecided. If only one score is available, its value stays visible and the
+other reading gives the blocker. An untested compound contributes no score.
+Saved readings must match the original nominations, checkpoint identity
+and both sets of results.
 
 ## Small-molecule drug-induced liver injury
 
-Use **ADMET-AI drug-induced liver injury** to prioritize follow-up on nominated
-small-molecule therapeutic leads when liver exposure is relevant. For a series
-of related leads it can flag compounds to review first, on the same model scale.
-It is not useful for biologics, when liver exposure is not part of the question,
-or as a substitute for hepatotoxicity studies. It does not assess dose, route,
-metabolites, individual susceptibility, BSEP inhibition, or clearance. A low
-score, an unsupported compound, and an untested compound do not establish safety.
+The standalone DILI screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The original receipt for `PMF_01_04450` recorded 0.32858192920684814.
+That example passed the prediction availability check only. All 992
+recommended cases returned scores. The other 35 drawings were excluded
+before prediction. No archived case qualifies as a failure. The other
+ADMET-AI screens remain separate.
+
+<details>
+<summary>Archived inputs and report fields</summary>
+
+The former ADMET-AI screen reported a model score for nominated small
+molecules. Its scope excluded biologics, dose, route, metabolites, individual
+susceptibility, BSEP inhibition and clearance. A low score, an unsupported
+compound and an untested compound provide no assurance of safety.
 
 The verified [ADMET-AI v2 classifier](https://github.com/swansonk14/admet_ai/blob/v_2.0.1/admet_ai/resources/data/admet.csv)
 exposes the human `DILI` head. It scores the positive class of the
 [binary TDC DILI task](https://tdcommons.ai/single_pred_tasks/tox/#dili-drug-induced-liver-injury),
 which documents 475 drugs. It is not a calibrated clinical probability or an
-injury severity scale. For an already known drug, consult
+injury severity scale. The separate
 [FDA DILIrank 2.0](https://www.fda.gov/science-research/liver-toxicity-knowledge-base-ltkb/drug-induced-liver-injury-rank-dilirank-20-dataset)
-separately after confirming the drug's identity. That reference reports
-label-based categories, not model scores. This screen does not query it, infer
-safety from an absent match, or assume it is independent of the training corpus.
+reference reports label-based categories. The screen never queried this
+reference or established that it was independent of the training corpus.
 
-Use the same bounded, named small-molecule nominations as for
+The screen shared the nomination format used by
 [human liver microsomal clearance](#human-liver-microsomal-clearance).
-`ligand_candidates.tsv` takes precedence over `ligand_smiles.txt`, even when
-the TSV cannot be read. The former is required when selecting one named
-candidate. The picker and MCP recommend a small eligible batch with declared
-systemic exposure. A bare molecular nomination leaves this screen available for manual selection.
+`ligand_candidates.tsv` took precedence over `ligand_smiles.txt`, even when
+the TSV was unreadable. A named selection required the TSV. The picker and
+MCP recommended eligible small batches with declared systemic exposure.
+A bare molecular nomination required manual selection.
 
-```bash
-human --screen finished-run --binder-kind ligand --screen-method ligand_dili
-```
-
-MCP `plan_screening` checks the same prerequisites. `run_selected_screens`
-accepts `methods: ["ligand_dili"]`. This screen reuses the installed five-model
-ADMET-AI v2 classification ensemble from the `ligand-safety` extra. The worker
-checks the endpoint and installed wheel hashes before loading the weights, runs
-on CPU, and downloads no data. The installed distribution is a trusted local
-dependency. A matching wheel manifest checks installation consistency, not
-publisher identity. Ordinary screening does not run this optional prediction.
+The optional worker used the five-model ADMET-AI v2 classification ensemble
+from the `ligand-safety` extra. It checked the endpoint and installed wheel
+hashes and ran offline on CPU. The manifest check established installation
+consistency only. It could not authenticate the publisher.
 
 `screen.json.ligand_dili` records `admet_ai_dili_v2`, `DILI`, provider and
 training-corpus provenance, and per-compound `predicted_dili_probability` from
-0 to 1. Equivalent canonical isomeric graphs share a prediction and an opaque
-compound ID. Raw graphs are not in the report or its MCP view. An incomplete
-report is `partial` when some scores exist and `untested` when none exist.
-The liver injury score has no acceptance cutoff. The run verdict stays unchanged.
+0 to 1. Equivalent canonical isomeric graphs shared a prediction and an opaque
+compound ID. The report and its MCP view omitted raw graphs. Incomplete reports
+were `partial` when some scores existed and `untested` when none existed.
+There was no acceptance cutoff for the score or change to the run verdict.
 
-The separate `dili_prediction` check asks whether ADMET-AI supplied a prediction.
-An attributable score from the verified model passes at any value from 0 to 1,
-including both endpoints. Only an explicit model abstention would fail. ADMET-AI
-2.0.1 gives no explicit abstention for accepted drawings. Missing rows, invalid
+The separate `dili_prediction` check recorded whether ADMET-AI supplied a prediction.
+An attributable score from the verified model passed at any value from 0 to 1,
+including both endpoints. Only an explicit model abstention could fail. ADMET-AI
+2.0.1 returned no explicit abstentions for accepted drawings. Missing rows, invalid
 scores, unsupported inputs and worker errors cannot establish one. Those cases
 remain undecided or untested. This check measures prediction availability and
 cannot distinguish safer compounds. Reports retain the score beside each
 candidate and count repeated nominations separately from distinct compounds.
+
+</details>
 
 ## DELPHI paired-antibody polyreactivity
 
@@ -1013,26 +1055,42 @@ on CPU. It does not download models or use a protein language model.
 
 `screen.json.delphi_psr` reports per-pair `predicted_psr_pass_probability`,
 the model's 0–1 score for its PSR pass class. Higher means lower predicted
-polyreactivity for the IPI PSR label. It is not a pass decision, measured
-assay value, or calibrated probability outside that assay population.
-It carries the method, release, coverage, corpus provenance, and the digest
-of the exact nomination file read without outputting protein sequences.
-Failed pairs keep a named blocker. No
-threshold is applied and the run's verdict stays unchanged.
+polyreactivity for the IPI PSR label. The report carries the method, release,
+coverage, corpus provenance and the digest of the nomination file without
+outputting protein sequences.
+
+The project’s `psr_filter` flag passes an unrounded score **at or above 0.85**
+and fails a lower score. This project rule applies only to DELPHI PSR.
+The [v4 checkpoint](https://zenodo.org/records/21823887)
+has an empty threshold field. The authors’ [loader](https://github.com/proteininnovation/delphi/blob/c3d20122c86ad4c3f8142a4ae571bcf5b9912ded/models/transformer_onehot.py#L1765-L1774)
+therefore uses 0.5 and their [prediction code](https://github.com/proteininnovation/delphi/blob/c3d20122c86ad4c3f8142a4ae571bcf5b9912ded/delphi.py#L1395-L1412)
+includes equality. The [registry value of 0.4812](https://github.com/proteininnovation/delphi/blob/c3d20122c86ad4c3f8142a4ae571bcf5b9912ded/config/model_registry.yaml#L209-L223)
+and the authors’ default of 0.5 are reference values only.
+
+Missing scores and invalid evidence stay undecided. A blocked pair keeps its
+reason. The flag describes a model prediction only. It supplies no experimental
+measurement, has no established calibration outside that assay population
+and leaves the overall run verdict unchanged.
 
 ## Therapeutic peptide red-cell assay evidence
 
-Use **Peptide red-cell assay evidence** when a finished peptide candidate has
-measured hemolysis results and you need to establish which formulation, species,
-and assay conditions the results actually cover. Use human observations for
-human red-cell context and animal observations as separate supporting evidence.
-Do not substitute animal results for human data, transfer a result to a different
-formulation, or treat even a qualified in-vitro result as a clinical safety
-determination. Species and test conditions can affect measurements. See this
+The standalone reader is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+Saved measurements retain their provenance. Of 220 archived picker checks, six lacked supplied evidence
+and 214 had an inapplicable input type. No check produced a candidate verdict.
+The three values in the [earlier review](../../reports/screening-signals-batches-01-08.md)
+were software fixtures and cannot supply real pass or fail examples.
+
+<details>
+<summary>Archived inputs and report fields</summary>
+
+The red-cell reader kept the formulation, species and assay conditions with
+each supplied measurement. It separated human and animal observations.
+Results depend on the formulation, species and test conditions. An in-vitro
+measurement cannot establish clinical safety. See the
 [experimental comparison of hemolysis assays](https://pmc.ncbi.nlm.nih.gov/articles/PMC9917735/).
 
-Place a regular UTF-8 `peptide_rbc_evidence.tsv` beside the finished peptide
-run. Use this exact header with tab separators:
+The former reader expected a regular UTF-8 `peptide_rbc_evidence.tsv` file
+in the finished run with this tab-separated header.
 
 ```text
 candidate_id	observation_id	formulation_id	source_id	species	matrix	context_id	concentration	concentration_unit	exposure_minutes	hemolysis_percent	controls_qc
@@ -1043,18 +1101,17 @@ candidate_id	observation_id	formulation_id	source_id	species	matrix	context_id	c
   candidate. The two together identify a row. Replicate observations require
   separate IDs and are not averaged.
 - `formulation_id`, `source_id`, and `context_id` refer to the exact tested
-  formulation or lot, originating report, and documented assay context. Use
-  opaque identifiers up to 96 characters, starting with an ASCII letter or
-  digit and otherwise containing only letters, digits, periods, underscores,
-  or hyphens. Do not put patient or donor identifiers, sequences, or file paths
-  into these fields. Candidate matching does not independently verify the
-  chemical identity or authenticate the report.
+  formulation or lot, originating report and documented assay context.
+  These opaque identifiers allowed up to 96 characters, starting with an
+  ASCII letter or digit, with letters, digits, periods, underscores or hyphens
+  thereafter. They excluded patient or donor identifiers, sequences and file
+  paths. Candidate matching alone could not authenticate a report or verify
+  chemical identity.
 - `species` is one of `human`, `mouse`, `rat`, `rabbit`, `dog`, `pig`, `sheep`,
   `cow`, or `cynomolgus`. `matrix` is `washed_rbc` or `whole_blood`.
 - `concentration` and `exposure_minutes` are the positive, finite values stated
   by the source, with the latter expressed in minutes. The allowed concentration
-  units are `uM`, `ug/mL`, and `mg/mL`. The screen does not convert units or
-  combine different contexts.
+  units were `uM`, `ug/mL` and `mg/mL`. The reader kept units and contexts separate.
 - `hemolysis_percent` is a finite, exact reported percentage on the 0–100
   scale, without a `%` symbol. Numeric values must round-trip without a change
   to their stated value. A reported zero stays zero. An inequality,
@@ -1065,22 +1122,19 @@ candidate_id	observation_id	formulation_id	source_id	species	matrix	context_id	c
   blank value keeps the observation untested. There is no built-in assay QC
   rule or safety cutoff.
 
-The file is limited to 256 rows and 256 KiB, including for candidate-scoped
-review. The browser and MCP `plan_screening` can recommend a complete set of
-qualified human observations. Animal or mixed records are for manual selection.
-MCP `run_selected_screens` accepts `methods: ["peptide_rbc_evidence"]`.
-
-```bash
-human --screen finished-run --binder-kind peptide --screen-method peptide_rbc_evidence
-```
+The file limit was 256 rows and 256 KiB, including for a single candidate.
+The browser and MCP could recommend a complete set of qualified human
+observations. Animal or mixed records required manual selection.
 
 `screen.json.peptide_rbc_evidence` keeps each observation and its provenance
 separate. `reported` means the supplied rows met the input contract, not that
 the candidate passed an assay. `partial` means only some submitted rows are
 reportable. `untested` retains a named blocker and does not imply zero
-hemolysis. The digest identifies the exact input bytes consumed. This screen
-does not infer results from sequences, estimate potency, rank variants, set
-a cutoff, or change the verdict. It needs no weights, downloads, or GPU.
+hemolysis. The digest identifies the exact bytes read. The reader recorded
+supplied measurements only. It made no predictions, set no cutoff and
+left the run verdict unchanged.
+
+</details>
 
 ## MolProbity whole-model geometry
 
@@ -1272,48 +1326,50 @@ validated conformer in that run. The output contains up to 32 validated
 conformers and flags truncation. Compare the reported energies only within
 that ensemble. Solution populations, the bound pose and experimental potency
 require their own evidence.
+
+CREST counts and energies are measurements only. The candidate result stays
+undecided for both complete and partial runs. It shows the retained, rejected
+and omitted counts, the lowest total energy and the relative energy span of
+the retained entries. Repeated entries can appear, so the count alone cannot
+establish how many distinct geometries the search found. Public results keep
+the energy table and omit atom coordinates. An untested run has no candidate
+reading.
+
 [CREST 3.0.2 release](https://github.com/crest-lab/crest/releases/tag/v3.0.2) ·
 [CREST ensemble format](https://crest-lab.github.io/crest-docs/page/documentation/coords.html)
 
 ## PROPKA structure-dependent pKa
 
-Use PROPKA to identify ionizable groups whose predicted pKa in a prepared protein
-or protein–ligand structure could affect an assay at its planned pH. For an apo
-and bound comparison, prepare each structure separately and match the reported
-groups by identity. Treat differences as hypotheses for experimental follow-up.
+The standalone PROPKA screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+Existing reports keep their measurements and original
+statuses. A partial report gives no pass or fail verdict on the structure.
+
+<details>
+<summary>Archived inputs and report fields</summary>
+
+The PROPKA 3.5.1 reader recorded structure-dependent estimates for ionizable
+groups. Each protein or complex had its own report. A comparison of bound
+and unbound structures required matching groups by identity.
 [PROPKA protein method](https://doi.org/10.1021/ct100578z) ·
 [PROPKA ligand and coupling method](https://doi.org/10.1021/ct200133y)
 
-Place `propka.json` and the prepared PDB in the finished run directory. The
-manifest requires these two fields.
+The run directory contained a prepared PDB and a `propka.json` manifest
+with two required fields.
 
 ```json
 {"version": 1, "structure": "candidate.pdb"}
 ```
 
-The optional `assay_ph` field accepts a finite number from 0 to 14 and records
-the pH for interpretation. Add `candidate_id` with the exact candidate ID when
-selecting a named candidate. The manifest links this PDB to the candidate.
-Supply one explicitly prepared PDB model with no
-alternate locations or insertion codes, at least 10 distinct amino-acid
-residues, at most 40,000 atoms, and at most 8 MiB. Use distinct chain IDs and
-explicit PDB `TER` records between protein chains. Heavy-atom occupancy must
-be greater than zero and at most one. Missing terminal atoms make the result
-partial. The screen reads the supplied coordinates without
-rewriting them. A sequence, SMILES string, or isolated ligand does not supply
-the required protein environment.
+The optional `assay_ph` field recorded a finite pH from 0 to 14. A named
+selection required an exact `candidate_id` in the manifest.
+The reader expected one PDB model without alternate locations or insertion
+codes, at least 10 distinct amino-acid residues, at most 40,000 atoms and at
+most 8 MiB. It required distinct chain IDs, explicit PDB `TER` records
+between protein chains and heavy-atom occupancy above zero and at most one.
+Missing terminal atoms made a report partial. The reader used the supplied
+coordinates unchanged and required a protein environment.
 
-Install the optional `propka` extra for PROPKA 3.5.1 and Gemmi in the project
-environment. Select `propka` in the picker or use the corresponding CLI command.
-
-```sh
-uv pip install ".[propka]"
-human --screen finished-run --binder-kind protein --screen-method propka
-python scripts/screen_extras.py propka finished-run
-```
-
-Add `--candidate ID` to the standalone command when the manifest names that
-candidate. The panel saves results in `screen.json` under
+The panel stored results in `screen.json` under
 `method_selection.prepared_measurements.propka`.
 Each group retains its structural identity. The folded pKa estimate and the
 native reference model pKa are distinct values. Review any incomplete-input or
@@ -1321,6 +1377,23 @@ coupling flags alongside the estimate. A disulfide group is reported as unscored
 Reported ligand groups describe the nominated complex. A free-ligand pKa or
 an assay decision requires evidence for that experiment.
 [PROPKA 3.5.1 release](https://pypi.org/project/propka/3.5.1/)
+
+</details>
+
+### Reading a partial PROPKA result
+
+The report keeps two separate pieces of evidence. `incomplete_input` records a
+warning or a missing terminal atom. An unscored group can also make the report
+partial when that flag is false. Check both the flag and the group rows.
+
+The program automatically selected the unchanged public PDB files
+[1UBQ](https://www.rcsb.org/structure/1UBQ) and
+[1CRN](https://www.rcsb.org/structure/1CRN) in separate folders. Neither input
+triggered a warning. For 1UBQ, all 26 listed groups had numeric estimates. For
+1CRN, 8 of 14 did. The six unscored positions matched the endpoints of all three
+disulfide bonds in the file. The [release code](https://github.com/jensengroup/propka/blob/v3.5.1/propka/group.py#L500-L505)
+uses `99.99` as a placeholder for these positions. The reader leaves both pKa
+fields empty. The counts describe coverage of the listed groups only.
 
 ## QupKake microscopic pKa
 
@@ -1475,17 +1548,15 @@ original local record to verify a decision again.
 
 **Archived reference.** MetFrag is retired from new screens. This section describes legacy inputs and saved results only. [Retirement record](../../Screening%20No%20Signal/metfrag/).
 
-Use MetFrag to compare nominated small molecules against one measured tandem
-mass spectrum, for example to prioritize tentative metabolite assignments for
-reference-standard follow-up. Supply a centroided product-ion list for a single
-measured precursor in positive ion mode with the `[M+H]+` adduct. Confirming
-identity requires evidence from an authentic standard under comparable
-experimental conditions.
+The retired MetFrag screen compared nominated compounds with one measured
+tandem mass spectrum. Its input represented one positive-mode precursor with
+the `[M+H]+` adduct. Confirming identity requires evidence from an authentic
+standard under comparable experimental conditions.
 [MetFrag method](https://doi.org/10.1186/s13321-016-0115-9) ·
 [Identification confidence](https://doi.org/10.1021/es5002105)
 
-Place `metfrag.json` and the nominated TSV in the finished ligand run directory.
-Use a local TSV filename and include all seven fields.
+The archived `metfrag.json` manifest had seven fields. The TSV filename
+referred to a file in the same run directory.
 
 ```json
 {
@@ -1499,17 +1570,17 @@ Use a local TSV filename and include all seven fields.
 }
 ```
 
-Use the instrument's monoisotopic precursor ion m/z, from 20 to 1,500. The
-precursor window is 0.5–50 ppm around the measured ion m/z. Candidate neutral
-exact masses are converted to `[M+H]+` before this comparison. Product-ion
-matching adds the configured 0–0.05 Da and 0–100 ppm tolerances. At least one
-product tolerance must be positive. Choose tolerances that match the acquisition.
+The instrument's monoisotopic precursor m/z ranged from 20 to 1,500. The
+precursor window was 0.5–50 ppm around the measured ion m/z. The reader
+compared candidate masses after converting them to `[M+H]+`. Product-ion
+matching added the 0–0.05 Da and 0–100 ppm tolerances. At least one product
+tolerance had to be positive.
 [MetFrag CLI parameters](https://ipb-halle.github.io/MetFrag/projects/metfragcl/)
 
-Use the exact tab-separated `mz` and `intensity` header. Supply 3–500 distinct
-centroid product ions with m/z at least 1 and below the measured precursor,
-and finite positive intensities up to 10¹⁵. The TSV limit is 64 KiB. These three
-rows illustrate the format using an excerpt from a measured caffeine spectrum.
+The TSV header was `mz` and `intensity`, separated by a tab. The file limit
+was 64 KiB with 3–500 distinct centroid product ions, each with m/z at least
+1 and below the measured precursor and finite positive intensity up to 10¹⁵.
+These three rows illustrate the format with a measured caffeine spectrum.
 [MassBank caffeine record MSBNK-mFam-MC23_000485](https://massbank.eu/MassBank/RecordDisplay?id=MSBNK-mFam-MC23_000485&raw=)
 
 ```tsv
@@ -1519,31 +1590,22 @@ mz	intensity
 138.0649	776
 ```
 
-Nominate candidates in `ligand_candidates.tsv` with `candidate_id` and `smiles`
-columns, or put one SMILES in `ligand_smiles.txt`. A screen accepts up to 32
-selected candidates. Use neutral, connected organic molecules with 4–40 heavy
-atoms and elements H, C, N, O, F, P, S, Cl, Br and I. Isotopes, radicals and
-atom-mapped SMILES are outside this workflow's scope.
+The former reader took up to 32 named entries from the `candidate_id` and
+`smiles` columns of `ligand_candidates.tsv`, or a single entry from
+`ligand_smiles.txt`. A single-candidate selection required a unique exact ID.
+Eligible records represented neutral, connected organic molecules with 4–40
+heavy atoms and elements H, C, N, O, F, P, S, Cl, Br and I. The reader excluded
+isotopes, radicals and atom-mapped entries.
 
-Install the verified MetFrag 2.6.11 jar in the active Linux or WSL project
-environment. The offline calculation uses an existing Java 21 runtime in an
-isolated network namespace. Add `--jar PATH` to the installer to use a local
-copy of the official jar. [MetFrag 2.6.11 release](https://github.com/ipb-halle/MetFragRelaunched/releases/tag/v2.6.11)
-
-```sh
-python scripts/install_metfrag.py
-human --screen finished-run --binder-kind ligand --screen-method metfrag
-python scripts/screen_extras.py metfrag finished-run
-```
-
-For one candidate, add `--candidate ID` to the standalone command and use a
-unique exact ID from `ligand_candidates.tsv`. The panel saves results under
+The archived check used Java 21 in an isolated network namespace and the
+[MetFrag 2.6.11 release](https://github.com/ipb-halle/MetFragRelaunched/releases/tag/v2.6.11).
+The panel saved results under
 `method_selection.prepared_measurements.metfrag` in `screen.json`. Read the
 raw `FragmenterScore` with the explained and used peak counts. Compare scores
 for candidates tested against the same spectrum with the same settings.
-Each distinct eligible structure is fragmented once. Multiple candidate IDs can
-refer to the same canonical isomeric SMILES and each ID keeps its result.
-Stereoisomers and distinct tautomeric graphs are evaluated separately. The
+The program processed each distinct eligible structure once. Multiple IDs
+could share a canonical isomeric SMILES and each ID retained its own result.
+The program evaluated stereoisomers and distinct tautomeric graphs separately. The
 `comparison` field counts tested nominations, distinct tested structures and
 distinct structures sharing the highest positive raw score. If every tested
 structure explains zero peaks, the count of top-scoring structures is zero.
@@ -1554,94 +1616,101 @@ A candidate outside the precursor mass window is
 
 ## OpenAntigens human target evidence
 
-Use OpenAntigens when planning experimental validation for a binder against a
-human cell-surface or secreted protein. The lookup records the target's
-secreted, GPI-anchored, single-pass or multipass classification and whether the
-release has AlphaFold, PDB, InterPro, family or assembly context. A PDB flag
-calls for checking the deposited structure. An unset flag indicates a gap
+The standalone lookup is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The [archived lookup](../../reports/screening-signals-batches-01-08.md)
+reproduced five source flags. A deliberately invalid value was rejected in a
+separate software test. Neither result gives a verdict for a structure.
+
+The archived picker recorded 197 individual checks and 23 whole-run checks.
+Among the whole runs, seven lacked a nomination, ten had an unresolved
+nomination and six had an inapplicable input type. The provider was installed.
+None of the 220 checks led to a recommendation or a candidate verdict.
+
+<details>
+<summary>Archived inputs and report fields</summary>
+
+The OpenAntigens lookup recorded the human target's secreted, GPI-anchored,
+single-pass or multipass classification. It also recorded whether the release
+included AlphaFold, PDB, InterPro, family or assembly context. A PDB flag
+indicates a deposited structure. An unset flag indicates a gap
 in that source's coverage for this snapshot. The result describes the run
 target. Binding, expression and cross-reactivity require evidence for the
 individual candidate and assay.
 [OpenAntigens methods](https://openantigens.org/methods.html)
 
-Install the pinned compact human index and accession mapping in the project
-environment. The lookup then runs offline against the 2026-11-01 snapshot.
+The lookup ran offline against the compact human index and accession
+mapping from the 2026-11-01 snapshot.
 The OpenAntigens paper describes the earlier 2026-07-23 release.
 [November release metadata](https://openantigens.org/portal_metadata.json) ·
 [OpenAntigens paper](https://doi.org/10.1093/nar/gkag1051) ·
 [Data terms](https://openantigens.org/terms.html)
 
-The finished-run lookup reads the exact canonical UniProt accession from
-the archived generation record or a regular job record. For a standalone
-directory or a run without a recorded target, supply `openantigens.json`
-with these two fields. The nomination and any recorded targets must agree.
+The lookup read the exact canonical UniProt accession from the generation
+or job record. In a standalone directory or a run missing this information,
+`openantigens.json` supplied it instead. A nomination had to agree with
+any recorded target.
 
 ```json
 {"version": 1, "target_accession": "P00533"}
 ```
 
-```sh
-python scripts/install_openantigens.py
-human --screen finished-run --binder-kind protein --screen-method openantigens
-python scripts/screen_extras.py openantigens finished-run
-```
-
-The panel saves the lookup in `screen.json` under
+The panel saved the lookup in `screen.json` under
 `method_selection.prepared_measurements.openantigens`.
+
+</details>
 
 ## P2Rank receptor pockets
 
-Use P2Rank to nominate small-molecule binding sites when the site on a protein
-receptor is uncertain. For a secondary comparison, review whether a predicted
-pocket overlaps a known site in the supplied receptor's coordinate frame. The
-screen ranks pockets on one receptor for the run. Use its centers and residue
-identifiers to choose sites for structural review or a subsequent docking study.
-Ligand ranking, binding evidence and candidate validation require separate methods.
+The standalone P2Rank screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+All ligands in an archived run share the same receptor map.
+Neither a candidate selection nor an ID added to a saved report gives that
+ligand a verdict. The archived reference comparisons stay unscored.
+
+<details>
+<summary>Archived inputs and report fields</summary>
+
+P2Rank ranked pockets on one receptor for the whole run. The centers and
+residue identifiers referred to that receptor's coordinate frame. These
+records establish neither ligand ranking nor binding.
 [P2Rank method](https://doi.org/10.1186/s13321-018-0285-8)
 
-In the finished ligand run directory, place a regular PDB, CIF or mmCIF receptor
-file beside `p2rank.json` and give all three manifest fields.
+The run contained a receptor PDB, CIF or mmCIF file and a three-field
+`p2rank.json` manifest.
 
 ```json
 {"version": 1, "receptor": "receptor.pdb", "structure_source": "xray"}
 ```
 
-Use a single model with at least 20 amino-acid residues, at most 40,000 atoms,
-and identifiable chain and residue IDs. The receptor file limit is 8 MiB. Declare
-the structure source that matches the recorded method when the file contains
-method metadata. Use `xray` for the default P2Rank model, which uses B-factors.
-At least one amino-acid heavy atom must have a positive B-factor for this profile.
-Use `alphafold`, `predicted`, `cryoem`, or `nmr` for the `alphafold` profile,
-which omits B-factors.
+The reader expected one model with at least 20 amino-acid residues, at most
+40,000 atoms and identifiable chains and residues. The file limit was 8 MiB.
+The source declaration had to match any recorded method metadata. The `xray`
+profile required a positive B-factor on at least one amino-acid heavy atom.
+The `alphafold`, `predicted`, `cryoem` and `nmr` sources used the `alphafold`
+profile, which omitted B-factors.
 
-Use Java 17–24 and Gemmi in the screening environment. The screen looks for
-Java under `share/p2rank/java` in the current Python environment, then under
-`JAVA_HOME` and on `PATH`. Prediction uses one CPU thread, a 2 GiB Java heap
-limit and a two-minute timeout. Install the verified P2Rank 2.5.1 release,
-then select the screen for the run.
-
-```bash
-python scripts/install_p2rank.py
-human --screen finished-run --binder-kind ligand --screen-method p2rank
-```
-
-For an offline installation pass `--archive FILE` to the installer with the
-pinned release archive. The installer checks the archive checksum and records
-the installed file hashes in the project environment. Run the standalone screen
-with `python scripts/screen_extras.py p2rank finished-run`.
+The former screen used Java 17–24 and Gemmi. Its limits were one CPU thread,
+a 2 GiB Java heap and two minutes. The installer verified the archive checksum
+and recorded installed file hashes.
 [P2Rank 2.5.1 release](https://github.com/rdk/p2rank/releases/tag/2.5.1)
 
-Results are saved in `screen.json` under
+The panel stored results in `screen.json` under
 `method_selection.prepared_measurements.p2rank`. Each pocket has a native score,
 a probability specific to the selected model, a center in Ångströms in the
 receptor frame, and residue IDs from the supplied structure. An accepted
 header-only report records `complete` with an empty pocket list.
 
+</details>
+
 ## AutoDock Vina fixed-pose score
 
-For a finished ligand run, put `vina_poses.json` beside `inference_samples/`. Give each
-design its exact sample ID, the mmCIF `label_asym_id` for each partner, the ligand component
-ID, and the paths to its prepared PDBQT files relative to the manifest. A single author
+The standalone `vina_pose` screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+
+<details>
+<summary>Archived inputs and report fields</summary>
+
+The archived `vina_poses.json` beside `inference_samples/` recorded each
+design's sample ID, the mmCIF `label_asym_id` for each partner, the ligand
+component ID and manifest-relative paths to the PDBQT files. A single author
 chain can contain both a protein and several ligand copies. The label IDs identify which
 copy supplied the coordinates. This example selects the mouse Abl kinase domain labelled
 A and the imatinib copy labelled G in the deposited structure. [PDB 1IEP](https://www.rcsb.org/structure/1IEP)
@@ -1662,23 +1731,14 @@ A and the imatinib copy labelled G in the deposited structure. [PDB 1IEP](https:
 }
 ```
 
-Install the project's `vina` Python extra and the upstream AutoDock Vina 1.2.7 CPU executable.
-Set `AUTODOCK_VINA_EXEC` to that executable, place it under `autodock-vina/` in the local
-screening tools directory, or put `vina` on `PATH`. On Windows the binary name is `vina.exe`.
-Both commands use the same scorer.
-
-```bash
-python scripts/screen_pose_safety.py vina complex.cif --manifest vina_poses.json --sample binder_0
-human --screen finished-run --binder-kind ligand
-```
-
-The receptor comprises the selected standard protein chains. The ligand is a single
-noncovalent organic component. Select a single model and resolve alternative conformers
-before preparation. Supply the rigid receptor and one unwrapped PDBQT pose in the same
-coordinate frame as the finished complex. Protonation, charges, donor and acceptor types,
-and the torsion tree come from that preparation. Water, cofactors and other chains lie
-outside this protein-only receptor model. A declared covalent or metal link to the ligand
-blocks a score.
+The archive used the AutoDock Vina 1.2.7 CPU executable. The receptor
+comprised the selected standard protein chains. The ligand was one noncovalent
+organic component. The reader expected a single model with unambiguous
+conformers, a rigid receptor and one unwrapped PDBQT pose in the same
+coordinate frame as the finished complex. Protonation, charges, donor and
+acceptor types and the torsion tree came from that preparation. The receptor
+excluded water, cofactors and other chains. A declared covalent or metal link
+to the ligand blocked scoring.
 
 Every observed heavy atom must match exactly once by element and position to within
 0.000501 Å per Cartesian axis, the rounding allowance for PDBQT. Receptor residue and
@@ -1687,11 +1747,12 @@ list, a molecular formula, or only the observed coordinates supported the ligand
 Where the CIF supplies bond data, it also reports the number of aromatic/aliphatic carbon
 types and heavy-atom torsion bonds checked against the component.
 
-The `center` and `size` arrays use Å in x, y, z order. The supplied box must contain
-the ligand heavy atoms. The executable uses `--score_only`, the original Vina function,
-one CPU thread, seed 1 and 0.375 Å grid spacing. The adapter limits each PDBQT file to
-32 MiB, grid allocations to four million points and execution to 120 seconds per pose.
-It records the score in kcal/mol, preparation and executable hashes, and the version.
+The `center` and `size` arrays used Å in x, y, z order. The supplied box had
+to contain the ligand heavy atoms. The original Vina function scored fixed
+poses with one CPU thread, seed 1 and 0.375 Å grid spacing. The adapter
+limited each PDBQT file to 32 MiB, grid allocations to four million points
+and execution to 120 seconds per pose. It recorded the score in kcal/mol,
+the preparation and executable hashes and the version.
 The original function was fitted on PDBbind affinities. Interpreting its score as a
 measured affinity or applying a selection cutoff requires separate assay calibration.
 [Vina method](https://doi.org/10.1002/jcc.21334) · [Upstream fixed-pose example](https://autodock-vina.readthedocs.io/en/latest/docking_python.html) · [Executable release](https://github.com/ccsb-scripps/AutoDock-Vina/releases/tag/v1.2.7)
@@ -1702,34 +1763,45 @@ structure counts once, including unreadable files and designs missing settings.
 Rows with a blocker carry `status: untested`. These descriptive scores have no
 pass/fail threshold and do not enter the screening verdict.
 
+</details>
+
+### Vina archived reference
+
+The picker recommended the public 1IEP reference
+individually and in its single-entry folder. The archived run selected
+Vina explicitly after that recommendation. The saved score was −12.513 kcal/mol.
+The [original review](../post-generation-method-review.md) also recorded
+an artificial control. That altered copy cannot supply a second real example.
+In the four-entry test, one entry reproduced the reference score and three
+stayed untested. Neither the control nor the untested entries count as failures.
+
 ## CellProfiler chromogenic tissue and chip imaging
 
-Use `cellprofiler` to quantify hematoxylin-counterstained, DAB-developed brightfield
-images from a human frozen tissue panel or a human chip. A reviewer outlines the
-anatomical region in each field. CellProfiler 4.2.8 separates the two stains with
-its built-in hematoxylin and DAB presets and measures the DAB channel inside
-each mask. This preserves signal from small annotated regions that a whole-slide
-mean could obscure. The source images, tissue identity, reagent assignments and
+The standalone `cellprofiler` screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+
+<details>
+<summary>Archived inputs and report fields</summary>
+
+The CellProfiler 4.2.8 reader measured DAB intensity in hematoxylin-counterstained
+brightfield images from human frozen tissue or chips. A reviewer outlined the
+anatomical region in each field. The reader separated the two stains with
+the built-in presets and measured the DAB channel inside each mask. These
+regional means could preserve signals obscured in whole-slide averages.
+The source images, tissue identity, reagent assignments and
 control performance still need review by the study pathologist.
 [UnmixColors](https://cellprofiler-manual.s3.amazonaws.com/CPmanual/UnmixColors.html)
 and [MeasureImageIntensity](https://cellprofiler-manual.s3.amazonaws.com/CPmanual/MeasureImageIntensity.html).
 
-Install the host image reader and pull the pinned, CPU-only CellProfiler release
-into the local Docker engine once. The container uses the released code and
-requires no model weights. The unpacked container filesystem measured 3.27 GB.
-The native worker reached 702 MB peak resident memory while processing four
-2,048 × 2,048-pixel fields in one batch. The worker container has a 3 GiB memory limit.
+The archived CPU-only CellProfiler container had digest
+`sha256:fec440caa2b44edf80f9bd440a3d8c6b214d72437332ad2586a32d79e2eae2a4`. It required
+no model weights and occupied 3.27 GB unpacked. In one batch of four
+2,048 × 2,048-pixel fields the worker reached 702 MB peak resident memory.
+The container limit was 3 GiB.
 
-```bash
-uv pip install ".[cellprofiler]"
-docker pull --platform linux/amd64 cellprofiler/cellprofiler@sha256:fec440caa2b44edf80f9bd440a3d8c6b214d72437332ad2586a32d79e2eae2a4
-```
-
-Place `cellprofiler.json` in the finished run. This example compares renal
-cortex on candidate and isotype-control sections from the same coded specimen.
-Use the run's candidate ID and record reagent lots, staining batches and
-acquisition settings under stable lab identifiers. The manifest links those
-identifiers to the images. Keep the specimen key and acquisition log in the lab.
+This `cellprofiler.json` example compares renal cortex on candidate and
+isotype-control sections from the same coded specimen. The manifest linked
+the candidate ID, reagent lots, staining batches and acquisition identifiers
+to the images. The specimen key and acquisition log stayed in the lab.
 
 ```json
 {
@@ -1757,80 +1829,94 @@ identifiers to the images. Keep the specimen key and acquisition log in the lab.
 }
 ```
 
-Use an independently acquired `isotype_control` or `no_primary_control` appropriate
-to the experiment. The test and negative fields must declare the same material,
-specimen, tissue, region, staining batch and acquisition settings. A separate
-known-positive field can be attached using `"positive": "field_id"` and
-`"role": "positive_control"`. It can come from another specimen or from an
-`assay_control` such as a cell pellet. Its staining batch and acquisition settings
-must match the test field. The report states whether a positive control was
-measured. The reviewer determines whether it stained as expected.
+Each comparison required an independently acquired `isotype_control`
+or `no_primary_control`. The test and negative fields had to match on
+material, specimen, tissue, region, staining batch and acquisition settings.
+An optional `"positive": "field_id"` referred to a field with
+`"role": "positive_control"`. It could come from another specimen or an
+`assay_control` such as a cell pellet. Its staining batch and acquisition
+settings had to match those of the test field. The report records whether a
+positive control was measured. A reviewer assessed its staining.
 
-Each image is one lossless 8-bit RGB field in PNG or classic TIFF format. Supply a
-separate, nonempty binary mask on that image's own pixel grid, using 1-bit pixels
-or 8-bit grayscale with values 0/1 or 0/255. Use top-left orientation and
-run-relative file paths. A mask may enclose different numbers of pixels on the two
-sections. The person preparing each mask verifies that it overlays its original
-field. Measurements use each region's mean and median. Export one field per
-specimen from whole-slide scans or tissue microarrays before
-running the screen. Each file is limited to 20 MiB and each field to 4,194,304 pixels.
-The manifest supports 1,024 field definitions and 512 comparisons. Across eligible
-fields, a request can process up to 4 GiB of encoded image and mask data and
-1,073,741,824 image pixels. A field used in several comparisons counts once.
+Each field had a lossless 8-bit RGB image in PNG or classic TIFF format and a
+separate, nonempty binary mask on its own pixel grid. Masks used 1-bit pixels
+or 8-bit grayscale values of 0/1 or 0/255. Files used top-left orientation and
+run-relative paths. Region sizes could differ between sections. Each specimen
+had a separate field and each region had its own mean and median.
 
-```bash
-python scripts/screen_extras.py cellprofiler finished-run --candidate antibody_A
-human --screen finished-run --binder-kind protein --screen-method cellprofiler
-```
+The limits were 20 MiB per file and 4,194,304 pixels per field. The manifest
+allowed up to 1,024 fields and 512 comparisons. A request allowed up to 4 GiB
+of encoded image and mask data and 1,073,741,824 image pixels. A field used in
+several comparisons counted once.
 
-The picker and candidate MCP expose the same method. Finished-run results are in
+The picker and MCP used the same reader. Archived results appear in
 `screen.json → method_selection → prepared_measurements → cellprofiler → comparisons`.
-Use the field ID, image hash and mask hash to locate the exact region for review.
+The field ID, image hash and mask hash identify the measured region.
 The signed `test_minus_negative_mean_dab` is the difference between two regional
-means on CellProfiler's normalized intensity scale. Retain negative differences
-and report each donor and anatomical region separately. Reuse a field by its ID
-when it legitimately serves several comparisons. A candidate-specific execution
-checks for contradictory use of the same pixels in other eligible fields, and
-returns measurements only for the selected candidate.
+means on CellProfiler's normalized intensity scale. The report retained negative
+differences and kept donors and anatomical regions separate. A field could
+appear in several comparisons under its ID. The reader checked for conflicting
+uses of identical pixels across eligible fields even when returning measurements
+for only one candidate.
 
-Use `human_chip` for identically stained chip images. A reagent-control contrast
+The `human_chip` label identified similarly stained chip images. A reagent-control contrast
 measures staining background. Establishing a treatment effect requires biological
 comparators. These image measurements alone cannot establish antibody specificity,
 tissue injury, or absence of cross-reactivity in an unexamined tissue.
 
+</details>
+
+### CellProfiler archived evidence
+
+The former picker checked the nominated comparisons, field metadata and local files.
+With the reader installed, it recommended a selection when every comparison was ready.
+A partially prepared selection stayed manual. With no ready comparison it reported
+the blocker. The reader decoded the images and checked for conflicting uses of identical pixels.
+
+The two saved software tests used the same synthetic images and a placeholder
+structure. Both runs were selected explicitly. A separate check measured the whole
+[public image](https://scikit-image.org/docs/stable/api/skimage.data.html#skimage.data.immunohistochemistry)
+and its central region. Those regions share one image and have no matched negative
+field. Neither check supplies a pass or fail example for a generated structure.
+
 ## Canagliflozin gut, liver and kidney reference control
 
-Use this control when comparing a canagliflozin experiment with the published
-human pharmacokinetic model. The Mamidi 2014 reference scenario uses a single
-oral dose of 188 mg, body weight of 75 kg and fasting glucose of 5 mM. The
-gut, liver and kidney readouts are model predictions. To compare chip data,
-match the analyte, compartment, elapsed time and units. The clinical study
-provides measured systemic exposure and excretion for comparison. Tissue
-injury requires its own experimental readout.
+The standalone control is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+Both archived reports retain their selection records. The 12 summary values and time profiles
+matched with and without the ten drawings. The picker excluded the folder
+without a nomination and all 20 individual checks of the same ten drawings.
+These reports have no individual pass or fail result.
+
+<details>
+<summary>Archived inputs and report fields</summary>
+
+This control used the published human pharmacokinetic model for canagliflozin.
+The Mamidi 2014 reference scenario specified a single oral dose of 188 mg,
+a body weight of 75 kg and fasting glucose of 5 mM. Gut, liver and kidney
+readouts were predictions. The clinical study provided measured systemic
+exposure and excretion. Comparisons depended on matching analyte, compartment,
+elapsed time and units. Tissue injury requires separate evidence.
 [Published model and experiment definitions](https://github.com/matthiaskoenig/canagliflozin-model/tree/0.8.0)
 
-Save the following in `canagliflozin_pbpk.json` in the run directory. The picker
-recommends the installed control when this nomination is valid. Results
-belong to the run and always describe canagliflozin.
+The picker recommended the installed control for runs with a valid
+`canagliflozin_pbpk.json` nomination. The results were specific to
+canagliflozin and applied to the run as a whole.
 
 ```json
 {"version": 1, "scenario": "oral_reference"}
 ```
 
-Install the pinned model and isolated CPU solver with
-`python scripts/install_canagliflozin.py` in the application environment.
-Run `python scripts/screen_extras.py canagliflozin_pbpk RUN_DIRECTORY` or select
-the control in the run-level picker. The simulation runs to 170 hours. The
-report gives parent concentrations in gut lumen, liver tissue, kidney plasma
+The isolated CPU solver simulated 170 hours. The report gives parent
+concentrations in gut lumen, liver tissue, kidney plasma
 and venous plasma at 0, 1, 2, 4, 8, 12 and 24 hours, in micromoles per liter.
 It also gives first-day exposure summaries, 48-hour urinary metabolite amounts
 and 168-hour recovery values.
 
 For a seven-day mass-balance comparison, the six-participant clinical study
 recovered a mean of 32.5% of the administered radiolabel in urine and 60.4%
-in feces. Compare these observations with the corresponding 168-hour modeled
-amounts converted to a fraction of the administered molar dose. The modeled
-totals include the drug-related species represented in the SBML.
+in feces. The reported comparison used the corresponding 168-hour modeled
+amounts as a fraction of the administered molar dose. Modeled totals cover
+the drug-related species represented in the SBML.
 The report's `recovery_168h` field gives these percentages for urine and feces,
 the study mean for each route and the signed difference in percentage points
 (simulation minus study mean). Reading an older saved result computes the
@@ -1839,8 +1925,8 @@ comparison from its original micromole amounts.
 
 The model authors used data from 22 clinical studies for calibration and
 evaluation. They reported overprediction of the change in parent exposure
-under hepatic impairment, for which one study was available. Apply the fixed
-healthy reference when comparing absorption, metabolism and excretion.
+under hepatic impairment, for which one study was available. The archived
+absorption, metabolism and excretion comparison used the fixed healthy reference.
 [Model evaluation](https://www.preprints.org/manuscript/202601.2095)
 
 In a local CPU run, model release 0.8.0 predicted 30.37% urinary and 57.58%
@@ -1849,38 +1935,34 @@ by 2.13 and 2.82 percentage points. These are checks against a study used in
 model development. The model and isolated Linux solver occupied 223 MB of disk
 (rounded up), and the reference solver used about 95 MiB peak RAM.
 
+</details>
+
 ## PK-Sim human organ exposure
 
-Use `pksim` when a small molecule has a parameterized human PBPK model and a
-dosing regimen relevant to the exposure question. The screen runs the native
-PK-Sim 12.3.173 solver on CPU. One nomination selects one individual simulation
-and one dosed compound. Outputs can include a separately modelled, undosed
-analyte when it is present in that scenario. In a linked-chip study, compare
-each prediction with measurements for the same compound, compartment, regimen
-and time window. Concentration alone cannot establish organ injury.
+The standalone `pksim` screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+
+<details>
+<summary>Archived inputs and report fields</summary>
+
+The former PK-Sim 12.3.173 screen ran on CPU. One nomination identified one
+individual human PBPK simulation and one dosed compound. The output could
+include a separately modelled, undosed analyte from that scenario. Comparisons
+depended on matching the compound, compartment, regimen and time window.
+Concentration alone cannot establish organ injury.
 [PK-Sim simulations](https://docs.open-systems-pharmacology.org/working-with-pk-sim/pk-sim-documentation/pk-sim-simulations)
 
-Install the project extra and the pinned portable Windows release. WSL uses
-Windows executable interop and a cache on a Windows-accessible drive.
-The portable release is 109 MB to download and occupies 237 MB extracted.
+The pinned portable Windows release measured 109 MB compressed and 237 MB
+extracted. WSL used Windows executable interop and a Windows-accessible cache.
 The cimetidine control below used CPU only. Recording four concentration curves
 for that scenario gave an observed peak solver working set of 541 MB on Windows. Memory
 use depends on the model and the number of requested outputs.
-Model registration is a local operator action. Review the PK-Sim project
-snapshot and verify its compound identity before registering it. The registry
-binds the exact snapshot bytes, compound name and full standard InChIKey.
-PK-Sim compound names are modeler-defined. The screen independently derives
-the candidate's InChIKey from its submitted SMILES.
+A local registration bound the exact project snapshot bytes, compound name and
+full standard InChIKey. PK-Sim compound names are modeler-defined. The screen
+derived a separate candidate InChIKey from the submitted SMILES.
 
-```bash
-uv pip install ".[pksim]"
-python scripts/install_pksim.py
-python scripts/install_pksim.py --model Cimetidine-Model.json --compound Cimetidine --inchikey AQIXAKUUQRKLND-UHFFFAOYSA-N
-```
-
-This example uses the original OSP cimetidine project and its individual IV
-simulation. The registered digest printed by the installer must match the
-digest in the manifest. Re-exporting a project can change its digest.
+This `pksim.json` example identified the original OSP cimetidine project and
+its individual IV simulation. The registered digest had to match the manifest
+digest. Re-exporting a project can change its digest.
 [Exact reference snapshot](https://github.com/Open-Systems-Pharmacology/Cimetidine-Model/blob/ee1d8f6e933298a79f8a0dd7be47fffa6e02cd7c/Cimetidine-Model.json)
 
 ```json
@@ -1896,41 +1978,43 @@ digest in the manifest. Re-exporting a project can change its digest.
 }
 ```
 
-Save this as `pksim.json`. Put the matching `candidate_id` and `smiles` in
-`ligand_candidates.tsv`. For this control the two tab-separated columns are
-shown below. [Cimetidine identity](https://pubchem.ncbi.nlm.nih.gov/compound/2756)
+The corresponding `ligand_candidates.tsv` entry used the same candidate ID.
+[Cimetidine identity](https://pubchem.ncbi.nlm.nih.gov/compound/2756)
 
 ```tsv
 candidate_id	smiles
 cimetidine_control	CC1=C(N=CN1)CSCCNC(=NC)NC#N
 ```
 
-A run containing only `ligand_smiles.txt` can use
-`run_ligand` for a run-level request. For gut, hepatic or renal exposure, select
-the exact concentration observers in the model, export and register the updated
-project, and name those paths in `outputs`.
+Runs with only `ligand_smiles.txt` could use the ID `run_ligand` for a
+run-level request. The `outputs` field listed the concentration observers
+from the registered project.
 
-```bash
-python scripts/screen_extras.py pksim finished-run --candidate cimetidine_control
-human --screen finished-run --binder-kind ligand --screen-method pksim
-```
-
-The picker and MCP use the same method. The finished-run report stores each
+The picker and MCP used the same method. The finished-run report stores each
 case in `screen.json → method_selection → prepared_measurements → pksim → samples`.
 Each curve retains its native concentration and time units, exact output path,
 time points, and simulated values. `grid_cmax` is the highest sampled
 concentration and `grid_tmax` is the first sampled time attaining it.
 `auc_trapezoidal` integrates between `auc_start` and `auc_end` on the native
 grid. Blood, whole tissue, interstitial fluid and lumen are distinct quantities.
-The native export and project each have a SHA-256 digest. The screen reports
-unusable scenarios individually and leaves the safety verdict to its existing
-assays.
+The native export and project each have a SHA-256 digest. The reader recorded
+unusable scenarios individually. The report gives no safety verdict.
 
-A run accepts up to eight candidate scenarios, eight concentration paths per
-scenario and 8,192 concentration values per scenario. Population simulations,
-scenario-local building-block overrides, coadministration, amounts, fractions
-and excretion rates are outside the supported individual concentration endpoint. Each model execution has a
-180-second timeout. [PK-Sim release](https://github.com/Open-Systems-Pharmacology/PK-Sim/releases/tag/v12.3.173)
+The reader allowed up to eight candidate scenarios, eight concentration paths
+per scenario and 8,192 concentration values per scenario. It excluded population
+simulations, scenario-local building-block overrides, coadministration, amounts,
+fractions and excretion rates. The timeout was 180 seconds per model execution.
+[PK-Sim release](https://github.com/Open-Systems-Pharmacology/PK-Sim/releases/tag/v12.3.173)
+
+</details>
+
+### PK-Sim archived control
+
+The picker recommended the same cimetidine scenario
+for the candidate and its folder. Each run reproduced all 241 recorded time
+points in each of four profiles. Both registered models refer to the same
+compound. The two runs verify reproducibility and give no structure verdict.
+The separate EPA httk screen keeps its own input checks.
 
 ## EPA httk steady-state exposure screen
 
@@ -2017,6 +2101,7 @@ human assay inputs. The package uses no GPU or model weights.
 ```bash
 uv pip install ".[httk]"
 python scripts/install_httk_identity.py
+python scripts/install_httk_quality.py
 python scripts/screen_extras.py httk finished-run --candidate caffeine
 human --screen finished-run --binder-kind ligand --screen-method epa_httk
 ```
@@ -2025,6 +2110,52 @@ The browser and MCP offer the screen for explicit selection. MCP `run_selected_s
 `methods: ["epa_httk"]`. In a CLI screening record the results are stored under
 `method_selection.prepared_measurements.epa_httk` with per-candidate coverage
 and no raw structures.
+
+### Review a saved EPA httk batch
+
+Fresh population simulations require explicit selection. For a local review,
+use a separate folder with three files.
+
+* Copy the original `httk.json` to `httk_review.json` without changing its bytes.
+* Save the full run-level v2 result as `httk_results.json`. Use the standalone
+  result or the `method_selection.prepared_measurements.epa_httk` object from
+  the original screening record.
+* Keep the corresponding `ligand_candidates.tsv` with exactly the same named
+  compounds. Keep `httk.json` out of the review folder.
+
+The picker recommends the saved review when the provider is installed and
+the entire batch matches. It checks the manifest digest, model metadata,
+candidate identities against DSSTox, source labels, counts and ordered
+percentiles before displaying a single candidate. If there are generated
+structures, a folder review also needs their IDs to match the batch.
+A partial result may contain explicit `httk_human_inputs_unavailable`
+records alongside complete results. The original simulation status for
+these records stays `untested`. The program preserves the reason and leaves
+the percentiles absent. Malformed reports, mixed input modes, ambiguous
+identities and worker errors cannot trigger an automatic review. A saved
+review never starts a population simulation.
+
+### EPA httk input quality
+
+For the separate `httk_input_quality` check, run
+`python scripts/install_httk_quality.py` after installing the identity index.
+It reads the local httk 2.7.4 assay table, retains 997 unambiguous reference
+rows with recognized sources and verifies the SHA-256 of the export. The
+program checks the index again when reading a decision.
+
+* **Pass** requires a matching reported measurement, a plasma fraction
+  unbound of at least 0.0001 and a clearance p-value of at most 0.05 when
+  supplied. A four-part clearance distribution carries its own p-value in
+  the fourth field. For a single estimate the worker uses the separate
+  p-value if available and permits its absence.
+* **Fail** requires a verified violation of either limit and an explicit
+  `httk_human_inputs_unavailable` result. The simulation stays `untested`.
+* **Undecided** applies when evidence is missing, invalid or inconsistent,
+  including a missing or changed index. A worker error alone cannot cause a
+  failure.
+
+The decision describes the two inputs only. It makes no judgment about
+the predicted concentration or the safety of the compound.
 
 ## CYPstrate substrate profiling
 
@@ -2219,6 +2350,13 @@ and blockers. A candidate-scoped request measures only that member and omits its
 rank. The same inputs work outside a generated run with
 `python scripts/screen_extras.py scscore DIRECTORY`.
 
+The score and rank are measurements only. Rank 1 is the lowest predicted
+complexity within that declared group. A tied score shares its rank, and the
+next distinct score receives the next integer. Individual results stay
+undecided regardless of rank. The program checks the original members, scores
+and ranks together when reopening a saved comparison. It never assigns a
+group rank to an individual run.
+
 The comparison accepts up to 256 named nominations from a table of at most 1 MiB,
 with one connected organic molecule per nomination. Supply the intended chemical
 form. Duplicate IDs, salts and mixtures require an unambiguous nomination.
@@ -2360,33 +2498,48 @@ pair. The saved report retains both full file hashes.
 
 ## PRODIGY protein-pair affinity
 
-Install the project's `prodigy` extra in the local screening environment. To score a finished
-complex once, supply both protein partners. A partner can contain several chains.
+The standalone `prodigy_affinity` screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
 
-```bash
-python scripts/screen_extras.py prodigy complex.cif --binder H,L --target A
-```
+<details>
+<summary>Archived inputs and report fields</summary>
 
-For a finished protein or peptide run, save the following as `prodigy_partners.json` in its
-run directory, then run `human --screen <run-directory>`. The screen uses those exact chain
-groups for each sample. Other chains stay outside both the contact and surface calculations.
+The archived `prodigy_partners.json` manifest identified the two protein
+partners in each sample. A partner could include several chains. The scorer
+excluded all other chains from its contact and surface calculations.
 
 ```json
 {"binder_chains":["H","L"],"target_chains":["A"],"chain_namespace":"author","temperature_c":25}
 ```
 
-Author chain identifiers are the default. Use `chain_namespace` set to `label` for mmCIF label
-identifiers. Supply a one-based `model_index` for a multi-model file and an `altloc` identifier
-when a residue has multiple conformers. The standalone options are `--chain-namespace`,
-`--model-index`, `--altloc` and `--temperature-c`. PDB and mmCIF inputs may use gzip or Zstandard.
+The default namespace used author chain identifiers. A `chain_namespace`
+of `label` indicated mmCIF label identifiers. A one-based `model_index`
+identified the selected model in a multi-model file and `altloc` specified
+a conformer where needed. The reader accepted PDB and mmCIF inputs, including
+gzip and Zstandard files.
 
 `screen.json` records each estimate under `prodigy_affinity.samples`, with its method, partner
 groups, structure digest, software versions, model ordinal and residue counts. The model estimates
 binding free energy in kcal/mol. It derives a dissociation constant in mol/L at the specified
 temperature. This empirical result has no pass threshold. The report counts every attempted
 design and names the blocker for each untested one.
-The local MCP `read_verdict` tool exposes these samples as a list with an `example_id` on each
-row. Its residue counts use a list of chain names and counts.
+The MCP `read_verdict` representation used a list of samples with an `example_id`
+on each row and separate chain names and residue counts.
+
+</details>
+
+### PRODIGY archived reference
+
+The picker recommended 1TIM on its own and in its
+single-entry folder. The archived score came from an explicit selection.
+The [earlier review](../post-generation-method-review.md) used the same
+file and returned the same estimate. The deliberately separated control
+and the unreadable file both stayed untested. The
+[14-case benchmark](../../reports/screening-signals-batches-01-08.md)
+records eight predictions and six untested inputs. The deposited files for
+the same 14 identifiers gave seven predictions. One lacked a selected chain.
+Neither table establishes automatic selection or a candidate pass threshold.
+
+### PRODIGY input checks
 
 The calculation uses standard protein heavy atoms. It excludes waters and nonpolymer components
 and preserves insertion-coded residues and multi-character chain IDs through a temporary internal
@@ -2405,15 +2558,13 @@ returned 142.8 nM at 25 °C. The authors measured 0.667 nM by surface plasmon re
 
 **Archived reference.** Therapeutic Nanobody Profiler is retired from new screens. This section describes legacy inputs and saved results only. [Retirement record](../../Screening%20No%20Signal/tnp_profile/).
 
-TNP profiles an explicitly nominated therapeutic VHH domain after generation. Give each
-sample its mmCIF label chain and the SHA-256 of its preselected, complete domain sequence.
-Compute the digest over uppercase one-letter ASCII residues without spaces, a FASTA
-header or a trailing newline. Determine it from the intended sequence independently of
-the structure being checked. IMGT heavy-chain numbering alone cannot establish that a
-domain is a VHH. The caller makes that declaration.
-
-Place `tnp_domains.json` beside the finished protein run's `inference_samples/` directory.
-Replace the placeholder with the 64 hexadecimal digits of the intended domain's digest.
+The former profiler used an explicitly nominated VHH domain. The archived
+`tnp_domains.json` manifest beside `inference_samples/` recorded the mmCIF
+label chain and a digest of the independently declared full domain sequence.
+The digest covered uppercase one-letter ASCII residues without spaces, FASTA
+header or trailing newline. IMGT heavy-chain numbering alone cannot establish
+VHH identity. The placeholder below represents the 64 hexadecimal digits
+of the sequence SHA-256.
 
 ```json
 {
@@ -2427,32 +2578,28 @@ Replace the placeholder with the 64 hexadecimal digits of the intended domain's 
 }
 ```
 
-Run `human --screen RUN_DIRECTORY --binder-kind protein`. For a single finished mmCIF,
-use `python scripts/screen_extras.py tnp DESIGN.cif --chain H --sequence-sha256 DIGEST`.
-Both entry points accept gzip and Zstandard files. The adapter checks polymer declarations,
-observed residue identities and domain coverage. Coordinates can be incomplete when the
-full polymer sequence is independently declared and verified. Fusions, partial numbering
-and ambiguous polymer ordinals receive a named blocker. The output records the full
-chain length and the number of residues with at least one finite atom coordinate triple.
-Atoms with an explicit zero occupancy contribute no observed residue.
+The former entry points accepted gzip and Zstandard files. The adapter checked
+polymer declarations, observed residue identities and domain coverage. It
+allowed partial coordinates where the full polymer sequence was independently
+declared and verified. Fusions, partial numbering and ambiguous polymer ordinals
+received a named blocker. The reports record the full chain length and the
+number of residues with at least one finite atom coordinate triple. Atoms
+with zero occupancy did not contribute to the observed count.
 
-Install the project's `tnp` extra for the mmCIF reader. The native engine runs in a
-separate Linux CPU environment. The reviewed package combination can be installed with
-`micromamba create -n tnp-cpu -c conda-forge -c bioconda python=3.12 tnp=0.1.0 immunebuilder=1.2 dssp=4.6.1 'pytorch=*=cpu*'`.
-Set `TNP_PYTHON` to that environment's absolute `bin/python`. Before screening, install
-the four released `nanobody_model_1` through `nanobody_model_4` files in the provider's
-`ImmuneBuilder/trained_model/` directory. The worker verifies their published checksums
-before invoking the model. It also verifies IMGT numbering and the native DSSP annotation.
+The archived Linux CPU environment used Python 3.12, TNP 0.1.0, ImmuneBuilder
+1.2 and DSSP 4.6.1. The worker checked the published checksums of the four
+released models, the IMGT numbering and native DSSP annotation.
 [TNP release](https://github.com/oxpig/TNP/releases/tag/v0.1.0) · [NanoBodyBuilder2 checkpoints](https://zenodo.org/records/7258553)
 
 The `tnp_profile` block in `screen.json` reports total CDR length, CDR3 length, CDR3
 compactness, and three CDR-vicinity surface patch scores for hydrophobicity, positive
 charge and negative charge. The inputs to the structural calculations are TNP's own
-NanoBodyBuilder2 coordinates. The native CLI exposes no seed. Fresh CPU models of the
-same reference domain gave different patch scores, so use the recorded model SHA-256
-when comparing runs. Each measurement carries its native flag. Missing
-compactness with a native grey flag yields a partial profile with five other readings.
-The standalone command exits 0 for a full profile and 2 for a partial or untested sample.
+NanoBodyBuilder2 coordinates. The native CLI exposed no seed. Fresh CPU
+models of the same reference domain gave different patch scores, so the stored
+model SHA-256 matters for comparisons. Each measurement carries its native
+flag. Missing compactness with a native grey flag yielded a partial profile
+with five other readings. The former command returned exit code 0 for a full
+profile and 2 for a partial or untested sample.
 The finished-run report retains every attempted sample and the IDs of manifest entries
 that had no matching design. These descriptors have no vote in the screening verdict.
 
@@ -2713,6 +2860,21 @@ name:
   threshold exists, so none is assumed. A UniRef50 hit keeps
   precedence and nothing here can downgrade it; if Compara cannot answer, the old
   singleton blocker is kept and the trouble recorded beside it as `compara_blocker`.
+
+  A [Compara symbol lookup](https://rest.ensembl.org/documentation/info/homology_symbol)
+  can return multiple genes in different orders. In that case the program checks the
+  exact human symbol with [Ensembl’s gene lookup](https://rest.ensembl.org/documentation/info/symbol_lookup).
+  It requires a single matching stable ID and checks the source ID of every comparison
+  in that gene's record. If it cannot verify the match, the lookup remains untested
+  with `compara_gene_ambiguous`. A single returned gene needs no extra request.
+
+  The separate `ensembl_paralog` review reads saved percentages. For the archived
+  1AO6 and 1N8Z references it checks `ensembl_references.json`, both structure files,
+  the source records in `evidence/` and `screening_observations.json`. It reports
+  the highest identity and how many comparisons contributed. These measurements
+  have no pass or fail rule. A percentage supplied alone cannot verify a gene mapping.
+  The calculation describes the full gene products in the database, even when a
+  deposited chain contains only part of the protein.
 
   Two things it deliberately does not do. It does not judge on a **count**: Compara holds
   every paralog in its gene trees at any identity — 53 for ERBB2, median identity 17.4% —
@@ -3202,6 +3364,29 @@ holds several rows, the row judged is the one with the largest magnitude on that
 downward row is not passed over for a smaller upward one. The stored measurement is always the
 number in the cell. `fold_column` identifies its input scale. `linear_fold_magnitude` records
 the magnitude used for comparison when it can be represented as a finite number.
+
+### Human Protein Atlas comparison groups
+
+The standalone Human Protein Atlas plasma abundance screen (`hpa`) is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The separate `plasma_fold` screen
+and the `plasma_abundance` target lookup retain their existing settings.
+
+The [Human Protein Atlas blood table](https://www.proteinatlas.org/humanproteome/blood/data)
+contains several control groups for a disease. For a comparison with healthy controls,
+pass `control="Healthy"` to `plasma_fold_from_hpa`. It selects that group before
+comparing magnitudes and includes the group in the source text. A missing group
+or ambiguous control column blocks that conversion. Omitting `control` retains the
+existing behavior of considering all groups for the disease.
+
+The saved `plasma_fold_hpa.json` benchmark links two public structures to the
+acute myeloid leukemia comparison against healthy controls. Keep the converted
+`plasma_fold.tsv`, `screening_observations.json` and both reference files with it.
+The review checks the files and the chain accessions before reporting the
+[published differential abundance flag](https://www.proteinatlas.org/humanproteome/blood/disease%2Batlas/method/detail).
+It requires both an absolute log2 fold change above 0.5 and an adjusted p-value below
+0.05. A value exactly at either boundary leaves the flag off. Both flagged and
+unflagged measurements remain undecided. This comparison describes the study groups.
+The separate run limit still comes from `--plasma-fold-max`.
 
 ## Toxicology panel
 
@@ -3731,8 +3916,9 @@ used for. This reads and writes files you already have.
 
 A run folder accepts supplied scores from CamSol, Aggrescan3D, Protein-Sol
 and AGGRESCAN in `solubility.tsv`, with `solubility.csv` as a fallback.
-New drug-type reports do not calculate a sequence AGGRESCAN score. A stored AGGRESCAN
-observation is distinct from an active screen such as a supplied CamSol or Aggrescan3D result.
+New drug-type reports do not calculate a sequence AGGRESCAN score. The
+supplied-solubility reader still accepts existing measurements, including
+Aggrescan3D results, after retirement of the [standalone review](#aggrescan3d-archived-example).
 
 For native Protein-Sol output, put the authors' `seq_prediction.txt` in the
 run folder. For an ordinary FASTA header, also supply the predictor input as
@@ -3745,8 +3931,17 @@ The `protein_sol.samples` records preserve the native `scaled-sol` score,
 the population reference, predicted percent solubility and predicted pI in
 separate fields. A missing or ambiguous match carries a blocker for the
 sample. The population value describes the authors' reference dataset.
-These predicted properties have no pass threshold in the screen.
 [University of Manchester software and paper](https://protein-sol.manchester.ac.uk/software)
+
+The separate `protein_sol_population` comparison passes when the scaled
+score is above the population value in that same native row and fails
+when it is below. A tie or incomplete or invalid evidence leaves the
+comparison undecided. The program uses the precision in the report.
+For example, a native 0.446 reference is displayed as 0.45 in the
+[authors' example](https://www.protein-sol.manchester.ac.uk/examples/solubility/2trx/results).
+This is a relative model comparison only. Neither predicted percent
+solubility nor predicted pI affects its direction. It does not score
+other methods in the supplied solubility table.
 
 Each row needs three things: a score (`score`, `solubility`, `solubility_score`,
 `aggregation`, `aggregation_score` or `value`), the method that produced it
@@ -3763,13 +3958,35 @@ score	method	source
 Several rows are kept in file order, so one design can carry a score from each
 tool it was run through.
 
-**Nothing here is judged.** The method is required because a solubility number
-has no meaning without it — 0.4 is a poor CamSol score and a low AGGRESCAN one,
-and the two mean opposite things — and for that same reason no cut turns a score
-into a hit or a clear: the scales are not comparable to each other and no
-published threshold spans them. This is a report, like the chemical liabilities,
-not an axis. It is written for every binder kind and the screen's call does not
-move.
+The table preserves each method's scale. There is no common score cutoff.
+The optional RDKit class check below leaves the overall run verdict and
+all other solubility methods unchanged.
+
+**RDKit Huuskonen test labels** are available for exact matches to the
+[257-record test file distributed by RDKit](https://www.rdkit.org/docs/data/README.html).
+With RDKit installed, place the unmodified `solubility.test.sdf` in
+`DATA_PATH/rdkit/` (default `data/rdkit/`). The verified file has SHA-256
+`71fbac86a75146b2f7a142f8939c159435d20813fbc0022f9fce0510f0e7ee02`.
+The installed file is checked again for saved decisions. If a copy is
+present in the run folder, it must also match.
+
+Use the same candidate ID in `ligand_candidates.tsv` and the supplied
+table. For example, the row below records the native fields for caffeine.
+
+```tsv
+candidate_id	score	method	source	unit	note
+med_03	-0.97	RDKit Huuskonen	Huuskonen 2000, doi:10.1021/ci9901338	RDKit SOL	solubility.test.sdf ID 712 (C) high
+```
+
+The program verifies the named molecular graph against both representations
+in one unique reference record. It checks the original score, class and
+record ID. The separate `rdkit_solubility_class` check passes **(C) high**,
+fails **(A) low** and leaves **(B) medium** undecided. Missing, ambiguous
+or inconsistent evidence cannot yield a pass or failure. A numeric score
+alone never determines the class. This comparison applies only to the
+RDKit test file. Other methods can report the same candidate independently.
+Repeated note headers or conflicting class notes or citations leave the
+affected RDKit comparison undecided while preserving the supplied readings.
 
 The file is refused in full, as `solubility_unreadable`, when a column this
 reader uses is repeated, when the header holds none of them, when a row carries
@@ -3797,12 +4014,11 @@ would have to choose a gap penalty, and the number it produced would be that
 choice as much as the designs, so the pair is counted under `uncompared_pairs`
 instead.
 
-That is the common case, not the rare one. The binder contig this flow writes is
-a range — 60 to 110 residues — so one run's designs routinely differ in length
-and no pair of them can be compared. Such a run records `pairwise: not_compared`,
-and no `groups`, `largest_group`, `max_identity` or `mean_identity` is written,
-because a grouping built from zero comparisons would report every design as its
-own and read as a spread that was never measured.
+When no two readable designs share a length, `pairwise: not_compared` applies
+only to positional identity. The report omits `groups`, `largest_group`,
+`max_identity` and `mean_identity`. The board shows any available window
+similarity separately, including zero. When some lengths match, it shows how
+many of the possible pairs contributed to positional identity.
 
 `max_similarity` and `mean_similarity` answer that run anyway. They are the share
 of `kmer_width`-residue windows two designs have in common, as a Jaccard index
@@ -3825,6 +4041,18 @@ that count, not a pass band — no call turns on any of these numbers.
 Past 200 designs the counts are still reported, because they cost one pass, and
 the pairwise block is left out with `pairwise: not_performed` and the bound under
 `limit`, because that work grows with the square of the batch.
+
+### Sequence diversity archived batches
+
+The standalone `sequence_diversity` screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The shared diversity report and saved
+measurements stay available. No individual structure receives a verdict.
+
+All seven recommended batches contained ten distinct sequences each. Of the
+315 pairs within batches, five had matching lengths and contributed to positional
+identity. Three batches had no such pair. All seven reported window similarity,
+including one with a recorded mean and maximum of zero. The 0.9 threshold
+groups designs by positional identity only.
 
 ## Supplied scores and curated evidence
 
@@ -3934,12 +4162,13 @@ human --validate-output disease_runs/gene_1ABC_1 --validate-output disease_runs/
 
 ### Choose scientific screens for a finished candidate
 
-Open **Post-generation screening** on the results page. For multiple runs, choose a run
-first. Choose a candidate and refresh to see its own recommendations. The initial checks
-use the run's binder kind, the candidate's nominated inputs, and the local installation.
+Open **Post-generation screening** on the results page. The picker lists 79 active
+screens. For multiple runs, choose a run first. Choose a candidate and refresh to
+see its own recommendations. The initial checks use the run's binder kind, the
+candidate's nominated inputs, and the local installation.
 Model-backed methods check their required software and assets. Each method shows its
-workload and explains which inputs it needs. A prepared QupKake, SyGMa, Vina, PRODIGY
-or nanobody manifest requests that method when the inputs match.
+workload and explains which inputs it needs. A prepared QupKake or SyGMa
+manifest requests that method when the inputs match.
 
 Uniquely named rows in `ligand_candidates.tsv` can be selected before coordinates
 exist. **Select recommended screens** uses the chosen candidate's inputs, stated
@@ -3970,8 +4199,8 @@ criteria. Selecting one candidate evaluates just that nomination.
 Each card opens with **What this means**, which explains how to read the result, and
 **Why this matters**, which connects it to a practical decision. **Evidence basis** names
 the comparison behind the screen. **Validation performance** gives its results or identifies
-what still needs checking. For example, PRODIGY's quoted error comes from
-its development set, while sPyRMSD was compared with another RMSD implementation.
+what still needs checking. For example, the archived PRODIGY result cites a
+development-set error. The sPyRMSD study compared two RMSD implementations.
 Agreement between programs verifies the calculation. Predicting recovery of an experimental
 pose requires a matched redocking control. [PRODIGY method](https://wenmr.science.uu.nl/prodigy/method) ·
 [sPyRMSD study](https://doi.org/10.1186/s13321-020-00455-2)
@@ -4071,13 +4300,6 @@ pH window from the assay or docking conditions before selecting the screen.
 the local runtime and the prepared SDF explicitly nominated in `crest.json`.
 For a named candidate, the manifest and SDF title must identify that candidate.
 
-**PROPKA structure-dependent pKa** can be recommended when the installed runtime
-and the explicitly prepared PDB named in `propka.json` are eligible for the
-selection. For a named candidate the manifest must identify that candidate.
-Set `assay_ph` when the predicted sites will inform a specific assay pH.
-A PDB with incomplete termini remains available for manual screening. Review
-the missing atoms before interpreting a partial result.
-
 **QupKake microscopic pKa** is checked for an expressly configured ligand run
 with one supported, identifiable molecular state. Each distinct state starts its own
 xTB calculation. Separate candidate IDs describing the same graph share that calculation.
@@ -4105,18 +4327,9 @@ It checks how many distinct eligible molecular structures those nominations repr
 A lone compatible structure can explain fragments, but distinguishing alternative
 identities requires additional candidates or a reference standard.
 
-**P2Rank receptor binding pockets** can be recommended after the picker verifies the local
-runtime and an eligible receptor nominated in `p2rank.json`. Create the manifest
-when the site is uncertain or a predicted-site comparison would inform review.
-All candidates in the run share the nominated receptor's result.
-
 **ESP-Sim prealigned ligand comparison** can be recommended when the local
 runtime is installed and `espsim.json` identifies an eligible candidate and
 reference pair in the same frame.
-
-**OpenAntigens human target evidence** can be recommended when the local snapshot
-is installed and contains the run's exact canonical human UniProt accession.
-The lookup provides context shared by the run's candidates.
 
 **PoseBusters** is checked for one uniquely named ligand with a concrete molecular
 graph and a finite 3D conformation in the nominated SDF. The picker keeps a
@@ -4130,9 +4343,22 @@ The native SDF option uses the ligand-only checklist. [PoseBusters documentation
 **Ligand component composition** is checked when each selected structure names
 one non-water ligand component with a positive formula weight or a complete
 interpretable formula. The result identifies the component and the source of its
-mass in daltons. When the supplied and calculated masses disagree at their shared
-precision, both are reported and the method stays manual. A partly readable run
-also stays manual. The 16 MiB interactive budget counts decompressed structure
+mass in daltons. The program rounds the exact sum once at the precision of the
+listed value, up to three decimal places. At an exact midpoint, either adjacent
+value passes. For example, 157.21350 Da agrees with both 157.213 and 157.214 Da.
+A sum of 157.21351 Da agrees only with 157.214 Da at that precision.
+If the file lists more than three decimal places, the program also rounds the
+listed value to three places, rounding an exact half up. For example, a listed
+157.21250 Da becomes 157.213 Da for comparison. The original figures stay visible.
+
+Before recommending review of a disagreement or midpoint, the picker checks the
+same CIF block for a complete [component atom list](https://mmcif.wwpdb.org/dictionaries/mmcif_pdbx_v50.dic/Categories/chem_comp_atom.html).
+Each atom must have a distinct name and belong to the named component. Element
+counts must match the formula, including hydrogen. An incomplete, ambiguous or
+conflicting list keeps the review manual. A confirmed disagreement retains the
+`formula_weights_disagree` warning and fails the file check. Differences in the
+atomic weights used by the source can also explain a disagreement.
+A partly readable run stays manual. The 16 MiB interactive budget counts decompressed structure
 text. [wwPDB formula-weight definition](https://mmcif.wwpdb.org/dictionaries/mmcif_pdbx_v50.dic/Items/_chem_comp.formula_weight.html)
 
 **Protein composition and mass** is checked for an attributable designed protein
@@ -4149,6 +4375,11 @@ curve has no crossing in range, the charge can still be selected manually and th
 pI carries its own blocker. Annotated modifications and disulfides also prompt
 manual review of this unmodified-chain estimate. [ExPASy pI documentation](https://web.expasy.org/compute_pi/pi_tool-doc.html)
 
+Both readings are measurements only. The sign of the estimated charge carries
+no pass or fail decision. Check the saved `charge_basis` before interpreting a
+result. When a file labeled cyclic reports `unmodified_linear_chain`, the estimate
+describes the linear chain and does not account for cyclization.
+
 **GRAVY mean hydropathy** is checked when every residue in each assigned protein
 or peptide chain has a value on the Kyte–Doolittle scale. The score is a residue
 average. Both high and low values are reportable. Partial cohorts and chains
@@ -4156,39 +4387,85 @@ with annotated modifications can be selected manually. [Kyte and Doolittle](http
 
 **Instability index** is retired and remains visible only in historical records. [Retirement record](../../Screening%20No%20Signal/instability/)
 
-**Sequence diversity** is checked for a run containing two to 200 identified
-designed polypeptides when at least one pair supports positional identity or
-five-residue window comparison. Exact replicates are eligible. Selecting one
-candidate cannot establish diversity. Partial or modified cohorts and cohorts
-that support only distinct counts remain manual. A partial report includes
-the number of unreadable designs.
-
-**AGGRESCAN sequence score** is retired. This does not affect the separate Aggrescan3D method. [Retirement record](../../Screening%20No%20Signal/aggrescan/)
+The shared [design diversity report](#design-diversity) still gives batch measurements.
+The [standalone sequence diversity screen](#sequence-diversity-archived-batches),
+[P-SEA](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review), [AGGRESCAN sequence score](../../Screening%20No%20Signal/aggrescan/)
+and [Aggrescan3D review](#aggrescan3d-archived-example) are retired.
+The structure viewer still uses P-SEA for secondary structure estimates.
 
 | Screen | When the picker recommends it |
 | --- | --- |
 | Stereochemistry | Each selected candidate has a recognized reference-comparison endpoint on its declared scale. The producer's `percent_correct` columns contain fractions from 0 to 1. An attached percentage needs an explicit percentage unit. |
-| P-SEA | The selected protein chain has at least six consecutive observed C-alpha residues. Short traces can be reviewed manually with the coverage warning. |
 | Steric clashes | The parsed structure has finite atom coordinates and at least one nonbonded pair eligible for the native check. |
 | Bond lengths | The parsed structure contains bonds with finite coordinates at both ends. |
 | Octant and BindingDB exact lookups | The nominated molecular form has a determinate measurement in the local reference. Multiple distinct compounds or a reference above the interactive byte budget prompt manual selection. |
-| BindingDB fingerprint and GtoPdb | Valid named compounds can be selected for comparison with reference compounds. These comparisons are optional. |
-| BindingDB ExtraTrees and Chemprop | An installed, compatible model and a valid molecular nomination make model inference available for manual selection. |
+| BindingDB Chemprop | An installed, compatible model and a valid molecular nomination make model inference available for manual selection. |
 | OpenFE | The proposed edge and both simulation phases agree across completed files. A single repeat in either phase leaves the uncertainty unresolved and the reader manual. |
-| pmx | Completed work inputs and a configured PyMBAR runtime make the method available for manual selection. Selecting it fits BAR and checks the supplied estimate and analytical uncertainty. |
 | BayeshERG | A nominated connected molecule and the verified local model make an optional cardiac ion-channel screen available. Each distinct molecule requires 30 stochastic draws. |
 | Supplied toxicology | At least one supplied assay has a readable concentration, a named source and endpoint, and an identity matching the nominated compound. The table is reviewed at run scope. Distinct assays retain separate readings. |
-| Therapeutic Nanobody Profiler | One explicitly nominated VHH matches the structure's chain, full sequence digest and observed residues. |
-| AutoDock Vina supplied pose | One prepared ligand and receptor match the selected structure, and the ligand is within the specified scoring box. |
 | sPyRMSD redocking pose recovery | Each nominated control in scope has a matched experimental ligand, two readable 3D poses and matching receptor-frame IDs. |
 | SCScore synthetic complexity | An explicitly nominated comparison contains distinct eligible small molecules and remains open for chemistry review. |
 | CYPstrate substrate profiling | Systemic exposure and at least one supported human CYP isoform are declared for the selected small molecule. |
-| PK-Sim human organ exposure | A nominated molecule matches a registered individual human small-molecule model, regimen and concentration observers. |
-| Canagliflozin gut, liver and kidney reference control | The run explicitly nominates the published oral canagliflozin reference scenario and the verified model and solver are installed. |
 | ToxScan saved toxicity predictions | The local reader matches the nominated molecule to its export, the source identifies it as in-domain, and at least one toxicity classification is reported. |
 | ToxScan study fingerprint model for Ames | A verified CPU fit is installed, the selected ligand has a supported molecular graph with a fingerprint absent from training, and its saved author export has no Ames call. |
-| CellProfiler regional DAB intensity | Candidate and negative-control fields have matched specimen and acquisition metadata, with a named mask for each field. |
-| PRODIGY | Both configured protein partners are complete and share an interpartner contact in the chosen coordinate model. Several prepared candidates at run scope require manual selection. |
+
+**CATH S95 requested topology** reads the archived 24-generation comparison
+from `cath_s95_references.json`. The program rechecks the T column from
+[`score_cath_axis.py`](../../scripts/score_cath_axis.py). An exact match with
+the requested topology passes. A different measured topology fails.
+A record without a CATH hit remains undecided and counts toward the number
+requested. A deeper superfamily annotation adds no extra condition.
+The measurement comes from the archived best hit by E-value against
+CATH S95 v4.4.0. The recorded label and the requested label must belong
+to the same generation.
+
+Keep the request and result records, `screening_observations.json` and the
+24 original structures together. The picker recommends reviewing the saved
+observations with the CATH provider configured. Every file must match the
+archived checksums. Unrelated attachments receive no topology verdict.
+
+**GearNet class and architecture agreement** compares the two verified
+classification levels with their reference labels on the 13 public controls.
+Both must match to pass. A disagreement on either level fails. Missing or
+internally inconsistent labels leave the comparison undecided. For example,
+class 3 is consistent with architecture 3.40, but the pair fails against
+the reference labels 3 and 3.30. The released topology map has 1,472
+labels for 1,336 outputs, so topology stays untested.
+
+Keep `gearnet_references.json`, `screening_observations.json` and the 13
+input files together. With the checkpoint and mapping installed, the
+picker recommends review of these saved results. The program verifies
+the file identities, label records and mapping before reporting the comparison.
+Other observations remain descriptive. A model label mismatch describes
+the classifier's agreement on this panel only.
+
+**Foldseek TM-score topology check** applies only to the fixed 13-entry
+public reference panel. The panel uses freshly computed Foldseek TM-scores.
+Each entry has 12 other entries to compare against. For each comparison the
+program takes the greater of the query-normalized and target-normalized
+TM-scores. The highest-ranked other entry must have the same topology to
+pass. A different topology fails. A tie for first, no available same-topology
+peer, or incomplete evidence leaves the result undecided.
+
+Keep `foldseek_tm_panel.json`, `screening_observations.json` and all 13
+reference files together. The reader verifies the panel, scores and file
+hashes even for an individual review. The picker offers the saved review
+when the Foldseek provider is installed. This check is independent of the
+novelty search cutoff, archived bit scores and clustering results.
+
+**Archived Chemprop BSEP similarity** applies only to two saved reference
+drawings. The `chemprop_bsep_similarity` check passes at a nearest-training
+count Tanimoto similarity of 0.4 or higher and fails below 0.4. The held-out
+drawing at row 45291 scored 0.8113207547169812 and aspirin scored 0.3492.
+Only aspirin had an explicit model applicability flag. This separate numerical
+comparison says nothing about prediction accuracy or safety.
+
+For this review, keep `chemprop_bsep_reference.json`, `screening_observations.json`
+and the supplied candidate files together and unchanged. The reader checks
+their SHA-256 hashes. Missing, modified or ambiguous evidence cannot produce a
+verdict. Automatic selection also requires a recognized Chemprop installation.
+The comparison does not apply to fresh predictions, other saved observations
+or archived ExtraTrees results.
 
 **Bond lengths** reports the full fraction of listed bonds over the applicable
 element-specific limit. The separate `overlong_bonds` file check passes at exactly
@@ -4222,6 +4499,25 @@ and the compatible Linux interpreter at `DATA_PATH/bayesherg-runtime/bin/python`
 installation. The authors specify noncommercial terms for the weights and prediction
 results. [BayeshERG release terms](https://github.com/GIST-CSBL/BayeshERG)
 
+For a saved BayeshERG reference prediction, check that the reference compound
+and the generated file represent the same molecule before attaching results.
+Save the original CPU `bayesherg-live` report as `bayesherg.json`. Its reference
+and observation keys must match the candidate ID. Under `bayesherg` in
+`screening_observations.json`, supply one row for each of the three readings.
+Use `probability` for `herg_prob` and `probability_squared` for both
+`aleatoric` and `epistemic`. Include `candidate_id`, `endpoint`, `unit`, numeric
+`value`, `source_sha256` (the original report) and `structure_sha256` (the
+single matching uncompressed `_generated.cif` file) on every row.
+The reader checks file hashes, release and checkpoint identifiers, the
+30-sample method, the original readings and the variance sum. These checks
+detect changed inputs. They cannot establish chemical identity on their own.
+
+The approved `herg_model_flag` passes below 0.5 and fails above 0.5.
+Exactly 0.5, invalid readings and unverified attachments remain undecided.
+The model flag describes the stored blocker probability only. It provides
+no clinical safety verdict. The two variances remain separate. Fresh model
+runs still require explicit selection.
+
 During interactive generation, the browser offers these choices when the run files
 are ready, before the optional screens start. An explicit CLI selection applies directly.
 
@@ -4237,19 +4533,201 @@ saved screen, published metrics or a supplied observation file. A database clien
 section reads attached observations locally. The picker makes no remote database request.
 When generated files are present, only observations naming a candidate in the run are
 returned. Mixed or unverifiable candidate attribution leaves the stored review manual.
-DockQ scalar observations stay manual so the reviewer can identify the reference
-complex and chain mapping. [DockQ documentation](https://github.com/bjornwallner/DockQ)
 The main screen keeps its required verdict criteria.
+
+### Archived ExtraTrees BSEP similarities
+
+The standalone BindingDB ExtraTrees regressor is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The saved comparisons were recommended individually and together. They recorded
+count Tanimoto similarities of 0.60 for `med_14` and 0.36 for aspirin
+(`med_02`) against 440 stored fingerprints. The 0.4 boundary describes
+applicability only. Both candidate verdicts stay undecided. Chemprop retains
+its own comparison.
+
+### Archived GtoPdb identifier counts
+
+The standalone GtoPdb screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+Both saved drawings were recommended individually and together. Of the
+9,365 reference rows, three matched the exact identifier for aspirin
+(`med_02`) and none matched `med_05`. Keep both counts undecided. A zero
+count means the table had no exact match. It says nothing about approval
+or activity. Preserve the earlier aspirin similarity as a separate result.
+
+### DeepSP and DeepViscosity archived examples
+
+The standalone DeepSP (`deepsp`) and DeepViscosity (`deepviscosity`) readers are
+[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The [DeepSP table](https://github.com/Lailabcode/DeepSP/blob/86cd81dc22f003ff6dc0b0739f9a8c1a9727c953/DeepSP_descriptors_anarci2.csv)
+contains 30 descriptors per input. The [DeepViscosity notebook](https://github.com/Lailabcode/DeepViscosity/blob/bf7a500da445b93c7f2546a3fa62062ac10e4fc0/DeepViscosity_Predictor.ipynb)
+uses those descriptors to report a probability and a low or high model flag.
+The two reviews share input data. Keep their results separate and leave both
+archived examples undecided.
+
+### Aggrescan3D archived example
+
+The standalone `aggrescan3d` review is
+[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The [supplied-solubility reader](#solubility-and-aggregation) stays available.
+
+The external Aggrescan3D 1.0.2 static report for
+[1UBQ](https://www.rcsb.org/structure/1UBQ) supplied 76 residue scores.
+Their mean was −1.46904 A3D score units. The [authors describe the mean](https://pmc.ncbi.nlm.nih.gov/articles/PMC4489226/)
+as a comparative measure. The program assigns no pass or fail to it.
+The translated control repeated the same values and counts as the same example.
+
+The service could read the saved mean. It could not find the executable,
+so the picker left this review manual for both the folder and the file.
+The archive records both explicit reviews. A residue profile cannot replace
+a labelled whole-structure mean. The retired AGGRESCAN sequence score uses
+a different scale.
+
+### Antibody chemistry archived example
+
+The standalone review (`antibody_chemistry`) is
+[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The shared numbering tools and archived observations
+stay available.
+
+The archived [1N8Z](https://www.rcsb.org/structure/1N8Z) report counted
+17 flags across two variable domains. Six of those flags fell within
+the loops. Keep the subset separate and count the file once. The input
+checksum identifies a FASTA file. Its chains B and A match the corresponding
+declared polymers in the archived structure. Chain C was outside this review.
+
+The second software check reproduced both counts. Its success describes
+agreement between runs. The report sets no acceptance threshold, and
+the structure remains undecided. The [1UBQ](https://www.rcsb.org/structure/1UBQ)
+control could not be numbered. It contributes no measurement or verdict.
+
+### STRING archived examples
+
+The standalone STRING review (`string_network`) is
+[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The picker recommended both saved observations together
+and separately. The counts belong to the named accessions. They do not
+describe contacts in the structure files.
+
+| Structure and chain | STRING mapping | Distinct physical partners returned |
+| --- | --- | ---: |
+| [1AO6](https://www.rcsb.org/structure/1AO6) A | [P02768](https://string-db.org/network/9606.ENSP00000295897) | 11 |
+| [4MQJ](https://www.rcsb.org/structure/4MQJ) B | [P69892](https://string-db.org/network/9606.ENSP00000338082) | 12 |
+
+Both ten-row previews were incomplete. The archived [partner lookups](https://string-db.org/help/api/)
+used a 2,000-row limit and the physical network. The separate version lookup
+reported 12.5. The [confidence filter](https://string-db.org/help/scores/)
+of 700 out of 1,000 applies to individual links. Both structure verdicts
+remain undecided.
+
+The separate target check `plasma_hub` still accepts `--plasma-hub-max`.
+With no maximum supplied, both target records show `untested` and
+`threshold_not_set`.
+
+### ProLIF archived examples
+
+The standalone ProLIF review (`prolif`) is
+[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The [ProLIF 2.1.0 examples](https://prolif.readthedocs.io/en/v2.1.0/notebooks/docking.html)
+include two poses of the same molecule. The stored PDB pose gave 12 interaction
+flags and the first record in the SDF gave 8. Each result uses the same receptor.
+The original SDF checksum covers nine poses. Keep the record number and the
+checksum of the specific record with the whole-file checksum.
+
+The picker recommended review of the two saved results individually and
+together. Each pose retains its own ID, five counts and original source.
+Both stay undecided. The deliberately separated control is excluded. ProLIF
+counts [interaction flags for residue pairs](https://prolif.readthedocs.io/en/v2.1.0/source/modules/interaction-fingerprint.html).
+The separate geometric fingerprint screen counts nearby atoms or groups.
+Keep the methods and units separate.
+
+### Geometric fingerprint archived examples
+
+The geometric fingerprint review (`geometric_fingerprint`) uses the two public
+files described [above](#prolif-archived-examples). The picker recommended
+the saved measurements separately and together. The native reader obtained
+different chemical drawings when reading the PDB and SDF files directly.
+Keep the reader, original file checksum and record number with each result.
+The difference in counts cannot be attributed to the pose alone.
+
+The PDB record gave 65 hydrophobic atom pairs and no nearby ring centres.
+The SDF record gave 71 hydrophobic atom pairs and one pair of nearby ring
+centres. All five counts per file remain measurements. A zero is a recorded
+result. The 52 hydrophobic pairs reported in the earlier software check
+came from a synthetic test fixture. That fixture and the displaced controls
+are excluded from these public examples.
+
+### DockQ archived examples
+
+A DockQ score alone stays manual. The picker can recommend the verified
+[DockQ regression examples](https://github.com/wallnerlab/DockQ/blob/master/run_test.sh)
+individually or together when the producer is installed. Keep both model files,
+the `references` and `reports` folders, `dockq_references.json` and
+`screening_observations.json` together. The review checks each file's identity,
+the model-to-reference chain mapping and the reported global score.
+
+Only these two archived examples use the high-band check. A GlobalDockQ of
+0.80 or more passes. A lower score fails. An incomplete record stays undecided.
+The [published bands](https://github.com/wallnerlab/DockQ#quick-start) apply to the
+global score on a 0–1 scale. The interface sum can exceed one. The original
+[1A2K entry](https://www.rcsb.org/structure/removed/1A2K) has been superseded
+by 5BXQ. Its archived result applies only to the files supplied with the test.
+Other comparisons continue to use the caller's `dockq_min` when supplied.
+
+### Contact molecular surface on two archived chain pairs
+
+The two public models use the A/B comparison already recorded in the interface
+geometry examples. The saved contact surface is the distance-weighted area
+on B facing A. The archive verifies both input files, the partner labels,
+the raw area and its four-decimal display value. The PDB and mmCIF readings
+agree. A measured zero stays visible. Missing evidence remains undecided.
+
+This review leaves both areas unscored. It covers only the named chains.
+The buried area reported by Biotite and the program's usual measurement
+against all other chains are separate quantities.
+
+### MMseqs2 archived examples
+
+The picker recommends a review of saved observations. Selecting this review
+does not start MMseqs2. For the two archived controls, the program verifies
+`mmseqs_references.json` against the original structures, the observations and
+each file in `evidence/`. These files preserve the full result tables and
+completion records from individual and joint searches of the same reference.
+
+The check follows the program's original match flag. A completed `clear`
+passes and a qualifying `hit` fails. The saved generation returned no rows.
+The public 1UBQ control returned a qualifying match. A standalone zero, a
+missing table or a changed receipt cannot establish a pass. Ordinary saved
+fractions remain unscored. The verdict describes only the recorded search.
+It gives no evidence of physical interaction or safety.
+
+### Fnat archived examples
+
+The program's standalone Fnat check reports the fraction of reference contacts
+recovered on one interface. For the two archived examples only, the first
+interface in each [published report](https://github.com/wallnerlab/DockQ/tree/master/testdata)
+passes if every reference contact is present. Decisions use counts before
+rounding. The first 1EXB interface recovered 68 of 68 contacts, and the first
+1A2K interface recovered 117 of 119. Extra contacts and the other 17 interfaces
+remain separate measurements. The result applies only to the named interface.
+
+Keep `fnat_references.json`, `screening_observations.json` and the
+`inference_samples`, `reports`, `references` and `mapped` folders together.
+The mapped copies use the authors' [chain correspondence](https://github.com/wallnerlab/DockQ#modelnative-chain-mapping)
+to match the original model labels. The review checks the original files, the
+mapped copies, the order in each report and all 19 sets of counts. Incomplete or
+inconsistent evidence stays undecided. Other Fnat readings have no default
+cutoff. A caller can still specify `fnat_min` for a separate comparison.
 
 ### Automatic selection and candidate decisions
 
-The picker can recommend 32 additional saved-result reviews when the producer
+The picker can recommend 20 additional saved-result reviews when the producer
 is present, every selected candidate has an attributable reading, the source
 is consistent and the readings fit within the review limit. Duplicate endpoints
 and inconsistent units require manual review. These entries read the existing
-measurements locally. New PMX fits, BayeshERG predictions, BindingDB model or
-similarity searches and GtoPdb neighbour searches retain their explicit selection
-requirements. EPA httk simulations, CellGemma and scalar DockQ review stay manual.
+measurements locally. New BayeshERG and BindingDB Chemprop predictions
+require explicit selection. EPA httk simulations, CellGemma and scalar DockQ
+review stay manual.
+The [saved EPA httk reader](#review-a-saved-epa-httk-batch) uses a separate
+manifest and can be recommended without launching a simulation.
 
 Prepared inputs can also enable automatic selection for Biogen solubility, ChEMBL
 structure checks, copairs, DSSP, MSBuddy, PKNCA, pybmds, tcplfit2, Thunor, Tox21
@@ -4276,8 +4754,9 @@ for use. The main screening call and the campaign's refolding rules stay unchang
 | [sPyRMSD redocking controls](#spyrmsd-redocking-controls) | Compare the symmetry-corrected heavy-atom distance to the matched experimental pose in the original receptor frame. The [published comparison](https://pmc.ncbi.nlm.nih.gov/articles/PMC12570141/) passes at or below 2 Å. The reader requires sPyRMSD 0.9.0, preserved coordinates and separate pose and reference files. |
 | [MolProbity geometry](#molprobity-whole-model-geometry) | Check favored and outlier percentages separately for backbone and rotamers using the pinned CCTBX goals. The measurements cover the whole submitted model. |
 | [US-align](#us-align-protein-topology-comparison) | Compare the protein TM-score normalized by the nominated reference chain length with 0.5. Report the query score separately. |
+| [C-alpha RMSD to input](metrics.md) | Keep the saved distance in Å at full numeric precision. A zero and a small positive value are distinct measurements. Both remain undecided. A blank supplies no measurement. The cutoffs for redocking and refolding do not apply. |
 | [Tox21 measured assay interference](#tox21-measured-assay-interference) | Report each deposited sample and assay separately. Inactive passes the interference check and active fails it. Missing or inconclusive results and unspecified stereochemistry remain undecided. |
-| Ligand component composition | Compare the [listed mass in daltons](https://mmcif.wwpdb.org/dictionaries/mmcif_pdbx_v50.dic/Items/_chem_comp.formula_weight.html) with the mass calculated from the same component's formula. The [existing comparison](../../src/rfproteina/disease/modality.py) uses the less precise of the stated precision and three decimal places. Agreement passes the file check. Disagreement fails it and requires manual selection. A lone value leaves the comparison undecided. |
+| Ligand component composition | Compare the [listed mass in daltons](https://mmcif.wwpdb.org/dictionaries/mmcif_pdbx_v50.dic/Items/_chem_comp.formula_weight.html) with the mass calculated from the same component's formula. The [comparison](../../src/rfproteina/disease/modality.py) uses the less precise of the stated precision and three decimal places. Agreement passes, including either nearest value at an exact rounding midpoint. Other differences fail the file check. A lone value leaves the comparison undecided. |
 | Stereochemistry | Report agreement with the nominated reference separately for tetrahedral centres, other centres and double bonds. In the [native comparison](../../src/rfproteina/metrics/chiral_metric.py), 1 means all assessed features in that category matched and 0 means none matched. These pass and fail the reference comparison respectively. An attached percentage uses 100 and 0. Partial agreement remains undecided. An absent category supplies no decision. |
 | [LiabilityPredictor](https://doi.org/10.1021/acs.jmedchem.3c00482) | Show the six native calls separately. Each interference or putative aggregation flag fails that particular check. The confidence percentage never substitutes for the call. |
 | [CarcPNU](https://github.com/gityuling/CarcPNU/tree/5d20553772b56b368dc133b7ecd5f19e86405daf) | Use the [matched experiment's comparison](https://github.com/gityuling/CarcPNU/blob/5d20553772b56b368dc133b7ecd5f19e86405daf/scripts/build_figures.py#L60-L66) separately for each organ and graph seed from 42 through 46. A fusion score below 0.45 passes that benchmark check. A score of 0.45 or higher flags a positive prediction and fails that check. The 20 checks may disagree. They provide no overall vote or estimate of individual cancer risk. |
@@ -4290,6 +4769,10 @@ for use. The main screening call and the campaign's refolding rules stay unchang
 | BindingDB exact lookup | Compare each study group's median for one [measurement type](https://www.bindingdb.org/bind/chemsearch/marvin/BindingDB-TSV-Format.pdf#page=2) with the [program cut for that axis](../../src/rfproteina/disease/combinations.py). Values above it pass and values at or below it fail that check. Only exact nM values count. The full compound key, target accession, curation and source must agree. A supplied table containing the same experiments repeats that evidence. |
 | Octant exact lookup | Compare the median CYP3A4 IC50 in nM with the [program cut](../../src/rfproteina/disease/combinations.py). Values above it pass and values at or below it fail this check. Every matching row must agree with the full compound key, accession and [source pIC50 conversion](https://huggingface.co/datasets/openadmet/Octant_CYP_inhibition_reactivity_blog_release). If an older table's rounding changes the outcome, the result stays undecided. The program decision is separate from source quality flags. The same rows in a supplied table repeat the evidence. |
 | Local ToxScan fingerprint Ames model | Use only its validated YES or NO call at the [local model's documented cutoff](../../src/rfproteina/disease/toxscan_ames.py). Keep the candidate ID hashed. Training controls receive no pass or fail. |
+| [PKNCA 0.12.1 peak sampling](https://cran.r-project.org/web/packages/PKNCA/refman/PKNCA.html) | The approved timing check passes when `tfirst < tmax < tlast` for every subject and interval. A peak at either measurable boundary fails. Times are relative to the interval start and must use the declared time unit. Missing, excluded or inconsistent results take precedence and leave the check undecided. The check describes where the reported peak falls among measurable samples. It makes no judgment about exposure or treatment. |
+| [Thunor fitted growth rates](https://core.thunor.net/en/stable/tutorial.html) | The approved slower-growth check compares the unrounded median fitted rate of the treated wells with the median of the matched zero-dose controls, in doublings per hour. A lower treated median passes and a higher one fails. Equal medians and partial fits remain undecided. A pass can occur while both groups are growing. The comparison applies to this plate, cell line and concentration. It gives no statistical significance or clinical verdict. |
+| [copairs cross-plate retrieval](https://pypi.org/project/copairs/0.6.0/) | The project checks for perfect retrieval. For every candidate well, the other plates' repeats must all rank ahead of every other treatment by cosine similarity. This gives mean average precision (mAP) of exactly 1 before display rounding. A complete ranking with a misplaced repeat fails. A tie between a repeat and another treatment or incomplete coverage leaves the result undecided, even if the displayed score is 1. Repeated well positions and other layout effects can influence retrieval. This check gives no statistical significance or biological activity verdict. |
+| [EPA pybmds logistic goodness of fit](https://www.epa.gov/system/files/documents/2024-12/benchmark-dose-software-user-guide-2024.pdf#page=55) | EPA flags a goodness-of-fit p-value below 0.10 as questionable for this logistic model. The project scores this diagnostic alone. An unrounded p-value of at least 0.10 passes and a smaller one fails. The fit must have usable degrees of freedom, positive ordered benchmark limits and matching input records. Missing or invalid fits receive no verdict. Different endpoints can give opposite results for one compound. Neither outcome establishes chemical safety or selects an overall model. |
 | [EPA tcplfit2 source activity](https://mirrors.ibiblio.org/CRAN/web/packages/tcplfit2/vignettes/tcplfit2-vignette.html#consideration-continuous-hitcalls-to-activity-calls) | Only the exact assay `TOX21_ERa_BLA_Agonist_ratio` has a project-approved rule. A reported fit with a supplied inactive call (`hitb=0`) passes and an active call (`hitb=1`) fails. Other assays and missing calls stay undecided. Failed fits remain untested. The reader never infers a call from `hitcall` or AC50. This is a check on one assay, without a general safety conclusion. |
 | [Biogen measured solubility](https://github.com/molecularinformatics/Computational-ADME) | Measurement only at pH 6.8. Keep the source value in log10(µg/mL) and preserve any bound. Zero means 1 µg/mL. A negative number means less than 1 µg/mL. Neither implies a failure. No passing concentration is defined. |
 | [msbuddy first-formula confidence](https://msbuddy.readthedocs.io/en/latest/updates.html#version-1-4-0-16-november-2026) | For a native summary declared as 1.4.0 or 1.4.1, the authors' individual 5% check passes if the first formula's `estimated_fdr` is at most 0.05 and fails above it. Other versions and missing estimates stay undecided. The check uses the unrounded individual estimate. Report the nominated formula's rank separately. Even a confident first choice can disagree with the nomination, and several structures can share a formula. |
@@ -4304,15 +4787,28 @@ program's missing prediction. Malformed nominations, missing installations,
 incomplete receipts and execution errors cannot establish a failure.
 
 **Undecided** means the measurement or rule could not support a decision.
-The reason identifies a missing criterion when applicable. For example,
-[metapredict's disorder threshold](https://metapredict.readthedocs.io/en/stable/usage/api.html)
-applies to individual residues. Older CarcPNU records contain only the [released predictor's](https://github.com/gityuling/CarcPNU/blob/5d20553772b56b368dc133b7ecd5f19e86405daf/scripts/predict.py)
+The reason identifies a missing criterion when applicable.
+[metapredict's threshold mode](https://metapredict.readthedocs.io/en/latest/usage/using-in-python.html)
+counts V3 residue scores at or above 0.5. The program retains the complete
+profile and shows the count and percentage for each unmodified chain.
+The separately approved `metapredict_disorder_flag` passes only when no
+residues reach the threshold. One or more flagged residues fail this check.
+An incomplete or unverified profile stays undecided. This flag describes
+the model output only and makes no claim about the folded structure.
+Older CarcPNU records contain only the [released predictor's](https://github.com/gityuling/CarcPNU/blob/5d20553772b56b368dc133b7ecd5f19e86405daf/scripts/predict.py)
 five-seed averages and branch scores. Those averages stay undecided. A fresh run
 retains the individual graph scores, the shared fingerprint score and the fusion
 score for each seed. [Aiki-Sol](https://github.com/aikium-public/aiki-sol/tree/d8fcbf86d2d1cffdbcfa45c4966626af42193f78)
-reports protocol-specific and marginal probabilities, and [pICalculax](https://github.com/EBjerrum/pICalculax)
-reports an isoelectric point. Neither has a universal acceptance range. Cohort
-statistics such as sequence diversity stay at cohort scope. Missing inputs and
+reports five protocol-specific probabilities and a separate marginal probability
+for an unspecified protocol. For the verified v2 model, the approved
+`aiki_sol_marginal` flag passes above 0.5 and fails below 0.5. A tie or
+invalid reading remains undecided. The five protocol scores are displayed
+separately and do not contribute to the flag. This comparison concerns a
+model output only. [pICalculax](https://github.com/EBjerrum/pICalculax)
+reports the predicted isoelectric point (pI) of the unmodified sequence.
+The pI stays measurement-only. A run label describing a modified or cyclic
+structure does not validate the prediction for that chemical form. The shared
+design diversity report covers the batch. Missing inputs and
 unverified releases retain the provider's blocker.
 
 ### Saved ChEMBL activities
@@ -4342,7 +4838,11 @@ The reader keeps the mean and measured/total count separate for each bond
 class. The [BioIR regression limit](../../tests/e2e/test_bioir_equivalence.py)
 checks that software experiment. The [wwPDB ligand validation report](https://files.wwpdb.org/validation/view/1cbs_validation.pdf#page=8)
 uses bond-length Z scores. Neither supplies a candidate cutoff for this mean,
-so the decision stays **undecided**.
+so the decision stays **undecided**. The project treats the means as measurements
+only, even for zero error or full bond coverage. A mean of 0.02 represents a
+2% average absolute difference relative to the reference lengths. It gives no
+upper bound of 2% on an individual bond. For a fixed ligand in a generated
+structure, the measurement describes only that ligand's recorded geometry.
 
 Live picker and MCP results carry `candidate_decisions` alongside `measurement`.
 The CLI writes `method_selection.candidate_decisions` in `screen.json`, keyed by
@@ -4362,10 +4862,21 @@ An optional `screening_observations.json` maps a method ID to rows containing
 from the run. The panel returns up to 512 values for each method and reports how many additional
 observations it found. It preserves each method's scale and the attachment's attribution.
 
+For `foldseek_clustering`, report group size as a measurement only. A saved
+`Foldseek cluster size` counts all structures in that group, including the
+selected structure. Keep the original batch and settings with the evidence.
+Selecting a single file for review leaves its original group size unchanged.
+A numeric cluster identifier is a label and cannot supply a group size.
+
 PoseBusters accepts named 3D records in `ligand_candidates.sdf` for molecule-mode checks.
-RDKit alerts, Octant, BindingDB and GtoPdb accept the same SMILES nominations as ADMET-AI.
-BindingDB exact measurements, fingerprint neighbours and model predictions have separate
-options. For measured data, record the release and the curator of each reading.
+RDKit alerts, Octant and BindingDB accept the same SMILES nominations as ADMET-AI.
+BindingDB exact measurements and model predictions have separate options.
+The [standalone fingerprint lookup](../../Screening%20No%20Signal/bindingdb_fingerprint/README.md)
+is retired. For measured data, record the release and the curator of each reading.
+
+Archived GtoPdb results record flags for the named reference compound. A false value for
+`approved` or `withdrawn` can reflect a blank field in the source. Leave
+missing evidence undecided. Keep exact matches separate from similar compounds.
 
 - The OpenADMET Octant release lists CC BY 4.0 in the dataset metadata and Apache 2.0
   in the card text. Its data licence remains unresolved. The authors ask users to cite
@@ -4378,14 +4889,76 @@ options. For measured data, record the release and the curator of each reading.
   for its contents. Cite the Guide and the underlying references for the records used.
   [GtoPdb terms](https://www.guidetopharmacology.org/webServices.jsp) · [Database paper](https://doi.org/10.1093/nar/gkaf1067)
 
-The toxicology reader accepts a run-level `toxicology.tsv` or `toxicology.csv`. To verify
-completed free-energy outputs, supply one of the following manifests with its source files
-directly in the run directory. The named candidate identifies the comparison being reviewed.
+The toxicology reader accepts a run-level `toxicology.tsv` or `toxicology.csv`.
+
+### Completed free-energy comparisons
+
+For OpenFE, supply the manifest below with its source files directly in the
+run directory. The named candidate identifies the comparison being reviewed.
 
 | Manifest | Required fields |
 | --- | --- |
 | `openfe_inputs.json` | `candidate_id`, `ligand_a`, `ligand_b`, and `results` containing the complex and solvent result filenames |
-| `pmx_inputs.json` | `candidate_id`, `report`, `forward`, and `reverse` containing the pmx BAR report and integrated-work filenames |
+
+#### pmx archived reports
+
+Archived `pmx_inputs.json` manifests recorded `candidate_id`, `report`, `forward`
+and `reverse` to identify the pmx BAR report and integrated-work files.
+The standalone `pmx` screen is
+[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+With the archived PyMBAR 4.0.3 reader available, the
+program recommended all three saved reports at both candidate and folder
+level. Without PyMBAR, all six selections were manual. The
+[archived water reports](https://github.com/deGrootLab/pmx/tree/60e98f7072bd59ba5cff817d26bde118a82aa724/tutorials/workpath_precalculated/edge_18625-1_18626-1/water)
+are repeats of one comparison. Each reported estimate and analytical standard
+error matched the independent calculation at the printed precision. Those
+checks establish file agreement only. Neither structure receives a verdict.
+
+#### OpenFE and AlchemTest comparisons
+
+For the OpenFE repeat-direction check, use the exact name of the candidate
+ligand from the recorded comparison as `candidate_id`. The reader validates
+both simulation phases and reports the energy difference (B minus A) and
+its uncertainty in kcal/mol. It compares every complex repeat with every
+solvent repeat using the original values. Three repeats in each phase yield
+nine differences. The approved `openfe_repeat_direction` check passes if all
+differences have the same nonzero sign and fails if both signs occur.
+Any exact tie takes precedence and leaves the check undecided. Each phase
+needs at least two repeats. Incomplete, invalid or unattributed records
+cannot produce a pass or fail.
+
+The check describes the consistency of the recorded comparison. Either
+direction can pass. The differences reuse observations and do not count as
+independent simulations. The [OpenFE gather documentation](https://docs.openfree.energy/en/latest/reference/cli/gather.html)
+describes the energy and uncertainty reported by OpenFE.
+
+The **AlchemTest hydration comparison** checks two saved alchemlyb benchmarks.
+The reference ranges come from the archived GROMACS descriptions for
+[ethanol](https://github.com/alchemistry/alchemtest/blob/47d29ce55590453d750735ad1f75e34a7a588ed9/alchemtest/gmx/ethanol/descr.rst)
+and [benzene](https://github.com/alchemistry/alchemtest/blob/47d29ce55590453d750735ad1f75e34a7a588ed9/alchemtest/gmx/benzene/descr.rst).
+The program applies the separately approved `alchemtest_hydration_overlap`
+rule only to those two archived comparisons. A generated conformer identifies
+each compound. The energies come from the archived water simulations.
+
+Keep the run's `alchemtest.json`, `screening_observations.json` and original
+`inference_samples/<name>_generated.cif` together. The first file records
+the dataset revision and a `benchmarks` object keyed by candidate ID. Each
+entry carries the InChIKey, CIF SHA-256 and both complete alchemlyb 2.5.0
+stage reports under `stages` (`Coulomb` and `VDW`). Each stage contributes
+`delta_g_final_minus_initial` and `standard_error` in kcal/mol. The reader
+checks all four observations against the pinned reports and validates the
+structure before recommending the comparison. An ordinary attachment
+without this evidence remains a measurement. Inconsistent benchmark files
+need manual review.
+
+To convert water-to-vacuum results to hydration, negate the sum of the two
+stage changes. Allow each stage to vary by one reported standard error, so
+the half-width is the sum of the two standard errors. Compare the unrounded
+range with the reference. Positive overlap passes, a gap fails, and exact
+contact or incomplete evidence stays undecided. This comparison provides
+neither a statistical confidence interval nor a verdict on molecule quality.
+
+### Reviewing finished runs
 
 ```bash
 # screen a finished run again, after dropping tables in
@@ -4434,9 +5007,9 @@ rather than relying on the warning.
 | `caco2_checkpoint_invalid` | the local checkpoint could not be read or does not match the pinned release | check file access and verify the documented SHA-256 |
 | `caco2_runtime_unavailable` | the local Caco-2 prediction runtime could not be loaded | check the installed `ligand-safety` environment and checkpoint-read support |
 | `caco2_output_contract_mismatch` | the model output does not match the pinned Caco-2 head contract | check the checkpoint and runtime versions before retrying |
-| `dili_structure_unsupported` | the graph is outside this DILI screen's supported structure scope | nominate the intended connected, closed-shell organic molecule |
-| `dili_inputs_over_limit` | the DILI nomination source exceeds 1 MiB or 256 rows | provide a bounded candidate file |
-| `dili_resources_unavailable` | the local DILI ensemble exceeds the verified artifact limit | check the installed ADMET-AI v2 classification distribution |
+| `dili_structure_unsupported` | the graph is outside this DILI screen's supported structure scope | [archived DILI screen](#small-molecule-drug-induced-liver-injury) |
+| `dili_inputs_over_limit` | the DILI nomination source exceeds 1 MiB or 256 rows | [archived DILI screen](#small-molecule-drug-induced-liver-injury) |
+| `dili_resources_unavailable` | the local DILI ensemble exceeds the verified artifact limit | [archived DILI screen](#small-molecule-drug-induced-liver-injury) |
 | `predictor_not_configured` | no table for this axis | add `mhc_i.tsv` / `mhc_ii.tsv` |
 | `predictor_unreadable` | the file is not parseable as a table | check the encoding and delimiter |
 | `peptide_column_absent` | ranks with no peptide named | add a `peptide` column |

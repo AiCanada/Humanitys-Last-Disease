@@ -143,7 +143,8 @@ def _solubility_amount(record: Mapping) -> str:
 
 def _pknca_result_lines(record: Mapping) -> list[str]:
     descriptions = {"auclast": "exposure through the last measurable sample",
-                    "cmax": "highest sampled concentration", "tmax": "time of the highest sampled concentration"}
+                    "cmax": "highest sampled concentration", "tmax": "time of the highest sampled concentration",
+                    "tfirst": "time of the first measurable sample", "tlast": "time of the last measurable sample"}
     lines = []
     rows = record.get("records")
     if isinstance(rows, list):
@@ -300,6 +301,9 @@ def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
             if type(error) in (float, int) and 0 <= error <= 1:
                 lines.append(f"The estimated error for the first formula was {error}.")
     elif key == "dssp4":
+        if record.get("residue_index") == "derived":
+            lines.append("DSSP used a temporary position index verified against the atom and polymer records. "
+                         "The original file was unchanged.")
         names = {"H": "Alpha helix", "B": "Isolated strand bridge", "E": "Extended strand", "G": "3-10 helix",
                  "I": "Pi helix", "P": "Polyproline II helix", "T": "Turn", "S": "Bend", "unassigned": "Unassigned"}
         counts = _dict(record.get("assignment_counts"))
@@ -314,6 +318,9 @@ def catalogue_result_lines(key: str, record: Mapping) -> list[str]:
                          "To check for a net loss of cells in treated wells from start to finish, "
                          "compare their first and last counts.")
     elif key == "pybmds":
+        p = record.get("goodness_of_fit_p_value")
+        if type(p) in (float, int) and 0 <= p <= 1:
+            lines.append(f"The logistic goodness-of-fit p-value was {p}.")
         for field, phrase in (("benchmark_extra_risk", "The model was fitted for {:.3g}% extra risk above background."),
                               ("one_sided_confidence", "Each one-sided confidence limit uses {:.3g}% confidence.")):
             fraction = record.get(field)
@@ -515,6 +522,36 @@ def candidate_decisions_html(
             '<p class="hint">Both substrate and non-substrate predictions pass. An explicit abstention fails. '
             'MACCS similarity measures resemblance to a training example. Individual confidence is unavailable.</p>'
         )
+    elif method == "ligand_composition":
+        context = (
+            '<p class="hint">This check compares the listed weight with the formula at their shared precision. '
+            'At an exact midpoint either nearest value passes. Other differences fail the file check. '
+            'A difference can reflect the atomic weights used by the source.</p>'
+        )
+    elif method == "pknca":
+        context = (
+            '<p class="hint">Time values are relative to the interval start. The sampling check passes when '
+            'every reported peak has measurable samples on both sides. A peak at either boundary fails. '
+            'Missing, excluded or inconsistent times stay undecided. This describes sampling only.</p>'
+        )
+    elif method == "thunor":
+        context = (
+            '<p class="hint">A lower treated median than the matched control passes the slower-growth check. '
+            'A higher median fails. Equal medians or incomplete well fits stay undecided. '
+            'This comparison applies only to the recorded plate and condition.</p>'
+        )
+    elif method == "copairs":
+        context = (
+            '<p class="hint">This check covers cross-plate profile retrieval only. Every repeat must rank '
+            'above every other treatment for every profile. Ties between treatments and repeats or missing '
+            'comparisons leave the check undecided. Plate layout can also affect the rankings.</p>'
+        )
+    elif method == "pybmds":
+        context = (
+            '<p class="hint">This check applies only to the logistic curve fitted to this endpoint. '
+            'A goodness-of-fit p-value below 0.10 fails. A value of 0.10 or above passes. '
+            'It gives no safety verdict for the compound.</p>'
+        )
     elif method == "tcplfit2":
         context = (
             '<p class="hint">Only TOX21_ERa_BLA_Agonist_ratio has an activity rule. '
@@ -546,6 +583,12 @@ def candidate_decisions_html(
             '<p class="hint">Zero flagged bonds passes. Any listed bond over its element-specific limit fails. '
             'Missing or invalid measurements stay undecided. This check cannot detect missing or unusually '
             'short bonds.</p>'
+        )
+    elif method == "scscore":
+        context = (
+            '<p class="hint">SCScore estimates synthetic complexity. Higher scores indicate greater complexity. '
+            'Only complete comparisons show ranks. Equal scores share a rank. '
+            'Neither the score nor the rank determines a pass or fail.</p>'
         )
     elif method == "fastsolv":
         context = (
@@ -616,17 +659,20 @@ def candidate_decisions_html(
 def catalogue_snapshot_html(screen: Mapping, candidate_id: str | None = None) -> str:
     """Show recorded values for this candidate without rerunning the tools or reading their inputs."""
     from rfproteina.disease import screen_decisions
-    from rfproteina.disease.catalogue_methods import BY_KEY
+    from rfproteina.disease.catalogue_methods import HISTORY_BY_KEY as BY_KEY
     from rfproteina.disease.screen_selection import METHODS
 
     selection = _dict(screen.get("method_selection"))
     decisions = screen_decisions.recorded(screen)
+    labels = {key: source.label for key, source in BY_KEY.items()}
+    labels.update((method.key, method.label) for method in METHODS)
+    labels["ligand_dili"] = "ADMET-AI drug-induced liver injury prediction"
     verdicts = "".join(
         candidate_decisions_html(
-            method.key, decisions[method.key], candidate_id, saved=True, method_label=method.label,
-            measurement=screen_decisions.cli_measurement(screen, method.key) if method.key == "clashes" else None,
+            key, rows, candidate_id, saved=True, method_label=labels.get(key, key),
+            measurement=screen_decisions.cli_measurement(screen, key) if key == "clashes" else None,
         )
-        for method in METHODS if method.key in decisions
+        for key, rows in decisions.items()
     )
     prepared = _dict(selection.get("prepared_measurements"))
     skipped = _dict(selection.get("skipped"))
@@ -1303,6 +1349,7 @@ _BLOCKERS = {
     "presented_not_in_design": "The presented peptides are not in this chain.",
     "cluster_singleton_not_evidence": "The target is alone in its UniRef50 cluster. That is not a clear.",
     "gene_not_in_compara": "Ensembl Compara holds no gene tree for the target, so its paralogs could not be measured.",
+    "compara_gene_ambiguous": "Ensembl returned multiple genes and could not verify a unique match.",
     "gene_symbol_not_found": "No gene symbol was found for the accession, so Compara could not be asked for paralogs.",
     "cluster_not_found": "The paralog lookup found no cluster for the target.",
     "members_not_listed": "The cluster was found, but its members were not listed.",
@@ -1748,6 +1795,7 @@ _ACTIONS = {
         "the call into axis_evidence.json."
     ),
     "gene_not_in_compara": "Curate the call into axis_evidence.json.",
+    "compara_gene_ambiguous": "Check the human gene symbol and its Ensembl ID before retrying.",
     "gene_symbol_not_found": "Retry, or curate the call into axis_evidence.json.",
     "cluster_not_found": "Retry, or curate the call into axis_evidence.json.",
     "members_not_listed": "Retry, or curate the call into axis_evidence.json.",
@@ -2296,7 +2344,7 @@ def _delphi_lines(raw: Mapping[str, object]) -> list[str]:
         if type(score) in (int, float):
             found.append(f"Predicted PSR-filter pass probability {score:.6g}.")
     found.append("Higher model scores indicate lower predicted polyreactivity. No experimental result or pass cutoff "
-                 "is implied.")
+                 "for the overall run is implied.")
     return found
 
 
@@ -2673,7 +2721,10 @@ def _propka_lines(raw: object) -> list[str]:
     groups = [row for row in report["groups"] if row["pka"] is not None]
     lines = [f"PROPKA estimated pKa for {len(groups)} of {len(report['groups'])} reported groups."]
     if report.get("incomplete_input"):
-        lines.append("The input has incomplete terminal or interaction-atom coverage.")
+        lines.append("PROPKA issued a warning or the input lacked a terminal atom.")
+    if any(row["pka"] is None and row["kind"] == "protein" and row["residue_name"] == "CYS"
+           for row in report["groups"]):
+        lines.append("Unscored groups can include cysteines in disulfide bonds.")
     if "assay_ph" in report:
         lines.append(f"The nominated assay pH is {report['assay_ph']:g}.")
     for row in groups[:3]:
@@ -2874,23 +2925,43 @@ COMPOUND_PREDICTION_READERS = {
 
 
 def _diversity_lines(record: Mapping[str, object]) -> list[str]:
-    """How many designs this run really produced."""
-    if not record:
+    """Show batch counts and distinguish positional identity from window similarity."""
+    designs = _whole(record.get("designs"))
+    distinct = _whole(record.get("distinct"))
+    if designs is None or designs < 2 or distinct is None or not 1 <= distinct <= designs:
         return []
-    designs = record.get("designs")
-    distinct = record.get("distinct")
-    if not isinstance(designs, int) or isinstance(designs, bool):
-        return []
-    found = [f"Designs {designs}, distinct sequences {distinct}."]
-    groups = record.get("groups")
-    if isinstance(groups, int) and not isinstance(groups, bool):
-        largest = record.get("largest_group")
-        line = f"Separate designs {groups}"
-        if isinstance(largest, int) and not isinstance(largest, bool) and largest > 1:
-            line = f"{line}, the largest group holding {largest}"
-        found.append(f"{line}.")
-    if record.get("pairwise") == "not_compared":
-        found.append("No two designs share a length, so none could be compared.")
+    found = [f"Batch diversity. Readable designs {designs}, distinct sequences {distinct}."]
+    if unreadable := _whole(record.get("unreadable_designs")):
+        found.append(f"Unreadable designs excluded from comparisons {unreadable}.")
+    pairwise = record.get("pairwise")
+    if pairwise == "not_performed":
+        limit = _whole(record.get("limit"))
+        reason = f" because the batch exceeded the limit of {limit} designs" if limit else ""
+        found.append(f"Pairwise comparisons skipped{reason}.")
+        return found
+    if pairwise == "not_compared":
+        found.append("Positional identity unavailable because no two readable designs share a length.")
+    elif pairwise == "measured":
+        compared = _whole(record.get("compared_pairs"))
+        omitted = _whole(record.get("uncompared_pairs"))
+        if compared and omitted is not None and compared + omitted == designs * (designs - 1) // 2:
+            found.append(f"Positional identity measured for {compared} of {compared + omitted} pairs.")
+        groups = _whole(record.get("groups"))
+        if groups and groups <= designs:
+            line = f"Identity groups {groups}"
+            largest = _whole(record.get("largest_group"))
+            if largest and 1 < largest <= designs:
+                line += f", largest group {largest}"
+            found.append(f"{line}.")
+    width = _whole(record.get("kmer_width"))
+    if width:
+        values = []
+        for label, key in (("mean", "mean_similarity"), ("maximum", "max_similarity")):
+            value = _as_float(record.get(key))
+            if value is not None and 0 <= value <= 1:
+                values.append(f"{label} {_num(value)}")
+        if values:
+            found.append(f"Similarity of {width}-residue windows (Jaccard), {', '.join(values)}.")
     return found
 
 
@@ -3018,6 +3089,8 @@ def _todo(axis: str, record: Mapping[str, object]) -> list[str]:
         return []
     said = _AXIS_BLOCKERS.get((axis, blocker)) or _BLOCKERS.get(blocker, blocker.replace("_", " "))
     action = _AXIS_ACTIONS.get((axis, blocker)) or _ACTIONS.get(blocker, "")
+    if axis == "paralog" and blocker == "cluster_singleton_not_evidence" and record.get("compara_blocker"):
+        action = ""  # The caller already supplied a limit and the follow-up lookup was attempted.
     body = f"{said} {action}" if action else said
     return [f'<p class="axis-todo">{_esc(body)}</p>']
 
@@ -3330,7 +3403,10 @@ def _detail_lines(axis: str, record: Mapping[str, object]) -> list[str]:
     # actually taken from.
     lines.extend(_named_ids("Designs this table does not cover", record.get("uncovered_examples")))
     if axis == "paralog":
-        lines.extend(_named_ids("Other proteins in the cluster", record.get("paralogs")))
+        lines.extend(_blocker_lines(record.get("compara_blocker")))
+        label = ("Closest reported paralog" if record.get("method") == "ensembl_compara_paralogues_identity"
+                 else "Other proteins in the cluster")
+        lines.extend(_named_ids(label, record.get("paralogs")))
         lines.extend(_coevolution_detail(record))
     if axis == "immunogenicity":
         lines.extend(_named_ids("Designs with a positive window", record.get("positive_examples")))

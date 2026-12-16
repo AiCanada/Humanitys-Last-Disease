@@ -220,3 +220,86 @@ def test_naming_genes_that_are_all_blank_is_refused_rather_than_read_as_all(tmp_
     made = plasma_fold_from_hpa(table, tmp_path / "run", disease="Breast cancer", genes=["", "  "])
     assert made.blocker == "genes_named_but_empty"
     assert not made.written
+
+
+def test_control_is_selected_before_the_largest_change_and_preserved_in_the_source(tmp_path: Path) -> None:
+    table = tmp_path / "hpa.tsv"
+    table.write_text(
+        "Gene\tDisease\tControl\tlogFC\n"
+        "G1\tA\tOther\t4\n"
+        "G1\tA\tHealthy adults\t3\n"
+        "G1\tA\t Healthy \t-0.75\n"
+        "G1\tA\tHealthy\t0.1\n"
+        "G1\tB\tHealthy\t5\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "selected"
+    made = plasma_fold_from_hpa(
+        table, out, disease="A", control="  hEaLtHy ", release="v26.0", accessions={"G1": "P12345"}
+    )
+    assert made.usable and made.rows == made.mapped == 2
+    reading = _fold_record("P12345", out, 2.0)
+    assert reading["measurement"] == -0.75 and reading["state"] == "clear"
+    assert reading["fold_source"] == "Human Protein Atlas blood_pea_disease_de v26.0; disease=A; control=Healthy"
+
+    original = tmp_path / "all"
+    assert plasma_fold_from_hpa(table, original, disease="A").rows == 4
+    unfiltered = _fold_record("G1", original, 2.0)
+    assert unfiltered["measurement"] == 4 and unfiltered["state"] == "hit"
+    assert unfiltered["fold_source"] == "Human Protein Atlas blood_pea_disease_de; disease=A"
+
+
+@pytest.mark.parametrize(
+    ("control", "blocker"),
+    [("", "control_not_named"), ("  ", "control_not_named"), ("Healthy", "control_not_in_table")],
+)
+def test_a_missing_control_never_uses_another_group(tmp_path: Path, control: str, blocker: str) -> None:
+    table = hpa_table(tmp_path / "hpa.tsv", [("G1", "A", "1.0")])
+    out = tmp_path / "run"
+    made = plasma_fold_from_hpa(table, out, disease="A", control=control)
+    assert made.blocker == blocker and not made.written
+    assert not (out / "plasma_fold.tsv").exists()
+
+
+def test_reported_genes_are_scoped_to_the_requested_control(tmp_path: Path) -> None:
+    table = tmp_path / "hpa.tsv"
+    table.write_text("Gene\tDisease\tControl\tlogFC\nG1\tA\tOther\t1\nG2\tA\tHealthy\t2\n", encoding="utf-8")
+    made = plasma_fold_from_hpa(table, tmp_path / "run", disease="A", control="Healthy", genes=["G1"])
+    assert not made.written and made.blocker == "targets_not_in_table"
+    assert made.available_genes == ("G2",)
+
+
+@pytest.mark.parametrize(
+    ("extra", "blocker"),
+    [
+        ("", "column_absent:Control"),
+        ("\tControl\tControl", "column_duplicate:Control"),
+        ("\tControl\t control ", "column_duplicate:Control"),
+    ],
+)
+def test_explicit_control_requires_one_control_column(tmp_path: Path, extra: str, blocker: str) -> None:
+    table = tmp_path / "hpa.tsv"
+    table.write_text(f"Gene\tDisease\tlogFC{extra}\nG1\tA\t0.5\n", encoding="utf-8")
+    made = plasma_fold_from_hpa(table, tmp_path / "run", disease="A", control="Healthy")
+    assert made.blocker == blocker and not made.written
+    assert plasma_fold_from_hpa(table, tmp_path / "legacy", disease="A").usable
+
+
+def test_nonfinite_values_cannot_replace_a_missing_measurement_in_the_selected_group(tmp_path: Path) -> None:
+    table = tmp_path / "hpa.tsv"
+    table.write_text(
+        "Gene\tDisease\tControl\tlogFC\n"
+        "G1\tA\tHealthy\tNaN\n"
+        "G1\tA\tHealthy\t-inf\n"
+        "G1\tA\tHealthy\t1e999\n"
+        "G1\tA\tOther\t1.2\n"
+        "G2\tA\tHealthy\t0\n",
+        encoding="utf-8",
+    )
+    missing = plasma_fold_from_hpa(table, tmp_path / "missing", disease="A", control="Healthy", genes=["G1"])
+    assert not missing.written
+    out = tmp_path / "run"
+    selected = plasma_fold_from_hpa(table, out, disease="A", control="Healthy")
+    assert selected.usable and selected.rows == 1
+    assert _fold_record("G2", out, None)["measurement"] == 0
+    assert _fold_record("G1", out, None)["blocker"] == "fold_target_not_in_table"

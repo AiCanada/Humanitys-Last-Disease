@@ -53,6 +53,18 @@ def test_complete_native_groups_have_separate_readings_without_a_threshold(tmp_p
         assert counts in reasons[f"{group}_mean_rel_error"]
 
 
+@pytest.mark.parametrize(("mean", "forged"), [(0.0, "pass"), (0.03291573971805894, "fail")])
+def test_complete_bond_measurement_cannot_replay_a_candidate_verdict(tmp_path, mean, forged):
+    choice, rows = _review(tmp_path, _group(ORGANIC, mean, 11, 11))
+    assert choice.recommended and len(rows) == 1
+    evidence = screen_inventory.Evidence(tmp_path, "sample", kind="ligand")
+    report = evidence.coverage(screen_inventory.BY_KEY[METHOD], include_values=True)
+    assert screen_decisions.replay(METHOD, report, rows, example="sample") == rows
+    saved = [{**rows[0], "basis": "approved", "decision": forged}]
+    assert screen_decisions.replay(METHOD, report, saved, example="sample") == []
+    assert screen_decisions.replay(METHOD, report, rows, example="other") == []
+
+
 def test_groups_without_bonds_do_not_add_measurements(tmp_path):
     record = _group(ORGANIC, 0.04, 2, 2) | _group(MIXED, None, 0, 0) | _group(METAL, None, 0, 0)
     choice, rows = _review(tmp_path, record)

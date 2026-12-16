@@ -7,6 +7,7 @@ from rfproteina.disease import (
     catalogue_chemistry,
     catalogue_reference,
     local_screens,
+    screen_retirement,
     tox21_interference,
 )
 from rfproteina.disease.cellgemma import SCREEN as _CELLGEMMA_SCREEN
@@ -27,19 +28,25 @@ class _Tox21Screen:
     installed = staticmethod(tox21_interference.installed)
     run = staticmethod(tox21_interference.run)
 
-SCREENS = (
+_PROVIDERS = (
     *catalogue_assays.SCREENS,
     *catalogue_chemistry.SCREENS,
     *catalogue_reference.SCREENS,
     _Tox21Screen(),
     _CELLGEMMA_SCREEN,
-    *local_screens.SCREENS,
+    *local_screens.BY_KEY.values(),
 )
+# Old receipts still require the original labels and verification blocks.
+HISTORY_BY_KEY = {screen.key: screen for screen in _PROVIDERS}
+SCREENS = tuple(screen for screen in _PROVIDERS if screen.key not in screen_retirement.RETIRED_METHOD_IDS)
 BY_KEY = {screen.key: screen for screen in SCREENS}
 
 # Only these nominated catalogue receipts retain all fields needed to replay
 # their candidate readings after public projection.
-PROJECTED_NOMINATIONS = frozenset({"usalign", "tox21_interference", "msbuddy", "biogen_solubility", "tcplfit2"})
+PROJECTED_NOMINATIONS = frozenset({
+    "dssp4",
+    "usalign", "tox21_interference", "msbuddy", "biogen_solubility", "tcplfit2", "pybmds", "copairs", "thunor", "pknca",
+})
 
 
 def validate_candidate_selection(candidate: str | None, mode: str | None, methods: Sequence[str]) -> None:

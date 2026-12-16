@@ -149,7 +149,14 @@ def test_verified_score_passes_availability_only(value):
             "candidate_decisions": {METHOD: decisions},
         },
     }
+    assert not screen_decisions.from_screen(saved)
     assert screen_decisions.recorded(mcp_api._verdict(saved, include_record=False)) == {METHOD: decisions}
+    snapshot = screen_board.catalogue_snapshot_html(saved)
+    assert "Saved candidate verdicts" in snapshot and "prediction availability" in snapshot
+    assert row["reason"] in snapshot and "DILI prediction coverage" not in snapshot
+    assert not screen_decisions.recorded({**saved, "method_selection": {
+        "selected": [METHOD], "attempted": [METHOD], "candidate_id": "first",
+    }})
     html = screen_board.candidate_decisions_html(METHOD, decisions)
     assert "prediction availability" in html and "liver safety" in html
     report["compounds"][0][FIELD] = 0.25

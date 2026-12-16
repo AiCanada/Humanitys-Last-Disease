@@ -1,0 +1,44 @@
+"""Check saved GtoPdb count handling without a provider or new lookup."""
+
+import json
+
+import pytest
+
+from rfproteina.disease import screen_decisions, screen_inventory, screen_panel, screen_selection
+
+KEY = "gtopdb"
+
+
+@pytest.fixture
+def identity_count(tmp_path, monkeypatch):
+    (tmp_path / "generation.json").write_text('{"binder_kind":"ligand"}')
+    folder = tmp_path / "inference_samples"
+    folder.mkdir()
+    (folder / "example_generated.cif").write_text("data_example\n")
+    monkeypatch.setattr(screen_selection, "METHODS", tuple(m for m in screen_selection.METHODS if m.key == KEY))
+    monkeypatch.setattr(screen_selection, "installations", lambda keys: dict.fromkeys(keys, True))
+
+    def select(value):
+        count = {"candidate_id": "example", "endpoint": "GtoPdb exact InChIKey row count",
+                 "value": value, "unit": "rows"}
+        (tmp_path / screen_inventory.ATTACHMENT).write_text(json.dumps({KEY: [count]}))
+        return screen_panel.run(tmp_path, None, "recommended")
+
+    return select
+
+
+@pytest.mark.parametrize("value", [None, False, "", "NaN"])
+def test_missing_or_invalid_count_is_never_an_automatic_zero(identity_count, value):
+    assert identity_count(value) == []
+
+
+@pytest.mark.parametrize("value", [0, 3])
+def test_unverified_gtopdb_count_stays_a_measurement(identity_count, value):
+    (item,) = identity_count(value)
+    assert item["id"] == KEY and item["status"] == "recorded"
+    (observation,) = item["measurement"]["observations"]
+    assert observation["value"] == value and observation["unit"] == "rows"
+    (decision,) = item["candidate_decisions"]
+    assert decision["candidate_id"] == "example" and decision["decision"] == "undecided"
+    for label in ("pass", "fail"):
+        assert not screen_decisions.replay(KEY, item["measurement"], [{**decision, "decision": label}])

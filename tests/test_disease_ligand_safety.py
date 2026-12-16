@@ -1106,6 +1106,14 @@ def test_withdrawal_guidance_covers_both_sources_of_a_false_flag(tmp_path, withd
     assert "said no or left the entry blank" in guidance
 
 
+def test_gtopdb_guidance_does_not_treat_a_missing_approval_marker_as_a_verdict():
+    from rfproteina.disease import screen_performance
+
+    guidance = screen_performance.for_method("gtopdb", "native_result_reader")["interpretation"]
+    assert "both approval and withdrawal" in guidance
+    assert "A blank supplies no verdict" in guidance
+
+
 def test_offtarget_profile_is_never_a_reading_of_this_design(tmp_path):
     path = _ot_subset(tmp_path / "ot.tsv", [_ot_row(ASPIRIN)])
     record = ls.offtarget_profile(_SALICYLIC, path, min_similarity=0.0).as_record()

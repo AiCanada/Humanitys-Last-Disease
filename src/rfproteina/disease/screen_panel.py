@@ -13,31 +13,28 @@ from rfproteina.disease import (
     catalogue_methods,
     delphi_psr,
     httk,
+    httk_review,
     ligand_ames,
     ligand_caco2,
-    ligand_dili,
     ligand_inputs,
     ligand_metabolites,
     ligand_microsomal_clearance,
     ligand_solubility,
     local_screens,
     molprobity_geometry,
-    peptide_rbc,
     qupkake,
     screen,
     screen_assays,
-    screen_criteria,
     screen_decisions,
     screen_inventory,
     screen_physical,
+    screen_retirement,
     screen_selection,
     toxscan,
     toxscan_ames,
 )
-from rfproteina.disease.prodigy import RunAffinity
 from rfproteina.disease.solubility import read_protein_sol, read_solubility
 from rfproteina.disease.validation_checks import ValidationCandidate, _candidates, _inventory
-from rfproteina.disease.vina_pose import RunPoses
 
 
 @dataclass(frozen=True)
@@ -55,24 +52,15 @@ def _kind(directory: Path) -> str:
     return screen._canonical_kind(kind or "")
 
 
-NOMINATION_FILES = frozenset({"ligand_candidates.tsv", canagliflozin.MANIFEST})
+NOMINATION_FILES = frozenset({"ligand_candidates.tsv"})
 
 
 def nominated_ligand_run(directory: Path, *, binder_kind: str | None = None) -> bool:
     """Recognize a prepared ligand run without requiring generated coordinate files."""
-    has_table = (directory / "ligand_candidates.tsv").is_file()
-    if not (has_table or (directory / canagliflozin.MANIFEST).is_file()):
+    if not (directory / "ligand_candidates.tsv").is_file():
         return False
     kind = screen._canonical_kind(binder_kind) if binder_kind is not None else _kind(directory)
-    if kind != "ligand":
-        return False
-    if has_table and ligand_inputs.named_nominations(directory):
-        return True
-    try:
-        canagliflozin.prepare(directory)
-    except canagliflozin.CanagliflozinError:
-        return False
-    return True
+    return kind == "ligand" and bool(ligand_inputs.named_nominations(directory))
 
 
 def matches_toxscan_nomination(directory: Path, report: Mapping) -> bool:
@@ -154,16 +142,11 @@ def _measure(
     directory: Path, kind: str, key: str, candidate: ScreenCandidate | None, structures: screen_physical.Structures
 ) -> dict | None:
     example = (candidate.example_id or "") if candidate else None
+    screen_retirement.require_active((key,))
     if key == delphi_psr.METHOD_ID:
         return delphi_psr.screen_run(directory, candidate=(example or "") if candidate else None)
     if key == molprobity_geometry.METHOD_ID:
         return molprobity_geometry.screen_run(directory, candidate=(example or "") if candidate else None)
-    if key == peptide_rbc.METHOD_ID:
-        return peptide_rbc.screen_run(
-            directory,
-            candidate=(example or "") if candidate else None,
-            known_candidates=screen_criteria.peptide_rbc_known_candidates(directory),
-        )
     if key == "ligand_alerts":
         if (directory / "ligand_candidates.tsv").is_file():
             return screen_assays.safe_measure(directory, key, example)
@@ -174,8 +157,6 @@ def _measure(
         return ligand_ames.screen_run(directory, candidate=example)
     if key == ligand_caco2.METHOD_ID:
         return ligand_caco2.screen_run(directory, candidate=example)
-    if key == ligand_dili.METHOD_ID:
-        return ligand_dili.screen_run(directory, candidate=example)
     if key == ligand_microsomal_clearance.METHOD_ID:
         return ligand_microsomal_clearance.screen_run(directory, candidate=example)
     if key in {"qupkake", "sygma"}:
@@ -185,16 +166,7 @@ def _measure(
         return read_solubility(directory, candidate=example)
     if key == "protein_sol":
         return read_protein_sol(directory, structures.chains)
-    providers = {"prodigy_affinity": RunAffinity, "vina_pose": RunPoses}
-    provider = providers[key].configured(directory)
-    if provider is None:
-        return None
-    for name, path in structures.paths.items():
-        provider.observe(name, screen._design_text(path))
-    result = provider.as_record()
-    if candidate and "unmatched_manifest_ids" in result:
-        result.pop("unmatched_manifest_ids")
-    return result
+    raise ValueError(f"Unknown screening method: {key}")
 
 
 def _status(key: str, report: dict) -> str:
@@ -420,7 +392,10 @@ def run(
             if key in local_screens.BY_KEY and "revision" in report:
                 report["revision"] = _AttestationRevision(report["revision"])
             for name in ("manifest_sha256", "assets_sha256", "reference_version", "reference_content_sha256",
-                         "candidate_structure_sha256", "molfile_sha256", "query_sha256", "reference_sha256"):
+                         "candidate_structure_sha256", "molfile_sha256", "query_sha256", "reference_sha256",
+                         "dataset_sha256", "profiles_sha256", "counts_sha256", "results_sha256",
+                         "structure_sha256", "observed_positions_sha256", "reported_positions_sha256",
+                         "coverage_sha256"):
                 if isinstance(report.get(name), str) and re.fullmatch(r"[0-9a-f]{64}", report[name]):
                     report[name] = _AttestationDigest(report[name])
             if key == "tox21_interference" and isinstance(report.get("conditions"), list):
@@ -435,7 +410,10 @@ def run(
                 }
             measurement = _redact(report)
         elif key in screen_assays.FILES:
-            report = screen_assays.safe_measure(directory, key, example)
+            if key == httk.METHOD_ID and choice.method.operation == "native_result_reader":
+                report = httk_review.read(directory, example)
+            else:
+                report = screen_assays.safe_measure(directory, key, example)
             measurement = _redact_fresh_assay(key, report)
         elif key in screen_physical.METHODS:
             report = structures.measure(key)
@@ -452,8 +430,8 @@ def run(
             report = report or {"blocker": "input_unavailable"}
             measurement = _verdict({key: report}, include_record=False).get(key, {})
         projected = {
-            canagliflozin.METHOD_ID, httk.METHOD_ID, molprobity_geometry.METHOD_ID, peptide_rbc.METHOD_ID,
-            toxscan.METHOD_ID, toxscan_ames.METHOD_ID,
+            httk.METHOD_ID, molprobity_geometry.METHOD_ID,
+            toxscan.METHOD_ID, toxscan_ames.METHOD_ID, delphi_psr.METHOD_ID,
         }
         status = _status(key, measurement if key in projected else report)
         result.update(status=status, measurement=measurement)
@@ -468,10 +446,14 @@ def run(
             else:
                 decisions = screen_decisions.evaluate(key, measurement, example=example)
             if decisions and key in (
-                molprobity_geometry.METHOD_ID, "usalign", "tox21_interference", "toxicology_table",
-                "bond_length", "clashes", "chembl_panel", "spyrmsd", "cypstrate", "bbbscope", "badapple2",
-                ligand_dili.METHOD_ID, "jazzy", "dimorphite_dl", "espsim", "fastsolv",
-                *screen_assays.EXACT_LOOKUPS,
+                molprobity_geometry.METHOD_ID, "usalign", "dssp4", "tox21_interference", "toxicology_table",
+                "bond_length", "clashes", "ligand_composition", "chembl_panel", "spyrmsd", "cypstrate",
+                "bbbscope", "badapple2", "bayesherg", "scscore", "pybmds", "copairs", "thunor", "pknca", "openfe",
+                "aiki_sol", "metapredict", "alchemlyb", "bindingdb_chemprop", "foldseek_search", "plasma_fold",
+                "gearnet", "cath_s95", "contact_surface", "dockq", "fnat", "mmseqs", "uniref", httk.METHOD_ID,
+                delphi_psr.METHOD_ID,
+                ligand_caco2.METHOD_ID, "jazzy", "dimorphite_dl", "espsim", "fastsolv", "crest",
+                "protein_sol", "solubility", *screen_assays.EXACT_LOOKUPS,
             ):
                 # Do not let the public projection rescue a contradictory receipt.
                 decisions = screen_decisions.replay(key, report, decisions, example=example)

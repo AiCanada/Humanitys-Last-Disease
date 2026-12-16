@@ -15,18 +15,12 @@ from rfproteina.disease.catalogue_screen import InputError
 from rfproteina.disease.publish import scrubbed_json, write_text_atomically
 
 EXAMPLE_COUNTS = {
-    "bbbscope": 26, "flps": 8, "liability_predictor": 3, "metapredict": 5, "amesformer": 2,
+    "bbbscope": 26, "flps": local_screens.FLPS_NATIVE_CASES, "liability_predictor": 3,
+    "metapredict": 5, "amesformer": 2,
     "aiki_sol": 1, "carcpnu": 2, "lilly_medchem_rules": 5, "picalculax": 2,
 }
-FLPS_LINES = {
-    "YEAST.9130": 64157, "YEAST.9406": 375, "YEAST.9298": 308993,
-    "YEAST.9490": 56649, "human.promoters.9455": 126201,
-}
-
-
-def matches_flps_release(files: dict) -> bool:
-    """Any first_difference or missing file fails, even when line counts are identical."""
-    return files == {name: {"expected": lines, "observed": lines} for name, lines in FLPS_LINES.items()}
+FLPS_LINES = local_screens.FLPS_LINES
+matches_flps_release = local_screens.matches_flps_release
 
 
 def require(condition: object, message: str) -> None:
@@ -71,7 +65,11 @@ def compare(screen: local_screens.LocalScreen, identity: dict, record: dict) -> 
     cases = screen.invoke([], reference=True)
     if screen.key == "flps":
         require(cases and isinstance(cases[0].get("reference_files"), dict), "Missing fLPS reference checks")
-        record["reference_files"] = cases.pop(0)["reference_files"]
+        release = cases.pop(0)
+        record["reference_files"] = release["reference_files"]
+        record["reference_diagnostics"] = release["reference_diagnostics"]
+        require([case.get("kind") for case in cases] == ["protein"] * 4 + ["dna"] * 4,
+                "Expected four protein and four DNA controls for fLPS")
     require(len(cases) == EXAMPLE_COUNTS[screen.key], "Incomplete native example set")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -151,9 +149,11 @@ def verify(screen: local_screens.LocalScreen) -> None:
     record = {"identity": identity, "status": "failed", "comparisons": 0}
     try:
         count = compare(screen, identity, record)
-        if screen.key == "flps" and not matches_flps_release(record["reference_files"]):
-            record.update(native_cases_matched=count, history_replay=True, blocker=screen.requirement)
-            raise SystemExit(screen.requirement)
+        if screen.key == "flps":
+            record["history_replay"] = True
+            if not local_screens.matches_flps_record(record):
+                record.update(native_cases_matched=count, blocker=screen.requirement)
+                raise SystemExit(screen.requirement)
         record.update(status="verified", comparisons=count)
     finally:
         save_record(screen, record, start)
@@ -162,7 +162,7 @@ def verify(screen: local_screens.LocalScreen) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("method", choices=local_screens.BY_KEY)
+    parser.add_argument("method", choices=[screen.key for screen in local_screens.SCREENS])
     try:
         verify(local_screens.BY_KEY[parser.parse_args().method])
     except subprocess.CalledProcessError as exc:

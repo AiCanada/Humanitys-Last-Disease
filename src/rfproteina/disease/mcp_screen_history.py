@@ -25,11 +25,13 @@ _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}")
 _DIGEST_FIELDS = {
     "chembl_structure_check": ("molfile_sha256",),
     "biogen_solubility": ("reference_sha256",),
-    "dssp4": ("structure_sha256",),
+    "dssp4": ("structure_sha256", "observed_positions_sha256", "reported_positions_sha256", "coverage_sha256"),
     "usalign": ("query_sha256", "reference_sha256"),
     "pknca": ("results_sha256",),
     "msbuddy": ("summary_sha256",),
     "pybmds": ("dataset_sha256",),
+    "copairs": ("profiles_sha256",),
+    "thunor": ("counts_sha256",),
     "tox21_interference": ("reference_content_sha256", "candidate_structure_sha256"),
 }
 _COUNTS = {
@@ -69,7 +71,7 @@ def _exposure(record: Mapping, status: str) -> dict:
     result: dict = {"records": [], "record_count": len(rows)}
     interval_unit = _text(record.get("interval_time_unit"), 64)
     for raw in rows[:_PK_ROWS]:
-        if not isinstance(raw, Mapping) or raw.get("parameter") not in ("auclast", "cmax", "tmax"):
+        if not isinstance(raw, Mapping) or raw.get("parameter") not in ("auclast", "cmax", "tmax", "tfirst", "tlast"):
             continue
         row = {"parameter": raw["parameter"]}
         if interval_unit and _number(raw.get("start")) and (raw.get("end") == "Inf" or _number(raw.get("end"))):
@@ -84,6 +86,12 @@ def _exposure(record: Mapping, status: str) -> dict:
                 continue
             row.update(value=raw["value"], unit=unit)
         result["records"].append(row)
+    if record.get("status") == status and status in ("reported", "partial"):
+        from rfproteina.disease.catalogue_reference import pknca_sampling
+
+        if sampling := pknca_sampling(record):
+            result["peak_sampling"] = sampling["peak_sampling"]
+            result["timing_sha256"] = _AttestationDigest(sampling["timing_sha256"])
     return result
 
 
@@ -93,7 +101,7 @@ def _measurement(method: str, status: str, raw: Mapping) -> dict:
 
         return project_cellgemma(raw if "status" in raw else {**raw, "status": status})
 
-    screen = catalogue_methods.BY_KEY[method]
+    screen = catalogue_methods.HISTORY_BY_KEY[method]
     result = {"method": method, "status": status}
     if raw.get("operation") == screen.operation:
         result["operation"] = screen.operation
@@ -148,10 +156,34 @@ def _measurement(method: str, status: str, raw: Mapping) -> dict:
             result[key] = value
     if method == "chembl_structure_check" and raw.get("molfile_format") in ("V2000", "V3000", "unknown"):
         result["molfile_format"] = raw["molfile_format"]
-    if method in ("msbuddy", "biogen_solubility", "tcplfit2"):
+    if method in ("msbuddy", "biogen_solubility", "tcplfit2", "pybmds", "copairs", "thunor", "pknca", "dssp4"):
         name = _text(raw.get("candidate_id"), 256)
         if name and name == raw["candidate_id"] and name.isprintable() and "/" not in name and "\\" not in name:
             result["candidate_id"] = name
+    if method == "dssp4" and status == raw.get("status") == "reported":
+        from rfproteina.disease import dssp_coverage
+
+        values = dssp_coverage.values(raw) or dssp_coverage.assignments(raw)
+        result.update({k: v for k, v in values.items() if k not in _DIGEST_FIELDS[method]})
+    if method == "thunor" and status == raw.get("status") and status in ("reported", "partial"):
+        from rfproteina.disease.catalogue_assays import thunor_values
+
+        values = thunor_values(raw)
+        labels = ("cell_line", "plate_id", "control_label")
+        if values and all(not values[k] or _text(values[k], 256) == values[k] for k in labels):
+            result.update(_redact(values))
+    if method == "copairs" and status == raw.get("status") and status in ("reported", "partial"):
+        from rfproteina.disease.catalogue_assays import copairs_values
+
+        values = copairs_values(raw)
+        if values and _text(values["condition_id"], 256) == values["condition_id"]:
+            result.update(_redact(values))
+    if method == "pybmds" and status == raw.get("status") == "reported":
+        from rfproteina.disease.catalogue_reference import pybmds_values
+
+        values = pybmds_values(raw)
+        if values and all(_text(values[k], 160) == values[k] for k in ("endpoint", "dose_unit")):
+            result.update(_redact(values))
     if method == "tcplfit2" and status == raw.get("status") == "reported":
         from rfproteina.disease.catalogue_assays import tcplfit2_values
 

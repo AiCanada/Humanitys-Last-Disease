@@ -610,9 +610,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help=(
             "Re-screen a finished generation directory, or every one beneath "
-            "it, reading the supplied liability tables. A prodigy_partners.json "
-            "file requests a local protein-pair affinity screen. On a protein run, "
-            "tnp_domains.json requests a local developability profile for each nominated VHH."
+            "it, reading the supplied liability tables."
         ),
     )
     mode.add_argument(
@@ -696,13 +694,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PERCENT",
         help=(
             "Percent sequence identity at or above which a human paralog counts "
-            "as a cross-reactivity liability. Measured by asking Ensembl Compara "
-            "for the target's paralogs and keeping the closest one's identity, "
-            "which is what UniRef50 membership cannot give: KRAS is a UniRef50 "
-            "singleton while HRAS is 85.6 percent identical to it. Unset leaves "
-            "the identity reported and untested, because no published "
-            "cross-reactivity cut exists to judge it against. Needs "
-            "--lookup-targets."
+            "as a cross-reactivity liability. Requires --lookup-targets. "
+            "With this limit set, the program asks Ensembl Compara for the "
+            "closest paralog's identity only when the target is the sole "
+            "reviewed human member of its UniRef50 cluster. Without a limit, "
+            "the program keeps the UniRef50 result and skips Compara."
         ),
     )
     parser.add_argument(

@@ -65,13 +65,19 @@ def valid_record(key: str, record: Mapping) -> bool:
     return count == record["reported"] and expected == record.get("status")
 
 
+def _display_score(value: float) -> str:
+    """Keep a value near the 0.5 model boundary distinguishable from an exact tie."""
+    shown = f"{value:.6g}"
+    return str(value) if shown == "0.5" and value != 0.5 else shown
+
+
 def fields(key: str, values: Mapping) -> Iterator[str]:
     """Use one-based, inclusive positions. Preserve full precision in the machine-readable result."""
     for field in BY_KEY[key].fields:
         value = values[field]
         if field == "disorder":
             for i in range(0, len(value), 5):
-                scores = ", ".join(f"{v:.6g}" for v in value[i:i + 5])
+                scores = ", ".join(_display_score(v) for v in value[i:i + 5])
                 yield f"Disorder at residues {i + 1}-{min(i + 5, len(value))} = {scores}"
         elif field == "annotations":
             for r in value:
@@ -86,7 +92,7 @@ def fields(key: str, values: Mapping) -> Iterator[str]:
             if field.endswith("_confidence_percent"):
                 yield f"{label.removesuffix(' percent')} = {value:g}%"
             else:
-                shown = f"{value:.6g}" if isinstance(value, float) else value
+                shown = _display_score(value) if isinstance(value, float) else value
                 yield f"{label} = {shown if shown is not None else 'not supplied'}"
     if key == "carcpnu" and "seed_scores" in values:
         for organ in CARCPNU_ORGANS:

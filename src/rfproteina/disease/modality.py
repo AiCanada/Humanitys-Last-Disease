@@ -16,8 +16,9 @@ is an axis, and nothing here changes the call. The sequence is not stored.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Mapping, Sequence
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 
 #: Motif names the measured line and the closed page may print.
 TRIAGE_MOTIFS = frozenset({"DP", "RXKR", "RXRR"})
@@ -502,18 +503,22 @@ def identified_component_weight(components: Sequence[Mapping[str, str]]) -> dict
     if derived:
         result["input_warning"] = "invalid_supplied_formula_weight"
         return result
-    mass = _mass_from_formula(formula)
+    total = _formula_total(formula)
+    mass = _stored_mass(total, Decimal("0.001")) if total is not None else None
     if mass is None:
         result["input_warning"] = "formula_not_interpretable"
         return result
     # Preserve the stated precision. The displayed float loses trailing zeros
     # and may already have been rounded to four places.
-    result.update(stated_formula_weight=str(Decimal(reported)), calculated_formula_weight_Da=mass)
-    agrees = compare_component_weights(result)
-    if agrees is None:
+    result.update(stated_formula_weight=str(Decimal(reported)), calculated_formula_weight_Da=mass,
+                  unrounded_formula_weight_Da=str(total))
+    comparison = component_weight_comparison(result)
+    if comparison is None:
         result["input_warning"] = "formula_weights_not_comparable"
-    elif not agrees:
+    elif not comparison[0]:
         result["input_warning"] = "formula_weights_disagree"
+    elif comparison[1]:
+        result["rounding_tie"] = True
     return result
 
 
@@ -534,6 +539,12 @@ def component_weight_blocker(components: Sequence[Mapping[str, str]]) -> str:
 
 def compare_component_weights(result: Mapping) -> bool | None:
     """Compare the listed weight with the calculated mass at their shared precision."""
+    comparison = component_weight_comparison(result)
+    return comparison[0] if comparison is not None else None
+
+
+def component_weight_comparison(result: Mapping) -> tuple[bool, bool] | None:
+    """Return agreement and whether the exact sum lies on a rounding boundary."""
     reported = result.get("stated_formula_weight")
     mass = result.get("calculated_formula_weight_Da")
     listed = result.get("formula_weight_Da")
@@ -548,7 +559,22 @@ def compare_component_weights(result: Mapping) -> bool | None:
             return None
         # The calculated mass has at most three decimal places.
         quantum = Decimal(1).scaleb(max(-3, stated.as_tuple().exponent))
-        return stated.quantize(quantum, ROUND_HALF_UP) == Decimal(str(mass)).quantize(quantum, ROUND_HALF_UP)
+        rounded = Decimal(str(mass))
+        if "unrounded_formula_weight_Da" not in result:
+            # Older receipts cannot establish a tie from a rounded display value.
+            return stated.quantize(quantum, ROUND_HALF_UP) == rounded.quantize(quantum, ROUND_HALF_UP), False
+        raw = result["unrounded_formula_weight_Da"]
+        if not isinstance(raw, str) or not 0 < len(raw) <= 64:
+            return None
+        exact = Decimal(raw)
+        if (not exact.is_finite() or exact <= 0 or str(exact) != raw
+                or exact.quantize(Decimal("0.001"), ROUND_HALF_UP) != rounded):
+            return None
+        # Round once from the sum. These two results differ only at an exact
+        # midpoint. A tolerance of one last-place unit would hide real errors.
+        lower = exact.quantize(quantum, ROUND_HALF_DOWN)
+        upper = exact.quantize(quantum, ROUND_HALF_UP)
+        return stated.quantize(quantum, ROUND_HALF_UP) in (lower, upper), lower != upper
     except InvalidOperation:
         return None
 
@@ -588,8 +614,8 @@ def _mass_from_formula(formula: str) -> float | None:
     return _stored_mass(total, Decimal("0.001"))
 
 
-def _formula_total(formula: str) -> Decimal | None:
-    """Unrounded mass of one formula. An unreadable formula returns None."""
+def formula_elements(formula: str) -> Counter[str] | None:
+    """Count each element in a complete formula, excluding the optional trailing charge."""
     if formula in {"", ".", "?"} or any(mark in formula for mark in ".()?[]+-,/*="):
         return None
     parts = formula.split()
@@ -597,16 +623,22 @@ def _formula_total(formula: str) -> Decimal | None:
         parts = parts[:-1]
     if not parts:
         return None
-    total = Decimal(0)
+    elements: Counter[str] = Counter()
     for part in parts:
         counted = _element_count(part)
         if counted is None:
             return None
         symbol, count = counted
-        total += Decimal(_ATOMIC_WEIGHT[symbol]) * count
-    if total <= 0:
+        elements[symbol] += count
+    return elements
+
+
+def _formula_total(formula: str) -> Decimal | None:
+    """Unrounded mass of one formula. An unreadable formula returns None."""
+    elements = formula_elements(formula)
+    if not elements:
         return None
-    return total
+    return sum((Decimal(_ATOMIC_WEIGHT[symbol]) * n for symbol, n in elements.items()), Decimal(0))
 
 
 def _stored_mass(total: Decimal, quantum: Decimal) -> float | None:

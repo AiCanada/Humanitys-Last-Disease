@@ -2207,6 +2207,13 @@ def _method_selection_view(value: object, screen: Mapping) -> object:
             decisions["chembl_panel"], example=value.get("candidate_id"),
         ):
             del decisions["chembl_panel"]
+        for key in ("bayesherg", "alchemlyb", "bindingdb_chemprop", "foldseek_search", "plasma_fold",
+                    "gearnet", "cath_s95", "contact_surface", "dockq", "fnat", "mmseqs", "uniref", "ensembl_paralog"):
+            if key in decisions and not screen_decisions.replay(
+                key, _redact(screen_decisions.cli_measurement({"method_selection": selection}, key)),
+                decisions[key], example=value.get("candidate_id"),
+            ):
+                del decisions[key]
         # Redaction can remove a candidate ID even when the native model report was valid.
         for key in ("qupkake", "sygma"):
             if key not in decisions:
@@ -2222,12 +2229,17 @@ def _method_selection_view(value: object, screen: Mapping) -> object:
             key, _molprobity_view(screen[key]), decisions[key], example=value.get("candidate_id")
         ):
             del decisions[key]
-        key = "ligand_dili"
-        if key in decisions and not screen_decisions.replay(
-            key, _redact(_dili_view(screen[key])), decisions[key], example=value.get("candidate_id")
-        ):
-            del decisions[key]
-        for key in ("bond_length", "clashes"):
+        for key, project in (("ligand_dili", _dili_view), ("ligand_caco2", _caco2_view), ("delphi_psr", _delphi_view)):
+            if key in decisions and not screen_decisions.replay(
+                key, _redact(project(screen[key])), decisions[key], example=value.get("candidate_id")
+            ):
+                del decisions[key]
+        for key in ("protein_sol", "solubility"):
+            if key in decisions and not screen_decisions.replay(
+                key, _redact(screen[key]), decisions[key], example=value.get("candidate_id"),
+            ):
+                del decisions[key]
+        for key in ("bond_length", "clashes", "ligand_composition"):
             if key in decisions and not screen_decisions.replay(
                 key, _redact(selection["structure_measurements"][key]), decisions[key],
                 example=value.get("candidate_id"),
@@ -2247,7 +2259,7 @@ def _method_selection_view(value: object, screen: Mapping) -> object:
         from rfproteina.disease.mcp_screen_history import _measurement
 
         selected = dict(prepared)
-        for method in (screen_assays.EXACT_LOOKUPS | {"spyrmsd"}).intersection(selected):
+        for method in (screen_assays.EXACT_LOOKUPS | {"spyrmsd", "scscore", "openfe"}).intersection(selected):
             selected[method] = _redact(selected[method])
         if "toxicology_table" in selected:
             from rfproteina.disease.toxicology import panel_view
@@ -2270,8 +2282,13 @@ def _method_selection_view(value: object, screen: Mapping) -> object:
             selected["espsim"] = _redact(_espsim_view(selected["espsim"]))
         if "fastsolv" in selected:
             selected["fastsolv"] = _redact(_fastsolv_view(selected["fastsolv"]))
+        if "crest" in selected:
+            selected["crest"] = _redact(_crest_view(selected["crest"]))
+        if "epa_httk" in selected:
+            selected["epa_httk"] = _httk_view(selected["epa_httk"])
         needs_replay = nominated | screen_assays.EXACT_LOOKUPS | {
-            "toxicology_table", "spyrmsd", "badapple2", "jazzy", "dimorphite_dl", "espsim", "fastsolv",
+            "toxicology_table", "spyrmsd", "badapple2", "jazzy", "dimorphite_dl", "espsim", "fastsolv", "scscore",
+            "crest", "openfe", "aiki_sol", "metapredict", "epa_httk",
         }
         for method in needs_replay.intersection(selection.get("candidate_decisions", {})):
             decisions = selection["candidate_decisions"]
@@ -2282,10 +2299,9 @@ def _method_selection_view(value: object, screen: Mapping) -> object:
                     del selection["candidate_decisions"]
         for method, project in (
             ("cellgemma", project_cellgemma),
-            ("epa_httk", _httk_view), ("cellprofiler", _cellprofiler_view),
+            ("cellprofiler", _cellprofiler_view),
             ("p2rank", _p2rank_view),
             ("propka", _propka_view),
-            ("crest", _crest_view),
             ("openantigens", _openantigens_view),
             ("canagliflozin_pbpk", _canagliflozin_view),
             ("toxscan", _toxscan_view),
@@ -2750,6 +2766,10 @@ def _caco2_view(report: Mapping[str, object]) -> dict[str, object]:
         found["scope"] = scope
     inputs, compounds = report.get("inputs"), report.get("compounds")
     nominations, accepted = _model_nominations(inputs, maximum=MAX_CANDIDATES, recognized_blocker=_caco2_blocker)
+    # Only schema-checked graph digests bypass sequence masking. Candidate names still pass through redaction.
+    for nomination in nominations:
+        if "compound_id" in nomination:
+            nomination["compound_id"] = _AttestationDigest(nomination["compound_id"])
     reported_blocker = _caco2_blocker(report)
     global_blocker = None if reported_blocker == "no_attributable_prediction" else reported_blocker
     if global_blocker is None:
@@ -2789,7 +2809,8 @@ def _caco2_view(report: Mapping[str, object]) -> dict[str, object]:
         status = "predicted" if n == len(HEADS) else "partial" if n else "untested"
         predicted += n > 0
         complete += status == "predicted"
-        compound_rows.append({"compound_id": compound_id, "method": METHOD, "status": status, "heads": view_heads})
+        compound_rows.append({"compound_id": _AttestationDigest(compound_id), "method": METHOD,
+                              "status": status, "heads": view_heads})
     found.update(
         inputs=nominations, compounds=compound_rows, attempted=len(nominations), unique_compounds=len(accepted),
         unique_predicted=predicted, unique_complete=complete,

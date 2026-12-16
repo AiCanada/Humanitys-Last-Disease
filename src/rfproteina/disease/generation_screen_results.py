@@ -90,17 +90,17 @@ def _record(value: object) -> Mapping:
     return value if isinstance(value, Mapping) else {}
 
 
-def _number(value: object) -> str:
+def _number(value: object, *, full_precision: bool = False) -> str:
     if isinstance(value, bool):
         return "yes" if value else "no"
     if type(value) is int and value.bit_length() <= 64:
         return str(value)
     if type(value) is float and math.isfinite(value):
-        return str(value) if value == 0.0 else f"{value:.8g}"
+        return str(value) if full_precision or value == 0.0 else f"{value:.8g}"
     return ""
 
 
-def _fields(record: Mapping) -> Iterator[str]:
+def _fields(record: Mapping, *, recorded_rmsd: bool = False) -> Iterator[str]:
     """Keep individual values on their own scales. Do not copy provenance or arbitrary text."""
     for key, value in record.items():
         if not _token(key) or _PRIVATE.search(key) or key in _OUTCOMES or key == "meets_campaign_thresholds":
@@ -113,7 +113,7 @@ def _fields(record: Mapping) -> Iterator[str]:
         elif key in _TEXT_KEYS or key.endswith("_unit") or key.endswith("blocker"):
             if label := _token(value, unit="unit" in key):
                 yield f"{key} = {label}"
-        elif number := _number(value):
+        elif number := _number(value, full_precision=key == "ca_rmsd" or (recorded_rmsd and key == "value")):
             yield f"{key} = {number}"
         elif value is None and any(key in keys for keys in _BY_SAMPLE.values()) and not key.endswith("blocker"):
             yield f"{key} unavailable"
@@ -121,7 +121,8 @@ def _fields(record: Mapping) -> Iterator[str]:
 
 def _row(scope: str, method: str, record: Mapping, *, fallback: str = "") -> ScreenReading:
     outcome = next((word for key in _OUTCOMES if (word := _token(record.get(key)))), "")
-    details = tuple(_fields(record))
+    # Imported RMSD observations can have a source-specific endpoint label.
+    details = tuple(_fields(record, recorded_rmsd=method == "Recorded / ca_rmsd"))
     if not outcome:
         outcome = fallback
     if not outcome:

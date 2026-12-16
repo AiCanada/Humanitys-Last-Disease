@@ -12,15 +12,16 @@ import shutil
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from decimal import Decimal
 from importlib import metadata, util
 from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
-from .catalogue_screen import CatalogueScreen, InputError, local_file
+from .catalogue_screen import CatalogueScreen, InputError, _unique_keys, local_file
 
 if TYPE_CHECKING:
     from biotite.structure import AtomArray
@@ -132,7 +133,7 @@ def _dssp_installed() -> bool:
     return True
 
 
-def _dssp_counts(output: str) -> dict:
+def _dssp_counts(output: str, *, positions: dict | None = None) -> dict:
     """Read the fixed residue and secondary-structure fields in mkdssp's DSSP output."""
     lines = iter(output.splitlines())
     for line in lines:
@@ -149,12 +150,14 @@ def _dssp_counts(output: str) -> dict:
             raise InputError("The DSSP residue table is incomplete.")
         chain = line[11].strip()
         code = line[16]
-        residue = (chain, line[5:11])
+        if not re.fullmatch(r"-?[0-9]+", line[5:10].strip()) or not line[13].isalpha():
+            raise InputError("The DSSP residue identity could not be read.")
+        residue = (chain, int(line[5:10]), line[10].strip())
         if code not in " HBEGITSP" or residue in seen:
             raise InputError("The DSSP residue table has an unknown assignment or duplicate residue.")
-        if not line[5:10].strip().lstrip("-").isdigit() or not line[13].isalpha():
-            raise InputError("The DSSP residue identity could not be read.")
         seen.add(residue)
+        if positions is not None:
+            positions[residue] = code.strip() or "unassigned"
         chains[chain][code.strip() or "unassigned"] += 1
     if not seen:
         raise InputError("mkdssp returned no assigned protein residues.")
@@ -169,17 +172,35 @@ def _dssp_counts(output: str) -> dict:
 
 
 def _dssp(directory: Path, manifest: dict) -> dict:
+    from . import dssp_coverage
+    from .dssp_input import sequence_index
+
     path = _query(directory, manifest)
     version = _dssp_version()
-    with _native_structure(path) as native:
-        counts = _dssp_counts(_command("mkdssp", "--output-format=dssp", str(native)))
-    return {
+    with _native_structure(path) as native, TemporaryDirectory() as temporary:
+        # DSSP 4.2.2 iterates pdbx_poly_seq_scheme. Some generated CIFs have
+        # the same mapping in atom_site and entity_poly_seq only.
+        suffix = sequence_index(native)
+        if suffix:
+            indexed = Path(temporary) / "indexed.cif"
+            indexed.write_bytes(native.read_bytes() + suffix)
+            native = indexed
+        output = _command("mkdssp", "--output-format=dssp", str(native))
+        positions = {}
+        counts = _dssp_counts(output, positions=positions)
+        coverage = dssp_coverage.measure(native, output, positions)
+    result = {
         "status": "reported",
         "provider_version": version,
         "structure_sha256": _digest(path),
         "scope": "First model, all chains represented in the native DSSP residue table.",
+        "residue_index": "derived" if suffix else "original",
+        **coverage,
         **counts,
     }
+    if coverage:
+        result["coverage_sha256"] = dssp_coverage.fingerprint({**result, "candidate_id": manifest["candidate_id"]})
+    return result
 
 
 def _usalign_inputs(directory: Path, manifest: dict) -> None:
@@ -291,20 +312,37 @@ def _pknca_inputs(directory: Path, manifest: dict) -> None:
         _label(manifest.get(key), key)
 
 
+_PKNCA_CONTEXT = ("treatment", "occasion", "trt", "occ", "treatment_id", "occasion_id")
+
+
+def _pknca_records(raw: bytes) -> Iterator[dict[str, str]]:
+    """Require every declared field, including a trailing exclusion or grouping column."""
+    required = {"Analyte", "Subject", "start", "end", "PPTESTCD", "PPORRES", "PPORRESU"}
+    optional = {"exclude", "candidate_id", *_PKNCA_CONTEXT}
+    try:
+        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+        headers = reader.fieldnames or []
+        fields = [name.strip().casefold() if name.strip().casefold() in optional else name for name in headers]
+        if not required.issubset(fields) or len(set(fields)) != len(fields):
+            raise InputError("Supply unique PKNCA columns for analyte, subject, interval, parameter, value and units.")
+        reader.fieldnames = fields
+        for record in reader:
+            if None in record or None in record.values():
+                raise InputError("A PKNCA record does not match its CSV header.")
+            yield record
+    except (csv.Error, UnicodeDecodeError) as exc:
+        raise InputError("Supply a valid UTF-8 PKNCA CSV with complete, correctly quoted fields.") from exc
+
+
 def _pknca(directory: Path, manifest: dict) -> dict:
     _pknca_inputs(directory, manifest)
     raw = local_file(directory, manifest["results"]).read_bytes()
-    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""))
-    required = {"Analyte", "Subject", "start", "end", "PPTESTCD", "PPORRES", "PPORRESU"}
-    if not required.issubset(reader.fieldnames or ()) or len(set(reader.fieldnames)) != len(reader.fieldnames):
-        raise InputError("Supply a PKNCA CSV with Analyte, Subject, interval, parameter, value and original units.")
     rows = []
     seen = set()
+    contexts = {}
     exclusions = 0
-    parameters = {"auclast", "cmax", "tmax"}
-    for record in reader:
-        if None in record or any(record.get(key) is None for key in required):
-            raise InputError("A PKNCA record does not match its CSV header.")
+    parameters = {"auclast", "cmax", "tmax", "tfirst", "tlast"}
+    for record in _pknca_records(raw):
         if record["Analyte"] != manifest["analyte"] or record["PPTESTCD"] not in parameters:
             continue
         if record.get("candidate_id", record["Analyte"]) != manifest["candidate_id"]:
@@ -315,8 +353,10 @@ def _pknca(directory: Path, manifest: dict) -> dict:
         if end != "Inf" and end <= start:
             raise InputError("A PKNCA interval ends before or at its start.")
         parameter = record["PPTESTCD"]
-        identity = (subject, start, end, parameter)
-        if identity in seen:
+        interval = (subject, start, end)
+        context = tuple(record.get(key) for key in _PKNCA_CONTEXT)
+        identity = (*interval, parameter)
+        if identity in seen or contexts.setdefault(interval, context) != context:
             raise InputError("Ambiguous PKNCA records. Export one treatment and occasion per subject and interval.")
         seen.add(identity)
         item = {"subject": subject, "start": start, "end": end, "parameter": parameter}
@@ -329,12 +369,13 @@ def _pknca(directory: Path, manifest: dict) -> dict:
             if unit in {"NA", "NaN"}:
                 raise InputError("A reported PKNCA parameter is missing its original unit.")
             value = _number(record["PPORRES"], "PKNCA parameter value")
-            if parameter != "tmax" and value < 0:
+            # Native times are relative to the interval start, including intervals starting after zero.
+            if parameter in {"auclast", "cmax"} and value < 0:
                 raise InputError("PKNCA exposure and peak concentration must be nonnegative.")
             item.update(value=value, unit=unit)
         rows.append(item)
     if not rows:
-        raise InputError("No auclast, cmax or tmax records matched both the candidate and analyte.")
+        raise InputError("No auclast, cmax, tmax, tfirst or tlast records matched both the candidate and analyte.")
     completeness = {"status": "partial" if exclusions else "reported"}
     if exclusions == len(rows):
         completeness = {"status": "untested", "blocker": "Every matched native estimate was excluded or missing."}
@@ -349,14 +390,98 @@ def _pknca(directory: Path, manifest: dict) -> dict:
     }
 
 
+def pknca_sampling(report: Mapping) -> dict:
+    """Count peak positions per subject and interval before removing subject identifiers."""
+    rows = report.get("records")
+    unit = report.get("interval_time_unit")
+    label = report.get("analyte")
+    if (report.get("reported_provider_version") != "0.12.1" or not isinstance(rows, list) or not rows
+            or not isinstance(unit, str) or not unit.strip() or len(unit) > 64 or not unit.isprintable()
+            or not isinstance(label, str) or not label.strip() or not label.isprintable()
+            or "record_count" in report or "timing_sha256" in report or "peak_sampling" in report):
+        return {}
+
+    def finite(value: object) -> bool:
+        return (type(value) is float and math.isfinite(value)) or (type(value) is int and value.bit_length() <= 63)
+
+    intervals = defaultdict(dict)
+    exclusions = 0
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() - {
+            "subject", "start", "end", "parameter", "value", "unit", "exclusion",
+        }:
+            return {}
+        subject, start, end, parameter = (row.get(k) for k in ("subject", "start", "end", "parameter"))
+        if (not isinstance(subject, str) or not subject.strip() or not subject.isprintable()
+                or not finite(start) or (end != "Inf" and (not finite(end) or end <= start))
+                or parameter not in ("cmax", "auclast", "tfirst", "tmax", "tlast")):
+            return {}
+        group = intervals[subject, start, end]
+        if parameter in group:
+            return {}
+        if "exclusion" in row:
+            if (not isinstance(row["exclusion"], str) or not row["exclusion"].strip()
+                    or "unit" in row or "value" in row):
+                return {}
+            exclusions += 1
+            group[parameter] = None
+        else:
+            value, original = row.get("value"), row.get("unit")
+            if (not finite(value) or not isinstance(original, str) or not original.strip()
+                    or original in {"NA", "NaN"} or not original.isprintable()):
+                return {}
+            if parameter in ("cmax", "auclast") and value < 0:
+                return {}
+            group[parameter] = value if original == unit else None
+    if (type(report.get("excluded_count")) is not int or report["excluded_count"] != exclusions
+            or report.get("status") != ("partial" if exclusions else "reported")):
+        return {}
+
+    positions = {"interior": 0, "boundary": 0, "unresolved": 0}
+    for (_, start, end), group in intervals.items():
+        first, peak, last = (group.get(k) for k in ("tfirst", "tmax", "tlast"))
+        # PKNCA exports these three times relative to the interval start.
+        if (None in (first, peak, last) or not 0 <= first <= peak <= last
+                or (end != "Inf" and Decimal(str(last)) > Decimal(str(end)) - Decimal(str(start)))):
+            positions["unresolved"] += 1
+        elif first == peak or peak == last:
+            positions["boundary"] += 1
+        else:
+            positions["interior"] += 1
+    # Bind the complete source, including rows beyond the public history preview.
+    digest = hashlib.sha256(json.dumps([label, rows], sort_keys=True, allow_nan=False).encode()).hexdigest()
+    return {"peak_sampling": positions, "timing_sha256": digest}
+
+
 def _bmds_dataset(directory: Path, manifest: dict) -> dict:
     raw = local_file(directory, manifest["dataset"], limit=1024 * 1024).read_bytes()
-    data = json.loads(raw)
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique_keys)
+    except (ValueError, RecursionError) as exc:
+        raise InputError("Supply one valid JSON dataset with no duplicate fields.") from exc
     if not isinstance(data, dict) or data.get("candidate_id") != manifest["candidate_id"]:
         raise InputError("The measured dose-response dataset must identify the nominated candidate.")
-    _label(data.get("name"), "measured endpoint name")
-    _label(data.get("dose_units"), "dose unit")
-    groups = [data.get(key) for key in ("doses", "ns", "incidences")]
+    # Python's JSON recursion limit varies with the host. Apply the same bound
+    # to nested metadata on every host, including in the picker preview.
+    pending = [(data, 1)]
+    while pending:
+        obj, depth = pending.pop()
+        if depth > 64:
+            raise InputError("The dose-response dataset is nested too deeply.")
+        children = obj.values() if isinstance(obj, dict) else obj
+        pending.extend((v, depth + 1) for v in children if isinstance(v, dict | list))
+    return {
+        "name": _label(data.get("name"), "measured endpoint name"),
+        "dose_units": _label(data.get("dose_units"), "dose unit"),
+        "doses": _bmds_doses(data.get("doses"), data.get("ns"), data.get("incidences")),
+        "ns": data["ns"],
+        "incidences": data["incidences"],
+        "dataset_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def _bmds_doses(levels: object, sizes: object, incidences: object) -> list[float]:
+    groups = [levels, sizes, incidences]
     if not all(isinstance(group, list) for group in groups) or not 3 <= len(groups[0]) <= 256:
         raise InputError("Supply 3 to 256 measured dose groups including the zero-dose control.")
     if len({len(group) for group in groups}) != 1:
@@ -370,14 +495,38 @@ def _bmds_dataset(directory: Path, manifest: dict) -> dict:
     counts = zip(groups[1], groups[2], strict=True)
     if not any(events * groups[1][0] > groups[2][0] * count for count, events in counts):
         raise InputError("No measured dose group had greater incidence than the control.")
-    return {
-        "name": data["name"],
-        "dose_units": data["dose_units"],
-        "doses": doses,
-        "ns": groups[1],
-        "incidences": groups[2],
-        "dataset_sha256": hashlib.sha256(raw).hexdigest(),
-    }
+    return doses
+
+
+def pybmds_values(report: Mapping) -> dict:
+    """Read one complete logistic fit without loading the EPA engine or refitting a stored dataset."""
+    if (report.get("model") != "dichotomous logistic" or report.get("benchmark_extra_risk") != 0.1
+            or report.get("one_sided_confidence") != 0.95):
+        return {}
+    for field in ("provider_version", "bmdscore_version"):
+        version = report.get(field)
+        if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+[A-Za-z0-9.+_-]{0,50}", version):
+            return {}
+    numbers = ("bmdl", "bmd", "bmdu", "goodness_of_fit_p_value", "goodness_of_fit_df")
+    if any(type(report.get(k)) not in (int, float) for k in numbers):
+        return {}
+    doses = report.get("observed_doses")
+    if not isinstance(doses, list) or any(type(v) not in (int, float) for v in doses):
+        return {}
+    try:
+        for field in ("endpoint", "dose_unit"):
+            _label(report.get(field), field)
+        _bmds_doses(doses, report.get("sample_counts"), report.get("observed_incidences"))
+        lower, estimate, upper, p, df = (_number(report[k], k) for k in numbers)
+    except InputError:
+        return {}
+    # The EPA recommender skips the goodness-of-fit test at effectively zero degrees of freedom.
+    if not (0 < lower <= estimate <= upper and 0 <= p <= 1 and 1e-8 < df <= len(doses)):
+        return {}
+    return {k: report[k] for k in (
+        "model", "endpoint", "dose_unit", "benchmark_extra_risk", "one_sided_confidence", "bmdscore_version",
+        *numbers, "observed_doses", "sample_counts", "observed_incidences",
+    )}
 
 
 def _bmds_inputs(directory: Path, manifest: dict) -> None:
@@ -408,6 +557,7 @@ def _pybmds(directory: Path, manifest: dict) -> dict:
     return {
         "status": "reported",
         "provider_version": metadata.version("pybmds"),
+        "bmdscore_version": pybmds.bmdscore.version(),
         "model": "dichotomous logistic",
         "endpoint": data["name"],
         "dose_unit": data["dose_units"],
@@ -417,6 +567,7 @@ def _pybmds(directory: Path, manifest: dict) -> dict:
         "bmd": estimate,
         "bmdu": upper,
         "goodness_of_fit_p_value": goodness,
+        "goodness_of_fit_df": _number(results.gof.df, "goodness-of-fit degrees of freedom"),
         "observed_doses": data["doses"],
         "sample_counts": data["ns"],
         "observed_incidences": data["incidences"],

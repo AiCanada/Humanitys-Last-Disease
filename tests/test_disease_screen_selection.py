@@ -30,7 +30,7 @@ def finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (directory / screen_inventory.ATTACHMENT).write_text(
         json.dumps(
             {
-                "pmx": [{"candidate_id": "binder_0", "endpoint": "free energy", "unit": "kJ/mol", "value": 0.0}],
+                "alchemlyb": [{"candidate_id": "binder_0", "endpoint": "free energy", "unit": "kJ/mol", "value": 0.0}],
             }
         )
     )
@@ -42,28 +42,32 @@ def finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_coverage_has_a_unique_selection_for_every_active_method() -> None:
-    additions = {"bbbscope", "flps", "liability_predictor", "metapredict", "amesformer",
-                 "ocular_toxicity_qsar", "aiki_sol", "carcpnu", "lilly_medchem_rules", "picalculax"}
+    additions = {"bbbscope", "liability_predictor", "metapredict", "amesformer",
+                 "aiki_sol", "carcpnu", "lilly_medchem_rules", "picalculax"}
     assert additions <= set(screen_selection.NATIVE_IDS)
-    assert len(set(screen_selection.METHOD_IDS) - additions) == 95
-    assert len(screen_selection.METHOD_IDS) == len(set(screen_selection.METHOD_IDS)) == 105
+    assert len(set(screen_selection.METHOD_IDS) - additions) == 71
+    assert len(screen_selection.METHOD_IDS) == len(set(screen_selection.METHOD_IDS)) == 79
     assert {"esmfold2", "boltz2_msa", "opendde"}.issubset(screen_selection.NATIVE_IDS)
     assert "cellgemma" in screen_selection.NATIVE_IDS
     assert "toxscan_fingerprint_ames" in screen_selection.METHOD_IDS
-    assert "canagliflozin_pbpk" in screen_selection.NATIVE_IDS
+    assert "canagliflozin_pbpk" not in screen_selection.NATIVE_IDS
     assert "toxscan" in screen_selection.NATIVE_IDS
     assert "dimorphite_dl" in screen_selection.NATIVE_IDS
-    assert "p2rank" in screen_selection.NATIVE_IDS
+    assert "p2rank" not in screen_selection.NATIVE_IDS
     assert "badapple2" in screen_selection.NATIVE_IDS
-    assert "propka" in screen_selection.NATIVE_IDS
+    assert "propka" not in screen_selection.NATIVE_IDS
     assert "crest" in screen_selection.NATIVE_IDS
-    assert "openantigens" in screen_selection.NATIVE_IDS
+    assert "openantigens" not in screen_selection.NATIVE_IDS
     assert "fastsolv" in screen_selection.NATIVE_IDS
     assert "jazzy" in screen_selection.NATIVE_IDS
     assert "espsim" in screen_selection.NATIVE_IDS
     retired = screen_retirement.RETIRED_METHOD_IDS
-    assert retired == {"ablang2", "aggrescan", "boltz_affinity", "instability", "metfrag", "openmm", "tnp_profile"}
-    assert retired & screen_inventory.BY_KEY.keys() == {"aggrescan", "boltz_affinity", "instability", "openmm"}
+    assert len(retired) == 33
+    assert retired & screen_inventory.BY_KEY.keys() == {
+        "aggrescan", "aggrescan3d", "anarcii", "antibody_chemistry", "bindingdb_fingerprint", "bindingdb_forest",
+        "boltz_affinity", "deepsp", "deepviscosity", "gtopdb", "hpa", "instability", "openmm", "pmx", "prolif",
+        "psea", "sequence_diversity", "string_network",
+    }
     assert set(screen_selection.METHOD_IDS) == (
         set(screen_selection.NATIVE_IDS) | screen_inventory.BY_KEY.keys()
     ) - retired
@@ -105,22 +109,12 @@ def test_binder_refolds_default_to_applicable_installed_methods_and_can_be_clear
         assert screen_selection.select(choices, "recommended") == ()
 
 
-def test_canagliflozin_control_requires_run_level_nomination_and_installation(tmp_path):
+def test_canagliflozin_manifest_no_longer_enables_a_screen(tmp_path):
     key = "canagliflozin_pbpk"
-
-    def choice(kind="ligand", example=None, installed=True):
-        row, = screen_selection.plan(tmp_path, kind, example=example, available={key: installed})
-        return row
-
-    assert not choice().applicable
-    (tmp_path / "canagliflozin_pbpk.json").write_text(json.dumps({"version": 1, "scenario": "oral_reference"}))
-    assert choice().recommended and "canagliflozin" in choice().reason
-    candidate = choice(example="another_ligand")
-    assert not candidate.applicable and "whole run" in candidate.reason
-    assert not choice(kind="protein").applicable
-    assert not choice(installed=False).recommended
-    (tmp_path / "canagliflozin_pbpk.json").write_text(json.dumps({"version": 1, "scenario": "another_drug"}))
-    assert not choice().applicable
+    for scenario in ("oral_reference", "another_drug"):
+        (tmp_path / f"{key}.json").write_text(json.dumps({"version": 1, "scenario": scenario}))
+        for kind, example in (("ligand", None), ("ligand", "candidate"), ("protein", None)):
+            assert screen_selection.plan(tmp_path, kind, example=example, available={key: True}) == ()
 
 
 def test_toxscan_reader_selection_respects_nomination_domain_and_installation(tmp_path, monkeypatch):
@@ -225,13 +219,14 @@ def test_two_supplied_assays_for_one_compound_stay_measurable(tmp_path):
         ("prodigy_affinity", "prodigy_partners.json", {"binder_chains": ["X"], "target_chains": ["Y"]}),
     ],
 )
-def test_prepared_manifests_require_matching_structure_inputs(finished, key, file, settings):
+def test_prepared_manifests_cannot_enable_retired_methods(finished, key, file, settings):
     (finished / file).write_text(json.dumps(settings))
     kind = "ligand" if key == "vina_pose" else "protein"
     choices = screen_selection.plan(finished, kind, example="binder_0", available={key: True})
-    choice, = choices
-    assert not choice.applicable and not choice.recommended
-    assert screen_selection.select(choices, "all_installed") == (key,)
+    assert choices == ()
+    assert screen_selection.select(choices, "all_installed") == ()
+    with pytest.raises(ValueError, match="Retired screening methods"):
+        screen_selection.select(choices, "explicit", [key])
 
 
 def test_ligand_component_picker_keeps_formula_and_stated_weight_distinct(tmp_path):
@@ -287,7 +282,7 @@ def test_protein_composition_uses_the_assigned_polypeptide(tmp_path):
     assert row["net_charge_at_pH_7_4"] > 0 and row["isoelectric_point_blocker"]
 
 
-def test_sequence_diversity_requires_two_resolved_chains(finished):
+def test_sequence_diversity_stays_retired_even_with_two_resolved_chains(finished):
     from rfproteina.disease import screen_physical
 
     folder = finished / "inference_samples"
@@ -298,12 +293,12 @@ def test_sequence_diversity_requires_two_resolved_chains(finished):
     for path in folder.glob("*_generated.cif"):
         path.write_text(card.format("AA"))
     available = {"sequence_diversity": True}
-    assert screen_selection.plan(finished, "protein", available=available)[0].recommended
-    assert not screen_selection.plan(finished, "protein", example="binder_0", available=available)[0].applicable
+    assert screen_selection.plan(finished, "protein", available=available) == ()
+    assert screen_selection.plan(finished, "protein", example="binder_0", available=available) == ()
     report = screen_physical.Structures(finished).measure("sequence_diversity")
-    assert report["cohort"]["distinct"] == 1 and report["cohort"]["compared_pairs"] == 1
+    assert report == {"method": "sequence_diversity", "status": "untested", "blocker": "retired_no_signal"}
     (folder / "binder_1_generated.cif").write_text(card.format("AX"))
-    assert not screen_selection.plan(finished, "protein", available=available)[0].applicable
+    assert screen_selection.plan(finished, "protein", available=available) == ()
 
 
 def test_saved_observations_exclude_candidates_from_other_runs(finished):
@@ -468,13 +463,13 @@ def test_default_and_all_installed_respect_compute_and_input_scope(finished: Pat
     assert "ligand_ames" in default
     assert "ligand_microsomal_clearance" in default
     assert "ligand_caco2" in available and "ligand_caco2" not in default
-    assert "ligand_dili" in available and "ligand_dili" not in default
+    assert "ligand_dili" not in available and "ligand_dili" not in default
     assert "epa_httk" in available and "epa_httk" not in default
     assert "qupkake" in available and "qupkake" not in default
     assert "sygma" in available and "sygma" not in default
     assert "foldseek_clustering" not in available
     assert screen_retirement.RETIRED_METHOD_IDS.isdisjoint(available)
-    assert "pmx" in available
+    assert "alchemlyb" in available
     assert set(default) < set(available)
     assert all(c.installed and c.applicable for c in choices if c.recommended)
     assert not next(c for c in choices if c.method.key == "clashes").applicable
@@ -490,8 +485,8 @@ def test_only_the_nominated_candidate_gets_its_method_and_evidence(finished: Pat
         assert plan["ligand_caco2"].applicable == applicable
         assert not plan["ligand_caco2"].recommended
         assert plan["ligand_microsomal_clearance"].applicable == applicable
-        assert plan["pmx"].applicable == applicable
-        (result,) = screen_panel.run(finished, candidate.key, "explicit", ["pmx"])
+        assert plan["alchemlyb"].applicable == applicable
+        (result,) = screen_panel.run(finished, candidate.key, "explicit", ["alchemlyb"])
         if applicable:
             assert result["status"] == "recorded"
             assert result["measurement"]["attached_observations"] == 1
@@ -599,103 +594,40 @@ def test_selected_microsomal_clearance_does_not_start_ames_or_change_verdict(fin
     assert (finished / "screen.json").read_bytes() == before
 
 
-def test_dili_installation_checks_its_own_assets(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dili_discovery_cannot_probe_any_admet_assets(monkeypatch):
     from rfproteina.disease import ligand_ames, ligand_dili
 
-    checked = []
-    installed = True
-    resources_valid = True
+    def unexpected(*args):
+        pytest.fail("Discovery of a retired method must not probe assets")
 
-    def verify():
-        checked.append(ligand_dili.ENDPOINT)
-        if not resources_valid:
-            raise ligand_dili.DiliError("trained_model_unavailable")
-
-    def unexpected():
-        pytest.fail("DILI discovery must not verify a different endpoint")
-
-    monkeypatch.setattr(screen_selection, "_modules", lambda *_names: installed)
-    monkeypatch.setattr(ligand_dili, "verified_assets", verify)
+    monkeypatch.setattr(screen_selection, "_modules", unexpected)
+    monkeypatch.setattr(ligand_dili, "verified_assets", unexpected)
     monkeypatch.setattr(ligand_ames, "verified_assets", unexpected)
-    key = ligand_dili.METHOD_ID
-    assert screen_selection.installations({key}) == {key: True}
-    resources_valid = False
-    assert screen_selection.installations({key}) == {key: False}
-    installed = False
-    assert screen_selection.installations({key}) == {key: False}
-    assert checked == ["DILI", "DILI"]
+    assert screen_selection.installations({"ligand_dili"}) == {"ligand_dili": False}
 
 
-def test_dili_is_optional_for_systemically_exposed_ligands(finished: Path) -> None:
-    from rfproteina.disease.ligand_dili import METHOD_ID
-
-    def choice(kind="ligand", example=None, installed=True):
-        result, = screen_selection.plan(finished, kind, example=example, available={METHOD_ID: installed})
-        return result
-
-    eligible = choice()
-    assert eligible.installed and eligible.applicable and not eligible.recommended
-    assert "systemically exposed" in eligible.reason and "explicitly" in eligible.reason
-    assert not choice("protein").applicable
-    assert not choice(example="binder_1").applicable
-    with pytest.raises(ValueError, match="Unavailable screening methods"):
-        screen_selection.select((choice(installed=False),), "explicit", (METHOD_ID,))
-    table = finished / "ligand_candidates.tsv"
-    table.write_text("candidate_id\tsmiles\nbinder_0\tCC[NH3+]\nbinder_1\tCCO.[Na+]\n")
-    charged = choice(example="binder_0")
-    assert charged.applicable and not charged.recommended and "charged form" in charged.reason
-    assert not choice(example="binder_1").applicable
-    table.unlink()
-    (finished / "ligand_smiles.txt").write_text("CCO\n")
-    assert choice().applicable and not choice(example="binder_0").applicable
-
-
-def test_selected_dili_is_candidate_scoped_and_does_not_start_other_admet_screens(finished, monkeypatch):
+def test_retired_dili_request_preserves_prior_record_and_does_not_start_other_admet_screens(finished, monkeypatch):
     from rfproteina.disease import ligand_ames, ligand_dili, ligand_microsomal_clearance, ligand_solubility, screen
 
-    method_id = ligand_dili.METHOD_ID
-    calls = []
-
-    def predict(keys):
-        calls.append(keys)
-        scores = {"CCO": 0.0, "CCCO": 1.0}
-        return {"values": {key: scores[key] for key in keys}}
-
     def unexpected(*_args, **_kwargs):
-        pytest.fail("Another ADMET-AI ensemble unexpectedly selected")
+        pytest.fail("Unexpected ADMET dispatch")
 
-    monkeypatch.setattr(ligand_dili, "_local_predictions", predict)
-    monkeypatch.setattr(ligand_ames, "screen_run", unexpected)
-    monkeypatch.setattr(ligand_microsomal_clearance, "screen_run", unexpected)
+    method_id = ligand_dili.METHOD_ID
+    for provider in (ligand_dili, ligand_ames, ligand_microsomal_clearance):
+        monkeypatch.setattr(provider, "screen_run", unexpected)
     monkeypatch.setattr(ligand_solubility, "screen_run", lambda *_a, **_kw: None)
-    (finished / "ligand_candidates.tsv").write_text("candidate_id\tsmiles\nbinder_0\tCCO\nbinder_1\tCCCO\n")
-    old = screen.screen_generation(finished, binder_kind="ligand", target_id="")
-    assert method_id not in old and not calls
+    baseline = screen.screen_generation(finished, binder_kind="ligand", target_id="")
+    assert method_id not in baseline
     monkeypatch.setattr(ligand_solubility, "screen_run", unexpected)
-    new = screen.screen_generation(finished, binder_kind="ligand", target_id="", screen_methods=[method_id])
-    assert calls == [["CCO", "CCCO"]]
-    assert all(old[key] == new[key] for key in ("call", "hits", "states", "cuts"))
-    report = new[method_id]
-    assert report["status"] == "predicted"
-    assert [row["predicted_dili_probability"] for row in report["compounds"]] == [0.0, 1.0]
-    line = screen._measured_line("", "", new)
-    assert "drug-induced liver injury model scores for 2/2" in line and "no clinical risk estimate" in line
-
     before = (finished / "screen.json").read_bytes()
+    with pytest.raises(ValueError, match="Retired screening methods.*ligand_dili"):
+        screen.screen_generation(finished, binder_kind="ligand", target_id="", screen_methods=[method_id])
     candidates, _ = candidate_validation_plan((finished,), None)
     candidate = next(c for c in candidates if c.example_id == "binder_0")
     payload = {"directory": str(finished), "candidate_id": candidate.key, "methods": [method_id]}
-    result, = mcp_api.call_tool("run_selected_screens", payload)["results"]
-    assert result["status"] == "predicted" and calls[-1] == ["CCO"]
-    measurement = result["measurement"]
-    assert measurement["inputs"][0]["candidate_id"] == "binder_0"
-    assert (measurement["endpoint"], measurement["unit"]) == ("DILI", "probability")
-    assert measurement["compounds"][0]["predicted_dili_probability"] == 0.0
+    with pytest.raises(ValueError, match="Retired screening methods.*ligand_dili"):
+        mcp_api.call_tool("run_selected_screens", payload)
     assert (finished / "screen.json").read_bytes() == before
-    monkeypatch.setattr(ligand_dili, "_local_predictions", lambda _keys: {"blocker": "provider_timeout"})
-    timed_out, = mcp_api.call_tool("run_selected_screens", payload)["results"]
-    assert timed_out["status"] == "untested" and timed_out["measurement"]["blocker"] == "provider_timeout"
-    assert "untested (provider_timeout)" in screen._measured_line("", "", {method_id: timed_out["measurement"]})
 
 
 _DELPHI_HEADER = "candidate_id\tvh\tvl\n"
@@ -823,7 +755,7 @@ def _rbc_observation(name="binder_0", *, species="human", qc="accepted") -> str:
     return f"{name}\tobs-1\tform-1\treport-1\t{species}\twashed_rbc\tcontext-1\t1\tuM\t1\t0\t{qc}\n"
 
 
-def test_peptide_rbc_picker_checks_species_qc_modality_and_candidate_identity(finished, monkeypatch):
+def test_peptide_rbc_archived_input_checks_survive_removal_from_picker(finished, monkeypatch):
     from rfproteina.disease import peptide_rbc
 
     method = peptide_rbc.METHOD_ID
@@ -831,18 +763,21 @@ def test_peptide_rbc_picker_checks_species_qc_modality_and_candidate_identity(fi
     header = "\t".join(peptide_rbc.HEADER) + "\n"
     monkeypatch.setattr(peptide_rbc, "screen_run", lambda *a, **k: pytest.fail("planning executed the reader"))
 
-    def choice(example=None, kind="peptide"):
-        item, = screen_selection.plan(finished, kind, example=example, available={method: True})
-        return item
+    def choice(example=None):
+        from rfproteina.disease import screen_criteria
+
+        assert screen_selection.plan(finished, "peptide", example=example, available={method: True}) == ()
+        known = screen_criteria.peptide_rbc_known_candidates(finished)
+        return screen_criteria.peptide_rbc_observations(finished, example, known)
 
     assert not choice().applicable
     manifest.write_text(header + _rbc_observation(), encoding="utf-8")
     assert choice().recommended and choice("binder_0").recommended
-    assert not choice("binder_1").applicable and not choice(kind="protein").applicable
-    assert screen_selection.select((choice(),), "all_installed") == (method,)
+    assert not choice("binder_1").applicable
+    assert screen_selection.plan(finished, "protein", available={method: True}) == ()
 
     def render(page):
-        assert f'value="{method}" data-recommended checked' in page
+        assert f'value="{method}"' not in page
         return {}
 
     assert OptionPanel(render).choose_screens(finished, "peptide") == ()
@@ -875,14 +810,16 @@ def test_peptide_rbc_refuses_a_counterfeit_candidate_alias_and_ambiguous_bare_id
     assert "binder_1" in ids and "binder_2" not in ids and "binder_0" not in ids
     path = finished / peptide_rbc.MANIFEST
     path.write_text("\t".join(peptide_rbc.HEADER) + "\n" + _rbc_observation(), encoding="utf-8")
-    item, = screen_selection.plan(finished, "peptide", available={peptide_rbc.METHOD_ID: True})
+    assert screen_selection.plan(finished, "peptide", available={peptide_rbc.METHOD_ID: True}) == ()
+    item = screen_criteria.peptide_rbc_observations(finished, None, ids)
     assert not item.applicable and not item.recommended
     path.write_text("\t".join(peptide_rbc.HEADER) + "\n" + _rbc_observation("parallel_binder_0"), encoding="utf-8")
-    item, = screen_selection.plan(finished, "peptide", available={peptide_rbc.METHOD_ID: True})
+    assert screen_selection.plan(finished, "peptide", available={peptide_rbc.METHOD_ID: True}) == ()
+    item = screen_criteria.peptide_rbc_observations(finished, None, ids)
     assert item.applicable and item.recommended
 
 
-def test_peptide_rbc_keeps_cli_and_mcp_supplemental_verdict_scope(finished, monkeypatch):
+def test_peptide_rbc_retirement_keeps_archived_reports_in_scope(finished, monkeypatch):
     from rfproteina.disease import peptide_rbc, screen
 
     method = peptide_rbc.METHOD_ID
@@ -903,11 +840,12 @@ def test_peptide_rbc_keeps_cli_and_mcp_supplemental_verdict_scope(finished, monk
     monkeypatch.setattr(screen, "_sample_measurements", lambda *a, **k: ([], [], []))
     baseline = screen.screen_generation(finished, binder_kind="peptide", target_id="")
     assert method not in baseline and not calls
-    verdict = screen.screen_generation(finished, binder_kind="peptide", target_id="", screen_methods=[method])
+    with pytest.raises(ValueError, match="Retired screening methods.*peptide_rbc"):
+        screen.screen_generation(finished, binder_kind="peptide", target_id="", screen_methods=[method])
+    assert not calls
     known = frozenset({"binder_0", "binder_1"})
-    assert calls == [(None, known)]
-    assert all(baseline[key] == verdict[key] for key in ("call", "hits", "states", "cuts"))
-    record = verdict[method]
+    record = original(finished, known_candidates=known)
+    verdict = {**baseline, method: record}
     assert record["status"] == "partial" and record["reported"] == record["human_reported"] == 1
     assert record["input_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
     assert "1/2 observations reported, 1 human" in screen._measured_line("", "", verdict)
@@ -918,16 +856,20 @@ def test_peptide_rbc_keeps_cli_and_mcp_supplemental_verdict_scope(finished, monk
 
     def run(name):
         args = {"directory": str(finished), "candidate_id": keys[name], "methods": [method]}
-        result, = mcp_api.call_tool("run_selected_screens", args)["results"]
-        return result
+        with pytest.raises(ValueError, match="Retired screening methods.*peptide_rbc"):
+            mcp_api.call_tool("run_selected_screens", args)
+        assert not calls
+        receipt = original(finished, candidate=name, known_candidates=known)
+        projected = mcp_api._verdict({method: receipt}, include_record=False)[method]
+        return {"status": projected["status"], "measurement": projected}
 
     supported = run("binder_0")
-    assert supported["status"] == "reported" and calls[-1] == ("binder_0", known)
+    assert supported["status"] == "reported" and not calls
     assert supported["measurement"]["scope"] == "candidate"
     record, = supported["measurement"]["observations"]
     assert record["candidate_id"] == "binder_0" and record["hemolysis_percent"] == 0.0
     refused = run("binder_1")
-    assert refused["status"] == "untested" and calls[-1] == ("binder_1", known)
+    assert refused["status"] == "untested" and not calls
     assert refused["measurement"]["observations"][0]["blocker"] == "peptide_rbc_controls_failed"
     assert (finished / "screen.json").read_bytes() == before
 
@@ -1263,7 +1205,7 @@ def test_browser_can_clear_recommendations_before_the_first_calculation(finished
         assert 'value="ligand_microsomal_clearance" data-recommended checked' in page
         assert 'value="ligand_caco2"' in page
         assert 'value="ligand_caco2" data-recommended checked' not in page
-        assert 'value="ligand_dili"' in page
+        assert 'value="ligand_dili"' not in page
         assert 'value="ligand_dili" data-recommended checked' not in page
         assert "Run selected screens</button>" not in page
         return {}
@@ -1276,7 +1218,7 @@ def test_invalid_manifest_and_another_candidates_evidence_are_withheld(finished:
     plan = {c.method.key: c for c in screen_panel.choices_for(finished, None)}
     assert plan["sygma"].installed and not plan["sygma"].applicable and not plan["sygma"].recommended
     assert "invalid settings" in plan["sygma"].reason
-    (row,) = screen_panel.run(finished, None, "explicit", ["pmx"])
+    (row,) = screen_panel.run(finished, None, "explicit", ["alchemlyb"])
     assert row["measurement"]["observations"] == [
         {
             "candidate_id": "binder_0",
@@ -1298,7 +1240,7 @@ def test_all_failed_samples_cannot_report_a_completed_measurement() -> None:
 
 def test_each_method_finishes_before_the_next_progress_event(finished: Path) -> None:
     events = []
-    rows = screen_panel.run(finished, None, "explicit", ["pmx", "clashes"], on_line=events.append)
+    rows = screen_panel.run(finished, None, "explicit", ["alchemlyb", "clashes"], on_line=events.append)
     assert [r["status"] for r in rows] == ["recorded", "inapplicable"]
     assert [event.split()[0] for event in events] == ["Running", "Finished", "Skipped"]
 
@@ -1331,7 +1273,7 @@ def test_ui_scope_switch_does_not_apply_previous_selection(finished: Path) -> No
     assert all(f'value="{key}"' not in page for key in screen_retirement.RETIRED_METHOD_IDS)
     candidates, _ = candidate_validation_plan((finished,), None)
     second = next(c for c in candidates if c.example_id == "binder_1")
-    fields = [f"{VALIDATION_CANDIDATE_FIELD}={second.key}", f"{SCREENING_FIELD}=pmx"]
+    fields = [f"{VALIDATION_CANDIDATE_FIELD}={second.key}", f"{SCREENING_FIELD}=alchemlyb"]
     assert "refreshed" in panel.run_results_action(SCREENING_ACTION, fields)
     assert "1 screening result." in panel.run_results_action(SCREENING_ACTION, fields)
     assert "inapplicable" in panel.done_page()

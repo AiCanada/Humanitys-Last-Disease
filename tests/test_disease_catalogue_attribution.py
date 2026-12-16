@@ -1,4 +1,4 @@
-"""The MCP attribution records cover the same catalogue as the screen picker."""
+"""MCP attribution covers every active and historical catalogue entry."""
 
 import json
 from urllib.parse import urlsplit
@@ -9,9 +9,9 @@ from tests.helpers import PROJECT_ROOT
 
 
 def test_every_catalogue_method_has_source_backed_json_attribution():
-    assert set(catalogue_attribution._ATTRIBUTIONS) == set(catalogue_methods.BY_KEY)
+    assert set(catalogue_attribution._ATTRIBUTIONS) == set(catalogue_methods.HISTORY_BY_KEY)
     credits = (PROJECT_ROOT / "CITATIONS.md").read_text(encoding="utf-8")
-    for method in catalogue_methods.BY_KEY:
+    for method in catalogue_methods.HISTORY_BY_KEY:
         record = get_catalogue_attribution(method)
         assert record is not None
         assert set(record) == {"licence", "scope", "source", "citations"}

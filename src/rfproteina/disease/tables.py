@@ -1238,6 +1238,7 @@ def by_name(name: str) -> Source | None:
 #: then reports no fold at all -- untested rather than wrong, but not working.
 _HPA_GENE = "Gene"
 _HPA_DISEASE = "Disease"
+_HPA_CONTROL = "Control"
 _HPA_LOG2 = "logFC"
 #: HPA's logFC is already a log2 ratio, so it is written out under the reader's
 #: own log2 name and NOT rescaled here. ``_linear_fold`` raises 2 to it, and a
@@ -1338,6 +1339,7 @@ def plasma_fold_from_hpa(
     genes: Collection[str] | None = None,
     release: str = "",
     accessions: Mapping[str, str] | None = None,
+    control: str | None = None,
 ) -> FoldConversion:
     """Write ``plasma_fold.tsv`` for one disease from the HPA blood table.
 
@@ -1356,10 +1358,10 @@ def plasma_fold_from_hpa(
       file names no study anywhere in it, so the provenance is the release this
       was taken from.
 
-    One disease per file, because that is the question the axis asks: how far
-    the target moves *in this disease* against healthy controls. The table
-    holds every disease at once, and keeping them all would let the reader pick
-    the loudest row from an unrelated condition.
+    Each file covers one disease. Supply ``control`` to keep only that comparison
+    group before the reader takes the largest magnitude. Matching ignores
+    case and surrounding whitespace. The source records the table's group name.
+    Omitting ``control`` keeps the original selection across all groups.
 
     A disease that matches nothing writes **no file** and names the ones that
     are there. An empty ``plasma_fold.tsv`` would read as "no fold reported",
@@ -1373,11 +1375,15 @@ def plasma_fold_from_hpa(
     if not wanted:
         return FoldConversion(None, 0, 0, disease, "disease_not_named")
 
+    wanted_control = control.strip().casefold() if control is not None else None
+    if wanted_control == "":
+        return FoldConversion(None, 0, 0, disease, "control_not_named")
+
     wanted_genes = {name.strip().casefold() for name in genes if name.strip()} if genes is not None else None
     if wanted_genes is not None and not wanted_genes:
         return FoldConversion(None, 0, 0, disease, "genes_named_but_empty")
 
-    kept: list[tuple[str, str]] = []
+    kept: list[tuple[str, str, str]] = []
     seen_diseases: dict[str, None] = {}
     #: Genes this disease does report, for the case where the gene filter is
     #: what emptied the result.
@@ -1390,12 +1396,22 @@ def plasma_fold_from_hpa(
             for column in (_HPA_GENE, _HPA_DISEASE, _HPA_LOG2):
                 if column not in names:
                     return FoldConversion(None, 0, 0, disease, f"column_absent:{column}")
+            if wanted_control is not None:
+                if _HPA_CONTROL not in names:
+                    return FoldConversion(None, 0, 0, disease, f"column_absent:{_HPA_CONTROL}")
+                if sum(name.strip().casefold() == _HPA_CONTROL.casefold() for name in names) != 1:
+                    return FoldConversion(None, 0, 0, disease, f"column_duplicate:{_HPA_CONTROL}")
             for row in reader:
                 named = (row.get(_HPA_DISEASE) or "").strip()
                 if named:
                     seen_diseases.setdefault(named, None)
                 if named.casefold() != wanted:
                     continue
+                group = ""
+                if wanted_control is not None:
+                    group = (row.get(_HPA_CONTROL) or "").strip()
+                    if group.casefold() != wanted_control:
+                        continue
                 gene = (row.get(_HPA_GENE) or "").strip()
                 # Counted before the gene filter, so an empty result can say
                 # WHICH filter emptied it. Reported as one blocker, this sent
@@ -1416,14 +1432,17 @@ def plasma_fold_from_hpa(
                 if not gene or not value:
                     continue
                 try:
-                    float(value)
+                    if not math.isfinite(float(value)):
+                        continue
                 except ValueError:
                     continue
-                kept.append((gene, value))
+                kept.append((gene, value, group))
     except (OSError, UnicodeError, csv.Error) as exc:
         return FoldConversion(None, 0, 0, disease, f"table_unreadable:{type(exc).__name__}")
 
     if not kept and not in_disease:
+        if wanted_control is not None and any(name.casefold() == wanted for name in seen_diseases):
+            return FoldConversion(None, 0, 0, disease, "control_not_in_table")
         return FoldConversion(None, 0, 0, disease, "disease_not_in_table", tuple(sorted(seen_diseases)))
     if not kept:
         # The disease is there and the named targets are not. A different
@@ -1444,16 +1463,17 @@ def plasma_fold_from_hpa(
     with out.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(_FOLD_OUT if accessions is None else _FOLD_OUT_MAPPED)
-        for gene, value in kept:
+        for gene, value, group in kept:
+            source = f"{source_text}; control={group}" if group else source_text
             if accessions is None:
-                writer.writerow((gene, value, source_text))
+                writer.writerow((gene, value, source))
                 continue
             # An unmapped symbol writes an empty cell rather than dropping
             # the row: its gene still matches a gene-named target, and the
             # reader skips a blank target cell rather than reading it.
             accession = accessions.get(gene.strip().upper(), "")
             mapped += 1 if accession else 0
-            writer.writerow((gene, accession, value, source_text))
+            writer.writerow((gene, accession, value, source))
     # Checked in the reader's own order, and against the thing it actually
     # bounds. The byte limit is applied to the whole file before anything is
     # parsed. The row limit is applied AFTER the rows are narrowed to one
@@ -1463,7 +1483,7 @@ def plasma_fold_from_hpa(
     # reader would have taken it.
     oversized = None
     size = out.stat().st_size
-    worst_gene = Counter(gene for gene, _ in kept).most_common(1)
+    worst_gene = Counter(gene for gene, _, _ in kept).most_common(1)
     worst = worst_gene[0][1] if worst_gene else 0
     if size > FOLD_FILE_LIMIT:
         oversized = f"bytes_over_reader_limit:{size}>{FOLD_FILE_LIMIT}"
@@ -1475,7 +1495,7 @@ def plasma_fold_from_hpa(
     return FoldConversion(
         out,
         len(kept),
-        len({gene for gene, _ in kept}),
+        len({gene for gene, _, _ in kept}),
         disease,
         oversized,
         mapped=mapped,

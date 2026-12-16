@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from rfproteina.disease.catalogue_methods import BY_KEY, PROJECTED_NOMINATIONS
+from rfproteina.disease.catalogue_methods import BY_KEY, HISTORY_BY_KEY, PROJECTED_NOMINATIONS
 from rfproteina.disease.ligand_inputs import read_regular
 from rfproteina.disease.publish import scrubbed_json, write_text_atomically
 
@@ -91,7 +91,7 @@ def _history_folder(directory: Path, *, create: bool) -> Iterator[Path]:
 
 def _outcome(row: dict, scope: str | None, directory: Path) -> dict:
     key, status = row.get("id"), row.get("status")
-    if not isinstance(key, str) or key not in BY_KEY or not isinstance(status, str) or status not in _STATUSES:
+    if not isinstance(key, str) or key not in HISTORY_BY_KEY or not isinstance(status, str) or status not in _STATUSES:
         raise ValueError("Invalid catalogue screening result.")
     saved = {"id": key, "status": status}
     if isinstance(row.get("measurement"), dict):
@@ -157,7 +157,7 @@ def save(directory: Path, scope: str | None, results: Sequence[dict]) -> str | N
 
 def _recent_names(folder: Path, prefix: str) -> dict[str, set[str]]:
     """Retain bounded fallback candidates per method without opening unrelated receipts."""
-    recent: dict[str, list[str]] = {key: [] for key in BY_KEY}
+    recent: dict[str, list[str]] = {key: [] for key in HISTORY_BY_KEY}
     with os.scandir(folder) as entries:
         for entry in entries:
             match = _NAME.fullmatch(entry.name)
@@ -203,7 +203,7 @@ def latest(directory: Path, scope: str | None) -> list[dict]:
                     if name.split("-", 2)[1] != stamp:
                         continue
                     rows = saved.get("results")
-                    if not isinstance(rows, list) or len(rows) > len(BY_KEY):
+                    if not isinstance(rows, list) or len(rows) > len(HISTORY_BY_KEY):
                         continue
                     outcomes = [_outcome(row, scope, directory) for row in rows if isinstance(row, dict)]
                     expected_keys = _method_keys(name.rsplit("-", 1)[1][:-5])
@@ -216,4 +216,4 @@ def latest(directory: Path, scope: str | None) -> list[dict]:
                     continue
     except (OSError, ValueError):
         return []
-    return [found[key] for key in BY_KEY if key in found]
+    return [found[key] for key in HISTORY_BY_KEY if key in found]

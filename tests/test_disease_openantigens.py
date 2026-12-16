@@ -169,53 +169,40 @@ def test_projection_retains_only_typed_public_summary_fields(tmp_path, local_sna
         assert "target" not in report
 
 
-def test_picker_recommends_attributable_local_evidence_for_run_scope(tmp_path, local_snapshot):
+def test_retired_picker_does_not_probe_snapshot_even_for_a_valid_run(tmp_path, local_snapshot, monkeypatch):
     _write(tmp_path / "generation.json", target_id=ACCESSION, binder_kind="protein")
-
-    def choice(example=None, installed=True):
-        return next(
-            row
-            for row in screen_selection.plan(
-                tmp_path,
-                "protein",
-                example=example,
-                available={openantigens.METHOD_ID: installed},
-            )
-            if row.method.key == openantigens.METHOD_ID
-        )
-
-    valid = choice()
-    assert valid.installed and valid.applicable and valid.recommended
-    assert not choice("lead_A").applicable
-    assert not choice(installed=False).recommended
+    method = openantigens.METHOD_ID
+    monkeypatch.setattr(openantigens.snapshot, "target", _forbid_lookup)
+    assert screen_selection.installations({method}) == {method: False}
+    for example in (None, "lead_A"):
+        for installed in (False, True):
+            assert screen_selection.plan(tmp_path, "protein", example=example, available={method: installed}) == ()
     _manifest(tmp_path, OTHER_ACCESSION)
-    assert not choice().applicable and not choice().recommended
+    assert screen_selection.plan(tmp_path, "protein", available={method: True}) == ()
+    with pytest.raises(ValueError, match="Retired screening methods.*openantigens"):
+        screen_panel.run(tmp_path, None, "explicit", [method])
+    with pytest.raises(ValueError, match="Retired screening methods.*openantigens"):
+        screen.screen_generation(tmp_path, binder_kind="protein", target_id=ACCESSION, screen_methods=[method])
+    assert not (tmp_path / "screen.json").exists()
 
 
-def test_picker_and_saved_report_use_the_same_target_context(tmp_path, local_snapshot, monkeypatch):
+def test_saved_report_retains_target_context_without_resolving_again(tmp_path, local_snapshot, monkeypatch):
+    from rfproteina.disease import screen_decisions
+
     _write(tmp_path / "generation.json", target_id=ACCESSION, binder_kind="protein")
-    monkeypatch.setattr(screen_selection, "installations", lambda keys: dict.fromkeys(keys, True))
-    monkeypatch.setattr(screen_panel, "_kind", lambda _directory: "protein")
-    monkeypatch.setattr(screen, "_sample_measurements", lambda *args, **kwargs: ([], [], []))
-    requested = [openantigens.METHOD_ID]
-
-    (picked,) = screen_panel.run(tmp_path, None, "explicit", requested)
-    assert picked["status"] == "reported"
-    interpreted = screen.screen_generation(
-        tmp_path,
-        binder_kind="protein",
-        target_id=ACCESSION,
-        screen_methods=requested,
-    )
-    saved = interpreted["method_selection"]["prepared_measurements"][openantigens.METHOD_ID]
-    assert picked["measurement"] == mcp_api._redact(mcp_api._openantigens_view(saved))
-    assert saved["target"] == TARGET
-
-    overridden = screen.screen_generation(
-        tmp_path,
-        binder_kind="protein",
-        target_id=OTHER_ACCESSION,
-        screen_methods=requested,
-    )
-    saved = overridden["method_selection"]["prepared_measurements"][openantigens.METHOD_ID]
-    assert saved["status"] == "untested" and saved["blocker"] == "openantigens_target_mismatch"
+    method = openantigens.METHOD_ID
+    matched = openantigens.screen_run(tmp_path, expected_target=ACCESSION)
+    mismatch = openantigens.screen_run(tmp_path, expected_target=OTHER_ACCESSION)
+    assert matched["status"] == "reported" and matched["target"] == TARGET
+    assert mismatch["status"] == "untested" and mismatch["blocker"] == "openantigens_target_mismatch"
+    monkeypatch.setattr(openantigens.snapshot, "target", _forbid_lookup)
+    for report in (matched, mismatch):
+        saved = {"method_selection": {
+            "selected": [method], "attempted": [method], "prepared_measurements": {method: report},
+        }}
+        projected = mcp_api._verdict(saved, include_record=True)
+        expected = mcp_api._redact(mcp_api._openantigens_view(report))
+        assert screen_panel._redact_fresh_assay(method, report) == expected
+        for view in (projected, projected["record"]):
+            assert screen_decisions.cli_measurement(view, method) == expected
+            assert not screen_decisions.from_screen(view)

@@ -25,7 +25,7 @@ def test_measured_lookup_inventory_checks_the_actual_reader_schema(tmp_path, mon
     subset.write_text(_table(required))
     assert screen_inventory.installations(keys) == {"bindingdb_exact": True, "bindingdb_fingerprint": False}
     subset.write_text(_table(required + "\tsmiles"))
-    assert all(screen_inventory.installations(keys).values())
+    assert screen_inventory.installations(keys) == {"bindingdb_exact": True, "bindingdb_fingerprint": False}
     subset.write_text(_table(required + "\tsmiles\tsmiles"))
     assert not any(screen_inventory.installations(keys).values())
 

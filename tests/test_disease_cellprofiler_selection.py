@@ -1,4 +1,4 @@
-"""Prepared image comparisons use the same candidate scope in the picker, CLI and MCP."""
+"""Archived image comparisons remain readable after retirement from all selection paths."""
 
 import json
 
@@ -55,65 +55,90 @@ def prepared(tmp_path, monkeypatch):
     return run, calls
 
 
-def test_picker_and_finished_run_keep_staining_outside_the_safety_verdict(prepared, monkeypatch):
+def test_partial_panel_validation_remains_candidate_specific_after_retirement(prepared):
     run, calls = prepared
-    available = screen_selection.installations({"cellprofiler"})
-    assert available == {"cellprofiler": True}
-    for example, expected in ((None, True), ("candidate_a", True), ("candidate_b", False)):
-        (choice,) = screen_selection.plan(run, "protein", example=example, available=available)
-        assert choice.recommended is expected
-        assert choice.applicable is expected
+    path = run / cellprofiler_stain.MANIFEST
+    panel = json.loads(path.read_text())
+    first = panel["comparisons"][0]
+    # The test image belongs to candidate_a. Reusing that field for candidate_b is a mismatch.
+    panel["comparisons"].append({**first, "comparison_id": "cmp_2", "candidate_id": "candidate_b"})
+    path.write_text(json.dumps(panel))
+
+    for example, applicable, recommended, reason in (
+        (None, True, False, "1 of 2"),
+        ("candidate_a", True, True, "1 of 1"),
+        ("candidate_b", False, False, "cellprofiler_control_mismatch"),
+    ):
+        ready, complete, detail = cellprofiler_stain.readiness(run, example)
+        assert ready is applicable and complete is recommended
+        assert reason in detail
+        assert screen_selection.plan(run, "protein", example=example, available={"cellprofiler": True}) == ()
     assert not calls
-    with monkeypatch.context() as missing:
-        missing.setattr(screen_selection, "_modules", lambda *_names: False)
-        assert screen_selection.installations({"cellprofiler"}) == {"cellprofiler": False}
-    monkeypatch.setattr(cellprofiler_runtime, "installed", lambda: False)
-    assert screen_selection.installations({"cellprofiler"}) == {"cellprofiler": False}
-    monkeypatch.setattr(cellprofiler_runtime, "installed", lambda: True)
-    baseline = screen.screen_generation(run, binder_kind="protein", target_id="", screen_selection="explicit")
-    result = screen.screen_generation(run, binder_kind="protein", target_id="", screen_methods=["cellprofiler"])
-    for field in ("call", "states", "hits", "cuts", "untested"):
-        assert result[field] == baseline[field]
-    assert calls == [2]
-    saved = json.loads((run / "screen.json").read_text())["method_selection"]["prepared_measurements"]["cellprofiler"]
-    assert saved["scope"] == "run" and saved["status"] == "reported"
-    (row,) = saved["comparisons"]
-    assert row["test"]["region"] == "Cortex" and row["negative"]["role"] == "isotype_control"
-    assert row["test_minus_negative_mean_dab"] == pytest.approx(-0.1)
-    (run / cellprofiler_stain.MANIFEST).unlink()
-    result = screen.screen_generation(run, binder_kind="protein", target_id="", screen_methods=["cellprofiler"])
-    selected = result["method_selection"]
-    assert "cellprofiler" in selected["skipped"]
-    assert "cellprofiler" not in selected["prepared_measurements"]
-    assert calls == [2]
 
 
-def test_standalone_and_candidate_mcp_read_the_same_fields(prepared, capsys):
+def test_one_image_cannot_fill_both_roles_in_a_recommendation(prepared):
     run, calls = prepared
-    assert screen_extras.main(["cellprofiler", str(run), "--candidate", "candidate_a"]) == 0
-    source = json.loads(capsys.readouterr().out)
+    path = run / cellprofiler_stain.MANIFEST
+    panel = json.loads(path.read_text())
+    panel["fields"]["negative"]["image"] = panel["fields"]["test"]["image"]
+    path.write_text(json.dumps(panel))
+    ready, complete, reason = cellprofiler_stain.readiness(run)
+    assert not ready and not complete and "cellprofiler_image_conflict" in reason
+    assert screen_selection.plan(run, "protein", available={"cellprofiler": True}) == ()
+    assert not calls
+
+
+def test_retired_staining_cannot_change_a_finished_run(prepared, monkeypatch):
+    run, calls = prepared
+    monkeypatch.setattr(cellprofiler_runtime, "installed", lambda: pytest.fail("Retired provider probed"))
+    assert screen_selection.installations({"cellprofiler"}) == {"cellprofiler": False}
+    for example, expected in ((None, True), ("candidate_a", True), ("candidate_b", False)):
+        assert cellprofiler_stain.readiness(run, example)[:2] == (expected, expected)
+        assert screen_selection.plan(run, "protein", example=example, available={"cellprofiler": True}) == ()
+    baseline = screen.screen_generation(run, binder_kind="protein", target_id="", screen_selection="explicit")
+    assert "cellprofiler" not in baseline["method_selection"]["attempted"]
+    original = (run / "screen.json").read_bytes()
+    for nominated in (True, False):
+        if not nominated:
+            (run / cellprofiler_stain.MANIFEST).unlink()
+        with pytest.raises(ValueError, match="Retired screening methods.*cellprofiler"):
+            screen.screen_generation(run, binder_kind="protein", target_id="", screen_methods=["cellprofiler"])
+        assert (run / "screen.json").read_bytes() == original
+        assert not calls
+
+
+def test_retired_standalone_and_mcp_reject_both_candidates(prepared, capsys):
+    run, calls = prepared
     arguments = {"directory": str(run), "methods": ["cellprofiler"]}
     candidates, _ = candidate_validation_plan((run,), None)
     assert {c.example_id for c in candidates} == {"candidate_a", "candidate_b"}
     for candidate in candidates:
-        response = mcp_api.call_tool("run_selected_screens", {**arguments, "candidate_id": candidate.key})
-        (record,) = response["results"]
-        if candidate.example_id == "candidate_b":
-            assert record["status"] == "inapplicable" and "measurement" not in record
-            continue
-        measured = record["measurement"]
-        assert measured["scope"] == "candidate" and record["status"] == "reported"
+        with pytest.raises(ValueError, match="Retired screening methods.*cellprofiler"):
+            mcp_api.call_tool("run_selected_screens", {**arguments, "candidate_id": candidate.key})
+        with pytest.raises(SystemExit) as stopped:
+            screen_extras.main(["cellprofiler", str(run), "--candidate", candidate.example_id])
+        assert stopped.value.code == 2 and "was retired" in capsys.readouterr().err
+    assert not calls
+
+
+def test_archived_run_and_candidate_image_fields_remain_attributable(prepared):
+    run, calls = prepared
+    for candidate, scope in ((None, "run"), ("candidate_a", "candidate")):
+        source = cellprofiler_stain.measure(run, candidate)
+        measured = screen_panel._redact_fresh_assay("cellprofiler", source)
+        assert measured["scope"] == scope and measured["status"] == "reported"
         assert measured["manifest_sha256"] == source["manifest_sha256"]
         assert measured["provider_image_digest"] == cellprofiler_runtime.DIGEST
         (local,) = source["comparisons"]
         (public,) = measured["comparisons"]
+        assert public["test"]["region"] == "Cortex" and public["negative"]["role"] == "isotype_control"
         assert public["test_minus_negative_mean_dab"] == local["test_minus_negative_mean_dab"]
+        assert public["test_minus_negative_mean_dab"] == pytest.approx(-0.1)
         assert public["negative"] == local["negative"]
         assert public["test"]["image_sha256"] == local["test"]["image_sha256"]
         assert public["test"]["reagent_id"] == "[sequence omitted]"
         assert local["test"]["reagent_id"] == "ACDEFGHIKL"
-    assert screen_extras.main(["cellprofiler", str(run), "--candidate", "candidate_b"]) == 2
-    assert json.loads(capsys.readouterr().out)["blocker"] == "cellprofiler_candidate_not_nominated"
+    assert cellprofiler_stain.measure(run, "candidate_b")["blocker"] == "cellprofiler_candidate_not_nominated"
     assert calls == [2, 2]
 
 

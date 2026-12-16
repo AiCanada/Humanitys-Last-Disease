@@ -293,3 +293,29 @@ def report_view(raw: object) -> dict:
         previous = energy
     return {**view, "status": raw["status"], "conformers": conformers,
             "rejected_conformers": rejected, "omitted_conformers": omitted}
+
+
+def decision_view(report: Mapping) -> dict:
+    """Accept only a canonical public ensemble or the matching full local record."""
+    view = report_view(report)
+    if view["status"] not in ("complete", "partial"):
+        return {}
+    if report == view:
+        return view
+    # A permissive projection can drop inconsistent fields. Check the private record
+    # before using the same public energy table for both local and exported replay.
+    elements = report.get("elements")
+    if (report.keys() != view.keys() | {"elements"}
+            or any(report[k] != v for k, v in view.items() if k != "conformers")
+            or not isinstance(elements, tuple | list) or not 4 <= len(elements) <= _MAX_ATOMS
+            or not all(isinstance(e, str) and e in _ELEMENTS for e in elements)
+            or not 4 <= len(elements) - elements.count("H") <= 32):
+        return {}
+    for row, public in zip(report["conformers"], view["conformers"], strict=True):
+        points = row.get("coordinates_angstrom")
+        if (row.keys() != public.keys() | {"coordinates_angstrom"}
+                or not isinstance(points, tuple | list) or len(points) != len(elements)
+                or not all(isinstance(point, tuple | list) and len(point) == 3
+                           and all(_number(value, -1000, 1000) for value in point) for point in points)):
+            return {}
+    return view

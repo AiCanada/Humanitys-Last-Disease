@@ -13,8 +13,6 @@ from typing import TYPE_CHECKING
 
 from rfproteina.disease import (
     badapple2,
-    canagliflozin,
-    cellprofiler_stain,
     crest,
     cypstrate,
     delphi_inputs,
@@ -26,16 +24,11 @@ from rfproteina.disease import (
     ligand_alerts,
     ligand_ames,
     ligand_caco2,
-    ligand_dili,
     ligand_inputs,
     ligand_metabolites,
     ligand_microsomal_clearance,
     ligand_solubility,
-    openantigens,
-    p2rank,
     peptide_rbc,
-    pksim,
-    propka,
     qupkake,
     screen_inventory,
     screen_physical,
@@ -284,15 +277,6 @@ def caco2_permeability(directory: Path, example: str | None) -> Decision:
     )
 
 
-def admet_dili(directory: Path, example: str | None) -> Decision:
-    # Molecular identity alone does not establish the intended systemic exposure.
-    purpose = "Select explicitly to prioritize liver-safety follow-up for a systemically exposed small-molecule lead."
-    return _bounded_admet_decision(
-        directory, example, ligand_dili, ligand_dili.DiliError,
-        label="DILI", purpose=purpose,
-    )
-
-
 def _bounded_admet_decision(
     directory: Path, example: str | None, provider: ModuleType, parse_error: type[ValueError], *,
     label: str, purpose: str,
@@ -320,7 +304,7 @@ def _bounded_admet_decision(
     if len(compounds) > provider.BATCH_SIZE:
         reason = f"{len(compounds)} distinct molecules require multiple CPU batches. Select this ensemble explicitly."
         return Decision(True, False, reason if decision.recommended else f"{decision.reason} {reason}")
-    if decision.recommended and provider in (ligand_caco2, ligand_dili, ligand_microsomal_clearance):
+    if decision.recommended and provider in (ligand_caco2, ligand_microsomal_clearance):
         facts, issue = screening_context.for_candidates(directory, (row[0] for row in rows))
         if issue:
             return Decision(True, False, issue)
@@ -330,11 +314,6 @@ def _bounded_admet_decision(
             if all(item.route == "oral" for item in facts):
                 return Decision(True, True, "Oral administration is declared throughout this selection. "
                                 "Prioritize a Caco-2 permeability and efflux assay.")
-            return Decision(True, False, purpose)
-        if provider is ligand_dili:
-            if all(item.systemic is True for item in facts):
-                return Decision(True, True, "Systemic exposure is declared throughout this selection. "
-                                "Prioritize liver-safety follow-up for the nominated molecules.")
             return Decision(True, False, purpose)
     return decision
 
@@ -478,48 +457,12 @@ def badapple2_nominations(directory: Path, example: str | None) -> Decision:
     )
 
 
-def p2rank_nomination(directory: Path, example: str | None) -> Decision:
-    try:
-        receptor = p2rank.prepare(directory)
-    except p2rank.P2RankError as error:
-        return Decision(False, False, f"The P2Rank receptor cannot be used ({error}).")
-    detail = f"{len(receptor.residue_ids)} receptor residues with the {receptor.profile} model."
-    return Decision(True, True, f"{detail} All ligands in the run share this receptor pocket map.")
-
-
-def propka_nomination(directory: Path, example: str | None) -> Decision:
-    try:
-        plan = propka.prepare(directory, example)
-    except propka.PropkaError as error:
-        return Decision(False, False, f"The PROPKA structure cannot be used ({error}).")
-    if plan.incomplete_termini:
-        return Decision(
-            True, False, "The structure has incomplete termini. Review missing atoms before using its pKa estimates.",
-        )
-    reason = "Estimate group pKa on the nominated structure to choose titration conditions."
-    if plan.assay_ph is not None:
-        reason += f" The nominated assay pH is {plan.assay_ph:g}."
-    return Decision(True, True, reason)
-
-
 def crest_nomination(directory: Path, example: str | None) -> Decision:
     try:
         crest.prepare(directory, example)
     except crest.CrestError as error:
         return Decision(False, False, f"The CREST structure cannot be used ({error}).")
     return Decision(True, True, "Sample gas-phase starting geometries for the nominated ligand's molecular form.")
-
-
-def openantigens_target(directory: Path, example: str | None) -> Decision:
-    from rfproteina.disease.openantigens_snapshot import SnapshotError
-
-    try:
-        _, evidence = openantigens.prepare(directory, example)
-    except (openantigens.OpenAntigensError, SnapshotError) as error:
-        return Decision(False, False, f"The OpenAntigens target cannot be used ({error}).")
-    return Decision(
-        True, True, f"Use the target's {evidence['topology'].lower()} topology to plan how to present it in an assay.",
-    )
 
 
 def fastsolv_conditions(directory: Path, example: str | None) -> Decision:
@@ -666,28 +609,12 @@ def posebusters_nominations(directory: Path, example: str | None, budget: int) -
     return Decision(True, True, "The nominated 3D pose is ready for the ligand-only geometry and energy checks.")
 
 
-def cellprofiler_staining(directory: Path, example: str | None) -> Decision:
-    return Decision(*cellprofiler_stain.readiness(directory, example))
-
-
-def canagliflozin_reference(directory: Path, example: str | None) -> Decision:
-    try:
-        canagliflozin.prepare(directory, example)
-    except canagliflozin.CanagliflozinError:
-        return Decision(False, False, "Nominate the published oral reference in the run's canagliflozin_pbpk.json.")
-    return Decision(True, True, "The run requests the fixed oral canagliflozin control for gut, liver and kidney.")
-
-
 def toxscan_export(directory: Path, example: str | None) -> Decision:
     return Decision(*toxscan.readiness(directory, example))
 
 
 def toxscan_local_ames(directory: Path, example: str | None) -> Decision:
     return Decision(*toxscan_ames.readiness(directory, example))
-
-
-def pksim_exposure(directory: Path, example: str | None) -> Decision:
-    return Decision(*pksim.readiness(directory, example))
 
 
 def httk_exposure(directory: Path, example: str | None) -> Decision:
@@ -764,12 +691,14 @@ def redocking_controls(directory: Path, example: str | None) -> Decision:
 # Review is local to the published observations. Replacing a reader with a fresh
 # operation must use that operation's own rules. A DockQ scalar lacks chain mapping.
 RECORDED_REVIEWS = frozenset({
-    "aggrescan3d", "alchemlyb", "anarcii", "antibody_chemistry", "bayesherg", "bindingdb_chemprop",
-    "bindingdb_fingerprint", "bindingdb_forest", "ca_rmsd", "cath_s95", "ccd_geometry", "chembl_panel",
-    "contact_surface", "deepsp", "deepviscosity", "dynamics", "ensembl_paralog", "fnat", "foldseek_clustering",
-    "foldseek_search", "gearnet", "geometric_fingerprint", "gtopdb", "hpa", "interface_geometry", "lddt",
-    "mmseqs", "plasma_fold", "pmx", "prolif", "string_network", "uniref",
+    "alchemlyb", "bayesherg", "bindingdb_chemprop", "ca_rmsd", "cath_s95", "ccd_geometry",
+    "chembl_panel", "contact_surface", "dynamics", "ensembl_paralog", "fnat", "foldseek_clustering",
+    "foldseek_search", "gearnet", "geometric_fingerprint", "interface_geometry", "lddt", "mmseqs",
+    "plasma_fold", "uniref",
 })
+# A standalone scalar never qualifies for DockQ. Only the reference-backed
+# review can enter the picker, with the same installation checks as other reviews.
+CONDITIONAL_REVIEWS = RECORDED_REVIEWS | {"dockq"}
 
 
 def recorded_review(evidence: screen_inventory.Evidence, record: dict, purpose: str) -> Decision:
@@ -785,6 +714,42 @@ def recorded_review(evidence: screen_inventory.Evidence, record: dict, purpose: 
         return manual
     if len({r["source"] for r in rows}) != 1:
         return manual
+    if record["method"] == "dockq":
+        from rfproteina.disease import dockq_review
+
+        if set(dockq_review.readings(record, evidence.example)) != expected:
+            return Decision(True, False, "Review the DockQ model, reference complex and chain mapping manually.")
+        return Decision(True, True, f"{summary} Verified DockQ models, reference files and chain mappings.")
+    if record["method"] == "contact_surface" and "contact_surface_reference" in record:
+        from rfproteina.disease import contact_surface_review
+
+        if set(contact_surface_review.readings(record, evidence.example)) != expected:
+            return manual
+        return Decision(True, True, f"{summary} Verified the archived surface on chain B facing A.")
+    if record["method"] == "mmseqs" and "mmseqs_reference" in record:
+        from rfproteina.disease import mmseqs_review
+
+        if set(mmseqs_review.readings(record, evidence.example)) != expected:
+            return manual
+        return Decision(True, True, f"{summary} Verified the saved MMseqs2 inputs and completed results.")
+    if record["method"] == "ensembl_paralog" and "ensembl_reference" in record:
+        from rfproteina.disease import ensembl_review
+
+        if set(ensembl_review.readings(record, evidence.example)) != expected:
+            return manual
+        return Decision(True, True, f"{summary} Verified the archived Ensembl gene IDs and identity measurements.")
+    if record["method"] == "uniref" and "uniref_reference" in record:
+        from rfproteina.disease import uniref_review
+
+        if set(uniref_review.readings(record, evidence.example)) != expected:
+            return manual
+        return Decision(True, True, f"{summary} Verified the saved UniRef50 counts and chain accessions.")
+    if record["method"] == "fnat" and "fnat_reference" in record:
+        from rfproteina.disease import fnat_review
+
+        if set(fnat_review.readings(record, evidence.example)) != expected:
+            return manual
+        return Decision(True, True, f"{summary} Verified Fnat counts, published interface order and chain mappings.")
     if record["method"] == "chembl_panel" and "activity_export" in record:
         from rfproteina.disease import chembl_panel
 
@@ -950,8 +915,6 @@ def recorded_stereochemistry(evidence: screen_inventory.Evidence) -> Decision:
 
 
 def completed_result(key: str, evidence: screen_inventory.Evidence, budget: int) -> Decision:
-    from importlib.util import find_spec
-
     from rfproteina.disease import screen_assays
 
     entry = screen_assays.inputs(evidence.directory, key)
@@ -960,14 +923,9 @@ def completed_result(key: str, evidence: screen_inventory.Evidence, budget: int)
         evidence.candidate_ids is not None and name not in evidence.candidate_ids
     ):
         return Decision(False, False, "The result manifest identifies a different candidate.")
-    names = entry["results"] if key == "openfe" else [entry[n] for n in ("report", "forward", "reverse")]
+    names = entry["results"]
     if sum((evidence.directory / n).stat().st_size for n in names) > budget:
         return Decision(True, False, "The completed results exceed the interactive byte budget. Select to verify.")
-    if key == "pmx":
-        if any(find_spec(module) is None for module in ("numpy", "scipy", "pymbar")):
-            return Decision(True, False, "The work files are present. Independent BAR verification requires PyMBAR.")
-        return Decision(True, False, "The report and both work files are present. "
-                        "Select this method to fit BAR and verify the reported transformation and uncertainty.")
     report = screen_assays.safe_measure(evidence.directory, key, evidence.example)
     if report["status"] != "reported":
         return Decision(False, False, "The supplied results could not verify the requested transformation.")
@@ -989,55 +947,40 @@ def supplied_panel(directory: Path) -> Decision:
     return Decision(True, True, "The nominated compound has attributable assay concentrations on a defined scale.")
 
 
-def prepared_structure(key: str, structures: screen_physical.Structures, budget: int) -> Decision:
-    from rfproteina.disease import prodigy, screen, vina_pose
+def _component_atoms_match(text: str, weight: dict) -> bool:
+    """Independently check the component definition, including hydrogens, in one CIF block."""
+    from rfproteina.disease import modality
 
-    providers = {
-        "vina_pose": vina_pose.RunPoses, "prodigy_affinity": prodigy.RunAffinity,
-    }
-    prepared = providers[key].configured(structures.directory)
-    if prepared is None or prepared.blocker:
-        return Decision(False, False, "Requires readable preparation settings for this method.")
-    paths = structures.paths
-    settings = None if key == "prodigy_affinity" else prepared.settings
-    foreign = structures.candidate is None and settings is not None and bool(settings.keys() - paths.keys())
-    ready = 0
-    reasons = set()
-    for name, path in paths.items():
-        if settings is not None and name not in settings:
-            reasons.add("sample_settings_absent")
-            continue
-        try:
-            text = screen._design_text(path, max_bytes=budget)
-            if not text:
-                reasons.add("structure_unreadable")
-                continue
-            budget -= len(text.encode("utf-8"))
-            if key == "vina_pose":
-                pose = vina_pose.Pose.parse(structures.directory, prepared.settings[name])
-                budget -= pose.receptor.stat().st_size + pose.ligand.stat().st_size
-                if budget < 0:
-                    raise screen.DesignTextBudgetError
-                vina_pose.verified_inputs(pose, text, {})
-            else:
-                prodigy.verify_interface(text, prepared.partners)
-        except screen.DesignTextBudgetError:
-            return Decision(True, False, "The preparation exceeds the interactive byte budget. Select to verify it.")
-        except (ValueError, OSError) as error:
-            reason = str(error)
-            reasons.add(reason if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason) else "preparation_unreadable")
-            continue
-        ready += 1
-    if not ready:
-        detail = ", ".join(sorted(reasons)) or "no_matching_sample"
-        return Decision(False, False, f"No preparation matches a selected structure ({detail}).")
-    if foreign or reasons:
-        return Decision(True, False, "Review partial coordinate coverage or unmatched preparation settings.")
-    if ready > 1:
-        return Decision(True, False, f"Each of the {ready} prepared candidates requires a separate calculation.")
-    if key == "prodigy_affinity":
-        return Decision(True, True, "The selected model has two complete protein partners with a measurable interface.")
-    return Decision(True, True, "The prepared ligand and receptor match the selected structure and scoring box.")
+    try:
+        import gemmi
+
+        block = gemmi.cif.read_string(text).sole_block()
+        fields = ["id", "type", "formula", "formula_weight"]
+        components = block.find("_chem_comp.", fields)
+        if len(components) != 1:
+            return False
+        row = dict(zip(fields, map(gemmi.cif.as_string, components[0]), strict=True))
+        if modality.identified_component_weight([{"_chem_comp." + k: v for k, v in row.items()}]) != weight:
+            return False
+        ambiguity = block.find_value("_chem_comp.pdbx_ambiguous_flag")
+        if ambiguity is not None and gemmi.cif.as_string(ambiguity).upper() != "N":
+            return False
+        expected = modality.formula_elements(row["formula"])
+        atoms = block.find("_chem_comp_atom.", ["comp_id", "atom_id", "type_symbol"])
+        if not expected or len(atoms) != sum(expected.values()):
+            return False
+        found: Counter[str] = Counter()
+        names = set()
+        for atom in atoms:
+            owner, name, symbol = map(gemmi.cif.as_string, atom)
+            if (owner != row["id"] or not name or name in (".", "?") or name.strip() != name
+                    or not name.isprintable() or name in names or not symbol.isascii() or not symbol.isalpha()):
+                return False
+            names.add(name)
+            found[symbol.capitalize()] += 1
+        return found == expected
+    except (ImportError, ValueError, RuntimeError, IndexError, OverflowError):
+        return False
 
 
 def ligand_component(structures: screen_physical.Structures, budget: int) -> Decision:
@@ -1045,6 +988,7 @@ def ligand_component(structures: screen_physical.Structures, budget: int) -> Dec
 
     paths = structures.paths
     ready = 0
+    corroborated = 0
     warnings = set()
     blockers = set()
     for path in paths.values():
@@ -1060,7 +1004,14 @@ def ligand_component(structures: screen_physical.Structures, budget: int) -> Dec
         weight = modality.identified_component_weight(components)
         if weight:
             ready += 1
-            if warning := weight.get("input_warning"):
+            warning = weight.get("input_warning")
+            if warning == "formula_weights_disagree" or weight.get("rounding_tie"):
+                if _component_atoms_match(text, weight):
+                    corroborated += int(bool(warning))
+                else:
+                    warnings.add(warning or "rounding_tie")
+                    warnings.add("incomplete, ambiguous or conflicting component atom list")
+            elif warning:
                 warnings.add(warning)
         else:
             blockers.add(modality.component_weight_blocker(components))
@@ -1071,6 +1022,11 @@ def ligand_component(structures: screen_physical.Structures, budget: int) -> Dec
     if ready < len(paths) or warnings:
         detail = ", ".join(sorted(warnings)) or "missing or ambiguous components"
         return Decision(True, False, f"Weights available for {ready} of {len(paths)} candidates. Review {detail}.")
+    if corroborated:
+        return Decision(
+            True, True, f"Review formula_weights_disagree for {corroborated} of {ready} candidates. "
+            "Each flagged component's complete atom list matches its formula.",
+        )
     return Decision(True, True, "Each selected candidate has one identified ligand component with a formula weight.")
 
 
@@ -1081,63 +1037,34 @@ def coordinate_measurement(key: str, structures: screen_physical.Structures) -> 
         arrays = structures.coordinate_arrays
     except DesignTextBudgetError:
         return Decision(True, False, "The structures exceed the interactive byte budget. Select to inspect them.")
-    ready = 0
-    short = False
-    for name, atoms in arrays.items():
-        if atoms is None:
-            continue
-        if key == "clashes":
-            ready += screen_physical.has_clash_pair(atoms)
-            continue
-        if key == "bond_length":
-            ready += screen_physical.has_measurable_bonds(atoms)
-            continue
-        _, span = screen_physical.psea_chain(atoms, structures.chain_ids[name])
-        ready += span > 0
-        short |= 0 < span <= 5
+    if key not in screen_physical.COORDINATES:
+        raise ValueError(f"Unknown coordinate measurement: {key}")
+    measurable = screen_physical.has_measurable_bonds if key == "bond_length" else screen_physical.has_clash_pair
+    ready = sum(measurable(atoms) for atoms in arrays.values() if atoms is not None)
     if key == "bond_length":
         if not ready:
             return Decision(False, False, "Requires bonds in the parsed structure with finite endpoint coordinates.")
         if ready < len(arrays):
             return Decision(True, False, f"Only {ready} of {len(arrays)} structures have measurable bond lengths.")
         return Decision(True, True, "Each selected candidate has bonded atoms available for the geometry check.")
-    if key == "clashes":
-        if not ready:
-            return Decision(False, False, "Requires finite coordinates and an eligible nonbonded atom pair.")
-        if ready < len(arrays):
-            return Decision(True, False, f"Only {ready} of {len(arrays)} structures have measurable nonbonded pairs.")
-        return Decision(True, True, "The native clash check can compare nonbonded pairs in each selected structure.")
     if not ready:
-        return Decision(False, False, "Requires observed amino-acid C-alpha coordinates on one identifiable chain.")
-    if ready < len(arrays) or short:
-        return Decision(True, False, "Review missing chain coverage or C-alpha traces of five residues or fewer.")
-    return Decision(True, True, "The selected protein chains have consecutive C-alpha coordinates for P-SEA.")
+        return Decision(False, False, "Requires finite coordinates and an eligible nonbonded atom pair.")
+    if ready < len(arrays):
+        return Decision(True, False, f"Only {ready} of {len(arrays)} structures have measurable nonbonded pairs.")
+    return Decision(True, True, "The native clash check can compare nonbonded pairs in each selected structure.")
 
 
 def polypeptide_measurement(key: str, structures: screen_physical.Structures) -> Decision:
     from rfproteina.disease import chemical
     from rfproteina.disease.screen import DesignTextBudgetError
 
-    if key == "sequence_diversity" and (structures.candidate is not None or len(structures.paths) < 2):
-        return Decision(False, False, "Requires a run-level comparison of at least two designed chains.")
+    if key not in screen_physical.POLYPEPTIDE_WARNINGS:
+        raise ValueError(f"Unknown polypeptide measurement: {key}")
     try:
         polymers = structures.planned_polypeptides
     except DesignTextBudgetError:
         return Decision(True, False, "Reading the designed chains exceeds the interactive byte budget.")
     ready = [polymer for polymer in polymers.values() if polymer is not None]
-    if key == "sequence_diversity":
-        from rfproteina.disease.diversity import DIVERSITY_DESIGN_LIMIT, KMER_WIDTH
-
-        if len(ready) < 2:
-            return Decision(False, False, "Fewer than two designed polypeptides have identifiable sequences.")
-        if len(ready) != len(polymers) or any(p.modified for p in ready):
-            return Decision(True, False, "The cohort contains unresolved chains or annotated modifications.")
-        if len(ready) > DIVERSITY_DESIGN_LIMIT:
-            return Decision(True, False, f"Above {DIVERSITY_DESIGN_LIMIT} chains the method reports counts only.")
-        lengths = Counter(len(p.sequence) for p in ready)
-        if max(lengths.values()) < 2 and sum(count for n, count in lengths.items() if n >= KMER_WIDTH) < 2:
-            return Decision(True, False, "Only distinct counts are available. No two chains share a comparable scale.")
-        return Decision(True, True, "Compare the identified designs and count exact replicates in this cohort.")
     if not ready:
         return Decision(False, False, "Requires an identified designed polypeptide with a complete standard sequence.")
     if len(ready) != len(polymers):

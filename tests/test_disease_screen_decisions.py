@@ -23,6 +23,150 @@ def _snapshot(method, measurement):
                                  "structure_measurements": {method: measurement}}}
 
 
+def test_protein_composition_keeps_declared_counts_and_mass_unscored():
+    from rfproteina.disease import screen_board, screen_physical
+
+    method = "protein_composition"
+    report = _measurement(method, {"example_id": "one", **screen_physical._sequence(method, "AGG")})
+    original = deepcopy(report)
+    rows = [{"candidate_id": "one", "decision": "undecided", "basis": "none", "reason": "Needs criteria"}]
+    assert screen_decisions.evaluate(method, report) == rows
+    assert screen_decisions.replay(method, report, rows, example="one") == rows
+    saved = _snapshot(method, report)
+    saved["method_selection"]["candidate_decisions"] = {method: rows}
+    html = screen_board.candidate_decisions_html(method, rows, saved=True, measurement=report)
+    line, = screen_decisions.format_lines(saved)
+    for text in (html, line):
+        assert "Measurement only" in text and "declared sequence" in text and "coordinates" in text
+    for outcome in ("pass", "fail"):
+        assert not screen_decisions.replay(method, report, [{**rows[0], "decision": outcome, "basis": "approved"}])
+    assert report == original
+    assert report["samples"][0]["residue_counts"] == {"A": 1, "G": 2}
+    assert report["samples"][0]["average_molecular_mass_Da"] > 0
+    blocked = _measurement(method, {"example_id": "one", "blocker": "required_structure_or_measurement_unavailable"})
+    row, = screen_decisions.evaluate(method, blocked)
+    assert screen_decisions.display_reason(method, row) == "Incomplete or inconsistent measurement"
+
+
+@pytest.mark.parametrize("backward", [0, 2])
+def test_recorded_trajectory_timing_and_fluctuation_are_separate_measurements(backward):
+    from rfproteina.disease import screen_board
+
+    method = "dynamics"
+    observations = [
+        {"candidate_id": "recording", "endpoint": label, "unit": unit, "value": value,
+         "source": "screening_observations.json"}
+        for label, unit, value in (("Mean CA RMSF, frames 1-10", "angstrom", 1.0),
+                                   ("Full recording length", "frames", 20),
+                                   ("Backward timestamps in full recording", "transitions", backward))
+    ]
+    report = {"method": method, "status": "recorded", "observations": observations,
+              "sample_observations": 0, "metric_cells": 0, "attached_observations": 3,
+              "omitted_observations": 0}
+    original = deepcopy(report)
+    rows = screen_decisions.evaluate(method, report)
+    assert rows == [{"candidate_id": "recording", "decision": "undecided", "basis": "none", "reason": "Needs criteria"}]
+    assert screen_decisions.replay(method, report, rows, example="recording") == rows
+    saved = {"method_selection": {"attempted": [method], "selected": [method],
+                                 "recorded_evidence": {method: report}, "candidate_decisions": {method: rows}}}
+    line, = screen_decisions.format_lines(saved)
+    html = screen_board.candidate_decisions_html(method, rows, saved=True, measurement=report)
+    for text in (line, html):
+        assert "Measurement only" in text and "frame range" in text and "backward timestamp" in text
+    for outcome in ("pass", "fail"):
+        assert not screen_decisions.replay(method, report, [{**rows[0], "decision": outcome, "basis": "approved"}])
+    assert original == report
+
+
+@pytest.mark.parametrize("values", [(1,), (2,), (1, 2, 2)])
+def test_saved_foldseek_groups_stay_measurements_in_all_views(values):
+    from rfproteina.disease import screen_board
+
+    method = "foldseek_clustering"
+    observations = [
+        {"candidate_id": f"file_{i}", "endpoint": "Foldseek cluster size", "unit": "structures",
+         "value": value, "source": "screening_observations.json"}
+        for i, value in enumerate(values)
+    ]
+    report = {"method": method, "status": "recorded", "observations": observations,
+              "sample_observations": 0, "metric_cells": 0, "attached_observations": len(values),
+              "omitted_observations": 0}
+    original = deepcopy(report)
+    rows = screen_decisions.evaluate(method, report)
+    assert len(rows) == len(values)
+    assert all(r["decision"] == "undecided" and r["basis"] == "none" for r in rows)
+    assert screen_decisions.replay(method, report, rows) == rows
+    saved = {"method_selection": {"attempted": [method], "selected": [method],
+                                 "recorded_evidence": {method: report}, "candidate_decisions": {method: rows}}}
+    html = screen_board.candidate_decisions_html(method, rows, saved=True, measurement=report)
+    for text in (html, *screen_decisions.format_lines(saved)):
+        assert "Measurement only" in text and "original batch" in text
+    assert html.count('data-decision="undecided"') == len(rows)
+    assert screen_decisions.format_lines(saved)
+    for decision in ("pass", "fail"):
+        altered = [{**rows[0], "basis": "approved", "decision": decision}, *rows[1:]]
+        assert not screen_decisions.replay(method, report, altered)
+    assert report == original
+
+
+@pytest.mark.parametrize("measurements", [((0, 0.0),), ((2, 3.5),), ((2, 3.5), (0, 0.0))])
+def test_interface_geometry_reports_zero_and_positive_readings_without_a_verdict(measurements):
+    from rfproteina.disease import screen_board
+
+    method = "interface_geometry"
+    observations = [
+        {"candidate_id": f"file_{i}", "endpoint": label, "unit": unit,
+         "value": value, "source": "screening_observations.json"}
+        for i, (count, area) in enumerate(measurements)
+        for label, unit, value in (("A/B atom contacts", "pairs", count), ("A/B buried area", "A^2", area))
+    ]
+    report = {"method": method, "status": "recorded", "observations": observations,
+              "sample_observations": 0, "metric_cells": 0, "attached_observations": len(observations),
+              "omitted_observations": 0}
+    before = deepcopy(report)
+    rows = screen_decisions.evaluate(method, report)
+    assert len(rows) == len(measurements)
+    assert all(r["decision"] == "undecided" and r["basis"] == "none" and r["reason"] == "Needs criteria" for r in rows)
+    assert screen_decisions.replay(method, report, rows) == rows
+    saved = {"method_selection": {"attempted": [method], "selected": [method],
+                                  "recorded_evidence": {method: report}, "candidate_decisions": {method: rows}}}
+    line, = screen_decisions.format_lines(saved)
+    html = screen_board.candidate_decisions_html(method, rows, saved=True, measurement=report)
+    for text in (line, html):
+        assert "Measurement only" in text and "selected chains" in text and "recorded zero" in text
+    assert html.count('data-decision="undecided"') == len(rows)
+    for state in ("pass", "fail"):
+        assert not screen_decisions.replay(method, report, [{**rows[0], "decision": state}, *rows[1:]])
+    assert screen_decisions.display_reason(method, {**rows[0], "reason": "Missing chains"}) == "Missing chains"
+    assert report == before
+
+
+@pytest.mark.parametrize("values", [(0.0,), (1.0,), (0.0, 0.5, 1.0)])
+def test_lddt_keeps_original_receipts_and_shows_measurement_only(values):
+    from rfproteina.disease import screen_board
+
+    readings = [{"candidate_id": f"trial_{i}", "endpoint": "structure_prediction_lddt.all_atom_lddt",
+                 "value": v, "source": "screening_observations.json", "unit": "fraction"}
+                for i, v in enumerate(values)]
+    report = {"method": "lddt", "status": "recorded", "observations": readings, "attached_observations": len(values),
+              "metric_cells": 0, "sample_observations": 0, "omitted_observations": 0}
+    original = deepcopy(report)
+    rows = [{"candidate_id": r["candidate_id"], "basis": "none", "decision": "undecided",
+             "reason": "Needs criteria"} for r in readings]
+    assert screen_decisions.replay("lddt", report, rows) == rows
+    saved = {"method_selection": {"attempted": ["lddt"], "selected": ["lddt"],
+                                  "recorded_evidence": {"lddt": report}, "candidate_decisions": {"lddt": rows}}}
+    line, = screen_decisions.format_lines(saved)
+    html = screen_board.candidate_decisions_html("lddt", rows, saved=True, measurement=report)
+    for text in (line, html):
+        assert "Measurement only" in text and "Higher lDDT" in text and "Needs criteria" not in text
+    assert html.count('data-decision="undecided"') == len(values)
+    assert screen_decisions.display_reason("lddt", {**rows[0], "reason": "Missing reference"}) == "Missing reference"
+    for verdict in ("pass", "fail"):
+        assert not screen_decisions.replay("lddt", report, [{**rows[0], "decision": verdict}, *rows[1:]])
+    assert report == original
+
+
 def test_gravy_uses_unrounded_value_and_keeps_missing_samples_separate():
     report = _measurement(
         "gravy", {"example_id": "one", "gravy": screen._GRAVY_MAX},

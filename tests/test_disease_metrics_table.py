@@ -13,6 +13,7 @@ exactly one (``row_blocker``). And whether the table agrees with itself about
 the chain of interest (``chain_blocker``).
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,21 @@ def test_the_closed_page_explains_a_refused_table(tmp_path: Path) -> None:
 def test_the_closed_page_explains_a_missing_table(tmp_path: Path) -> None:
     page = closing_page(_run(tmp_path, "none", None))
     assert "No per-design metrics table was found in the output folder." in page
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("0.0", 0.0), ("2.6275938580511138e-06", 2.6275938580511138e-06),
+    ("", None), ("nan", None), ("inf", None), ("-0.000001", None),
+])
+def test_input_rmsd_preserves_small_readings_and_missing_values(tmp_path: Path, raw, expected) -> None:
+    table = ("example_id,chain_of_interest,ca_rmsd_to_input.rmsd,"
+             "sequence_similarity_to_input.sequence_identity_to_input\n"
+             f"binder_0,A_1,{raw},0.781234567\n")
+    sample, = _run(tmp_path, "precision", table)["samples"]
+    assert sample["ca_rmsd"] == expected
+    assert sample["sequence_identity"] == 0.7812
+    saved = json.loads((tmp_path / "precision" / "screen.json").read_bytes())
+    assert saved["samples"][0]["ca_rmsd"] == expected
 
 
 def test_two_rows_that_agree_are_still_that_designs_row(tmp_path: Path) -> None:

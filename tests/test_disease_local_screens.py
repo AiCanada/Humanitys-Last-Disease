@@ -135,6 +135,17 @@ def test_profile_must_cover_the_exact_input(tmp_path, monkeypatch):
         provider.evaluate(provider.inputs(tmp_path, "one"))
 
 
+@pytest.mark.parametrize("key", ["flps", "ocular_toxicity_qsar"])
+def test_retired_local_providers_keep_metadata_without_starting_a_worker(tmp_path, monkeypatch, key):
+    provider = local_screens.BY_KEY[key]
+    monkeypatch.setattr(local_screens.LocalScreen, "inputs", lambda *_: pytest.fail("opened retired inputs"))
+    assert provider not in local_screens.SCREENS
+    assert screen_selection.plan(tmp_path, provider.kinds[0], available={key: True}) == ()
+    report = provider.run(tmp_path, "one")
+    assert report["status"] == "untested"
+    assert report["blocker"] == (provider.blocked or "retired_no_signal")
+
+
 def test_ocular_tables_cannot_unlock_or_supply_measurements(tmp_path, monkeypatch):
     from rfproteina.disease import generation_screen_results
 
@@ -146,8 +157,8 @@ def test_ocular_tables_cannot_unlock_or_supply_measurements(tmp_path, monkeypatc
     (provider.root / "verified.json").write_text('{"status":"verified","comparisons":8076}')
     forged = {"method": key, "status": "reported", "samples": [{"candidate_id": "one"}]}
     (tmp_path / f"{key}.json").write_text(json.dumps(forged))
-    choice, = screen_selection.plan(tmp_path, "ligand", available=screen_selection.installations({key}))
-    assert not choice.installed and not choice.recommended and choice.reason == provider.blocked
+    assert screen_selection.installations({key}) == {key: False}
+    assert screen_selection.plan(tmp_path, "ligand", available={key: True}) == ()
     assert provider.run(tmp_path, "one")["blocker"] == provider.blocked
     selected = {"prepared_measurements": {key: forged}}
     projected = mcp_api._method_selection_view(selected, {})["prepared_measurements"][key]

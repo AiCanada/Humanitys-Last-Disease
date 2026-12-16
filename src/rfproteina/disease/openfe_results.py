@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import statistics
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -143,6 +145,10 @@ def read_openfe_rbfe(ligand_a: str, ligand_b: str, result_files: Sequence[str | 
                 repeats[phase].append(row)
         except (OSError, KeyError, TypeError, IndexError, AttributeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{path.name}: {exc}") from exc
+    return _summarize(ligand_a, ligand_b, repeats, phase_contexts)
+
+
+def _summarize(ligand_a: str, ligand_b: str, repeats: dict, phase_contexts: dict) -> dict:
     legs = {}
     for phase, rows in repeats.items():
         if not rows:
@@ -164,3 +170,58 @@ def read_openfe_rbfe(ligand_a: str, ligand_b: str, result_files: Sequence[str | 
         "uncertainty_basis": "quadrature of per-leg sample SDs across independent repeats",
         "legs": legs,
     }
+
+
+def repeat_counts(result: dict) -> tuple[int, int, int] | None:
+    """Validate the completed receipt and count negative, positive and tied cross-leg comparisons."""
+    def number(value: object) -> bool:
+        return type(value) in (float, int) and math.isfinite(value)
+
+    def text(value: object) -> bool:
+        return isinstance(value, str) and value == value.strip() and value.isprintable() and 0 < len(value) <= 256
+
+    def sha(value: object) -> bool:
+        return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) is not None
+
+    contexts, repeats = {}, {}
+    sources, units = set(), set()
+    try:
+        a, b = result["edge"]["ligand_a"], result["edge"]["ligand_b"]
+        if not text(a) or not text(b) or a == b:
+            return None
+        for phase in ("complex", "solvent"):
+            leg = result["legs"][phase]
+            rows = leg["repeats"]
+            if not isinstance(rows, list) or not rows or not sha(leg["context_sha256"]):
+                return None
+            contexts[phase] = leg["context_sha256"]
+            ids = set()
+            for row in rows:
+                if not isinstance(row, dict) or row.keys() != {
+                    "repeat_id", "unit_id", "source_unit", "result_sha256", "estimate", "mbar_uncertainty",
+                    "failed_attempts_for_unit",
+                }:
+                    return None
+                if (not all(text(row[k]) for k in ("repeat_id", "unit_id", "source_unit"))
+                        or row["repeat_id"] in ids or row["unit_id"] in units or row["source_unit"] in sources
+                        or not sha(row["result_sha256"]) or not number(row["estimate"])
+                        or not number(row["mbar_uncertainty"]) or row["mbar_uncertainty"] < 0
+                        or type(row["failed_attempts_for_unit"]) is not int or row["failed_attempts_for_unit"] < 0):
+                    return None
+                ids.add(row["repeat_id"])
+                sources.add(row["source_unit"])
+                units.add(row["unit_id"])
+            repeats[phase] = list(rows)
+        # Rebuild the exact reader output, including direction, units, sample SDs and uncertainty.
+        if _fingerprint(_summarize(a, b, repeats, contexts)) != _fingerprint(result):
+            return None
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        return None
+
+    # The phases are independent. Count all pairs without matching repeat IDs or allocating an N x M array.
+    solvent = sorted(row["estimate"] for row in repeats["solvent"])
+    negative = positive = 0
+    for row in repeats["complex"]:
+        negative += len(solvent) - bisect_right(solvent, row["estimate"])
+        positive += bisect_left(solvent, row["estimate"])
+    return negative, positive, len(solvent) * len(repeats["complex"]) - negative - positive

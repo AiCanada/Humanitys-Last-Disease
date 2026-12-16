@@ -14,11 +14,11 @@ from rfproteina.disease import binder_refold_summary, local_screen_readings, loc
 _NEEDS = "Needs criteria"
 _DESCRIPTIVE_LOCAL = {
     "carcpnu": "No published decision threshold for the five-seed average",
-    "aiki_sol": "Needs a solubility probability criterion for the chosen protocol or marginal output",
-    "metapredict": "Residue disorder predictions have no whole-chain acceptance rule",
-    "picalculax": "Needs a target isoelectric point range for this application",
 }
 _INCOMPLETE = "Incomplete or inconsistent measurement"
+# Verified v2 deployment bundle, including the canonical checkpoint and tokenizer.
+_AIKI_SOL_ASSETS = "f67fde5a676ee845cb74dd77de3bad8791906bf113e9c9766ca56d6124cef428"
+_METAPREDICT_V3_ASSETS = "267d32f4768744c5f1833172de6d636c744e9397ac3080adfce8dd2052a58475"
 _BOND_ENDPOINT = "overlong_bonds"
 _DIMORPHITE_ENDPOINT = "dimorphite_state_availability"
 _CLASH_TOTAL = "frac_atoms_clashing_1p5A"
@@ -77,8 +77,50 @@ def _unknown(name: str, reason: str = _NEEDS, endpoint: str | None = None) -> di
     return _decision(name, None, "none", reason, endpoint)
 
 
+def _local_fingerprint(report: Mapping, name: str, row: Mapping) -> str:
+    """Bind this candidate's complete profile to the model release and original input batch."""
+    evidence = [report["revision"], report["assets_sha256"], report["manifest_sha256"],
+                report.get("candidate_id"), name, row["values"]]
+    digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    return " ".join(digest[i:i + 16] for i in range(0, len(digest), 16))
+
+
+def _aiki_marginal(report: Mapping, name: str, row: Mapping) -> dict:
+    """Score only the dedicated marginal head for an unspecified protocol."""
+    endpoint = "aiki_sol_marginal"
+    if (report.get("assets_sha256") != _AIKI_SOL_ASSETS
+            or report.get("operation") != local_screens.BY_KEY["aiki_sol"].operation):
+        return _unknown(name, "Unverified Aiki-Sol assets or operation for the unknown-protocol flag", endpoint)
+    score = row["values"]["marginal"]
+    passed = None if score == 0.5 else score > 0.5
+    relation = "equals" if passed is None else "above" if passed else "below"
+    fingerprint = _local_fingerprint(report, name, row)
+    reason = (f"Aiki-Sol marginal model flag only. Unknown-protocol probability {score} {relation} 0.5. "
+              f"Input SHA-256 {fingerprint}")
+    return _decision(name, passed, "none" if passed is None else "approved", reason, endpoint)
+
+
+def _metapredict(report: Mapping, name: str, row: Mapping) -> dict:
+    """Apply the approved strict flag to a complete, unrounded V3 disorder profile."""
+    endpoint = "metapredict_disorder_flag"
+    if (report.get("assets_sha256") != _METAPREDICT_V3_ASSETS
+            or report.get("operation") != local_screens.BY_KEY["metapredict"].operation):
+        return _unknown(name, "Unverified V3 profile for the whole-chain model flag", endpoint)
+    profile = row["values"]["disorder"]
+    flagged = sum(value >= 0.5 for value in profile)
+    percent = 100 * flagged / len(profile)
+    fingerprint = _local_fingerprint(report, name, row)
+    reason = (f"metapredict V3 model flag only. {flagged} of {len(profile)} residue scores at or above 0.5 "
+              f"({percent:.2f}%). Zero flagged residues required. Input SHA-256 {fingerprint}")
+    return _decision(name, flagged == 0, "approved", reason, endpoint)
+
+
 def _local(method: str, name: str, row: Mapping) -> list[dict]:
     values = row["values"]  # validated by local_screen_readings.valid_record
+    if method == "picalculax":
+        reason = (f"Measurement only. Predicted pI {values['isoelectric_point']} for the unmodified chain. "
+                  "No isoelectric point range is applied.")
+        return [_unknown(name, reason, "isoelectric_point")]
     if method == "lilly_medchem_rules":
         outcome = values["outcome"]
         return [_decision(name, outcome == "okmedchem", "native", f"Lilly output {outcome}")]
@@ -180,16 +222,28 @@ def _physical(method: str, name: str, row: Mapping) -> list[dict]:
 
         endpoint = "formula_weight_consistency"
         component = row.get("component_id")
-        if not _identifier(component) or modality.component_label(component) != component:
+        if (not _identifier(component) or modality.component_label(component) != component
+                or row.get("candidate_scope_unverified")):
             return [_unknown(name, _INCOMPLETE, endpoint)]
-        agrees = modality.compare_component_weights(row)
-        if agrees is None:
+        comparison = modality.component_weight_comparison(row)
+        if comparison is None:
             return [_unknown(name, "Needs both a usable formula and a stated weight", endpoint)]
+        agrees, midpoint = comparison
         if ((agrees and "input_warning" in row)
+                or row.get("rounding_tie", False) is not (agrees and midpoint)
                 or (not agrees and row.get("input_warning") != "formula_weights_disagree")):
             return [_unknown(name, _INCOMPLETE, endpoint)]
-        result = "agree" if agrees else "differ"
-        reason = f"Listed and calculated weights {result} at shared precision"
+        listed = row["stated_formula_weight"]
+        mass = row["calculated_formula_weight_Da"]
+        exact = row.get("unrounded_formula_weight_Da", str(mass))
+        detail = "Weights agree." if agrees else "Weights differ."
+        if agrees and midpoint:
+            detail = "Exact rounding tie. Either nearest value passes."
+        reason = f"{component} listed {listed} Da, calculated {exact} Da. {detail}"
+        if len(reason) > 174:
+            reason = f"{component} at shared precision. {detail}"
+        fields = [component, listed, mass, row["formula_weight_Da"], row.get("unrounded_formula_weight_Da")]
+        reason += " Input SHA-256 " + hashlib.sha256(json.dumps(fields).encode()).hexdigest()
         return [_decision(name, agrees, "program", reason, endpoint)]
     if row.get("input_warning"):
         return [_unknown(name, "Input outside the validated scope")]
@@ -546,6 +600,188 @@ def _cypstrate(report: Mapping, example: str | None) -> list[dict]:
     return validated(decisions) if report.get("status") == expected else []
 
 
+def _supplied_solubility(report: Mapping, example: str | None) -> list[dict]:
+    """Apply the agreed comparison only to the named RDKit test archive."""
+    from rfproteina.disease import rdkit_solubility as reference
+
+    rows = report.get("scores")
+    if not isinstance(rows, list):
+        return []
+    verified = reference.verified(report)
+    decisions = []
+    for row in rows:
+        if not isinstance(row, Mapping) or row.get("method") != reference.METHOD:
+            continue
+        name = row.get("candidate_id")
+        if not _identifier(name) or (example is not None and name != example):
+            continue
+        if name not in verified:
+            decisions.append(_unknown(name, "Unverified RDKit test record or chemical identity", reference.ENDPOINT))
+            continue
+        key, score, label = verified[name]
+        passed = reference.LABELS[label]
+        reason = f"RDKit Huuskonen test record {key}. Native SOL {score}, class {label}."
+        if passed is None:
+            reason += " Medium has no verdict."
+        decisions.append(_decision(name, passed, "none" if passed is None else "approved", reason, reference.ENDPOINT))
+    return validated(decisions)
+
+
+def _protein_sol_population(report: Mapping, example: str | None) -> list[dict]:
+    """Compare a named native reading to its own reported population reference."""
+    from rfproteina.disease import solubility
+
+    endpoint = "protein_sol_population"
+    samples = report.get("samples")
+    if not isinstance(samples, list) or not all(isinstance(s, Mapping) for s in samples):
+        return []
+    names = [s.get("example_id") for s in samples]
+    if not all(_identifier(name) for name in names) or len(set(names)) != len(names):
+        return []
+    attributed = (report.keys() == {"source", "samples"}
+                  and report["source"] == solubility._PROTEIN_SOL_SOURCE)
+    fields = {"example_id", "input_id", "sequence_sha256", "method", "unit", "score",
+              "population_scaled_sol", "predicted_percent_sol", "predicted_pI"}
+    decisions = []
+    for name, row in zip(names, samples, strict=True):
+        if example is not None and name != example:
+            continue
+        digest, identifier = row.get("sequence_sha256"), row.get("input_id")
+        score, population = row.get("score"), row.get("population_scaled_sol")
+        if (not attributed or row.keys() != fields or row["method"] != solubility.PROTEIN_SOL_METHOD
+                or row["unit"] != "scaled-sol" or not isinstance(digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not (identifier == f"sha256:{digest}" or (identifier == name and not name.startswith("sha256:")))
+                or not solubility.valid_protein_sol_values(
+                    score, population, row["predicted_percent_sol"], row["predicted_pI"],
+                )):
+            decisions.append(_unknown(name, _INCOMPLETE, endpoint))
+            continue
+        # Bind the original sequence identity and all four readings, including the two descriptive fields.
+        evidence = json.dumps(dict(row), sort_keys=True, allow_nan=False).encode()
+        fingerprint = hashlib.sha256(evidence).hexdigest()
+        grouped = " ".join(fingerprint[i:i + 16] for i in range(0, 64, 16))
+        passed = None if score == population else score > population
+        relation = "equals" if passed is None else "is above" if passed else "is below"
+        reason = (f"Protein-Sol scaled score {score} {relation} the reported population average {population}."
+                  f" Input SHA-256 {grouped}")
+        decisions.append(_decision(name, passed, "none" if passed is None else "approved", reason, endpoint))
+    return validated(decisions)
+
+
+def _httk_inputs(report: Mapping, example: str | None) -> list[dict]:
+    from rfproteina.disease import httk_quality
+
+    rows = []
+    for name, outcome in httk_quality.assess(report, example).items():
+        if outcome is None:
+            rows.append(_unknown(name, "Incomplete or unverified EPA httk input evidence", httk_quality.ENDPOINT))
+        else:
+            passed, reason = outcome
+            rows.append(_decision(name, passed, "approved", reason, httk_quality.ENDPOINT))
+    return validated(rows)
+
+
+def _alchemtest(report: Mapping, example: str | None) -> list[dict]:
+    """An interval check for two archived benchmarks, separate from individual stage measurements."""
+    from rfproteina.disease import alchemtest_review as review
+
+    verified = review.readings(report, example)
+    if not verified:
+        return _descriptive(report, example, "Incomplete or unverified AlchemTest comparison")
+    decisions = []
+    for name, proof in sorted(verified.items()):
+        ref = review.REFERENCES[name]
+        lo, hi, left, right, passed = review.compare(proof["stages"], ref)
+        relation = "touches" if passed is None else "overlaps" if passed else "misses"
+        reason = (f"AlchemTest hydration benchmark only. Range [{lo:.5f}, {hi:.5f}] {relation} "
+                  f"reference [{left:.2f}, {right:.2f}] kcal/mol. One standard error allowed per stage.")
+        decisions.append(_decision(name, passed, "none" if passed is None else "approved", reason, review.ENDPOINT))
+    return validated(decisions)
+
+
+def _chemprop_bsep(report: Mapping, example: str | None) -> list[dict]:
+    """Compare only the archived numerical references, independently of any prediction flag."""
+    from rfproteina.disease import chemprop_review
+
+    values = chemprop_review.readings(report, example)
+    if not values:
+        return _descriptive(report, example, "Incomplete or unverified Chemprop BSEP reference")
+    return [
+        _decision(name, value >= chemprop_review.LIMIT, "approved",
+                  f"Archived Chemprop BSEP similarity only. Count Tanimoto {value} against the training set. "
+                  f"At least {chemprop_review.LIMIT} passes. Accuracy and safety are untested.",
+                  chemprop_review.ENDPOINT)
+        for name, value in values.items()
+    ]
+
+
+def _bayesherg(report: Mapping, example: str | None) -> list[dict]:
+    """Apply the approved model flag only to verified saved BayeshERG reference predictions."""
+    from rfproteina.disease import bayesherg_review
+
+    readings = bayesherg_review.readings(report, example)
+    if not readings:
+        return _descriptive(report, example, "Requires a verified BayeshERG reference prediction")
+    digest = report["review_sha256"]
+    fingerprint = " ".join(digest[i:i + 16] for i in range(0, len(digest), 16))
+    decisions = []
+    for name, row in readings.items():
+        p = row["herg_prob"]
+        passed = None if p == 0.5 else p < 0.5
+        direction = "equals" if passed is None else "below" if passed else "above"
+        reason = (f"BayeshERG model flag only. Blocker probability {p} {direction} 0.5. "
+                  f"Variances, aleatoric {row['aleatoric']}, epistemic {row['epistemic']}. Input SHA-256 {fingerprint}")
+        decisions.append(_decision(name, passed, "none" if passed is None else "approved", reason, "herg_model_flag"))
+    return validated(decisions)
+
+
+def _caco2(report: Mapping, example: str | None) -> list[dict]:
+    """Report each attributable native score on its own scale, without an assay cutoff."""
+    from rfproteina.disease import ligand_caco2, ligand_inputs
+    from rfproteina.disease.mcp_api import _caco2_view
+
+    inputs = report.get("inputs")
+    if (report.get("status") not in ("predicted", "partial")
+            or not ligand_inputs.valid_saved_smiles_scope(report.get("scope"), inputs)
+            or any(type(report.get(k)) is not int
+                   for k in ("attempted", "unique_compounds", "unique_predicted", "unique_complete"))
+            or report != _caco2_view(report) or "corpus_provenance" not in report):
+        return []
+    provider = report.get("provider", {})
+    # The projection verifies each supplied field. Missing fields cannot attest the model.
+    if (provider.keys() != {"device", "chemprop", "torch", "rdkit", "release", "checkpoint_sha256"}
+            or provider["chemprop"] != ligand_caco2._CHEMPROP_VERSION):
+        return []
+    if example is not None and (report["scope"] != "candidate_table" or len(inputs) != 1
+                                or inputs[0]["candidate_id"] != example):
+        return []
+
+    compounds = {c["compound_id"]: c for c in report["compounds"]}
+    # A worker-wide failure cannot coexist with valid scores in this batch.
+    if any(head["status"] == "untested" and head.get("blocker") not in ligand_caco2._HEAD_BLOCKERS
+           for compound in compounds.values() for head in compound["heads"].values()):
+        return []
+    if any(item.get("blocker") in ligand_caco2._PROVIDER_BLOCKERS for item in inputs):
+        return []
+    # Bind both heads and their nominations to replay, including partial results and aliases.
+    digest = hashlib.sha256(json.dumps(report, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    fingerprint = " ".join(digest[i:i + 16] for i in range(0, len(digest), 16))
+    readings = []
+    for item in inputs:
+        compound = compounds.get(item.get("compound_id"))
+        if not compound or compound["status"] == "untested":
+            continue
+        for key, endpoint in ligand_caco2.HEADS:
+            head = compound["heads"][key]
+            if head["status"] == "predicted":
+                detail = f"Measurement only. {endpoint} native model score {head['model_score']}."
+            else:
+                detail = f"{endpoint} score unavailable ({head['blocker']})."
+            readings.append(_unknown(item["candidate_id"], f"{detail} Input SHA-256 {fingerprint}", endpoint))
+    return validated(readings)
+
+
 def _dili_receipt(report: Mapping, checked: Mapping) -> bool:
     """Only score availability for attributable results from a verified ADMET-AI ensemble."""
     # The public projection checks versions, hash syntax, endpoint identity, labels
@@ -676,6 +912,128 @@ def _chembl_molfile(report: Mapping, example: str | None) -> list[dict]:
     return [_decision(name, maximum <= 5, "published", reason, endpoint)]
 
 
+def _matched_table(
+    report: Mapping, example: str | None, method: str, key: str, digest_field: str, *, operation: str = "compute",
+) -> bool:
+    """Check scope and both file identities before interpreting a one-table calculation."""
+    name, inputs = report.get("candidate_id"), report.get("input_sha256")
+    return (report.get("method") == method and report.get("operation") == operation
+            and "blocker" not in report and not report.get("candidate_scope_unverified")
+            and _identifier(name) and report.get("example_id", name) == name
+            and (example is None or name == example)
+            and isinstance(inputs, Mapping) and inputs.keys() == {key} and inputs[key] == report.get(digest_field)
+            and all(isinstance(h, str) and re.fullmatch("[0-9a-f]{64}", h)
+                    for h in (report.get("manifest_sha256"), inputs[key])))
+
+
+def _pknca(report: Mapping, example: str | None, *, projected: bool = False) -> list[dict]:
+    """Check whether all reported peaks have measurable observations on both sides."""
+    from rfproteina.disease.mcp_screen_history import _PK_ROWS, _exposure
+
+    status = report.get("status")
+    if (not _matched_table(report, example, "pknca", "results", "results_sha256", operation="native_result_reader")
+            or status not in ("reported", "partial") or report.get("reported_provider_version") != "0.12.1"):
+        return []
+    # The local receipt still has every subject. Only the bounded public history
+    # carries a precomputed, anonymous count and the digest of the full record.
+    if "record_count" in report:
+        if not projected or "analyte" in report or "corpus_provenance" in report:
+            return []
+        view = report
+    else:
+        view = _exposure(report, status)
+    counts, digest = view.get("peak_sampling"), view.get("timing_sha256")
+    size, rows, unit = view.get("record_count"), view.get("records"), view.get("interval_time_unit")
+    excluded = report.get("excluded_count")
+    if (not isinstance(counts, Mapping) or counts.keys() != {"interior", "boundary", "unresolved"}
+            or any(type(n) is not int or n < 0 for n in counts.values())
+            or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
+            or not isinstance(unit, str) or not unit.strip() or unit != report.get("interval_time_unit")
+            or type(size) is not int or not 0 < sum(counts.values()) <= size <= 5 * sum(counts.values())
+            or 3 * (counts["interior"] + counts["boundary"]) + counts["unresolved"] > size
+            or type(excluded) is not int or not 0 <= excluded < size or bool(excluded) != (status == "partial")
+            or not isinstance(rows, list) or len(rows) != min(size, _PK_ROWS)
+            or any(not isinstance(r, dict) or "subject" in r for r in rows)):
+        return []
+    name = report["candidate_id"]
+    fields = [name, report["manifest_sha256"], report["results_sha256"], digest, counts, size, excluded, unit, rows]
+    try:
+        fingerprint = hashlib.sha256(json.dumps(fields, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    except (TypeError, ValueError, RecursionError):
+        return []
+    suffix = " Input SHA-256 " + fingerprint
+    endpoint = "peak_sampling_coverage"
+    reason = (f"Sampling coverage across subject intervals. Interior peaks {counts['interior']}, "
+              f"boundary peaks {counts['boundary']}, unresolved {counts['unresolved']}.")
+    if counts["unresolved"] or status == "partial":
+        return [_unknown(name, reason + " Missing, excluded or inconsistent measurements." + suffix, endpoint)]
+    passed = counts["boundary"] == 0
+    detail = (" Every peak has measurable samples before and after it." if passed
+              else " A peak occurs at the first or last measurable sample.")
+    return [_decision(name, passed, "approved", reason + detail + suffix, endpoint)]
+
+
+def _thunor(report: Mapping, example: str | None) -> list[dict]:
+    """Compare matched, complete medians within the recorded condition only."""
+    from rfproteina.disease.catalogue_assays import thunor_values
+
+    if (not _matched_table(report, example, "thunor", "counts_file", "counts_sha256")
+            or not (values := thunor_values(report))):
+        return []
+    name = report["candidate_id"]
+    fields = [name, report["manifest_sha256"], report["counts_sha256"], values]
+    digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    treated = values["treated_median_doublings_per_hour"]
+    control = values["control_median_doublings_per_hour"]
+    endpoint = "slower_than_matched_control"
+    reason = f"Median rates in doublings per hour. Treated {treated}, matched control {control}."
+    suffix = " Input SHA-256 " + digest
+    if report["status"] == "partial":
+        return [_unknown(name, reason + " Incomplete well fits." + suffix, endpoint)]
+    if treated == control:
+        return [_unknown(name, reason + " Equal medians." + suffix, endpoint)]
+    detail = " Lower treated rate." if treated < control else " Higher treated rate."
+    return [_decision(name, treated < control, "approved", reason + detail + suffix, endpoint)]
+
+
+def _copairs(report: Mapping, example: str | None) -> list[dict]:
+    """Judge only whether the measured profiles retrieve all repeats ahead of other treatments."""
+    from rfproteina.disease.catalogue_assays import copairs_values
+
+    if (not _matched_table(report, example, "copairs", "profiles_file", "profiles_sha256")
+            or not (values := copairs_values(report))):
+        return []
+    name = report["candidate_id"]
+    fields = [name, report["manifest_sha256"], report["profiles_sha256"], values]
+    digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    total = values["candidate_profiles"]
+    score = values["mean_average_precision"]
+    count = values["perfect_profiles"]
+    endpoint = "perfect_replicate_retrieval"
+    reason = f"Cross-plate retrieval only. {count} of {total} profiles ranked every repeat first. mAP = {score}."
+    suffix = " Input SHA-256 " + digest
+    if report["status"] == "partial":
+        return [_unknown(name, reason + " Incomplete coverage." + suffix, endpoint)]
+    if values["tied_profiles"]:
+        return [_unknown(name, reason + " A repeat tied with another treatment." + suffix, endpoint)]
+    return [_decision(name, count == total and score == 1, "approved", reason + suffix, endpoint)]
+
+
+def _pybmds(report: Mapping, example: str | None) -> list[dict]:
+    """Score only the EPA logistic goodness-of-fit diagnostic for this recorded endpoint."""
+    from rfproteina.disease.catalogue_reference import pybmds_values
+
+    if (not _matched_table(report, example, "pybmds", "dataset", "dataset_sha256")
+            or report.get("status") != "reported" or not (values := pybmds_values(report))):
+        return []
+    name = report["candidate_id"]
+    fields = [name, report["manifest_sha256"], report["dataset_sha256"], report["provider_version"], values]
+    digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    p = values["goodness_of_fit_p_value"]
+    detail = f"Logistic fit only. Goodness-of-fit p = {p} ({'at least' if p >= 0.1 else 'below'} 0.10)."
+    return [_decision(name, p >= 0.1, "approved", f"{detail} Input SHA-256 {digest}", "logistic_goodness_of_fit")]
+
+
 def _tcplfit2(report: Mapping, example: str | None) -> list[dict]:
     """Interpret a supplied binary call only for the assay with an approved direction."""
     from rfproteina.disease.catalogue_assays import tcplfit2_values
@@ -755,6 +1113,23 @@ def _msbuddy(report: Mapping, example: str | None) -> list[dict]:
     reason = f"Top formula {values['ranked_formulas'][0]}, estimated error {error} (maximum 0.05)."
     reason += f" Input SHA-256 {digest}"
     return [_decision(name, error <= 0.05, "published", reason, endpoint)]
+
+
+def _dssp4(report: Mapping, example: str | None) -> list[dict]:
+    """Score only coverage of observed positions in a completed DSSP table."""
+    from rfproteina.disease import dssp_coverage
+
+    if not _matched_table(report, example, "dssp4", "structure", "structure_sha256"):
+        return []
+    if not dssp_coverage.values(report):
+        return _descriptive(report, example, "DSSP position coverage could not be verified")
+    total, found = report["observed_count"], report["residue_count"]
+    unassigned = report["assignment_counts"].get("unassigned", 0)
+    digest = hashlib.sha256((report["manifest_sha256"] + report["coverage_sha256"]).encode()).hexdigest()
+    proof = " ".join(digest[i:i + 16] for i in range(0, 64, 16))
+    reason = (f"DSSP file coverage only. Reported {found}/{total} observed positions, including "
+              f"{unassigned} unassigned. All positions required. Input SHA-256 {proof}")
+    return [_decision(report["candidate_id"], found == total, "approved", reason, "dssp4_position_coverage")]
 
 
 def _usalign(report: Mapping, example: str | None) -> list[dict]:
@@ -931,6 +1306,30 @@ def _chembl_panel(report: Mapping, example: str | None) -> list[dict]:
     return validated(decisions)
 
 
+def _scscore(report: Mapping, example: str | None) -> list[dict]:
+    """Keep the full score and any comparison rank as measurements, including ties."""
+    from rfproteina.disease import scscore
+
+    samples = scscore.checked_samples(report, example)
+    if not samples:
+        return []
+    # The same score and rank can occur in a different comparison. Bind every
+    # saved result to all the named members, including incomplete observations.
+    fields = ("candidate_id", "compound_id", "status", "scscore", "comparison_rank")
+    members = [[row.get(key) for key in fields] for row in samples]
+    size = report["comparison_size"]
+    digest = hashlib.sha256(json.dumps([report["scope"], size, members]).encode()).hexdigest()
+    rows = []
+    for sample in samples:
+        detail = "No SCScore available for this member."
+        if sample["status"] == "scored":
+            detail = f"Measurement only. SCScore {sample['scscore']} on a scale of 1 to 5."
+            if "comparison_rank" in sample:
+                detail += f" Comparison rank {sample['comparison_rank']} of {size}."
+        rows.append(_unknown(sample["candidate_id"], f"{detail} Input SHA-256 {digest}", scscore.ENDPOINT))
+    return validated(rows)
+
+
 def _fastsolv(report: Mapping, example: str | None) -> list[dict]:
     """Keep the log solubility and member spread separate for every nominated condition."""
     from rfproteina.disease import fastsolv
@@ -963,6 +1362,58 @@ def _fastsolv(report: Mapping, example: str | None) -> list[dict]:
             )
             readings.append(_unknown(name, reason, endpoint))
     return validated(readings)
+
+
+def _crest(report: Mapping, example: str | None) -> list[dict]:
+    """Keep the reported count and energy range specific to this nominated ensemble."""
+    from rfproteina.disease import crest
+
+    view = crest.decision_view(report)
+    if not view or (example is not None and view["candidate_id"] != example):
+        return []
+    rows = view["conformers"]
+    # Bind even intermediate energies to replay without exporting any coordinates.
+    digest = hashlib.sha256(json.dumps(view, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    fingerprint = " ".join(digest[i:i + 16] for i in range(0, len(digest), 16))
+    reason = (
+        f"Measurement only. Entries retained {len(rows)}, rejected {view['rejected_conformers']}, "
+        f"omitted {view['omitted_conformers']}. Minimum {rows[0]['energy_hartree']} Hartree. "
+        f"Energy span {rows[-1]['relative_energy_kcal_mol']} kcal/mol. Input SHA-256 {fingerprint}"
+    )
+    return validated([_unknown(view["candidate_id"], reason, crest.ENDPOINT)])
+
+
+def _openfe(report: Mapping, example: str | None) -> list[dict]:
+    """Judge repeat direction only, never the desirability of either ligand."""
+    from rfproteina.disease import openfe_results
+
+    name, result = report.get("candidate_id"), report.get("result")
+    if (report.keys() != {"method", "candidate_id", "status", "result"}
+            or report["method"] != "openfe" or report["status"] != "reported"
+            or not _identifier(name) or (example is not None and example != name) or not isinstance(result, dict)):
+        return []
+    counts = openfe_results.repeat_counts(result)
+    if counts is None or not all(_identifier(value) for value in result["edge"].values()):
+        return []
+    endpoint = "openfe_repeat_direction"
+    if name not in result["edge"].values():
+        return [_unknown(name, "Candidate ID does not identify either ligand in this comparison", endpoint)]
+    negative, positive, ties = counts
+    passed = None
+    if result["uncertainty"] is None:
+        detail = "Insufficient repeats in one or both phases."
+    elif ties:
+        detail = "An exact tie leaves direction undecided."
+    else:
+        passed = not (negative and positive)
+        detail = "All signs agree." if passed else "Both signs occur."
+    digest = hashlib.sha256(json.dumps(report, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    fingerprint = " ".join(digest[i:i + 16] for i in range(0, len(digest), 16))
+    spread = "unknown" if result["uncertainty"] is None else format(result["uncertainty"], ".8g")
+    reason = (f"OpenFE repeat direction. {negative} negative, {positive} positive, {ties} tied. {detail} "
+              f"DDG (B minus A) {result['ddg_b_minus_a']:.8g} kcal/mol, uncertainty {spread}. "
+              f"Input SHA-256 {fingerprint}")
+    return validated([_decision(name, passed, "approved" if passed is not None else "none", reason, endpoint)])
 
 
 def _espsim(report: Mapping, example: str | None) -> list[dict]:
@@ -1037,6 +1488,48 @@ def _ccd_geometry(report: Mapping, example: str | None) -> list[dict]:
     return validated(decisions)
 
 
+_DELPHI_PSR_MINIMUM = 0.85
+
+
+def _delphi_classes(report: Mapping, example: str | None) -> list[dict]:
+    """Apply the approved project cutoff to the raw v4 score, leaving the run verdict alone."""
+    from rfproteina.disease import delphi_inputs, delphi_psr
+    from rfproteina.disease.mcp_api import _delphi_view
+
+    pairs = report.get("pairs")
+    if (not isinstance(pairs, list) or not 1 <= len(pairs) <= delphi_inputs.MAX_ROWS
+            or report.get("scope") != ("candidate" if example is not None else "run")
+            or not all(isinstance(p, dict) and delphi_inputs.valid_candidate_id(p.get("candidate_id")) for p in pairs)):
+        return []
+    names = [p["candidate_id"] for p in pairs]
+    if len(set(names)) != len(names) or (example is not None and names != [example]):
+        return []
+
+    # Projection intentionally repairs inconsistent counts for advisory display.
+    # A class needs the original receipt to agree with that projection exactly.
+    endpoint = delphi_psr.ENDPOINT
+    if (type(report.get("attempted")) is not int or type(report.get("predicted")) is not int
+            or report.get("status") not in ("predicted", "partial") or "blocker" in report
+            or not {"input_sha256", "corpus_provenance", "provider"} <= report.keys()
+            or report != _delphi_view(report)):
+        return [_unknown(name, _INCOMPLETE, endpoint) for name in names]
+    evidence = json.dumps(dict(report), sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    digest = hashlib.sha256(evidence).hexdigest()
+    stamp = " ".join(digest[i:i + 16] for i in range(0, 64, 16))
+    results = []
+    for pair in pairs:
+        name = pair["candidate_id"]
+        if pair["status"] != "predicted":
+            results.append(_unknown(name, _INCOMPLETE, endpoint))
+            continue
+        score = float(pair[delphi_psr.VALUE_FIELD])
+        reason = (f"DELPHI v4 model flag only. PSR pass-class score {score!r}. "
+                  f"The project requires a score of at least {_DELPHI_PSR_MINIMUM}. "
+                  f"No measured assay result. Input SHA-256 {stamp}")
+        results.append(_decision(name, score >= _DELPHI_PSR_MINIMUM, "approved", reason, endpoint))
+    return validated(results)
+
+
 def _descriptive(report: Mapping, example: str | None, reason: str = _NEEDS) -> list[dict]:
     """Name only candidates actually present in the receipt. A cohort summary has no individual result."""
     if report.get("candidate_scope_unverified"):
@@ -1081,12 +1574,108 @@ def evaluate(method: str, measurement: Mapping, *, example: str | None = None) -
     """Return candidate or endpoint checks without upgrading a missing, aggregate or ambiguous reading."""
     if not isinstance(measurement, Mapping) or (example is not None and not _identifier(example)):
         return []
+    if method == "p2rank":
+        # The whole run shares one receptor map, even if a saved record adds a candidate ID.
+        return []
     if method == "bbbscope":
         return _bbbscope(measurement, example)
+    if method == "delphi_psr":
+        return _delphi_classes(measurement, example)
+    if method == "epa_httk":
+        return _httk_inputs(measurement, example)
+    if method == "protein_sol":
+        return _protein_sol_population(measurement, example)
+    if method == "solubility":
+        return _supplied_solubility(measurement, example)
+    if method == "alchemlyb" and ("alchemtest" in measurement or "export_blocker" in measurement):
+        return _alchemtest(measurement, example)
+    if method == "bindingdb_chemprop" and ("chemprop_bsep" in measurement or "export_blocker" in measurement):
+        return _chemprop_bsep(measurement, example)
+    if method == "cath_s95" and ("cath_s95_reference" in measurement or "export_blocker" in measurement):
+        from rfproteina.disease import cath_s95_review
+
+        scores = cath_s95_review.readings(measurement, example)
+        if not scores:
+            return _descriptive(measurement, example, "Incomplete or inconsistent CATH reference labels")
+        return [
+            _decision(name, passed, "none" if passed is None else "program", reason, cath_s95_review.ENDPOINT)
+            for name, (passed, reason) in scores.items()
+        ]
+    if method == "gearnet" and ("gearnet_reference" in measurement or "export_blocker" in measurement):
+        from rfproteina.disease import gearnet_review
+
+        labels = gearnet_review.readings(measurement, example)
+        if not labels:
+            return _descriptive(measurement, example, "Incomplete or inconsistent GearNet reference labels")
+        return [_decision(name, passed, "approved", reason, gearnet_review.ENDPOINT)
+                for name, (passed, reason) in labels.items()]
+    if method == "contact_surface" and ("contact_surface_reference" in measurement or "export_blocker" in measurement):
+        from rfproteina.disease import contact_surface_review
+
+        results = contact_surface_review.readings(measurement, example)
+        if not results:
+            return _descriptive(measurement, example, "Incomplete or inconsistent contact surface evidence")
+        return [_unknown(name, reason, contact_surface_review.ENDPOINT) for name, (_, reason) in results.items()]
+    if method == "mmseqs" and ("mmseqs_reference" in measurement or "export_blocker" in measurement):
+        from rfproteina.disease import mmseqs_review
+
+        results = mmseqs_review.readings(measurement, example)
+        if not results:
+            return _descriptive(measurement, example, "Incomplete or inconsistent MMseqs2 reference evidence")
+        return [_decision(name, passed, "program", reason, mmseqs_review.ENDPOINT)
+                for name, (passed, reason) in results.items()]
+    if method == "ensembl_paralog" and ("ensembl_reference" in measurement or "export_blocker" in measurement):
+        from rfproteina.disease import ensembl_review
+
+        comparisons = ensembl_review.readings(measurement, example)
+        if not comparisons:
+            return _descriptive(measurement, example, "Incomplete or unverified Ensembl records")
+        return [_unknown(name, reason, ensembl_review.ENDPOINT) for name, reason in comparisons.items()]
+    if method == "uniref" and ("uniref_reference" in measurement or "export_blocker" in measurement):
+        from rfproteina.disease import uniref_review
+
+        members = uniref_review.readings(measurement, example)
+        if not members:
+            return _descriptive(measurement, example, "Incomplete or unverified UniRef50 records")
+        return [_unknown(name, reason, uniref_review.ENDPOINT) for name, reason in members.items()]
+    if method == "plasma_fold" and ("hpa_comparison" in measurement or "export_blocker" in measurement):
+        from rfproteina.disease import plasma_fold_review
+
+        compared = plasma_fold_review.readings(measurement, example)
+        if not compared:
+            return _descriptive(measurement, example, "Incomplete or unverified HPA comparison")
+        return [_unknown(name, reason, plasma_fold_review.ENDPOINT) for name, (_, reason) in compared.items()]
+    if method in ("dockq", "fnat") and (f"{method}_reference" in measurement or "export_blocker" in measurement):
+        from rfproteina.disease import dockq_review, fnat_review
+
+        reviewer, label = (dockq_review, "DockQ") if method == "dockq" else (fnat_review, "Fnat")
+        results = reviewer.readings(measurement, example)
+        if not results:
+            return _descriptive(measurement, example, f"Incomplete or inconsistent {label} reference evidence")
+        return [_decision(name, passed, "approved", reason, reviewer.ENDPOINT)
+                for name, (passed, reason) in results.items()]
+    if method == "foldseek_search" and ("foldseek_tm" in measurement or "export_blocker" in measurement):
+        from rfproteina.disease import foldseek_tm_review
+
+        checked = foldseek_tm_review.readings(measurement, example)
+        if not checked:
+            return _descriptive(measurement, example, "Incomplete or unverified Foldseek TM-score panel")
+        return [
+            _decision(name, passed, "none" if passed is None else "approved", reason, foldseek_tm_review.ENDPOINT)
+            for name, (passed, reason) in checked.items()
+        ]
+    if method == "bayesherg" and measurement.get("status") == "recorded":
+        return _bayesherg(measurement, example)
     if method == "badapple2":
         return _badapple2(measurement, example)
+    if method == "scscore":
+        return _scscore(measurement, example)
     if method == "fastsolv":
         return _fastsolv(measurement, example)
+    if method == "crest":
+        return _crest(measurement, example)
+    if method == "openfe" and measurement.get("status") != "recorded":
+        return _openfe(measurement, example)
     if method == "espsim":
         return _espsim(measurement, example)
     if method == "qupkake":
@@ -1105,6 +1694,8 @@ def evaluate(method: str, measurement: Mapping, *, example: str | None = None) -
         return _toxscan(method, measurement, example)
     if method == "cypstrate":
         return _cypstrate(measurement, example)
+    if method == "ligand_caco2":
+        return _caco2(measurement, example)
     if method in ("ligand_ames", "ligand_dili", "ligand_microsomal_clearance"):
         return _admet_predictions(method, measurement, example)
     if method == "toxicology_table" and measurement.get("status") != "recorded":
@@ -1125,8 +1716,18 @@ def evaluate(method: str, measurement: Mapping, *, example: str | None = None) -
         return _biogen_solubility(measurement, example)
     if method == "tcplfit2":
         return _tcplfit2(measurement, example)
+    if method == "copairs":
+        return _copairs(measurement, example)
+    if method == "thunor":
+        return _thunor(measurement, example)
+    if method == "pknca":
+        return _pknca(measurement, example)
+    if method == "pybmds":
+        return _pybmds(measurement, example)
     if method == "msbuddy":
         return _msbuddy(measurement, example)
+    if method == "dssp4" and ("residue_index" in measurement or "observed_count" in measurement):
+        return _dssp4(measurement, example)
     if method == "usalign":
         return _usalign(measurement, example)
     if method == "molprobity_geometry":
@@ -1135,7 +1736,9 @@ def evaluate(method: str, measurement: Mapping, *, example: str | None = None) -
         return []
     if method in ("clashes", "bond_length", "ligand_composition") and measurement.get("candidate_scope_unverified"):
         return []
-    if method in ("clashes", "bond_length") and ("blocker" in measurement or measurement.get("input_warning")):
+    if method in ("clashes", "bond_length", "ligand_composition") and (
+        "blocker" in measurement or measurement.get("input_warning")
+    ):
         return []
     if method == "clashes" and measurement.get("status") not in ("reported", "partial"):
         return []
@@ -1204,6 +1807,10 @@ def evaluate(method: str, measurement: Mapping, *, example: str | None = None) -
         seen.add(name)
         if counts[name] != 1 or "blocker" in row or row.get("status", "reported") != "reported":
             decisions.append(_unknown(name, _INCOMPLETE, _BOND_ENDPOINT if method == "bond_length" else None))
+        elif method == "aiki_sol":
+            decisions.append(_aiki_marginal(measurement, name, row))
+        elif method == "metapredict":
+            decisions.append(_metapredict(measurement, name, row))
         elif local:
             decisions.extend(_local(method, name, row))
         elif method in screen_assays.EXACT_LOOKUPS:
@@ -1218,13 +1825,18 @@ def replay(method: str, measurement: Mapping, saved_decisions: object, *, exampl
     rows = validated(saved_decisions)
     if not rows:
         return []
-    fresh = evaluate(method, measurement, example=example)
+    # An anonymous count may confirm a saved decision, never create a new one.
+    if method == "pknca" and isinstance(measurement, Mapping) and "record_count" in measurement:
+        fresh = _pknca(measurement, example, projected=True)
+    else:
+        fresh = evaluate(method, measurement, example=example)
     return fresh if fresh == rows else []
 
 
 def cli_measurement(screen: Mapping, method: str) -> dict:
     """Locate the selected receipt. Saved observations must never override a fresh calculation."""
     from rfproteina.disease import catalogue_methods, screen_assays, screen_inventory, screen_physical
+    from rfproteina.disease.screen_retirement import RETIRED_PREPARED, RETIRED_STRUCTURAL
 
     selection = screen.get("method_selection")
     if not isinstance(selection, Mapping):
@@ -1236,22 +1848,28 @@ def cli_measurement(screen: Mapping, method: str) -> dict:
             matches[key] = reports[method]
     if len(matches) > 1:
         return {}
-    if method == "chembl_panel" and "recorded_evidence" not in matches:
+    if (method in ("chembl_panel", "alchemlyb", "contact_surface", "dockq", "fnat", "mmseqs",
+                   "uniref", "ensembl_paralog")
+            and "recorded_evidence" not in matches):
         return {}
-    if method in screen_physical.METHODS or method in binder_refold_summary.METHODS:
+    if method in screen_physical.METHODS or method in RETIRED_STRUCTURAL or method in binder_refold_summary.METHODS:
         report = matches.get("structure_measurements")
     elif "recorded_evidence" in matches and method in screen_inventory.BY_KEY:
         report = matches["recorded_evidence"]
         if not isinstance(report, dict) or report.get("status") != "recorded":
             return {}
-    elif method in screen_assays.FILES or method in catalogue_methods.BY_KEY:
+    elif method in screen_assays.FILES or method in catalogue_methods.BY_KEY or method in RETIRED_PREPARED:
         report = matches.get("prepared_measurements")
+        if (method in ("bayesherg", "bindingdb_chemprop") and isinstance(report, Mapping)
+                and report.get("status") == "recorded"):
+            return {}
     else:
         report = None if matches else screen.get(method)
     return report if isinstance(report, dict) else {}
 
 
 def from_screen(screen: Mapping, *, saved: bool = False) -> dict[str, list[dict]]:
+    from rfproteina.disease.screen_retirement import RETIRED_METHOD_IDS
     from rfproteina.disease.screen_selection import METHOD_IDS
 
     if not isinstance(screen, Mapping):
@@ -1272,7 +1890,11 @@ def from_screen(screen: Mapping, *, saved: bool = False) -> dict[str, list[dict]
     refolds = binder_refold_summary.from_screen(screen) if has_refolds else None
     result = {}
     for method in attempted:
-        if (method not in METHOD_IDS or method in skipped or selected.count(method) != 1
+        # Revalidate an existing historical decision only against its own receipt.
+        # Never produce new decisions for a retired method.
+        if not isinstance(method, str) or (method not in METHOD_IDS and not (saved and method in RETIRED_METHOD_IDS)):
+            continue
+        if (method in skipped or selected.count(method) != 1
                 or attempted.count(method) != 1 or (saved and method not in decisions)):
             continue
         report = cli_measurement(screen, method)
@@ -1280,6 +1902,8 @@ def from_screen(screen: Mapping, *, saved: bool = False) -> dict[str, list[dict]
             if report.get("status") not in ("reported", "partial"):
                 continue
             rows = refold_rows(method, refolds, example)
+        elif saved:
+            rows = replay(method, report, decisions[method], example=example)
         else:
             rows = evaluate(method, report, example=example)
         if saved and validated(decisions[method]) != rows:
@@ -1304,7 +1928,39 @@ def clash_fractions(report: Mapping) -> dict[str, float]:
 
 def display_reason(method: str, row: Mapping, *, clash_fraction: float | None = None) -> str:
     """Explain a validated decision without changing the text required for exact replay."""
-    if method in ("fastsolv", "msbuddy", "biogen_solubility", "tcplfit2"):
+    if (method == "dynamics" and row["decision"] == "undecided" and row["basis"] == "none"
+            and row["reason"] == _NEEDS and "endpoint" not in row):
+        return (
+            "Measurement only. Read each fluctuation with its atom selection and frame range. "
+            "A backward timestamp can mark a break between recordings. Neither reading sets a pass or fail."
+        )
+    if (method == "protein_composition" and row["decision"] == "undecided" and row["basis"] == "none"
+            and row["reason"] == _NEEDS and "endpoint" not in row):
+        return (
+            "Measurement only. Counts and calculated mass describe the declared sequence as an unmodified "
+            "linear chain. Residues can be counted even when their coordinates are missing."
+        )
+    if (method == "interface_geometry" and row["decision"] == "undecided" and row["basis"] == "none"
+            and row["reason"] == _NEEDS and "endpoint" not in row):
+        return (
+            "Measurement only. Contact counts and buried area describe the selected chains. "
+            "A recorded zero is a measurement. Neither reading determines a pass or fail."
+        )
+    if (method == "lddt" and row["decision"] == "undecided" and row["basis"] == "none"
+            and row["reason"] == _NEEDS and "endpoint" not in row):
+        return (
+            "Measurement only. Higher lDDT means closer agreement with the reference for the atoms compared. "
+            "The program applies no pass/fail cutoff."
+        )
+    if (method == "foldseek_clustering" and row["decision"] == "undecided" and row["basis"] == "none"
+            and row["reason"] == _NEEDS and "endpoint" not in row):
+        return (
+            "Measurement only. Group size refers to the original batch and clustering settings. "
+            "Neither a singleton nor a repeated group determines a pass or fail."
+        )
+    if method in ("fastsolv", "msbuddy", "biogen_solubility", "tcplfit2", "ligand_composition", "scscore",
+                  "pybmds", "copairs", "thunor", "pknca", "crest", "ligand_caco2", "bayesherg", "openfe",
+                  "aiki_sol", "metapredict", "protein_sol", "dssp4", "delphi_psr"):
         return row["reason"].partition(" Input SHA-256 ")[0]
     if (method == "clashes" and row["decision"] == "undecided" and row["basis"] == "none"
             and row["reason"] == _NEEDS and "endpoint" not in row):
@@ -1351,6 +2007,9 @@ def format_lines(screen: Mapping) -> list[str]:
     lines = []
     for method, rows in recorded(screen).items():
         if method in binder_refold_summary.METHODS:
+            continue
+        if method == "scscore":
+            lines.extend(f"  scscore / {row['candidate_id']} | {display_reason(method, row)}" for row in rows)
             continue
         coverage = prediction_coverage(method, rows)
         fractions = clash_fractions(cli_measurement(screen, method)) if method == "clashes" else {}

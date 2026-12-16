@@ -1,0 +1,40 @@
+"""Check saved ExtraTrees evidence routing. Test fixtures are never example outcomes."""
+
+import json
+
+from rfproteina.disease import screen_decisions, screen_inventory, screen_panel, screen_selection
+
+KEY = "bindingdb_forest"
+
+
+def test_ordinary_similarities_are_selectable_without_a_candidate_verdict(tmp_path, monkeypatch):
+    (tmp_path / "generation.json").write_text('{"binder_kind":"ligand"}')
+    folder = tmp_path / "inference_samples"
+    folder.mkdir()
+    observations = []
+    for name, value in (("med_02", 0.36), ("med_14", 0.6)):
+        (folder / f"{name}_generated.cif").write_text(f"data_{name}\n")
+        observations.append({
+            "candidate_id": name, "endpoint": "ExtraTrees BSEP nearest training similarity",
+            "unit": "count Tanimoto", "value": value,
+        })
+    (tmp_path / screen_inventory.ATTACHMENT).write_text(json.dumps({KEY: observations}))
+    # A different producer's archive must not opt a saved ExtraTrees record into a rule.
+    (tmp_path / "chemprop_bsep_reference.json").write_text("{}")
+    monkeypatch.setattr(screen_selection, "METHODS", tuple(m for m in screen_selection.METHODS if m.key == KEY))
+    monkeypatch.setattr(screen_selection, "installations", lambda keys: dict.fromkeys(keys, True))
+    candidates = {c.example_id: c.key for c in screen_panel.candidates_for(tmp_path)}
+    assert set(candidates) == {"med_02", "med_14"}
+    for name in (None, *candidates):
+        (result,) = screen_panel.run(tmp_path, candidates.get(name), "recommended")
+        expected = [r for r in observations if name is None or r["candidate_id"] == name]
+        assert result["id"] == KEY and result["status"] == "recorded"
+        assert result["measurement"]["observations"] == [
+            {**r, "source": screen_inventory.ATTACHMENT} for r in expected
+        ]
+        assert [(r["candidate_id"], r["decision"]) for r in result["candidate_decisions"]] == [
+            (r["candidate_id"], "undecided") for r in expected
+        ]
+        assert not screen_decisions.replay("bindingdb_chemprop", result["measurement"], [
+            {**r, "decision": "pass"} for r in result["candidate_decisions"]
+        ], example=name)

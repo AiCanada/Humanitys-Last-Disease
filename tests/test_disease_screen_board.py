@@ -8,6 +8,7 @@ import urllib.request
 
 import pytest
 
+from rfproteina.disease.screen_board import _diversity_lines, _summary
 from rfproteina.disease.ui import (
     BrowserSession,
     OptionForm,
@@ -31,6 +32,44 @@ _AXES = (
     "Plasma hub",
     "Plasma fold",
 )
+
+
+def test_batch_similarity_survives_missing_positional_identity() -> None:
+    record = {
+        "designs": 10, "distinct": 10, "pairwise": "not_compared", "compared_pairs": 0,
+        "uncompared_pairs": 45, "kmer_width": 5, "mean_similarity": 0.0, "max_similarity": 0.0,
+    }
+    page = _summary({"design_diversity": record}, "batch")
+    assert "Positional identity unavailable" in page
+    assert "Similarity of 5-residue windows (Jaccard), mean 0, maximum 0." in page
+    assert "none could be compared" not in page and "Identity groups" not in page
+
+
+def test_batch_diversity_reports_partial_coverage_and_exclusions() -> None:
+    record = {
+        "designs": 4, "unreadable_designs": 2, "distinct": 3, "pairwise": "measured",
+        "compared_pairs": 1, "uncompared_pairs": 5, "groups": 3, "largest_group": 2,
+        "kmer_width": 5, "mean_similarity": None, "max_similarity": None,
+    }
+    lines = _diversity_lines(record)
+    assert lines == [
+        "Batch diversity. Readable designs 4, distinct sequences 3.",
+        "Unreadable designs excluded from comparisons 2.",
+        "Positional identity measured for 1 of 6 pairs.",
+        "Identity groups 3, largest group 2.",
+    ]
+
+
+def test_batch_diversity_distinguishes_skipped_and_invalid_readings() -> None:
+    above_limit = {"designs": 201, "distinct": 200, "pairwise": "not_performed", "limit": 200}
+    assert _diversity_lines(above_limit)[1:] == [
+        "Pairwise comparisons skipped because the batch exceeded the limit of 200 designs."
+    ]
+    assert not _diversity_lines({"designs": 3, "distinct": True})
+    assert not _diversity_lines({"designs": 3, "distinct": 4})
+    for invalid in (None, False, "0", -1, 1.1, float("nan"), float("inf")):
+        lines = _diversity_lines({"designs": 2, "distinct": 2, "kmer_width": 5, "mean_similarity": invalid})
+        assert len(lines) == 1
 
 
 def _screen() -> dict[str, object]:

@@ -1,0 +1,232 @@
+def test_canagliflozin_control_requires_run_level_nomination_and_installation(tmp_path):
+    key = "canagliflozin_pbpk"
+
+    def choice(kind="ligand", example=None, installed=True):
+        row, = screen_selection.plan(tmp_path, kind, example=example, available={key: installed})
+        return row
+
+    assert not choice().applicable
+    (tmp_path / "canagliflozin_pbpk.json").write_text(json.dumps({"version": 1, "scenario": "oral_reference"}))
+    assert choice().recommended and "canagliflozin" in choice().reason
+    candidate = choice(example="another_ligand")
+    assert not candidate.applicable and "whole run" in candidate.reason
+    assert not choice(kind="protein").applicable
+    assert not choice(installed=False).recommended
+    (tmp_path / "canagliflozin_pbpk.json").write_text(json.dumps({"version": 1, "scenario": "another_drug"}))
+    assert not choice().applicable
+
+
+@pytest.mark.parametrize(
+    ("key", "file", "settings"),
+    [
+        ("vina_pose", "vina_poses.json", {"samples": {"foreign": {}}}),
+        ("prodigy_affinity", "prodigy_partners.json", {"binder_chains": ["X"], "target_chains": ["Y"]}),
+    ],
+)
+def test_prepared_manifests_require_matching_structure_inputs(finished, key, file, settings):
+    (finished / file).write_text(json.dumps(settings))
+    kind = "ligand" if key == "vina_pose" else "protein"
+    choices = screen_selection.plan(finished, kind, example="binder_0", available={key: True})
+    choice, = choices
+    assert not choice.applicable and not choice.recommended
+    assert screen_selection.select(choices, "all_installed") == (key,)
+
+
+def test_sequence_diversity_requires_two_resolved_chains(finished):
+    from rfproteina.disease import screen_physical
+
+    folder = finished / "inference_samples"
+    metrics = finished / "inference_metrics"
+    metrics.mkdir(exist_ok=True)
+    (metrics / "per_example_metrics.csv").write_text("example_id,chain_of_interest\nbinder_0,A\nbinder_1,A\n")
+    card = "data_poly\n_entity_poly.pdbx_strand_id A\n_entity_poly.pdbx_seq_one_letter_code_can {}\n"
+    for path in folder.glob("*_generated.cif"):
+        path.write_text(card.format("AA"))
+    available = {"sequence_diversity": True}
+    assert screen_selection.plan(finished, "protein", available=available)[0].recommended
+    assert not screen_selection.plan(finished, "protein", example="binder_0", available=available)[0].applicable
+    report = screen_physical.Structures(finished).measure("sequence_diversity")
+    assert report["cohort"]["distinct"] == 1 and report["cohort"]["compared_pairs"] == 1
+    (folder / "binder_1_generated.cif").write_text(card.format("AX"))
+    assert not screen_selection.plan(finished, "protein", available=available)[0].applicable
+
+
+def test_dili_installation_checks_its_own_assets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from rfproteina.disease import ligand_ames, ligand_dili
+
+    checked = []
+    installed = True
+    resources_valid = True
+
+    def verify():
+        checked.append(ligand_dili.ENDPOINT)
+        if not resources_valid:
+            raise ligand_dili.DiliError("trained_model_unavailable")
+
+    def unexpected():
+        pytest.fail("DILI discovery must not verify a different endpoint")
+
+    monkeypatch.setattr(screen_selection, "_modules", lambda *_names: installed)
+    monkeypatch.setattr(ligand_dili, "verified_assets", verify)
+    monkeypatch.setattr(ligand_ames, "verified_assets", unexpected)
+    key = ligand_dili.METHOD_ID
+    assert screen_selection.installations({key}) == {key: True}
+    resources_valid = False
+    assert screen_selection.installations({key}) == {key: False}
+    installed = False
+    assert screen_selection.installations({key}) == {key: False}
+    assert checked == ["DILI", "DILI"]
+
+
+def test_dili_is_optional_for_systemically_exposed_ligands(finished: Path) -> None:
+    from rfproteina.disease.ligand_dili import METHOD_ID
+
+    def choice(kind="ligand", example=None, installed=True):
+        result, = screen_selection.plan(finished, kind, example=example, available={METHOD_ID: installed})
+        return result
+
+    eligible = choice()
+    assert eligible.installed and eligible.applicable and not eligible.recommended
+    assert "systemically exposed" in eligible.reason and "explicitly" in eligible.reason
+    assert not choice("protein").applicable
+    assert not choice(example="binder_1").applicable
+    with pytest.raises(ValueError, match="Unavailable screening methods"):
+        screen_selection.select((choice(installed=False),), "explicit", (METHOD_ID,))
+    table = finished / "ligand_candidates.tsv"
+    table.write_text("candidate_id\tsmiles\nbinder_0\tCC[NH3+]\nbinder_1\tCCO.[Na+]\n")
+    charged = choice(example="binder_0")
+    assert charged.applicable and not charged.recommended and "charged form" in charged.reason
+    assert not choice(example="binder_1").applicable
+    table.unlink()
+    (finished / "ligand_smiles.txt").write_text("CCO\n")
+    assert choice().applicable and not choice(example="binder_0").applicable
+
+
+def test_selected_dili_is_candidate_scoped_and_does_not_start_other_admet_screens(finished, monkeypatch):
+    from rfproteina.disease import ligand_ames, ligand_dili, ligand_microsomal_clearance, ligand_solubility, screen
+
+    method_id = ligand_dili.METHOD_ID
+    calls = []
+
+    def predict(keys):
+        calls.append(keys)
+        scores = {"CCO": 0.0, "CCCO": 1.0}
+        return {"values": {key: scores[key] for key in keys}}
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Another ADMET-AI ensemble unexpectedly selected")
+
+    monkeypatch.setattr(ligand_dili, "_local_predictions", predict)
+    monkeypatch.setattr(ligand_ames, "screen_run", unexpected)
+    monkeypatch.setattr(ligand_microsomal_clearance, "screen_run", unexpected)
+    monkeypatch.setattr(ligand_solubility, "screen_run", lambda *_a, **_kw: None)
+    (finished / "ligand_candidates.tsv").write_text("candidate_id\tsmiles\nbinder_0\tCCO\nbinder_1\tCCCO\n")
+    old = screen.screen_generation(finished, binder_kind="ligand", target_id="")
+    assert method_id not in old and not calls
+    monkeypatch.setattr(ligand_solubility, "screen_run", unexpected)
+    new = screen.screen_generation(finished, binder_kind="ligand", target_id="", screen_methods=[method_id])
+    assert calls == [["CCO", "CCCO"]]
+    assert all(old[key] == new[key] for key in ("call", "hits", "states", "cuts"))
+    report = new[method_id]
+    assert report["status"] == "predicted"
+    assert [row["predicted_dili_probability"] for row in report["compounds"]] == [0.0, 1.0]
+    line = screen._measured_line("", "", new)
+    assert "drug-induced liver injury model scores for 2/2" in line and "no clinical risk estimate" in line
+
+    before = (finished / "screen.json").read_bytes()
+    candidates, _ = candidate_validation_plan((finished,), None)
+    candidate = next(c for c in candidates if c.example_id == "binder_0")
+    payload = {"directory": str(finished), "candidate_id": candidate.key, "methods": [method_id]}
+    result, = mcp_api.call_tool("run_selected_screens", payload)["results"]
+    assert result["status"] == "predicted" and calls[-1] == ["CCO"]
+    measurement = result["measurement"]
+    assert measurement["inputs"][0]["candidate_id"] == "binder_0"
+    assert (measurement["endpoint"], measurement["unit"]) == ("DILI", "probability")
+    assert measurement["compounds"][0]["predicted_dili_probability"] == 0.0
+    assert (finished / "screen.json").read_bytes() == before
+    monkeypatch.setattr(ligand_dili, "_local_predictions", lambda _keys: {"blocker": "provider_timeout"})
+    timed_out, = mcp_api.call_tool("run_selected_screens", payload)["results"]
+    assert timed_out["status"] == "untested" and timed_out["measurement"]["blocker"] == "provider_timeout"
+    assert "untested (provider_timeout)" in screen._measured_line("", "", {method_id: timed_out["measurement"]})
+
+
+def test_peptide_rbc_picker_checks_species_qc_modality_and_candidate_identity(finished, monkeypatch):
+    from rfproteina.disease import peptide_rbc
+
+    method = peptide_rbc.METHOD_ID
+    manifest = finished / peptide_rbc.MANIFEST
+    header = "\t".join(peptide_rbc.HEADER) + "\n"
+    monkeypatch.setattr(peptide_rbc, "screen_run", lambda *a, **k: pytest.fail("planning executed the reader"))
+
+    def choice(example=None, kind="peptide"):
+        item, = screen_selection.plan(finished, kind, example=example, available={method: True})
+        return item
+
+    assert not choice().applicable
+    manifest.write_text(header + _rbc_observation(), encoding="utf-8")
+    assert choice().recommended and choice("binder_0").recommended
+    assert not choice("binder_1").applicable and not choice(kind="protein").applicable
+    assert screen_selection.select((choice(),), "all_installed") == (method,)
+
+    def render(page):
+        assert f'value="{method}" data-recommended checked' in page
+        return {}
+
+    assert OptionPanel(render).choose_screens(finished, "peptide") == ()
+    manifest.write_text(header + _rbc_observation(species="rabbit"), encoding="utf-8")
+    assert choice().applicable and not choice().recommended
+    manifest.write_text(header + _rbc_observation() + _rbc_observation("binder_1", qc="failed"), encoding="utf-8")
+    assert choice().applicable and not choice().recommended and "1 of 2" in choice().reason
+    assert choice("binder_1").applicable and not choice("binder_1").recommended
+    manifest.write_text(header + _rbc_observation("unknown-candidate"), encoding="utf-8")
+    assert not choice().applicable and not choice("unknown-candidate").applicable
+
+
+def test_peptide_rbc_keeps_cli_and_mcp_supplemental_verdict_scope(finished, monkeypatch):
+    from rfproteina.disease import peptide_rbc, screen
+
+    method = peptide_rbc.METHOD_ID
+    (finished / "generation.json").write_text('{"binder_kind":"peptide"}', encoding="utf-8")
+    manifest = finished / peptide_rbc.MANIFEST
+    manifest.write_text(
+        "\t".join(peptide_rbc.HEADER) + "\n" + _rbc_observation() + _rbc_observation("binder_1", qc="failed"),
+        encoding="utf-8",
+    )
+    original = peptide_rbc.screen_run
+    calls = []
+
+    def measured(path, *, candidate=None, known_candidates=None):
+        calls.append((candidate, known_candidates))
+        return original(path, candidate=candidate, known_candidates=known_candidates)
+
+    monkeypatch.setattr(peptide_rbc, "screen_run", measured)
+    monkeypatch.setattr(screen, "_sample_measurements", lambda *a, **k: ([], [], []))
+    baseline = screen.screen_generation(finished, binder_kind="peptide", target_id="")
+    assert method not in baseline and not calls
+    verdict = screen.screen_generation(finished, binder_kind="peptide", target_id="", screen_methods=[method])
+    known = frozenset({"binder_0", "binder_1"})
+    assert calls == [(None, known)]
+    assert all(baseline[key] == verdict[key] for key in ("call", "hits", "states", "cuts"))
+    record = verdict[method]
+    assert record["status"] == "partial" and record["reported"] == record["human_reported"] == 1
+    assert record["input_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+    assert "1/2 observations reported, 1 human" in screen._measured_line("", "", verdict)
+
+    before = (finished / "screen.json").read_bytes()
+    candidates, _ = candidate_validation_plan((finished,), None)
+    keys = {candidate.example_id: candidate.key for candidate in candidates}
+
+    def run(name):
+        args = {"directory": str(finished), "candidate_id": keys[name], "methods": [method]}
+        result, = mcp_api.call_tool("run_selected_screens", args)["results"]
+        return result
+
+    supported = run("binder_0")
+    assert supported["status"] == "reported" and calls[-1] == ("binder_0", known)
+    assert supported["measurement"]["scope"] == "candidate"
+    record, = supported["measurement"]["observations"]
+    assert record["candidate_id"] == "binder_0" and record["hemolysis_percent"] == 0.0
+    refused = run("binder_1")
+    assert refused["status"] == "untested" and calls[-1] == ("binder_1", known)
+    assert refused["measurement"]["observations"][0]["blocker"] == "peptide_rbc_controls_failed"
+    assert (finished / "screen.json").read_bytes() == before

@@ -6762,7 +6762,7 @@ def _scientific_result_detail(
     outcome: dict, *, previous_inputs: bool = False, method_label: str = "", candidate_id: str | None = None,
 ) -> str:
     from rfproteina.disease import local_screens
-    from rfproteina.disease.catalogue_methods import BY_KEY
+    from rfproteina.disease.catalogue_methods import HISTORY_BY_KEY as BY_KEY
     from rfproteina.disease.screen_board import (
         COMPOUND_PREDICTION_READERS,
         candidate_decisions_html,
@@ -6858,7 +6858,18 @@ def _scientific_screen_panel(
     *, kind: str = "", submit_button: bool = True, scope_version: int | None = None, directory: Path | None = None,
     candidate_id: str | None = None, toxscan_request: dict | None = None,
 ) -> str:
+    from rfproteina.disease.catalogue_methods import HISTORY_BY_KEY
+    from rfproteina.disease.screen_retirement import RETIRED_METHOD_IDS
+
     outcomes = {row["id"]: row for row in results}
+    # A saved receipt may span both active and retired methods. Display the
+    # historical entries outside the selectable list and its installed counts.
+    archived = []
+    for key, outcome in outcomes.items():
+        if key in RETIRED_METHOD_IDS and key in HISTORY_BY_KEY and outcome.get("recorded_at"):
+            label = HISTORY_BY_KEY[key].label
+            detail = _scientific_result_detail(outcome, method_label=label, candidate_id=candidate_id)
+            archived.append(f"<h4>{_esc(label)}</h4>{detail}")
     groups: dict[str, list[str]] = {
         "Recommended": [], "Other applicable screens": [], "Installed but inapplicable": [], "Unavailable": [],
     }
@@ -6938,6 +6949,8 @@ def _scientific_screen_panel(
            f' formnovalidate{controls_disabled}>'
            'Run selected screens</button>' if submit_button else '')
         + '</section>'
+        + ('<section data-retired-screen-history><h3>Saved results from retired screens</h3>'
+           + "".join(archived) + '</section>' if archived else "")
         + (_immuscope_study_reference() if _canonical_kind(kind) in PROTEIN else "")
     )
 

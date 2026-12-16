@@ -1,12 +1,9 @@
 ﻿#!/usr/bin/env python
 """Run the pose, interaction and ligand-safety screens from the command line.
 
-These are the screens worker D added: PoseBusters plus RDKit pose validation,
-a native (or ProLIF) interaction fingerprint, Fnat against a reference complex,
-the ChEMBL measured-nM safety panel, the local BayeshERG classifier, and a reader
-for completed OpenFE relative binding free-energy results. The TI command
-analyses archived alchemlyb derivatives for one stage. The pmx-bar command
-verifies a completed switching-work report. Each command prints JSON.
+The commands cover pose validation, geometric interaction fingerprints, Fnat,
+ChEMBL measurements, BayeshERG and completed OpenFE or alchemlyb results.
+Each command prints JSON.
 
 Nothing here downloads a model or needs a key. ``safety`` is the only subcommand
 that touches the network, and only to read ChEMBL's free REST API.
@@ -50,10 +47,8 @@ def _pose(args: argparse.Namespace) -> int:
 def _ifp(args: argparse.Namespace) -> int:
     try:
         mol = pose_validation.read_ligand(args.ligand)
-        measure = interactions.prolif_fingerprint if args.engine == "prolif" else interactions.native_fingerprint
-        fingerprint = measure(Path(args.protein), mol)
-    except (interactions.StructureUnreadableError, interactions.ProLIFUnavailableError,
-            pose_validation.PoseUnreadableError, OSError, ValueError) as error:
+        fingerprint = interactions.native_fingerprint(Path(args.protein), mol)
+    except (interactions.StructureUnreadableError, pose_validation.PoseUnreadableError, OSError, ValueError) as error:
         return _print({"error": str(error)}) or 2
     return _print({"measured": fingerprint.as_record(), "verdicts": interactions.native_verdicts(fingerprint)})
 
@@ -108,17 +103,6 @@ def _ti(args: argparse.Namespace) -> int:
     return _print(record)
 
 
-def _pmx_bar(args: argparse.Namespace) -> int:
-    from rfproteina.disease.pmx_results import read_pmx_bar
-
-    try:
-        record = read_pmx_bar(args.report, args.forward, args.reverse)
-    except (OSError, ValueError) as error:
-        _print({"method": "pmx_completed_bar", "state": "untested", "reason": str(error)})
-        return 2
-    return _print(record)
-
-
 def _spyrmsd(args: argparse.Namespace) -> int:
     from rfproteina.disease.spyrmsd_pose import measure
 
@@ -127,24 +111,9 @@ def _spyrmsd(args: argparse.Namespace) -> int:
     return 0 if result["status"] == "reported" else 2
 
 
-def _vina(args: argparse.Namespace) -> int:
-    from rfproteina.disease.screen import _cif_text
-    from rfproteina.disease.vina_pose import RunPoses, corpus_provenance
-
-    row = RunPoses.read(args.manifest).score(args.sample, _cif_text(args.structure))
-    _print({**row, "corpus_provenance": corpus_provenance()})
-    return 0 if row["status"] == "scored" else 2
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-
-    vina = sub.add_parser("vina", help="score one supplied small-molecule pose against its verified rigid receptor")
-    vina.add_argument("structure", type=Path, help="finished mmCIF, optionally gzip or zstd compressed")
-    vina.add_argument("--manifest", type=Path, required=True, help="vina_poses.json with prepared inputs and box")
-    vina.add_argument("--sample", required=True, help="exact sample ID in the manifest")
-    vina.set_defaults(run=_vina)
 
     redock = sub.add_parser("spyrmsd", help="measure symmetry-corrected RMSD for matched redocking controls")
     redock.add_argument("directory", type=Path, help="directory containing spyrmsd_controls.json and its ligand files")
@@ -162,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
     ifp = sub.add_parser("ifp", help="interaction fingerprint of one ligand pose against a protein")
     ifp.add_argument("protein", help="protein PDB/CIF")
     ifp.add_argument("ligand", help="ligand SDF or MOL with 3D coordinates")
-    ifp.add_argument("--engine", choices=("native", "prolif"), default="native")
+    ifp.add_argument("--engine", choices=("native",), default="native")
     ifp.set_defaults(run=_ifp)
 
     fnat = sub.add_parser("fnat", help="Fnat of a model complex against a reference")
@@ -193,12 +162,6 @@ def main(argv: list[str] | None = None) -> int:
     ti.add_argument("--states", nargs="+", type=float, required=True, help="increasing lambda schedule from the study")
     ti.add_argument("--discard-before", type=float, help="optional time cut in the source table's time units")
     ti.set_defaults(run=_ti)
-
-    pmx = sub.add_parser("pmx-bar", help="verify a published pmx BAR estimate against integrated work")
-    pmx.add_argument("report", type=Path, help="pmx results.txt with original trajectory lists")
-    pmx.add_argument("forward", type=Path, help="forward integrated-work file")
-    pmx.add_argument("reverse", type=Path, help="reverse integrated-work file in pmx's sign convention")
-    pmx.set_defaults(run=_pmx_bar)
 
     args = parser.parse_args(argv)
     return int(args.run(args) or 0)

@@ -5,7 +5,14 @@ import json
 import jsonschema
 import pytest
 
-from rfproteina.disease import catalogue_history, local_screens, mcp_api, screen_decisions, screen_panel
+from rfproteina.disease import (
+    catalogue_history,
+    local_screen_readings,
+    local_screens,
+    mcp_api,
+    screen_decisions,
+    screen_panel,
+)
 from tests.helpers.disease import load_mcp_server
 
 METHOD = "lilly_medchem_rules"
@@ -79,6 +86,97 @@ def test_measurement_only_methods_explain_the_missing_rule(key, values, reason):
     report["samples"][0].update(method=key, values=values)
     decision, = screen_decisions.evaluate(key, report)
     assert decision["decision"] == "undecided" and reason in decision["reason"]
+
+
+@pytest.mark.parametrize("value", [0, 4.86, 7.0, 11.35, 14])
+def test_picalculax_measurements_remain_undecided_and_replay_only_the_same_value(value):
+    key = "picalculax"
+    provider = local_screens.BY_KEY[key]
+    report = _outcome()["measurement"]
+    report.update(method=key, revision=provider.revision, model=provider.model)
+    report["samples"][0].update(method=key, values={"isoelectric_point": value})
+    rows = screen_decisions.evaluate(key, report)
+    row, = rows
+    assert row["endpoint"] == "isoelectric_point" and row["basis"] == "none" and row["decision"] == "undecided"
+    assert f"Predicted pI {value} " in row["reason"] and "unmodified" in row["reason"]
+    assert screen_decisions.replay(key, report, rows) == rows
+    report["samples"][0]["values"]["isoelectric_point"] = 6.0
+    assert not screen_decisions.replay(key, report, rows)
+    for invalid in (-1, 15, 21, 42, -42, True, float("nan"), "4.86", None):
+        report["samples"][0]["values"]["isoelectric_point"] = invalid
+        assert not screen_decisions.evaluate(key, report)
+
+
+@pytest.mark.parametrize(("score", "expected"), [
+    (0, "fail"), (0.49999999999999994, "fail"), (0.5, "undecided"), (0.5000000000000001, "pass"), (1, "pass"),
+])
+def test_aiki_sol_checks_only_the_verified_marginal_head(tmp_path, score, expected):
+    key = "aiki_sol"
+    provider = local_screens.BY_KEY[key]
+    report = _outcome()["measurement"]
+    report.update(method=key, revision=provider.revision, model=provider.model,
+                  assets_sha256="f67fde5a676ee845cb74dd77de3bad8791906bf113e9c9766ca56d6124cef428")
+    # The five protocol-specific scores can all disagree with the marginal head.
+    values = dict.fromkeys(provider.fields, 0.0 if score > 0.5 else 1.0)
+    values["marginal"] = score
+    report["samples"][0].update(method=key, values=values)
+    rows = screen_decisions.evaluate(key, report)
+    row, = rows
+    assert row["endpoint"] == "aiki_sol_marginal" and row["decision"] == expected
+    assert row["basis"] == ("none" if score == 0.5 else "approved")
+    assert f"probability {score} " in screen_decisions.display_reason(key, row)
+    assert screen_decisions.replay(key, report, rows, example="first") == rows
+    assert not screen_decisions.replay(key, report, rows, example="other")
+    outcome = {"id": key, "status": "reported", "measurement": report, "candidate_decisions": rows}
+    catalogue_history.save(tmp_path, None, [outcome])
+    saved, = catalogue_history.latest(tmp_path, None)
+    assert saved["candidate_decisions"] == rows
+    doc = _cli_record(outcome)
+    selection = mcp_api._method_selection_view(doc["method_selection"], doc)
+    assert selection["candidate_decisions"][key] == rows
+    assert selection["prepared_measurements"][key]["samples"][0]["values"] == values
+    values["6000g"] = 0.25
+    assert not screen_decisions.replay(key, report, rows)
+    assert screen_decisions.evaluate(key, report)[0]["decision"] == expected
+    for invalid in (None, float("nan"), True, "0.7", -0.1, 1.1):
+        values["marginal"] = invalid
+        assert not screen_decisions.evaluate(key, report)
+    values["marginal"] = score
+    del values["6000g"]
+    assert not screen_decisions.evaluate(key, report)
+
+
+def test_display_preserves_the_side_of_the_model_boundary():
+    scores = [0.49999999999999994, 0.5, 0.5000000000000001]
+    lines = list(local_screen_readings.fields("metapredict", {"length": 3, "disorder": scores}))
+    assert "Disorder at residues 1-3 = 0.49999999999999994, 0.5, 0.5000000000000001" in lines
+    for score in scores:
+        values = dict.fromkeys(local_screens.BY_KEY["aiki_sol"].fields, score)
+        assert f"marginal = {score}" in local_screen_readings.fields("aiki_sol", values)
+
+
+def test_metapredict_v3_measures_complete_profiles_and_counts_the_exact_boundary():
+    key = "metapredict"
+    provider = local_screens.BY_KEY[key]
+    report = _outcome()["measurement"]
+    report.update(method=key, revision=provider.revision, model=provider.model)
+    profile = [0.0, 0.49999999999999994, 0.5, 1.0]
+    report["assets_sha256"] = "267d32f4768744c5f1833172de6d636c744e9397ac3080adfce8dd2052a58475"
+    report["samples"][0].update(method=key, values={"length": 4, "disorder": profile})
+    rows = screen_decisions.evaluate(key, report)
+    row, = rows
+    assert row["endpoint"] == "metapredict_disorder_flag" and row["decision"] == "fail" and row["basis"] == "approved"
+    assert "2 of 4" in row["reason"] and "50.00%" in row["reason"]
+    assert "SHA-256" not in screen_decisions.display_reason(key, row)
+    assert screen_decisions.replay(key, report, rows) == rows
+    profile.reverse()
+    assert not screen_decisions.replay(key, report, rows)
+    profile[:] = [0.0, 0.1, 0.2, 0.49999999999999994]
+    assert screen_decisions.evaluate(key, report)[0]["decision"] == "pass"
+    profile[3] = 0.5
+    assert screen_decisions.evaluate(key, report)[0]["decision"] == "fail"
+    profile.pop()
+    assert not screen_decisions.evaluate(key, report)
 
 
 def test_carcpnu_preserves_continuous_organ_scores_without_using_per_seed_threshold():

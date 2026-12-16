@@ -196,6 +196,11 @@ def prepare(directory: Path, candidate: str | None = None) -> Plan:
     raw, error = read_manifest(directory)
     if raw is None:
         return Plan(blocker=error or "httk_manifest_unreadable")
+    return prepare_manifest(directory, raw, candidate)
+
+
+def prepare_manifest(directory: Path, raw: bytes, candidate: str | None, *, whole_table: bool = False) -> Plan:
+    """Bind a bounded manifest to the current nominations and pinned identity index."""
     digest = hashlib.sha256(raw).hexdigest()
     try:
         members = _associations(raw)
@@ -211,6 +216,9 @@ def prepare(directory: Path, candidate: str | None = None) -> Plan:
             "httk_named_nominations_required" if scope != "candidate_table" else "httk_invalid_ligand"
         )
         return Plan(manifest_sha256=digest, blocker=reason)
+    if whole_table and (len(rows) != len(members) or any(len(row) != 2 for row in rows)
+                        or {r[0] for r in rows} != {m.name for m in members}):
+        return Plan(manifest_sha256=digest, blocker="httk_ambiguous_ligand")
     try:
         bound = _identify(members, rows)
     except (ImportError, OSError):

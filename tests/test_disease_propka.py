@@ -101,14 +101,36 @@ def test_predicted_and_model_pka_remain_distinct_by_structure_and_site(prepared,
 
 @pytest.mark.parametrize("warning", [False, True])
 def test_warnings_or_unscored_groups_keep_reported_values_without_inventing_numbers(prepared, monkeypatch, warning):
+    from rfproteina.disease.screen_board import _propka_lines
+
     scored = _group()
     groups = [scored] if warning else [scored, _ligand(pka=None, model_pka=None)]
     monkeypatch.setattr(propka, "_predict", lambda _plan: {"groups": groups, "incomplete_input": warning})
     result = propka.screen_run(prepared)
     assert result["status"] == "partial" and scored in result["groups"]
+    assert "disulfide" not in " ".join(_propka_lines(result))
     if not warning:
         (withheld,) = [row for row in result["groups"] if row["kind"] == "ligand"]
         assert withheld["pka"] is None and withheld["model_pka"] is None
+
+
+@pytest.mark.parametrize("warning", [True, False])
+@pytest.mark.parametrize("unscored", [True, False])
+def test_summary_distinguishes_warnings_from_unscored_groups(prepared, monkeypatch, warning, unscored):
+    from rfproteina.disease.screen_board import _propka_lines
+
+    groups = [_group(pka=0.0)]
+    if unscored:
+        groups.append(_group(residue_number=8, residue_name="CYS", atom_name="SG",
+                             group_type="CYS", pka=None, model_pka=None))
+    monkeypatch.setattr(propka, "_predict", lambda _plan: {"groups": groups, "incomplete_input": warning})
+    report = propka.screen_run(prepared)
+    assert report["status"] == ("partial" if warning or unscored else "complete")
+    summary = " ".join(_propka_lines(report))
+    assert f"1 of {len(groups)} reported groups" in summary and "estimated pKa of 0.00" in summary
+    assert ("issued a warning or" in summary) is warning
+    assert ("Unscored groups" in summary) is unscored
+    assert "99.99" not in summary and "interaction-atom coverage" not in summary
 
 
 @pytest.mark.parametrize(
@@ -226,12 +248,14 @@ def test_missing_terminal_atoms_leave_the_result_partial(prepared, monkeypatch):
 
     _manifest(prepared, assay_ph=0)
     available = {propka.METHOD_ID: True}
-    (complete,) = screen_selection.plan(prepared, "protein", available=available)
-    assert complete.recommended and "assay pH is 0" in complete.reason
+    assert screen_selection.plan(prepared, "protein", available=available) == ()
+    complete = propka.prepare(prepared, None)
+    assert not complete.incomplete_termini and complete.assay_ph == 0
     data = b"".join(line for line in _pdb().splitlines(keepends=True) if line[12:16].strip() != b"OXT")
     (prepared / "input.pdb").write_bytes(data)
-    (incomplete,) = screen_selection.plan(prepared, "protein", available=available)
-    assert incomplete.applicable and not incomplete.recommended and "termini" in incomplete.reason
+    assert screen_selection.plan(prepared, "protein", available=available) == ()
+    incomplete = propka.prepare(prepared, None)
+    assert incomplete.incomplete_termini and incomplete.assay_ph == 0
     monkeypatch.setattr(propka, "_predict", lambda _plan: {"groups": [_group()], "incomplete_input": False})
     assert propka.screen_run(prepared)["status"] == "partial"
 
@@ -295,12 +319,24 @@ def test_saved_view_checks_provenance_and_distinguishes_incomplete_status(prepar
         assert projected["groups"] == []
 
 
-def test_standalone_keeps_selected_candidate_and_pka_scale(prepared, monkeypatch, capsys):
+def test_retired_command_rejects_candidates_and_preserves_archived_scale(prepared, monkeypatch, capsys):
+    from rfproteina.disease import mcp_api, screen_assays, screen_decisions
     from scripts import screen_extras
 
     _manifest(prepared, candidate_id="target_a")
+    monkeypatch.setattr(propka, "_predict", _forbidden)
+    with pytest.raises(SystemExit) as stopped:
+        screen_extras.main(["propka", str(prepared), "--candidate", "target_a"])
+    assert stopped.value.code == 2 and "was retired" in capsys.readouterr().err
+    assert screen_assays.safe_measure(prepared, "propka", "target_a") == {
+        "method": "propka", "status": "untested", "blocker": "retired_no_signal",
+    }
     monkeypatch.setattr(propka, "_predict", lambda _plan: {"groups": [_group()], "incomplete_input": False})
-    assert screen_extras.main(["propka", str(prepared), "--candidate", "target_a"]) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result == propka.screen_run(prepared, candidate="target_a")
-    assert result["groups"][0]["pka"] == 5.07
+    result = propka.screen_run(prepared, candidate="target_a")
+    saved = {"method_selection": {"prepared_measurements": {"propka": result}}}
+    view = mcp_api._verdict(saved, include_record=True)
+    for item in (saved, view, view["record"]):
+        report = screen_decisions.cli_measurement(item, "propka")
+        assert report["candidate_id"] == "target_a"
+        assert report["groups"][0]["pka"] == 5.07
+        assert report["status"] == result["status"]

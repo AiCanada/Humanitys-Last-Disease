@@ -412,8 +412,9 @@ _METHODS = {
             "bonds to assign a shape to each readable amino acid."
         ),
         significance=(
-            "The totals combine all chains in the first model. If one file includes an extra chain, its "
-            "total can change even when the chains the two files share have exactly the same shape."
+            "The totals combine all chains in the first model. The separate file check requires a DSSP row "
+            "for each observed amino acid position. Unassigned rows count as present. Empty tables and "
+            "ambiguous numbering give no verdict. The check sets no target for any shape."
         ),
     ),
     "usalign": Evidence(
@@ -582,7 +583,8 @@ _METHODS = {
         "energy gap, in kcal/mol, from the lowest-energy shape it found. The search has a four-minute limit "
         "and excludes changes of chemical identity. There is no measured rate here for how often it finds a "
         "shape seen in an experiment.",
-        "The rows show different shapes of this one molecule. A gap of zero marks the lowest calculated "
+        "The rows describe shapes of this one molecule and can repeat. Counts and energies are measurements only. "
+        "A gap of zero marks the lowest calculated "
         "energy the search found. Two gaps close to zero mean the calculation puts those shapes close "
         "together in energy, even if their drawings look different.",
         "https://crest-lab.github.io/crest-docs/page/documentation/keywords.html",
@@ -1696,8 +1698,8 @@ _group(
     "unresolved if more than one component could be the molecule.",
     "The main number is the mass in daltons listed in the file, if that value is usable. If only the "
     "formula is usable, the screen adds up the average atomic weights. When both are usable, the "
-    "calculated mass appears separately. Agreement passes the file consistency check and disagreement "
-    "fails it. A single weight leaves that comparison undecided.",
+    "calculated mass appears separately. Agreement passes the file consistency check. At an exact rounding "
+    "midpoint either adjacent value passes. Other differences fail. A single weight leaves the comparison undecided.",
     "A mismatch can be the first sign that the file names a different compound from the one being studied. It can "
     "also come from rounding or the atomic weights used. The formula helps tell those cases apart.",
     source="https://www.wwpdb.org/data/ccd",
@@ -1893,8 +1895,8 @@ _group(
     "2026.3.1 collection covers 9,365 interactions, 1,477 targets and 4,891 compounds. The search shows up to five "
     "relatives at similarity 0.4 or higher and up to six hits per family class. Those limits describe coverage.",
     "The concentration belongs to the compound and protein named in that study. A withdrawal flag of "
-    "true means a source reported that the drug was withdrawn. The flag gives no reason. A false flag "
-    "can mean the source said no or left the entry blank.",
+    "true means a source reported that the drug was withdrawn. The flag gives no reason. For both approval "
+    "and withdrawal, false can mean the source said no or left the entry blank. A blank supplies no verdict.",
     "A study on a related drug can suggest a possible explanation for an unexpected result. How much weight it "
     "deserves depends on which drug the researchers actually tested and what they measured.",
     source="https://www.guidetopharmacology.org/about.jsp",

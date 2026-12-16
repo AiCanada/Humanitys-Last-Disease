@@ -157,6 +157,11 @@ AtomWorks is installed from the project metadata. The base package runs generati
 default metrics. There are two CUDA extras; pick the one that matches your driver, because it selects the
 TMol and cuEquivariance operator wheels (``tmol-ops-cu12`` or ``tmol-ops-cu13``).
 
+The extras below include shared libraries and tools for reproducing older reports.
+Installing them does not restore retired standalone screens to the picker.
+For example, DeepSP, DeepViscosity and ProLIF remain available as dependencies
+after their standalone reviews were retired.
+
 .. list-table::
    :header-rows: 1
    :widths: 24 76

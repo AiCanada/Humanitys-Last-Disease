@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 from urllib.request import urlopen
 
-from rfproteina.disease.local_screens import BY_KEY, LocalScreen
+from rfproteina.disease.local_screens import BY_KEY, SCREENS, LocalScreen
 
 PACKAGES = {
     "bbbscope": ("3.11.15", "rdkit==2025.9.5 numpy==1.26.4 scikit-learn==1.8.0 scipy==1.17.1 pandas==3.0.5 "
@@ -111,5 +111,5 @@ def install(screen: LocalScreen) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("method", choices=sorted(set(PACKAGES) & BY_KEY.keys()))
+    parser.add_argument("method", choices=sorted(screen.key for screen in SCREENS if screen.key in PACKAGES))
     install(BY_KEY[parser.parse_args().method])
