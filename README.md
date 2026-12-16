@@ -48,7 +48,7 @@ Each structure is then ranked by LLM/Bot for Binding
 
 **Choosing screens for a finished candidate.** The picker recommends installed methods using the candidate’s inputs, the available model assets and the expected workload. Choose individual methods or select all installed screens. The results give a reason for each skipped method. MCP clients can inspect recommendations and catalogue citations with `plan_screening`, then use `run_selected_screens` with `save_history` to keep a receipt. `read_screening_history` reopens the latest saved result for each catalogue method, including CellGemma’s control and checkpoint provenance. [Screen selection guide](docs/reference/screen-inputs.md#choose-scientific-screens-for-a-finished-candidate) · [MCP tools](reports/01-mcp-integration-layer.md#mcp-tools)
 
-The picker lists **79 active screens**. The latest review retired 24 standalone screens, bringing the total retired to 33. [Review the complete retirement list and archived results](Screening%20No%20Signal/README.md).
+The picker lists **79 active screens**. Of the [33 retired standalone screens](src/rfproteina/disease/screen_retirement.py), 24 were retired in the latest review.
 
 **Viewing structures.** Results open in **Ribbons** mode. Magenta ribbons show helices, blue arrows show sheet strands and thin gray tubes show coils. Use **Ribbons and atoms** or **Atoms** for a closer look. Choose **Structure role** to distinguish partners, or use **Full screen** to enlarge one view. The preview also has a **Show protein ribbons** checkbox.
 
@@ -141,13 +141,13 @@ the [installation guide](docs/installation.rst) lists setup routes, and
 
 | Tool | Version | Licence | Role in the screens |
 | --- | --- | --- | --- |
-| [ANARCII](https://github.com/oxpig/ANARCII) | 2.0.8 | BSD-3-Clause | Shared IMGT numbering for antibody tools. The [standalone screen is retired](Screening%20No%20Signal/anarcii/README.md). |
+| [ANARCII](https://github.com/oxpig/ANARCII) | 2.0.8 | BSD-3-Clause | Shared IMGT numbering for antibody tools. The standalone screen is retired. |
 | [DeepSP](https://github.com/Lailabcode/DeepSP) | published weights | MIT | Retired standalone screen with 30 sequence-derived spatial aggregation and charge descriptors |
 | [DeepViscosity](https://github.com/Lailabcode/DeepViscosity) | 102-model ensemble | MIT | Retired standalone screen for viscosity class at 150 mg/mL (≤ 20 cP or > 20 cP) |
 | [CrossAbSense](https://huggingface.co/SimonCrouzet/CrossAbSense) | v0.9 | Apache-2.0 for CrossAbSense code and heads | HIC, polyreactivity, AC-SINS, Tm2 and titer oracles. The external encoders and GDPa1 training data have separate terms below. |
 | [CellGemma E4B (Google DeepMind)](https://huggingface.co/google/cellgemma-e4b) | checkpoint `6212145` | [Apache-2.0](https://gemma.ai/resources/apache-2/) (model weights) | Predicts which genes respond more or less than the selected dataset's average response to a perturbation |
 | [promb](https://github.com/MSDLLCPapers/promb) | 1.0.2 | MIT | the OASis 9-mer peptide set behind the humanness score |
-| [AbLang-2](https://github.com/oxpig/AbLang2) | 0.2.1 | BSD-3-Clause | Retired antibody pseudo-log-likelihood screen. [Archive](Screening%20No%20Signal/ablang2/) |
+| [AbLang-2](https://github.com/oxpig/AbLang2) | 0.2.1 | BSD-3-Clause | Retired antibody pseudo-log-likelihood screen. |
 | [MHCflurry](https://github.com/openvax/mhcflurry) | 2.3.30 | Apache-2.0 | MHC class I presentation; own venv at `DATA_PATH/mhcflurry` |
 | [DockQ](https://github.com/bjornwallner/DockQ) | 2.1.3 | MIT | interface quality against a reference; own venv at `DATA_PATH/dockq` |
 | [ProLIF](https://github.com/chemosim-lab/ProLIF) | 2.1.0 | Apache-2.0 | Typed protein–ligand interaction fingerprints. The standalone review is retired. |

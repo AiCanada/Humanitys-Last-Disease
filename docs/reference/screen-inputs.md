@@ -1,6 +1,6 @@
 # Screen inputs
 
-The [picker](#choose-scientific-screens-for-a-finished-candidate) lists 79 active screens. The [retirement record](../../Screening%20No%20Signal/README.md) lists the 33 standalone screens excluded from new runs. Their archived results retain their original measurements and decisions. The historical input examples below describe earlier versions.
+The [picker](#choose-scientific-screens-for-a-finished-candidate) lists 79 active screens. New runs exclude [33 retired standalone screens](../../src/rfproteina/disease/screen_retirement.py). Their saved results retain their original measurements and decisions. The historical input examples below describe earlier versions.
 
 The disease panel (`human`) screens a finished design against a set of liability axes and
 writes the verdict to `screen.json` beside the designs. Most of those axes read a file
@@ -67,7 +67,7 @@ axis with no input stays `untested`, and a bar with an untested axis never clear
 - [PROPKA structure-dependent pKa](#propka-structure-dependent-pka)
 - [MetFrag measured spectrum comparison](#metfrag-measured-spectrum-comparison)
 - [Therapeutic Nanobody Profiler](#therapeutic-nanobody-profiler)
-- [Other retired screens and preserved results](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review)
+- [Retired screen IDs](../../src/rfproteina/disease/screen_retirement.py)
 
 ```{important}
 These axes are **not** [pass criteria](metrics.md#pass-criteria). They have no YAML config,
@@ -1026,7 +1026,7 @@ and both sets of results.
 
 ## Small-molecule drug-induced liver injury
 
-The standalone DILI screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone DILI screen is retired.
 The original receipt for `PMF_01_04450` recorded 0.32858192920684814.
 That example passed the prediction availability check only. All 992
 recommended cases returned scores. The other 35 drawings were excluded
@@ -1147,7 +1147,7 @@ and leaves the overall run verdict unchanged.
 
 ## Therapeutic peptide red-cell assay evidence
 
-The standalone reader is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone reader is retired.
 Saved measurements retain their provenance. Of 220 archived picker checks, six lacked supplied evidence
 and 214 had an inapplicable input type. No check produced a candidate verdict.
 The three values in the [earlier review](../../reports/screening-signals-batches-01-08.md)
@@ -1413,7 +1413,7 @@ reading.
 
 ## PROPKA structure-dependent pKa
 
-The standalone PROPKA screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone PROPKA screen is retired.
 Existing reports keep their measurements and original
 statuses. A partial report gives no pass or fail verdict on the structure.
 
@@ -1619,7 +1619,7 @@ original local record to verify a decision again.
 
 ## MetFrag measured spectrum comparison
 
-**Archived reference.** MetFrag is retired from new screens. This section describes legacy inputs and saved results only. [Retirement record](../../Screening%20No%20Signal/metfrag/).
+**Archived reference.** MetFrag is retired from new screens. This section describes legacy inputs and saved results only.
 
 The retired MetFrag screen compared nominated compounds with one measured
 tandem mass spectrum. Its input represented one positive-mode precursor with
@@ -1689,7 +1689,7 @@ A candidate outside the precursor mass window is
 
 ## OpenAntigens human target evidence
 
-The standalone lookup is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone lookup is retired.
 The [archived lookup](../../reports/screening-signals-batches-01-08.md)
 reproduced five source flags. A deliberately invalid value was rejected in a
 separate software test. Neither result gives a verdict for a structure.
@@ -1734,7 +1734,7 @@ The panel saved the lookup in `screen.json` under
 
 ## P2Rank receptor pockets
 
-The standalone P2Rank screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone P2Rank screen is retired.
 All ligands in an archived run share the same receptor map.
 Neither a candidate selection nor an ID added to a saved report gives that
 ligand a verdict. The archived reference comparisons stay unscored.
@@ -1776,7 +1776,7 @@ header-only report records `complete` with an empty pocket list.
 
 ## AutoDock Vina fixed-pose score
 
-The standalone `vina_pose` screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone `vina_pose` screen is retired.
 
 <details>
 <summary>Archived inputs and report fields</summary>
@@ -1850,7 +1850,7 @@ stayed untested. Neither the control nor the untested entries count as failures.
 
 ## CellProfiler chromogenic tissue and chip imaging
 
-The standalone `cellprofiler` screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone `cellprofiler` screen is retired.
 
 <details>
 <summary>Archived inputs and report fields</summary>
@@ -1954,7 +1954,7 @@ field. Neither check supplies a pass or fail example for a generated structure.
 
 ## Canagliflozin gut, liver and kidney reference control
 
-The standalone control is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone control is retired.
 Both archived reports retain their selection records. The 12 summary values and time profiles
 matched with and without the ten drawings. The picker excluded the folder
 without a nomination and all 20 individual checks of the same ten drawings.
@@ -2012,7 +2012,7 @@ model development. The model and isolated Linux solver occupied 223 MB of disk
 
 ## PK-Sim human organ exposure
 
-The standalone `pksim` screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone `pksim` screen is retired.
 
 <details>
 <summary>Archived inputs and report fields</summary>
@@ -2571,7 +2571,7 @@ pair. The saved report retains both full file hashes.
 
 ## PRODIGY protein-pair affinity
 
-The standalone `prodigy_affinity` screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone `prodigy_affinity` screen is retired.
 
 <details>
 <summary>Archived inputs and report fields</summary>
@@ -2629,7 +2629,7 @@ returned 142.8 nM at 25 °C. The authors measured 0.667 nM by surface plasmon re
 
 ## Therapeutic Nanobody Profiler
 
-**Archived reference.** Therapeutic Nanobody Profiler is retired from new screens. This section describes legacy inputs and saved results only. [Retirement record](../../Screening%20No%20Signal/tnp_profile/).
+**Archived reference.** Therapeutic Nanobody Profiler is retired from new screens. This section describes legacy inputs and saved results only.
 
 The former profiler used an explicitly nominated VHH domain. The archived
 `tnp_domains.json` manifest beside `inference_samples/` recorded the mmCIF
@@ -3440,7 +3440,7 @@ the magnitude used for comparison when it can be represented as a finite number.
 
 ### Human Protein Atlas comparison groups
 
-The standalone Human Protein Atlas plasma abundance screen (`hpa`) is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone Human Protein Atlas plasma abundance screen (`hpa`) is retired.
 The separate `plasma_fold` screen
 and the `plasma_abundance` target lookup retain their existing settings.
 
@@ -4117,7 +4117,7 @@ the pairwise block is left out with `pairwise: not_performed` and the bound unde
 
 ### Sequence diversity archived batches
 
-The standalone `sequence_diversity` screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone `sequence_diversity` screen is retired.
 The shared diversity report and saved
 measurements stay available. No individual structure receives a verdict.
 
@@ -4458,11 +4458,11 @@ or peptide chain has a value on the Kyte–Doolittle scale. The score is a resid
 average. Both high and low values are reportable. Partial cohorts and chains
 with annotated modifications can be selected manually. [Kyte and Doolittle](https://pubmed.ncbi.nlm.nih.gov/7108955/)
 
-**Instability index** is retired and remains visible only in historical records. [Retirement record](../../Screening%20No%20Signal/instability/)
+**Instability index** is retired and remains visible only in historical records.
 
 The shared [design diversity report](#design-diversity) still gives batch measurements.
 The [standalone sequence diversity screen](#sequence-diversity-archived-batches),
-[P-SEA](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review), [AGGRESCAN sequence score](../../Screening%20No%20Signal/aggrescan/)
+P-SEA, AGGRESCAN sequence score
 and [Aggrescan3D review](#aggrescan3d-archived-example) are retired.
 The structure viewer still uses P-SEA for secondary structure estimates.
 
@@ -4610,7 +4610,7 @@ The main screen keeps its required verdict criteria.
 
 ### Archived ExtraTrees BSEP similarities
 
-The standalone BindingDB ExtraTrees regressor is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone BindingDB ExtraTrees regressor is retired.
 The saved comparisons were recommended individually and together. They recorded
 count Tanimoto similarities of 0.60 for `med_14` and 0.36 for aspirin
 (`med_02`) against 440 stored fingerprints. The 0.4 boundary describes
@@ -4619,7 +4619,7 @@ its own comparison.
 
 ### Archived GtoPdb identifier counts
 
-The standalone GtoPdb screen is [retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone GtoPdb screen is retired.
 Both saved drawings were recommended individually and together. Of the
 9,365 reference rows, three matched the exact identifier for aspirin
 (`med_02`) and none matched `med_05`. Keep both counts undecided. A zero
@@ -4629,7 +4629,7 @@ or activity. Preserve the earlier aspirin similarity as a separate result.
 ### DeepSP and DeepViscosity archived examples
 
 The standalone DeepSP (`deepsp`) and DeepViscosity (`deepviscosity`) readers are
-[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+retired.
 The [DeepSP table](https://github.com/Lailabcode/DeepSP/blob/86cd81dc22f003ff6dc0b0739f9a8c1a9727c953/DeepSP_descriptors_anarci2.csv)
 contains 30 descriptors per input. The [DeepViscosity notebook](https://github.com/Lailabcode/DeepViscosity/blob/bf7a500da445b93c7f2546a3fa62062ac10e4fc0/DeepViscosity_Predictor.ipynb)
 uses those descriptors to report a probability and a low or high model flag.
@@ -4639,7 +4639,7 @@ archived examples undecided.
 ### Aggrescan3D archived example
 
 The standalone `aggrescan3d` review is
-[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+retired.
 The [supplied-solubility reader](#solubility-and-aggregation) stays available.
 
 The external Aggrescan3D 1.0.2 static report for
@@ -4657,7 +4657,7 @@ a different scale.
 ### Antibody chemistry archived example
 
 The standalone review (`antibody_chemistry`) is
-[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+retired.
 The shared numbering tools and archived observations
 stay available.
 
@@ -4675,7 +4675,7 @@ control could not be numbered. It contributes no measurement or verdict.
 ### STRING archived examples
 
 The standalone STRING review (`string_network`) is
-[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+retired.
 The picker recommended both saved observations together
 and separately. The counts belong to the named accessions. They do not
 describe contacts in the structure files.
@@ -4698,7 +4698,7 @@ With no maximum supplied, both target records show `untested` and
 ### ProLIF archived examples
 
 The standalone ProLIF review (`prolif`) is
-[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+retired.
 The [ProLIF 2.1.0 examples](https://prolif.readthedocs.io/en/v2.1.0/notebooks/docking.html)
 include two poses of the same molecule. The stored PDB pose gave 12 interaction
 flags and the first record in the SDF gave 8. Each result uses the same receptor.
@@ -4944,7 +4944,7 @@ A numeric cluster identifier is a label and cannot supply a group size.
 PoseBusters accepts named 3D records in `ligand_candidates.sdf` for molecule-mode checks.
 RDKit alerts, Octant and BindingDB accept the same SMILES nominations as ADMET-AI.
 BindingDB exact measurements and model predictions have separate options.
-The [standalone fingerprint lookup](../../Screening%20No%20Signal/bindingdb_fingerprint/README.md)
+The standalone fingerprint lookup
 is retired. For measured data, record the release and the curator of each reading.
 
 Archived GtoPdb results record flags for the named reference compound. A false value for
@@ -4978,7 +4978,7 @@ run directory. The named candidate identifies the comparison being reviewed.
 Archived `pmx_inputs.json` manifests recorded `candidate_id`, `report`, `forward`
 and `reverse` to identify the pmx BAR report and integrated-work files.
 The standalone `pmx` screen is
-[retired](../../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+retired.
 With the archived PyMBAR 4.0.3 reader available, the
 program recommended all three saved reports at both candidate and folder
 level. Without PyMBAR, all six selections were manual. The

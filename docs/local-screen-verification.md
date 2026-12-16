@@ -32,7 +32,7 @@ prevent truncation. Results retain native units and separate model outputs.
 
 The eight verified method IDs are `bbbscope`, `liability_predictor`, `metapredict`,
 `amesformer`, `aiki_sol`, `carcpnu`, `lilly_medchem_rules` and `picalculax`.
-Two other standalone screens are [retired](../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+Two other standalone screens are retired.
 Earlier `flps` checks compared the program with release files. The
 `ocular_toxicity_qsar` audit used the public reference files and workbook
 reader. It wrote `reference-audit.json` and ended with an unverified status,
@@ -113,7 +113,7 @@ display saved measurements after an installation is removed.
   and 199932 KiB peak child memory. Of 142 archived files checked under their
   recorded input types, 102 had applicable inputs. The picker recommended fLPS
   for none of them. All 142 remained untested by fLPS.
-  The standalone screen is [retired](../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+  The standalone screen is retired.
   The archived verification block and published comparisons remain intact.
   A discrepancy between reference files and program output gives no structure verdict.
 - [LiabilityPredictor](https://github.com/jimmyjbling/LiabilityPredictor/tree/79e666028b11fad7f50898aabd278d6e33d49f7c)
@@ -166,7 +166,7 @@ display saved measurements after an installation is removed.
 
 ## Ocular reference audit
 
-The standalone OcularToxicityQSAR screen is [retired](../Screening%20No%20Signal/README.md#standalone-screens-retired-after-the-example-review).
+The standalone OcularToxicityQSAR screen is retired.
 The archived picker recommended none of the 15 individual drawings or the two
 folders. All 15 drawings remain untested. The original comparison records
 retain their verification blocker.

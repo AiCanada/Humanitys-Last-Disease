@@ -25,4 +25,4 @@ def require_active(methods: Iterable[str]) -> None:
     retired = RETIRED_METHOD_IDS.intersection(methods)
     if retired:
         names = ", ".join(sorted(retired))
-        raise ValueError(f"Retired screening methods (no useful signal): {names}. See Screening No Signal.")
+        raise ValueError(f"Retired screening methods (no useful signal): {names}.")

@@ -188,8 +188,7 @@ prolif = [
 ]
 # Keep the optional environment for independent OpenMM/PDBFixer work. The
 # single-structure potential-difference screen is no longer runnable here.
-# Its former implementation is in Screening No Signal/openmm. This extra
-# does not install OpenFE, pmx or alchemlyb.
+# This extra does not install OpenFE, pmx or alchemlyb.
 rescoring = [
     "openmm>=8.6,<9",
     "pdbfixer>=1.12,<2",

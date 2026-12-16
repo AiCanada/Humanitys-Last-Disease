@@ -21,7 +21,6 @@ Two different quantities are represented here, but only OASis is run:
    cent mouse (Olsen et al. 2022), so a murine sequence can score well. It was
    formerly reported as ``antibody_likeness`` and never as a humanness score.
    New paired requests return a retirement blocker rather than a number.
-   See ``Screening No Signal/ablang2/`` for the archived wrapper.
 
 Neither number carries a pass cut here. BioPhi reports an OASis identity
 alongside a percentile against clinical-stage therapeutics rather than a pass

@@ -22,7 +22,7 @@ the [installation guide](docs/installation.rst) lists setup routes, and
 | [CrossAbSense](https://huggingface.co/SimonCrouzet/CrossAbSense) | v0.9 | Apache-2.0 for CrossAbSense code and heads | HIC, polyreactivity, AC-SINS, Tm2 and titer oracles. The external encoders and GDPa1 training data have separate terms below. |
 | [CellGemma E4B (Google DeepMind)](https://huggingface.co/google/cellgemma-e4b) | checkpoint `6212145` | [Apache-2.0](https://gemma.ai/resources/apache-2/) (model weights) | Predicts which genes respond more or less than the selected dataset's average response to a perturbation |
 | [promb](https://github.com/MSDLLCPapers/promb) | 1.0.2 | MIT | the OASis 9-mer peptide set behind the humanness score |
-| [AbLang-2](https://github.com/oxpig/AbLang2) | 0.2.1 | BSD-3-Clause | Retired antibody pseudo-log-likelihood screen. [Archive](Screening%20No%20Signal/ablang2/) |
+| [AbLang-2](https://github.com/oxpig/AbLang2) | 0.2.1 | BSD-3-Clause | Retired antibody pseudo-log-likelihood screen. |
 | [MHCflurry](https://github.com/openvax/mhcflurry) | 2.3.30 | Apache-2.0 | MHC class I presentation; own venv at `DATA_PATH/mhcflurry` |
 | [DockQ](https://github.com/bjornwallner/DockQ) | 2.1.3 | MIT | interface quality against a reference; own venv at `DATA_PATH/dockq` |
 | [ProLIF](https://github.com/chemosim-lab/ProLIF) | 2.1.0 | Apache-2.0 | typed protein–ligand interaction fingerprints |

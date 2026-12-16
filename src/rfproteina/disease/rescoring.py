@@ -1,9 +1,8 @@
 """Historical potential-difference records and separate RBFE planning.
 
-The single-structure OpenMM rescoring wrapper is retired. It reported potential
-energy differences, not affinity. Its previous implementation is in
-``Screening No Signal/openmm/``. Historical results can still be interpreted
-without running OpenMM.
+The single-structure OpenMM rescoring wrapper is retired. The potential energy
+differences it reported did not measure affinity. Historical results can still
+be interpreted without running OpenMM.
 
 :func:`plan_rbfe` describes the inputs for a separate relative free-energy
 calculation. Its return value records a plan and backend availability.

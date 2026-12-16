@@ -234,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     aliases = {"tnp": "tnp_profile", "prodigy": "prodigy_affinity"}
     if arguments and aliases.get(arguments[0], arguments[0]) in RETIRED_METHOD_IDS:
-        parser.error(f"{arguments[0]} was retired after the no-useful-signal review. See Screening No Signal.")
+        parser.error(f"{arguments[0]} was retired after the no-useful-signal review.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     study = sub.add_parser("immuscope-study", help="show the three published ImmuScope cohort benchmarks")
