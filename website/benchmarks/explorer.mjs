@@ -34,10 +34,17 @@ function controls(){
   document.querySelectorAll('[data-metric]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.metric===state.metric));
 }
 
-function render(){
-  $('tooltip').hidden=true;
+function render({overviewOnly=false}={}){
   const rows=select(data.rows,state,data.models);
   current=aggregate(rows,state.af3);
+  // The comparison always spans every target and has its own ordering. Copy
+  // the groups before sorting the overview so ties retain their input order.
+  if(!overviewOnly){
+    comparisonGroups=state.target
+      ? aggregate(select(data.rows,{...state,target:''},data.models),state.af3)
+      : current.slice();
+    comparisonGroups.sort((a,b)=>b[state.metric]-a[state.metric]);
+  }
   const sortValue=g=>state.sort==='efficiency'?g[state.metric==='clustered'?'efficiency':'ordinaryEfficiency']:state.sort==='rate'?g[state.metric]:g[state.sort];
   current.sort((a,b)=>(sortValue(b)??-Infinity)-(sortValue(a)??-Infinity)||name(a).localeCompare(name(b)));
   const definition=state.metric==='clustered'?'clustered':'unclustered';
@@ -52,7 +59,10 @@ function render(){
   $('criteria-detail').textContent=PASS_CONTEXT[state.criterion];
   $('clear-target').hidden=!state.target;
   $('download').disabled=!rows.length;
-  drawOverview();drawTargets();saveView();
+  drawOverview();
+  if(overviewOnly)refreshTargetWidth();
+  else drawTargets();
+  hideTip();saveView();
 }
 
 function drawOverview(){
@@ -61,12 +71,13 @@ function drawOverview(){
 
 // Opening a method changes its highlight and dialog, not the target comparison.
 function selectMethod(key){
-  hideTip();
   if(state.selected!==key){
     state.selected=key;
     drawOverview();
   }
   refreshTargetWidth();
+  // Closing the dialog may have restored focus to the bar and shown its tip.
+  hideTip();
 }
 
 function shape(g,x,y,size=6){
@@ -140,12 +151,9 @@ function drawDetail(){
   if(!dialog.open)dialog.showModal();
 }
 
-function targetGroups(){
-  const rows=select(data.rows,{...state,target:''},data.models);
-  return aggregate(rows,state.af3).sort((a,b)=>b[state.metric]-a[state.metric]);
-}
-function selectedTargetGroups(all=targetGroups()){
-  return all.filter(g=>state.targetModels.has(g.key));
+let comparisonGroups=[], displayedRows=[];
+function selectedTargetGroups(){
+  return comparisonGroups.filter(g=>state.targetModels.has(g.key));
 }
 function targetRows(groups=selectedTargetGroups()){
   const q=$('target-search').value.trim().toLowerCase();
@@ -156,24 +164,34 @@ function targetRows(groups=selectedTargetGroups()){
 // after resizing even when only the overview controls have changed.
 let targetWidth;
 function refreshTargetWidth(){
-  if(targetWidth!==undefined&&targetWidth!==$('target-chart').clientWidth)drawTargets();
+  if(targetWidth!==undefined&&targetWidth!==$('target-chart').clientWidth)drawTargetChart();
 }
 function drawTargets(){
-  const metric=TARGET_METRICS[state.targetMetric],value=r=>targetValue(r,state.targetMetric,state.af3);
+  const metric=TARGET_METRICS[state.targetMetric];
   document.querySelectorAll('[data-target-metric]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.targetMetric===state.targetMetric));
   $('target-metric-note').textContent=metric.percent?'Per target: '+(state.targetMetric==='raw'?'passing designs':'distinct passing folds')+' ÷ 200 attempts.':`Per target: ${state.targetMetric==='passes_hour'?'passing designs':'distinct passing folds'} ÷ GPU-hours for all 200 attempts; common AF3 ${state.af3?'included':'excluded'}.`;
-  const all=targetGroups();
+  const all=comparisonGroups;
   // Start with a manageable comparison; every configuration is available below.
   if(state.targetModels===null)state.targetModels=defaultComparators(all,state.metric);
   $('target-models').innerHTML=all.map(g=>`<label><input type="checkbox" data-target-model="${esc(g.key)}" ${state.targetModels.has(g.key)?'checked':''}><i style="background:${color(g)}"></i><span>${esc(name(g))}<small>${esc(recipe(g))}</small></span></label>`).join('');
-  const groups=selectedTargetGroups(all),rows=targetRows(groups);
-  const targets=[...new Set(rows.map(r=>r.target))].sort();
-  $('target-selection-count').textContent=`· ${groups.length} of ${all.length}`;
-  $('target-download').disabled=!rows.length;
   $('target-chart-note').textContent='Model checkboxes affect this chart and its CSV only. Scroll horizontally for more targets; select a bar for exact counts and protocol details. Missing results are marked —, not zero.';
   document.querySelectorAll('[data-target-model]').forEach(el=>el.onchange=()=>{
     el.checked?state.targetModels.add(el.dataset.targetModel):state.targetModels.delete(el.dataset.targetModel);drawTargets();
   });
+  drawTargetChart();
+}
+
+function drawTargetChart({searchOnly=false}={}){
+  const groups=selectedTargetGroups(),rows=targetRows(groups);
+  // Different search terms can select the same rows. A width change still
+  // needs a new layout, even if the search result hasn't changed.
+  if(searchOnly&&rows.length===displayedRows.length&&rows.every((r,i)=>r===displayedRows[i])
+    &&(targetWidth===undefined||targetWidth===$('target-chart').clientWidth))return;
+  displayedRows=rows;
+  const metric=TARGET_METRICS[state.targetMetric],value=r=>targetValue(r,state.targetMetric,state.af3);
+  const targets=[...new Set(rows.map(r=>r.target))].sort();
+  $('target-selection-count').textContent=`· ${groups.length} of ${comparisonGroups.length}`;
+  $('target-download').disabled=!rows.length;
   if(!groups.length||!targets.length){
     targetWidth=undefined;
     $('target-chart').innerHTML='<p class="empty">Select models and a matching target to compare.</p>';
@@ -217,7 +235,7 @@ function bindTargetEvents(barRows){
     };
     el.addEventListener('pointerenter',show);el.addEventListener('pointermove',positionTip);el.addEventListener('pointerleave',hideTip);
     el.addEventListener('focus',show);el.addEventListener('blur',hideTip);
-    const choose=()=>{state.target=el.dataset.target;state.selected=el.dataset.cell;render()};el.onclick=choose;
+    const choose=()=>{state.target=el.dataset.target;state.selected=el.dataset.cell;render({overviewOnly:true})};el.onclick=choose;
     el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}};
   });
 }
@@ -258,13 +276,18 @@ try{
   restoreView();controls();render();
   $('download-all').onclick=e=>{e.preventDefault();saveCSV(data.rows,`benchmarks-all-${data.meta.snapshot}.csv`)};
   $('datasets').onclick=e=>{const b=e.target.closest('[data-dataset]');if(!b)return;state={...defaultState(),dataset:b.dataset.dataset,criterion:DATASETS[b.dataset.dataset].criterion,af3:state.af3,metric:state.metric,targetMetric:state.targetMetric,log:state.log};$('target-search').value='';controls();render();$('ranking').scrollTop=0};
-  for(const k of ['condition','criterion','sort'])$(k).onchange=()=>{state[k]=$(k).value;state.selected='';if(k!=='sort')state.targetModels=null;render();$('ranking').scrollTop=0};
+  for(const k of ['condition','criterion','sort'])$(k).onchange=()=>{
+    state[k]=$(k).value;state.selected='';
+    if(k!=='sort')state.targetModels=null;
+    render({overviewOnly:k==='sort'});$('ranking').scrollTop=0;
+  };
   $('af3').onchange=()=>{state.af3=$('af3').checked;render()};
   $('log').onchange=()=>{state.log=$('log').checked;hideTip();drawScatter(current);refreshTargetWidth();saveView()};
   document.querySelectorAll('[data-metric]').forEach(b=>b.onclick=()=>{state.metric=b.dataset.metric;state.targetModels=null;controls();render()});
   document.querySelectorAll('[data-target-metric]').forEach(b=>b.onclick=()=>{state.targetMetric=b.dataset.targetMetric;hideTip();drawTargets();saveView()});
-  $('target-search').oninput=drawTargets;$('clear-target').onclick=()=>{state.target='';render()};
-  $('target-select-all').onclick=()=>{state.targetModels=new Set(targetGroups().map(g=>g.key));drawTargets()};
+  $('target-search').oninput=()=>drawTargetChart({searchOnly:true});
+  $('clear-target').onclick=()=>{state.target='';render({overviewOnly:true})};
+  $('target-select-all').onclick=()=>{state.targetModels=new Set(comparisonGroups.map(g=>g.key));drawTargets()};
   $('target-select-none').onclick=()=>{state.targetModels=new Set();drawTargets()};
   $('target-download').onclick=()=>download(targetRows(),true);
   $('detail').addEventListener('cancel',e=>{e.preventDefault();selectMethod('')});

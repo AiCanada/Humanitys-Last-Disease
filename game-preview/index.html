@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'">
+  <title>PROJECT H.U.M.A.N | Molecular viewer</title>
+  <link rel="stylesheet" href="preview.css">
+  <script src="../website/vendor/3Dmol-min.js" defer></script>
+  <script src="assets/instruments.js" defer></script>
+  <script src="preview.js" defer></script>
+  <script src="atomic-viewer.js" defer></script>
+</head>
+<body>
+  <div class="preview">
+    <header class="masthead">
+      <div class="brand">
+        <div class="brand-mark"><canvas class="icon" data-icon="atom" aria-hidden="true"></canvas></div>
+        <div>
+          <div class="wordmark">PROJECT <span>H.U.M.A.N</span></div>
+          <div class="brand-caption">High Utility Molecular Affinity Nexus</div>
+        </div>
+      </div>
+      <span class="demo-tag"><span aria-hidden="true"></span> Demo mode</span>
+    </header>
+
+    <main class="workspace" id="workspace" data-panel="open" data-nav="full">
+      <div class="atmosphere" aria-hidden="true"><canvas id="stars"></canvas></div>
+
+      <nav class="rail" aria-label="Sections">
+        <div class="rail-header">
+          <span class="rail-caption" aria-hidden="true">Navigation</span>
+          <button class="icon-button rail-toggle" id="rail-toggle" type="button" aria-controls="section-tabs" aria-expanded="true" aria-label="Collapse navigation" title="Collapse navigation">
+            <canvas class="icon" data-icon="rail" aria-hidden="true"></canvas>
+          </button>
+        </div>
+        <div class="tab-list" id="section-tabs" role="tablist" aria-label="Preview sections" aria-orientation="vertical">
+          <button class="rail-tab" type="button" role="tab" id="home-tab" aria-controls="home-panel" aria-selected="true" data-icon-name="atom" data-title="Project overview" aria-label="Home" title="Home">
+            <canvas class="icon" data-icon="atom" aria-hidden="true"></canvas><span>Home</span>
+          </button>
+          <button class="rail-tab" type="button" role="tab" id="disease-tab" aria-controls="disease-panel" aria-selected="false" tabindex="-1" data-icon-name="search" data-title="Disease" aria-label="Disease" title="Disease">
+            <canvas class="icon" data-icon="search" aria-hidden="true"></canvas><span>Disease</span>
+          </button>
+          <button class="rail-tab" type="button" role="tab" id="binder-tab" aria-controls="binder-panel" aria-selected="false" tabindex="-1" data-icon-name="layers" data-title="Binder &amp; Model" aria-label="Binder &amp; Model" title="Binder &amp; Model">
+            <canvas class="icon" data-icon="layers" aria-hidden="true"></canvas><span>Binder &amp; Model</span>
+          </button>
+          <button class="rail-tab" type="button" role="tab" id="power-tab" aria-controls="power-panel" aria-selected="false" tabindex="-1" data-icon-name="bolt" data-title="Power-Ups" aria-label="Power-Ups" title="Power-Ups">
+            <canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas><span>Power-Ups</span>
+          </button>
+          <button class="rail-tab" type="button" role="tab" id="machines-tab" aria-controls="machines-panel" aria-selected="false" tabindex="-1" data-icon-name="chip" data-title="Machines" aria-label="Machines" title="Machines">
+            <canvas class="icon" data-icon="chip" aria-hidden="true"></canvas><span>Machines</span>
+          </button>
+          <button class="rail-tab" type="button" role="tab" id="structures-tab" aria-controls="structures-panel" aria-selected="false" tabindex="-1" data-icon-name="folder" data-title="Structures" aria-label="Structures" title="Structures">
+            <canvas class="icon" data-icon="folder" aria-hidden="true"></canvas><span>Structures</span>
+          </button>
+        </div>
+      </nav>
+
+      <aside class="panel" id="section-panel" aria-labelledby="panel-title">
+        <header class="panel-header">
+          <span class="panel-emblem"><canvas class="icon" id="panel-icon" data-icon="atom" aria-hidden="true"></canvas></span>
+          <h2 id="panel-title">Project overview</h2>
+          <button class="icon-button" id="close-panel" type="button" aria-label="Close panel" title="Close panel (Escape)">
+            <canvas class="icon" data-icon="close" aria-hidden="true"></canvas>
+          </button>
+        </header>
+        <div class="panel-scroll" id="panel-scroll">
+          <section class="panel-content" id="home-panel" role="tabpanel" aria-labelledby="home-tab" tabindex="0">
+            <p>Explore a synthetic molecule and preview the project’s research controls.</p>
+            <div class="specimen">
+              <div class="specimen-name"><canvas class="icon" data-icon="atom" aria-hidden="true"></canvas> Synthetic molecule</div>
+              <div class="specimen-count" id="specimen-count">Ball &amp; stick</div>
+            </div>
+            <h3>Keyboard controls</h3>
+            <dl class="shortcuts">
+              <div><dt>Rotate</dt><dd><kbd>Arrow keys</kbd></dd></div>
+              <div><dt>Zoom</dt><dd><kbd>+</kbd> <kbd>−</kbd></dd></div>
+              <div><dt>Reset</dt><dd><kbd>0</kbd></dd></div>
+            </dl>
+          </section>
+
+          <section class="panel-content" id="disease-panel" role="tabpanel" aria-labelledby="disease-tab" tabindex="0" hidden>
+            <p>Search and select from the sample files.</p>
+            <label class="field" for="sample-search">Search samples</label>
+            <div class="search-field">
+              <canvas class="icon" data-icon="search" aria-hidden="true"></canvas>
+              <input type="search" id="sample-search" placeholder="Example target" autocomplete="off">
+            </div>
+            <label class="field" for="sample-file">Sample file</label>
+            <select id="sample-file">
+              <option value="example-target.cif">example-target.cif</option>
+              <option value="sample-complex.cif">sample-complex.cif</option>
+              <option value="test-scaffold.cif">test-scaffold.cif</option>
+            </select>
+            <p class="selection-note" id="sample-status" role="status">Selected sample: example-target.cif</p>
+          </section>
+
+          <section class="panel-content" id="binder-panel" role="tabpanel" aria-labelledby="binder-tab" tabindex="0" hidden>
+            <p>Example configuration for binder generation.</p>
+            <label class="field" for="binder-kind">Binder kind</label>
+            <select id="binder-kind">
+              <option>Protein</option>
+              <option>Peptide</option>
+            </select>
+            <label class="field" for="binder-model">Generation model</label>
+            <select id="binder-model">
+              <option>RFdiffusion4</option>
+              <option>Proteina-Complexa</option>
+            </select>
+            <dl class="field-pairs">
+              <div><dt>Modified checkpoint</dt><dd>Release default</dd></div>
+              <div><dt>Target hotspots</dt><dd>Unset</dd></div>
+            </dl>
+          </section>
+
+          <section class="panel-content" id="power-panel" role="tabpanel" aria-labelledby="power-tab" tabindex="0" hidden>
+            <p>Example models and placeholder keys.</p>
+            <ul class="card-list provider-list">
+              <li class="card provider-card">
+                <span class="card-icon"><canvas class="icon" data-icon="grok" aria-hidden="true"></canvas></span>
+                <div class="card-content"><h3>Grok</h3><p>Grok 3 Mini</p><span class="masked-key" aria-label="Masked placeholder key">•••• •••• ••••</span></div>
+                <span class="card-status">Demo</span>
+              </li>
+              <li class="card provider-card">
+                <span class="card-icon"><canvas class="icon" data-icon="claude" aria-hidden="true"></canvas></span>
+                <div class="card-content"><h3>Claude</h3><p>Claude Sonnet 4</p><span class="masked-key" aria-label="Masked placeholder key">•••• •••• ••••</span></div>
+                <span class="card-status">Demo</span>
+              </li>
+              <li class="card provider-card">
+                <span class="card-icon"><canvas class="icon" data-icon="openai" aria-hidden="true"></canvas></span>
+                <div class="card-content"><h3>OpenAI</h3><p>GPT-4.1 Mini</p><span class="masked-key" aria-label="Masked placeholder key">•••• •••• ••••</span></div>
+                <span class="card-status">Demo</span>
+              </li>
+              <li class="card provider-card">
+                <span class="card-icon"><canvas class="icon" data-icon="nvidia" aria-hidden="true"></canvas></span>
+                <div class="card-content"><h3>NVIDIA</h3><p>Llama 3.3 70B</p><span class="masked-key" aria-label="Masked placeholder key">•••• •••• ••••</span></div>
+                <span class="card-status">Demo</span>
+              </li>
+              <li class="card provider-card">
+                <span class="card-icon"><canvas class="icon" data-icon="openrouter" aria-hidden="true"></canvas></span>
+                <div class="card-content"><h3>OpenRouter</h3><p>DeepSeek R1</p><span class="masked-key" aria-label="Masked placeholder key">•••• •••• ••••</span></div>
+                <span class="card-status">Demo</span>
+              </li>
+            </ul>
+          </section>
+
+          <section class="panel-content" id="machines-panel" role="tabpanel" aria-labelledby="machines-tab" tabindex="0" hidden>
+            <p>Example machines for local and remote runs.</p>
+            <ul class="card-list">
+              <li class="card machine-card">
+                <span class="card-icon"><canvas class="icon" data-icon="chip" aria-hidden="true"></canvas></span>
+                <div class="card-content"><h3>Local workstation</h3><p>Local · 1 example GPU</p></div>
+                <span class="card-status">Demo</span>
+              </li>
+              <li class="card machine-card">
+                <span class="card-icon"><canvas class="icon" data-icon="cluster" aria-hidden="true"></canvas></span>
+                <div class="card-content"><h3>GPU cluster</h3><p>Remote · Example Slurm queue</p></div>
+                <span class="card-status">Demo</span>
+              </li>
+            </ul>
+          </section>
+
+          <section class="panel-content" id="structures-panel" role="tabpanel" aria-labelledby="structures-tab" tabindex="0" hidden>
+            <p>Browse sample structures and saved results.</p>
+            <div class="file-tree" id="file-tree">
+              <details open>
+                <summary><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas> structures/</summary>
+                <ul>
+                  <li><button type="button" data-file="structures/example-target.cif" aria-pressed="true">example-target.cif</button></li>
+                  <li><button type="button" data-file="structures/sample-complex.cif" aria-pressed="false">sample-complex.cif</button></li>
+                </ul>
+              </details>
+              <details open>
+                <summary><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas> results/</summary>
+                <ul>
+                  <li><button type="button" data-file="results/example-result.cif" aria-pressed="false">example-result.cif</button></li>
+                </ul>
+              </details>
+            </div>
+            <p class="selection-note" id="file-status" role="status">Selected file: structures/example-target.cif</p>
+          </section>
+        </div>
+      </aside>
+
+      <section class="viewer" aria-labelledby="viewer-title">
+        <header class="viewer-header">
+          <h1 id="viewer-title">Molecular viewer</h1>
+          <p><span aria-hidden="true"></span> Ball &amp; stick</p>
+        </header>
+
+        <div class="atom-stage" id="atom-stage" role="group" aria-label="Synthetic atomic structure" aria-describedby="viewer-help" data-view="static">
+          <canvas id="reticle" aria-hidden="true"></canvas>
+          <div class="render-square">
+            <img id="atom-poster" src="assets/atomic-view.webp" alt="A synthetic ball-and-stick cage with cyan, blue, amber, and white atoms" fetchpriority="high">
+            <div id="atom-model" aria-hidden="true"></div>
+          </div>
+          <ul class="element-key" aria-label="Element colors">
+            <li style="--element-color: #52e2d2"><span>C</span><span>Carbon</span></li>
+            <li style="--element-color: #82b4ff"><span>N</span><span>Nitrogen</span></li>
+            <li style="--element-color: #ffad59"><span>O</span><span>Oxygen</span></li>
+            <li style="--element-color: #dcecfa"><span>H</span><span>Hydrogen</span></li>
+          </ul>
+          <div class="orientation" aria-hidden="true">
+            <canvas id="axes"></canvas>
+            <span>Orientation</span>
+          </div>
+        </div>
+
+        <div class="viewer-tools">
+          <div class="viewer-buttons" role="group" aria-label="Viewer controls">
+            <button class="icon-button spin-button" id="toggle-spin" type="button" aria-label="Pause rotation" title="Pause rotation" disabled>
+              <canvas class="icon" data-icon="pause" aria-hidden="true"></canvas><span>Pause</span>
+            </button>
+            <button class="icon-button" id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out" disabled>
+              <canvas class="icon" data-icon="minus" aria-hidden="true"></canvas>
+            </button>
+            <button class="icon-button" id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in" disabled>
+              <canvas class="icon" data-icon="plus" aria-hidden="true"></canvas>
+            </button>
+            <button class="icon-button" id="reset-view" type="button" aria-label="Reset view" title="Reset view" disabled>
+              <canvas class="icon" data-icon="reset" aria-hidden="true"></canvas>
+            </button>
+          </div>
+          <p id="viewer-help" aria-live="polite">Static view</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="status-bar">
+      <div class="status-item"><span class="status-light" aria-hidden="true"></span> Offline preview</div>
+      <div class="status-item view-status" id="view-status" data-state="static" role="status"><span class="status-light" aria-hidden="true"></span><span>Static view</span></div>
+    </footer>
+  </div>
+</body>
+</html>

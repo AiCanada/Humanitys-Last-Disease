@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Humanity's Last Disease · PROJECT H.U.M.A.N</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="game.css">
+  <script src="assets/3dmol.js" defer></script>
+  <script src="assets/secondary.js" defer></script>
+  <script src="assets/instruments.js" defer></script>
+  <script src="mp4.js" defer></script>
+  <script src="movie.js" defer></script>
+  <script src="records.js" defer></script>
+  <script src="viewer.js" defer></script>
+  <script src="game.js" defer></script>
+</head>
+<body>
+  <main class="workspace" id="workspace" data-panel="open" data-rail="full">
+    <div class="space" aria-hidden="true"><canvas id="stars"></canvas></div>
+
+    <header class="masthead">
+      <div class="brand">
+        <div class="brand-mark"><canvas class="icon" data-icon="atom" aria-hidden="true"></canvas></div>
+        <div><div class="wordmark">PROJECT <strong>H.U.M.A.N</strong></div><p>High Utility Molecular Affinity Nexus</p></div>
+      </div>
+      <h1 class="workspace-title">Humanity's <span>Last Disease</span></h1>
+      <div class="session-tools">
+        <div class="local-signal" id="local-signal" data-status="loading"><span aria-hidden="true"></span><span>Connecting</span></div>
+        <button type="button" class="square-button" id="theme-switch" aria-label="Dark theme" aria-pressed="true" title="Switch to original colors"></button>
+      </div>
+    </header>
+    <p id="snapshot-status" role="status" class="feedback"></p>
+
+    <nav class="rail" aria-label="Workspace navigation">
+      <div class="rail-head"><span>Workspace</span><button id="rail-toggle" class="square-button" type="button" aria-expanded="true" aria-controls="tabs" aria-label="Collapse navigation" title="Collapse navigation"><canvas class="icon" data-icon="rail" aria-hidden="true"></canvas></button></div>
+      <div class="tabs" id="tabs" role="tablist" aria-label="Workspace tabs" aria-orientation="vertical">
+        <button type="button" role="tab" id="tab-home" aria-selected="true" aria-controls="home" data-icon-name="atom" data-title="All options" aria-label="Home" title="Home"><canvas class="icon" data-icon="atom" aria-hidden="true"></canvas><span>Home</span></button>
+        <button type="button" role="tab" id="tab-disease" aria-selected="false" aria-controls="disease" data-icon-name="search" data-title="Disease archive" aria-label="Disease" title="Disease" tabindex="-1"><canvas class="icon" data-icon="search" aria-hidden="true"></canvas><span>Disease</span></button>
+        <button type="button" role="tab" id="tab-structures" aria-selected="false" aria-controls="structures" data-icon-name="folder" data-title="Structures" aria-label="Structures" title="Structures" tabindex="-1"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas><span>Structures</span></button>
+        <button type="button" role="tab" id="tab-viewer" aria-selected="false" aria-controls="viewer" data-icon-name="viewer" data-title="Atomic View" aria-label="Atomic View" title="Atomic View" tabindex="-1"><canvas class="icon" data-icon="viewer" aria-hidden="true"></canvas><span>Atomic View</span><span class="short-label" aria-hidden="true">Atomic</span></button>
+        <button type="button" role="tab" id="tab-dynamics" aria-selected="false" aria-controls="dynamics" data-icon-name="movie" data-title="Dynamic Viewer & MP4" aria-label="Dynamic Viewer" title="Dynamic Viewer" tabindex="-1"><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas><span>Dynamic Viewer</span><span class="short-label" aria-hidden="true">Dynamics</span></button>
+        <button type="button" role="tab" id="tab-edits" aria-selected="false" aria-controls="edits" data-icon-name="pin" data-title="Manual Edits" aria-label="Manual Edits" title="Manual Edits" tabindex="-1"><canvas class="icon" data-icon="pin" aria-hidden="true"></canvas><span>Manual Edits</span><span class="short-label" aria-hidden="true">Edits</span></button>
+        <button type="button" role="tab" id="tab-screening" aria-selected="false" aria-controls="screening" data-icon-name="screen" data-title="Screening" aria-label="Screening" title="Screening" tabindex="-1"><canvas class="icon" data-icon="screen" aria-hidden="true"></canvas><span>Screening</span></button>
+        <button type="button" role="tab" id="tab-refolding" aria-selected="false" aria-controls="refolding" data-icon-name="refold" data-title="Refolding & Confidence" aria-label="Refolding & Confidence" title="Refolding & Confidence" tabindex="-1"><canvas class="icon" data-icon="refold" aria-hidden="true"></canvas><span>Refolding & Confidence</span><span class="short-label" aria-hidden="true">Refolding</span></button>
+        <button type="button" role="tab" id="tab-human" aria-selected="false" aria-controls="human" data-icon-name="human" data-title="HUMAN Protocol" aria-label="HUMAN Protocol" title="HUMAN Protocol" tabindex="-1"><canvas class="icon" data-icon="human" aria-hidden="true"></canvas><span>HUMAN Protocol</span><span class="short-label" aria-hidden="true">HUMAN</span></button>
+        <button type="button" role="tab" id="tab-results" aria-selected="false" aria-controls="results" data-icon-name="results" data-title="Generation Results" aria-label="Generation Results" title="Generation Results" tabindex="-1"><canvas class="icon" data-icon="results" aria-hidden="true"></canvas><span>Generation Results</span><span class="short-label" aria-hidden="true">Results</span></button>
+        <button type="button" role="tab" id="tab-pdf" aria-selected="false" aria-controls="pdf" data-icon-name="document" data-title="PDF Report" aria-label="PDF Report" title="PDF Report" tabindex="-1"><canvas class="icon" data-icon="document" aria-hidden="true"></canvas><span>PDF Report</span></button>
+        <button type="button" role="tab" id="tab-model" aria-selected="false" aria-controls="model" data-icon-name="layers" data-title="Model settings" aria-label="Model" title="Model" tabindex="-1"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas><span>Model</span></button>
+        <button type="button" role="tab" id="tab-power" aria-selected="false" aria-controls="power" data-icon-name="bolt" data-title="Power-Ups" aria-label="Power-Ups" title="Power-Ups" tabindex="-1"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas><span>Power-Ups</span></button>
+        <button type="button" role="tab" id="tab-machines" aria-selected="false" aria-controls="machines" data-icon-name="chip" data-title="Machines" aria-label="Machines" title="Machines" tabindex="-1"><canvas class="icon" data-icon="chip" aria-hidden="true"></canvas><span>Machines</span></button>
+      </div>
+    </nav>
+
+    <aside class="panel" id="workspace-panel" aria-labelledby="panel-title">
+      <header class="panel-head">
+        <span class="emblem"><canvas class="icon" id="panel-icon" data-icon="atom" aria-hidden="true"></canvas></span>
+        <h2 id="panel-title">All options</h2>
+        <button class="square-button" id="expand-panel" type="button" aria-label="Expand panel" title="Expand panel" aria-pressed="false"><canvas class="icon" data-icon="expand" aria-hidden="true"></canvas></button>
+        <button class="square-button" id="close-panel" type="button" aria-label="Close panel" title="Close panel (Escape)"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
+      </header>
+      <div class="panel-scroll" id="panel-scroll">
+        <section class="panel-content" id="home" role="tabpanel" aria-labelledby="tab-home" tabindex="0">
+          <div id="home-menu">
+            <section class="home-start" aria-labelledby="home-start-title">
+              <h3 id="home-start-title">Start a run</h3>
+              <p id="start-run" class="input-help">Select a saved run in Generation Results.</p>
+              <p class="input-help">Proteina writes home-proteina inside that run. Each screen and each refold writes its own result there. The button waits until that execution reports back.</p>
+              <p id="start-status" class="feedback" role="status"></p>
+              <div id="start-proteina"></div>
+              <details class="shortcuts" id="start-screens">
+                <summary>Screening · <span id="start-screen-count">0</span></summary>
+                <div id="start-screen-list" class="start-list"></div>
+              </details>
+              <details class="shortcuts" id="start-refolds">
+                <summary>Refolding · <span id="start-refold-count">0</span></summary>
+                <div id="start-refold-list" class="start-list"></div>
+              </details>
+            </section>
+            <label class="option-filter">
+              <canvas class="icon" data-icon="search" aria-hidden="true"></canvas>
+              <input type="search" id="option-search" placeholder="Find an option" aria-label="Find an option" aria-controls="option-list" aria-keyshortcuts="/" autocomplete="off">
+              <kbd>/</kbd>
+            </label>
+            <p id="option-status" class="feedback" role="status"></p>
+            <div id="option-list"></div>
+            <button type="button" class="action" id="show-cage" hidden>Show synthetic cage</button>
+          </div>
+          <div id="home-work" hidden>
+            <div class="tool-switch">
+              <button type="button" id="home-back" class="action" aria-label="Back to all options" title="All options (Escape)">← All</button>
+              <select id="home-tool" aria-label="Use a tool on Home"></select>
+            </div>
+            <div id="home-controls"></div>
+          </div>
+        </section>
+
+        <section class="panel-content" id="disease" role="tabpanel" aria-labelledby="tab-disease" tabindex="0" hidden>
+          <div class="field-head"><label class="field" for="disease-search">Saved diseases &amp; targets</label>
+            <button type="button" class="square-button" data-refresh aria-label="Refresh archive" title="Refresh archive"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
+          </div>
+          <input type="search" id="disease-search" placeholder="Search the local archive" autocomplete="off">
+          <button type="button" class="text-button" data-open="structures" data-jump="structure-file">Open a local PDB or CIF</button>
+          <p class="feedback" id="disease-status" role="status">Loading saved research…</p>
+          <div class="results" id="disease-results"></div>
+        </section>
+
+        <section class="panel-content" id="screening" role="tabpanel" aria-labelledby="tab-screening" tabindex="0" hidden>
+          <div data-records="screening"></div>
+        </section>
+        <section class="panel-content" id="refolding" role="tabpanel" aria-labelledby="tab-refolding" tabindex="0" hidden>
+          <div data-records="refolding"></div>
+        </section>
+        <section class="panel-content" id="human" role="tabpanel" aria-labelledby="tab-human" tabindex="0" hidden>
+          <div data-records="human"></div>
+        </section>
+        <section class="panel-content" id="pdf" role="tabpanel" aria-labelledby="tab-pdf" tabindex="0" hidden>
+          <form id="pdf-form">
+            <label class="field" for="pdf-title">Report title</label>
+            <input type="text" id="pdf-title" placeholder="Use the saved study name" maxlength="120">
+            <label class="field section-label" for="pdf-layout">Report layout</label>
+            <select id="pdf-layout"><option value="review">Review · linked sections</option><option value="classic">Classic · compact</option></select>
+            <label class="check-line"><input type="checkbox" id="pdf-benchmarks" checked>Include comparison benchmarks</label>
+            <div class="field-head">
+              <h3 id="pdf-runs-label">Saved runs</h3>
+              <button type="button" class="text-button" id="pdf-all">Select all</button>
+            </div>
+            <div class="pdf-list" id="pdf-runs" role="group" aria-labelledby="pdf-runs-label"></div>
+            <button class="action primary" id="pdf-create" type="submit" disabled>Create PDF report</button>
+            <p class="feedback" role="status" id="pdf-status"></p>
+            <a class="action" id="pdf-download" download="generation-report.pdf" hidden>Download PDF</a>
+            <p class="input-help">Includes saved results and available structure illustrations. Review the file before sharing.</p>
+          </form>
+          <details class="shortcuts" id="saved-pdf"><summary>Archived PDFs</summary><div data-records="pdf"></div></details>
+        </section>
+        <section class="panel-content" id="results" role="tabpanel" aria-labelledby="tab-results" tabindex="0" hidden>
+          <div data-records="generation"></div>
+          <button type="button" class="action primary" data-open="pdf">Create PDF report</button>
+          <div class="field-head section-label"><label class="field" for="run-search">Find a saved run</label>
+            <button type="button" class="square-button" data-refresh aria-label="Refresh archive" title="Refresh archive"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
+          </div>
+          <input type="search" id="run-search" placeholder="Disease, target or run name" autocomplete="off">
+          <label for="binder-filter" class="field section-label">Binder kind</label>
+          <select id="binder-filter"><option value="">All binder kinds</option></select>
+          <p class="feedback" id="run-status" role="status">Loading saved results…</p>
+          <div class="results" id="run-results"></div>
+        </section>
+
+        <section class="panel-content" id="model" role="tabpanel" aria-labelledby="tab-model" tabindex="0" hidden>
+          <div class="specimen checkpoint" id="checkpoint" tabindex="-1" hidden>
+            <div class="overline">Configured molecular checkpoint</div>
+            <h3 id="checkpoint-name"></h3>
+            <p id="checkpoint-revision"></p>
+          </div>
+          <form id="model-form" autocomplete="off">
+            <h3>Research model defaults</h3>
+            <div class="model-fields" id="model-fields"></div>
+            <button type="submit" class="action primary" id="save-models" disabled>Save defaults</button>
+            <p class="feedback" id="model-status" role="status">Loading model settings…</p>
+          </form>
+          <button type="button" class="text-button" data-open="power">Manage provider keys</button>
+        </section>
+
+        <section class="panel-content" id="power" role="tabpanel" aria-labelledby="tab-power" tabindex="0" hidden>
+          <p>Manage provider keys in the project’s encrypted local store.</p>
+          <p class="feedback" id="keys-status" role="status">Loading provider settings…</p>
+          <div class="providers" id="providers"></div>
+          <button type="button" class="text-button" data-open="model">Change research models</button>
+        </section>
+
+        <section class="panel-content" id="machines" role="tabpanel" aria-labelledby="tab-machines" tabindex="0" hidden>
+          <div class="field-head"><h3>Local machine</h3>
+            <button type="button" class="square-button" id="refresh-machines" aria-label="Refresh machines" title="Refresh machines"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
+          </div>
+          <p id="local-machine">Reading system information…</p>
+          <label class="field section-label" for="machine-search">Known SSH hosts</label>
+          <input type="search" id="machine-search" placeholder="Filter by host name" autocomplete="off">
+          <p class="feedback" id="machines-status" role="status"></p>
+          <ul class="host-list" id="host-list"></ul>
+        </section>
+
+        <section class="panel-content" id="structures" role="tabpanel" aria-labelledby="tab-structures" tabindex="0" hidden>
+          <div class="file-options">
+            <label class="action file-action"><canvas class="icon" data-icon="import" aria-hidden="true"></canvas>Open file<input id="structure-file" type="file" accept=".pdb,.cif,.mmcif"></label>
+            <label class="action file-action"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas>Open folder<input id="structure-folder" type="file" webkitdirectory multiple></label>
+          </div>
+          <p class="input-help">Local PDB and mmCIF files stay in this browser.</p>
+          <div class="field-head section-label"><label class="field" for="structure-search">Structure library</label>
+            <button type="button" class="square-button" data-refresh aria-label="Refresh archive" title="Refresh archive"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
+          </div>
+          <input type="search" id="structure-search" placeholder="Search by name or target" autocomplete="off">
+          <div id="structure-scope" hidden>
+            <p id="scope-name"></p>
+            <button class="text-button" type="button" id="clear-scope">Show all structures</button>
+          </div>
+          <button class="text-button" type="button" id="forget-folder" hidden>Close local folder</button>
+          <p class="feedback" id="structure-status" role="status">Loading the structure library…</p>
+          <div class="results" id="structure-results"></div>
+        </section>
+
+        <section class="panel-content" id="edits" role="tabpanel" aria-labelledby="tab-edits" tabindex="0" hidden>
+          <div class="active-file"></div>
+          <p>Click atoms to highlight them. These visual marks clear when you change structures or frames.</p>
+          <div class="viewer-switches">
+            <label>Pick atoms<input type="checkbox" id="pick-enable" role="switch"></label>
+          </div>
+          <label class="field" for="mark-color">Highlight color</label>
+          <select id="mark-color"><option value="#ffc144">Gold</option><option value="#48e2cb">Mint</option><option value="#df86fa">Orchid</option></select>
+          <div class="form-actions">
+            <button type="button" class="action" id="undo-mark" disabled>Undo</button>
+            <button type="button" class="action" id="clear-marks" disabled>Clear marks</button>
+          </div>
+          <p class="feedback" id="mark-status" role="status">No atoms marked.</p>
+          <div class="results" id="marks"></div>
+          <button type="button" class="text-button" data-open="structures">Change structure</button>
+        </section>
+        <section class="panel-content" id="dynamics" role="tabpanel" aria-labelledby="tab-dynamics" tabindex="0" hidden>
+          <div class="active-file"></div>
+          <h3>Dynamic viewer</h3>
+          <div class="viewer-switches">
+            <label>Rotate structure<input type="checkbox" id="dynamic-spin" role="switch" disabled></label>
+          </div>
+          <label class="field" for="turn-angle">Camera angle</label>
+          <input type="range" id="turn-angle" min="0" max="360" value="0" disabled>
+          <p id="frame-status" class="feedback" role="status">Open a multi-model file for frame playback.</p>
+          <input type="range" id="frame-index" min="0" max="0" value="0" aria-label="Coordinate frame" disabled>
+          <div class="frame-controls">
+            <button type="button" id="frame-play" class="action" disabled>Play frames</button>
+            <select id="frame-rate" aria-label="Playback speed" disabled><option value="1">1 fps</option><option value="4" selected>4 fps</option><option value="8">8 fps</option><option value="12">12 fps</option></select>
+          </div>
+          <button type="button" class="text-button" data-open="structures" data-jump="structure-file">Open a local PDB or CIF</button>
+          <div class="divider"></div>
+          <h3>MP4 maker</h3>
+          <label class="field section-label" for="movie-mode">Motion</label>
+          <select id="movie-mode"><option value="turn">360° turn</option><option value="frames" disabled>Frame playback</option></select>
+          <label class="field section-label" for="movie-duration">Clip duration</label>
+          <select id="movie-duration" disabled><option value="3">3 seconds</option><option value="6" selected>6 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option></select>
+          <div class="form-actions">
+            <button type="button" id="movie-start" class="action primary" disabled>Record MP4</button>
+            <button type="button" id="movie-cancel" class="action" hidden>Cancel</button>
+            <a id="movie-download" class="action" hidden>Download MP4</a>
+          </div>
+          <p id="movie-status" class="feedback" role="status"></p>
+          <video id="movie-preview" aria-label="MP4 preview" hidden controls playsinline preload="metadata"></video>
+          <details class="shortcuts" id="saved-dynamics"><summary>Saved dynamics records</summary><div data-records="dynamics"></div></details>
+        </section>
+        <section class="panel-content" id="viewer" role="tabpanel" aria-labelledby="tab-viewer" tabindex="0" hidden>
+          <div class="specimen" aria-live="polite">
+            <div class="overline">In the viewer</div>
+            <h3 id="specimen-title">Synthetic atomic cage</h3>
+            <p id="specimen-detail">Ball &amp; stick</p>
+          </div>
+          <label class="field" for="display-style">Representation</label>
+          <select id="display-style" disabled>
+            <option value="alternate" selected>Alternate Display</option>
+            <option value="auto">Automatic</option>
+            <option value="ball">Ball &amp; stick</option>
+            <option value="space">Space filling</option>
+            <option value="line">Wireframe</option>
+            <option value="cartoon" disabled>Cartoon</option>
+          </select>
+          <div class="legend" id="atomic-legend" hidden><span>Helix</span><span>Sheet</span><span>Coil</span></div>
+          <div class="form-actions">
+            <button type="button" class="action" data-open="dynamics">Dynamics &amp; MP4</button>
+            <button type="button" class="action" data-open="edits">Manual edits</button>
+          </div>
+          <label class="field section-label" for="speed">Rotation speed</label>
+          <select id="speed" disabled>
+            <option value="0.16">Slow</option>
+            <option value="0.36" selected>Normal</option>
+            <option value="0.75">Fast</option>
+          </select>
+          <div class="viewer-switches">
+            <label>Auto-rotate<input id="auto-spin" type="checkbox" role="switch" disabled></label>
+            <label>Reticle<input id="reticle-toggle" type="checkbox" role="switch" checked></label>
+            <label>Orientation axes<input id="axis-toggle" type="checkbox" role="switch" checked></label>
+          </div>
+          <div class="viewer-actions">
+            <button type="button" class="action" id="reset-view" disabled>Reset view</button>
+            <button type="button" class="action" id="fullscreen">Full screen</button>
+            <button type="button" class="action" data-snapshot id="viewer-png" disabled>Save PNG</button>
+          </div>
+          <p class="feedback" id="display-status" role="status"></p>
+          <button type="button" class="text-button" data-open="structures">Open another structure</button>
+          <button type="button" class="text-button" id="viewer-cage">Show synthetic cage</button>
+          <details class="shortcuts" id="shortcuts">
+            <summary>Keyboard controls</summary>
+            <dl>
+              <dt>/</dt><dd>Find an option</dd>
+              <dt>↑ ↓</dt><dd>Switch tabs on the rail</dd>
+              <dt>Home / End</dt><dd>First or last tab</dd>
+              <dt>Esc</dt><dd>Close a panel</dd>
+              <dt>← ↑ ↓ →</dt><dd>Rotate the focused viewer</dd>
+              <dt>+ / −</dt><dd>Zoom the viewer</dd>
+              <dt>0</dt><dd>Reset the view</dd>
+            </dl>
+          </details>
+        </section>
+      </div>
+    </aside>
+
+    <section class="scene" aria-labelledby="viewer-title">
+      <div class="scene-header">
+        <div class="scene-title"><h2 id="viewer-title">Molecular viewer</h2><p id="viewer-caption">Synthetic atomic cage</p></div>
+        <div class="orbit-controls" role="group" aria-label="Viewer controls">
+          <button type="button" class="circle-button" id="spin" disabled aria-label="Pause rotation" title="Pause rotation"><canvas class="icon" data-icon="pause" aria-hidden="true"></canvas></button>
+          <button type="button" class="circle-button" id="zoom-out" disabled aria-label="Zoom out" title="Zoom out"><canvas class="icon" data-icon="minus" aria-hidden="true"></canvas></button>
+          <button type="button" class="circle-button" id="zoom-in" disabled aria-label="Zoom in" title="Zoom in"><canvas class="icon" data-icon="plus" aria-hidden="true"></canvas></button>
+          <button type="button" class="circle-button" id="reset" disabled aria-label="Reset view" title="Reset view"><canvas class="icon" data-icon="reset" aria-hidden="true"></canvas></button>
+        </div>
+      </div>
+      <div class="stage" id="stage" data-mode="still" role="group" aria-label="Interactive structure" aria-describedby="viewer-hint">
+        <canvas id="reticle" aria-hidden="true"></canvas>
+        <div class="render-square">
+          <img class="poster" src="assets/atomic-view.webp" alt="Cyan, blue, and amber ball-and-stick atomic cage">
+          <div id="molecule" aria-hidden="true"></div>
+        </div>
+        <div class="axis" aria-hidden="true"><canvas id="axes"></canvas><span>Orientation</span></div>
+      </div>
+      <div class="scene-foot"><p id="viewer-hint">Loading viewer…</p></div>
+    </section>
+
+    <footer class="hud-footer">
+      <div id="viewer-status" class="viewer-status" role="status"><span aria-hidden="true"></span><span>Static view</span></div>
+      <div class="quick-actions" id="quick-actions" role="group" aria-label="Quick actions">
+        <button type="button" class="action" id="quick-file" title="Open a local PDB or CIF file"><canvas class="icon" data-icon="import" aria-hidden="true"></canvas>Open</button>
+        <button type="button" class="action" id="quick-png" data-snapshot disabled title="Download the displayed view as a PNG" aria-label="Download PNG"><canvas class="icon" data-icon="viewer" aria-hidden="true"></canvas>PNG</button>
+        <button type="button" class="action" id="quick-movie" disabled><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas><span>Record MP4</span></button>
+        <button type="button" class="action primary" id="quick-pdf" disabled><canvas class="icon" data-icon="document" aria-hidden="true"></canvas><span>Create PDF</span></button>
+      </div>
+      <button class="action quick-power" id="quick-power" type="button" data-open="power"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas> Power-Ups</button>
+    </footer>
+  </main>
+
+  <dialog id="record-dialog" aria-labelledby="record-title">
+    <header class="panel-head">
+      <h2 id="record-title">Saved record</h2>
+      <button type="button" class="square-button" aria-label="Close saved record" id="record-close"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
+    </header>
+    <div class="panel-content">
+      <input type="search" id="record-filter" placeholder="Filter lines" aria-label="Filter record lines" autocomplete="off">
+      <pre id="record-body" tabindex="0"></pre>
+    </div>
+  </dialog>
+
+  <dialog id="key-dialog" aria-labelledby="key-title">
+    <form id="key-form" autocomplete="off">
+      <header class="panel-head">
+        <span class="emblem"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas></span>
+        <h2 id="key-title">Add provider key</h2>
+        <button type="button" id="close-key-dialog" class="square-button" aria-label="Close key editor"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
+      </header>
+      <div class="panel-content">
+        <label class="field" for="key-value">API key</label>
+        <input type="password" id="key-value" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="8192">
+        <p id="key-help" class="input-help"></p>
+        <label class="field section-label" for="key-model">Use with model</label>
+        <select id="key-model"></select>
+        <div class="form-actions">
+          <button type="submit" id="save-key" class="action primary">Save key</button>
+          <button type="button" id="remove-key" class="action remove" hidden>Remove key</button>
+        </div>
+        <p class="feedback" id="key-editor-status" role="status"></p>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -595,11 +595,14 @@ class Panel:
         path: str,
         *,
         headers: dict[str, str] | None = None,
-        body: bytes | None = None,
+        body: bytes | memoryview | None = None,
         timeout: float | None = 30.0,
         port: int | None = None,
     ) -> Answer:
-        """One request to the panel. ``timeout=None`` waits as long as the program takes."""
+        """One request to the panel. ``timeout=None`` waits as long as the program takes.
+
+        A memoryview hands over ownership of a held upload until it is sent.
+        """
         if port is None:
             port = self.port()
         if port is None:
@@ -621,6 +624,9 @@ class Panel:
                     sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 30_000, 5_000))
             try:
                 connection.request(method, path, body=body, headers=headers or {})
+                if isinstance(body, memoryview):
+                    # The panel can take hours to answer after receiving the upload.
+                    body.release()
                 response = connection.getresponse()
                 data = response.read()
             except (OSError, ValueError, http.client.HTTPException) as error:
@@ -864,6 +870,8 @@ class Relay:
                     response.after()
                 if not keep:
                     return
+                # Release completed transfers before the next keep-alive read blocks.
+                del request, response
         except (OSError, ValueError):
             return
         finally:
@@ -1157,9 +1165,13 @@ class Relay:
             # A panel that is merely slow to say where it is still gets the form.
             # Dropping what was typed because of one late answer is the worse error.
             pending = self.pendings.new(self.panel.port())
+        # Both worker threads retain their arguments until the panel answers.
+        # Share one releasable view so fetch can drop the bytes after sending.
+        upload = memoryview(request.body)
+        request.body = b""
         threading.Thread(
             target=self._hold,
-            args=(pending, request.target, self._forwarded(request), request.body),
+            args=(pending, request.target, self._forwarded(request), upload),
             name="cell-submit",
             daemon=True,
         ).start()
@@ -1167,7 +1179,7 @@ class Relay:
             return redirect(pending.go)
         return redirect("/cell/working?t=" + pending.token)
 
-    def _hold(self, pending: Pending, target: str, headers: dict[str, str], body: bytes) -> None:
+    def _hold(self, pending: Pending, target: str, headers: dict[str, str], body: memoryview) -> None:
         """Send one submission and watch over it until it is answered or its panel is gone.
 
         The answer can take hours, and nothing else on the phone works while it is
@@ -1189,7 +1201,7 @@ class Relay:
                 pending.finish("/cell/")
                 return
 
-    def _send(self, pending: Pending, target: str, headers: dict[str, str], body: bytes) -> None:
+    def _send(self, pending: Pending, target: str, headers: dict[str, str], body: memoryview) -> None:
         try:
             try:
                 answer = self.panel.fetch("POST", target, headers=headers, body=body, timeout=None, port=pending.port)

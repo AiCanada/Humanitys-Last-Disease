@@ -107,14 +107,14 @@ def render_hotspot_picker(
     <span id="atom-tooltip-{key}" class="hotspot-picker-tooltip" data-picker-tooltip role="tooltip" hidden></span>
   </div>
   <p class="hotspot-picker-status" role="status" data-picker-status>{status}</p>
-  <p class="hotspot-picker-status" role="status" data-picker-inspection hidden></p>
+  <p id="hotspot-inspection-{key}" class="hotspot-picker-status" role="status" data-picker-inspection hidden></p>
   <p class="hotspot-picker-status" role="status" data-picker-evidence hidden></p>
   <button type="button" data-picker-retry hidden>Retry 3D view</button>
   <div class="hotspot-picker-tools" data-picker-tools hidden>
     <label class="hotspot-picker-granularity" data-picker-granularity-label hidden>Click action
       <select data-picker-granularity>
         <option value="atom">Atom</option><option value="residue">Residue</option><option value="area">Area</option>
-        <option value="inspect">Inspect / set hotspots</option>
+        <option value="inspect">Inspect / edit hotspots</option>
       </select>
     </label>
     <label class="hotspot-picker-radius" data-picker-radius-label hidden>Area radius
@@ -130,9 +130,10 @@ def render_hotspot_picker(
       </select>
     </label>
     <button type="button" data-picker-reset>Reset view</button>
-    <button type="button" data-picker-set hidden disabled>Set hotspot</button>
-    <button type="button" data-picker-add hidden disabled>Add additional hotspots</button>
-    <button type="button" data-picker-remove hidden disabled>Remove selected hotspots</button>
+    <button type="button" data-picker-add aria-describedby="hotspot-inspection-{key}"
+      hidden disabled>Add/set hotspot</button>
+    <button type="button" data-picker-remove aria-describedby="hotspot-inspection-{key}"
+      hidden disabled>Remove selected hotspots</button>
     <button type="button" data-picker-focus hidden disabled>Focus picks</button>
     <button type="button" data-picker-undo hidden disabled>Undo</button>
     <button type="button" data-picker-clear disabled>Clear picked atoms</button>
@@ -173,6 +174,9 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
   const loadingStatus = panel?.querySelector("[data-picker-loading]");
   const hex64 = /^[0-9a-f]{64}$/;
   const serialPattern = /^(0|[1-9][0-9]*)$/;
+  const draftStorageName = "rfd4.hotspot-drafts.v1";
+  const maxStoredDrafts = 16;
+  const maxDraftStorageLength = 256 * 1024;
   const loadTimeoutMs = 25000;
 
   function library() {
@@ -317,15 +321,70 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     }
   }
 
-  function parseDraft(value) {
-    const parts = value.split("|");
-    if (parts.length !== 2 || !hex64.test(parts[0])) return null;
-    const tokens = parts[1].split(",");
+  function parseSerials(value) {
+    const tokens = value.split(",");
     if (!tokens.every(function (token) { return serialPattern.test(token); })) return null;
     const numbers = tokens.map(Number);
     const serials = new Set(numbers);
     if (!numbers.every(Number.isSafeInteger) || serials.size !== numbers.length) return null;
-    return {id: parts[0], serials: serials};
+    return serials;
+  }
+
+  function parseDraft(value) {
+    const parts = value.split("|");
+    if (parts.length !== 2 || !hex64.test(parts[0])) return null;
+    const serials = parseSerials(parts[1]);
+    return serials ? {id: parts[0], serials} : null;
+  }
+
+  function encodeSerials(serials) {
+    return Array.from(serials).sort((a, b) => a - b).join(",");
+  }
+
+  function localDrafts(storage) {
+    try {
+      const raw = storage.getItem(draftStorageName);
+      if (!raw || raw.length > maxDraftStorageLength) return [];
+      const entries = JSON.parse(raw);
+      if (!Array.isArray(entries)) return [];
+      return entries.filter(row => Array.isArray(row) && row.length === 2 &&
+        typeof row[0] === "string" && typeof row[1] === "string").slice(-maxStoredDrafts);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function readLocalDraft(key, accepts) {
+    if (!key) return null;
+    try {
+      const entry = localDrafts(window.localStorage).find(([id]) => id === key);
+      const serials = entry && parseSerials(entry[1]);
+      return serials && Array.from(serials).every(accepts) ? serials : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveLocalDraft(key, serials) {
+    if (!key) return false;
+    try {
+      const storage = window.localStorage;
+      const entries = localDrafts(storage).filter(([id]) => id !== key);
+      const row = [key, serials];
+      const saved = Boolean(serials) && JSON.stringify([row]).length <= maxDraftStorageLength;
+      if (saved) entries.push(row);
+      const recent = entries.slice(-maxStoredDrafts);
+      let raw = JSON.stringify(recent);
+      while (raw.length > maxDraftStorageLength) {
+        recent.shift();
+        raw = JSON.stringify(recent);
+      }
+      if (recent.length) storage.setItem(draftStorageName, raw);
+      else storage.removeItem(draftStorageName);
+      return saved;
+    } catch (_) {
+      return false;
+    }
   }
 
   function matchAtoms(rows, atoms) {
@@ -421,7 +480,6 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     const evidenceStatus = details.querySelector("[data-picker-evidence]");
     const inspectionRadius = details.querySelector("[data-picker-inspection-radius]");
     const inspectionRadiusLabel = details.querySelector("[data-picker-inspection-radius-label]");
-    const setHotspot = details.querySelector("[data-picker-set]");
     const addHotspots = details.querySelector("[data-picker-add]");
     const removeHotspots = details.querySelector("[data-picker-remove]");
     const summary = details.querySelector("[data-picker-summary]");
@@ -460,6 +518,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     let atomic = false;
     const viewMarks = new Set();
     let viewNotice = "";
+    let storageKey = null, reviewingSaved = false;
     let editingManualList = false, clearedManualList = false;
     let interactionMode = null;
     let identity = null, viewId = null, savedView = null, savedSlab = null, request = null, rendered = false;
@@ -520,18 +579,19 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     function updateHotspotButtons() {
       const selected = viewId ? picked : viewMarks;
       const show = interactionMode === "inspect";
-      setHotspot.hidden = addHotspots.hidden = removeHotspots.hidden = !show;
-      const canAdd = inspectionSerials.some(serial => !selected.has(serial));
-      setHotspot.disabled = selected.size !== 0 || !canAdd;
-      addHotspots.disabled = selected.size === 0 || !canAdd;
+      addHotspots.hidden = removeHotspots.hidden = !show;
+      addHotspots.disabled = !inspectionSerials.some(serial => !selected.has(serial));
       removeHotspots.disabled = !inspectionSerials.some(serial => selected.has(serial));
     }
 
-    function updateViewMarks() {
+    function updateViewMarks(edited = false, restored = false) {
       markersDirty = true;
       const count = viewMarks.size;
+      const saved = edited && saveLocalDraft(storageKey, encodeSerials(viewMarks));
       status.textContent = count ? count + (count === 1 ? " atom marked" : " atoms marked") +
         " in this view. " + viewNotice : viewNotice;
+      if (restored) status.textContent += " Saved marks restored.";
+      else if (saved) status.textContent += " Marks saved in this browser.";
       updateHotspotButtons();
       paintAtoms();
     }
@@ -545,7 +605,8 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
         else selected.add(serial);
       }
       if (viewId) updateDraft(true);
-      else updateViewMarks();
+      else updateViewMarks(true);
+      if (button.disabled && document.activeElement === button) inspectionRadius.focus();
     }
 
     function showInspectionRegion() {
@@ -583,7 +644,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       if (mode === "inspect") {
         help.textContent = "Drag to rotate and scroll to zoom. Hover for atom details. " +
           "Click an atom and choose a region. " +
-          "Set the first hotspot, then add or remove atoms in the selected region." +
+          "Use Add/set hotspot or remove picked atoms in the selected region." +
           (viewId ? " Hotspots must be on the eligible chain." : " Marks are local to this view.") +
           (editingManualList ? " Check Use picked atoms to apply your edits to the typed list." : "");
         return;
@@ -894,7 +955,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       paintAtoms();
     }
 
-    function updateDraft(edited = false) {
+    function updateDraft(edited = false, remember = edited) {
       markersDirty = true;
       clearAreaPreview(false);
       const ordered = Array.from(picked, function (serial) { return [serial, eligible.get(serial)]; });
@@ -913,6 +974,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
         remove.textContent = caption + " \u00d7";
         remove.setAttribute("aria-label", "Remove " + caption);
         remove.addEventListener("click", function () {
+          if (!ownsViewer() || !details.open) return;
           rememberPicks();
           picked.delete(serial);
           updateDraft(true);
@@ -942,8 +1004,12 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
         if (!count || clearedManualList) none.checked = !count;
         clearedManualList = !count;
       }
-      value.value = count ? viewId + "|" + Array.from(picked).sort(function (a, b) { return a - b; }).join(",") : "";
+      if (edited) reviewingSaved = false;
+      const serials = encodeSerials(picked);
+      value.value = count && !reviewingSaved ? viewId + "|" + serials : "";
       status.textContent = count ? count + (count === 1 ? " atom picked." : " atoms picked.") : "No atoms picked.";
+      if (reviewingSaved) status.textContent += " Saved draft restored for review. Check Use picked atoms to apply it.";
+      else if (remember && saveLocalDraft(storageKey, serials)) status.textContent += " Draft saved in this browser.";
       updateSummary(count);
       if (edited) notifyDraft();
       updateHotspotButtons();
@@ -1069,6 +1135,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     }
 
     function discardDraft() {
+      reviewingSaved = false;
       picked.clear();
       pickButtons.clear();
       history.length = 0;
@@ -1087,10 +1154,12 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
         new Set(data.manual_serials) : null;
       const token = (canPick || seed) && hex64.test(data.sha256) && hex64.test(data.view_id) ? data.view_id : null;
       const nextIdentity = hex64.test(data.sha256) ? data.sha256 + "|" + (token || "") : null;
+      const differentView = !nextIdentity || nextIdentity !== identity;
+      const hasFormDraft = Boolean(value.value);
       const draft = parseDraft(value.value);
       const stale = Boolean(value.value && (!draft || draft.id !== token ||
         (identity !== null && nextIdentity !== identity)));
-      if (!nextIdentity || nextIdentity !== identity) {
+      if (differentView) {
         savedView = savedSlab = null;
         showRibbons.checked = true;
         atomic = false;
@@ -1134,13 +1203,24 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       viewId = usable ? token : null;
       if (validSeed && !editingManualList) granularity.value = "inspect";
       editingManualList = Boolean(validSeed);
+      const selector = card.dataset.hotspotSelector;
+      storageKey = null;
+      if (nextIdentity && hex64.test(selector)) {
+        // A fresh manifest can issue a different view ID for the same file. Local
+        // marks use the file digest, card and editing context, not that form token.
+        if (usable) storageKey = [selector, data.sha256, "draft", validSeed ? encodeSerials(seed) : ""].join("|");
+        else if (!token) storageKey = [selector, data.sha256, "marks", details.dataset.hotspotPickerMode].join("|");
+      }
       const cannotRestore = !stale && draft && !Array.from(draft.serials).every(function (serial) {
         return eligible.has(serial);
       });
       if (cannotRestore || !usable) discardDraft();
       if (usable) {
+        const saved = !hasFormDraft && !none?.checked && readLocalDraft(storageKey, serial => eligible.has(serial));
+        reviewingSaved = Boolean(saved);
+        if (reviewingSaved) use.checked = false;
         picked = !stale && !cannotRestore && draft ? draft.serials :
-          new Set(editingManualList && !none?.checked ? seed : []);
+          saved || new Set(editingManualList && !none?.checked ? seed : []);
       }
 
       optIn.hidden = focus.hidden = undo.hidden = clear.hidden = granularityLabel.hidden = !usable;
@@ -1156,7 +1236,12 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
         const notice = typeof data.notice === "string" && data.notice ? data.notice :
           "This structure is available to view, but not to pick for generation.";
         viewNotice = token ? "The rendered atoms did not match the verified snapshot. This view is read-only." : notice;
-        updateViewMarks();
+        const saved = differentView && readLocalDraft(storageKey, serial => {
+          const atom = atomBySerial.get(serial);
+          return atom && positionedAtom(atom);
+        });
+        if (saved) for (const serial of saved) viewMarks.add(serial);
+        updateViewMarks(false, Boolean(saved));
       }
       tools.hidden = atomicButton.hidden = false;
       hydrating = false;
@@ -1312,7 +1397,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       clearInspection(true);
       granularity.value = "atom";
       changeMode();
-      updateDraft(true);
+      updateDraft(true, false);
       status.textContent += " Click atoms to add or remove them." +
         (use.checked ? "" : " Check Use picked atoms to apply these edits.");
     }
@@ -1469,7 +1554,7 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
       resetHover();
     }, {passive: true});
     details.querySelector("[data-picker-reset]").addEventListener("click", resetView);
-    for (const button of [setHotspot, addHotspots, removeHotspots]) {
+    for (const button of [addHotspots, removeHotspots]) {
       button.addEventListener("click", function () { editInspectedHotspots(button); });
     }
     inspectionRadius.addEventListener("change", showInspectionRegion);
@@ -1498,7 +1583,10 @@ PICKER_SCRIPT = SECONDARY_STRUCTURE_SCRIPT + r"""
     });
     use.addEventListener("change", function () {
       if (use.checked && none) none.checked = false;
-      updateSummary();
+      if (use.checked && reviewingSaved && ownsViewer()) {
+        reviewingSaved = false;
+        updateDraft();
+      } else updateSummary();
     });
     if (none) none.addEventListener("change", function () {
       clearedManualList = false;

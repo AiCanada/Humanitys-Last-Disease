@@ -81,6 +81,21 @@ def test_report_paragraph_reuses_only_a_valid_layout_at_the_same_width():
     assert paragraph.wrap(220, 500)[1] < size[1]
 
 
+def test_result_cells_reuse_exact_labels_only_within_one_table():
+    from rfproteina.disease.generation_report_pdf import _record_rows
+
+    readings = tuple(
+        ScreenReading(f"Item {i}", "Example", label, (f"count = {i}",))
+        for i, label in enumerate(("recorded", "unavailable", "RECORDED", "recorded"))
+    )
+    run = replace(sample_report().runs[0], readings=readings)
+    first, other, uppercase, repeat = _record_rows(1, run, True)
+    assert first[1] is repeat[1]
+    assert first[1] is not other[1] and first[1] is not uppercase[1]
+    assert first[0] is not repeat[0] and first[2] is not repeat[2]
+    assert next(_record_rows(2, run, True))[1] is not first[1]
+
+
 @pytest.mark.parametrize("review_layout", [True, False])
 def test_cached_report_layout_matches_fresh_line_breaks_byte_for_byte(monkeypatch, review_layout):
     from reportlab import rl_config

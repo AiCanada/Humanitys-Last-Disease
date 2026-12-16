@@ -289,6 +289,11 @@ the current view. The number shows its position in that view's list. Press Home
 on the slider to clear the pin.
 
 Change the X, Y or Z position in angstroms and select **Move atom** or press Enter.
+**Advanced tools** adds atoms that were not in the structure. **Line from pinned
+atom** writes several copies along X, using the pinned atom's chain and residue.
+**Add listed atoms** reads one atom per line: element, name, chain, residue,
+component, then x, y and z. Added atoms are included in the download and in a
+Proteina run started from this preview. **Remove added atoms** clears them.
 **Undo** and **Redo** follow the order of moves across atoms in that view.
 **Discard edits** clears the preview. **Reset view** resets the camera.
 
@@ -308,15 +313,30 @@ binder chains from every coordinate model and the edits from that preview. It
 keeps atom annotations and recorded connections within those chains. Use
 **Download edited structure** in the same pane for the full complex.
 
-**Folding tools for original structures** jumps to the existing controls for the
-saved structures listed on the page. Those controls still read the saved files,
-not the preview.
+**Folding tools** jumps to the binder and combined-structure controls. Those
+tabs use a finished Proteina sequence from an edited structure when that run
+has written one. Until then they read the saved structures on this page.
+
+In the complex view and the binder view, **After this design** prepares three
+Proteina runs from the saved complex, or from the atom preview when it has
+edits. **Refine geometry** adds a little noise and denoises the binder
+(`partial_t` 0.8 on backbone and sequence). **Diversify variants** adds more
+noise to the binder (`partial_t` 0.3) when a design misses a filter. In both
+runs the target backbone and sequence stay conditioned. **Redesign sequence and
+side chains** is inverse folding: the binder backbone stays fixed and Proteina
+resamples that chain's sequence and side chains in one run, with no separate
+packing program. The commands are written under `post-design` or
+`edited-inverse-fold` next to the structure, and the page starts
+`rfd4-generate` in that folder. The reply names the process and the output
+folder. It does not include this machine's path. A second click while that
+same command is still running returns the running process instead of starting
+another one.
 
 In the complex view and the binder view, **Sequence edited structure with Proteina**
 writes an inverse-folding input next to the structure, in `edited-inverse-fold`.
 The binder chain keeps those coordinates and its sequence is the part Proteina
-would redesign. Every other chain stays fixed. The page shows the
-`rfd4-generate` command and does not start it. After that run has written a
+redesigns. Every other chain stays fixed. That button starts the same
+`rfd4-generate` inverse-folding run. After that run has written a
 structure, **Read designed sequence** shows the new sequence. **Optional refold
 after the sequence** can record an AlphaFold 3 request or a local refold
 request. The FASTA for that request is written only once the new sequence

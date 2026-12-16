@@ -643,7 +643,7 @@ HETATM 4 O O2 . EDO X 1 .  2.05 0.65 0.00 O2 EDO L 17 1
     const firstHotspot = await visibleAtom('B');
     assert.ok(firstHotspot, 'eligible atom visible in Inspect');
     await click(firstHotspot);
-    await buttonB('set');
+    await buttonB('add');
     const firstDraft = `${'b'.repeat(64)}|${firstHotspot.serial}`;
     assert.equal(await readCard('B', '[data-picker-value]', 'value'), firstDraft);
     assert.equal(await readCard('B', '[data-picker-use]', 'checked'), false);

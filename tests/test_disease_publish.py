@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from rfproteina.disease import publish
 from rfproteina.disease.key_store import save_api_keys
 from rfproteina.disease.publish import RepositoryKeyError, repository_relative, scrub_for_upload
 
@@ -88,6 +89,43 @@ def test_a_windows_path_is_scrubbed_from_a_json_document():
     assert restored["count"] == 3
     assert restored["flag"] is True
     assert restored["nothing"] is None
+
+
+def test_nested_json_reuses_prefixes_and_refreshes_them_on_the_next_save(monkeypatch):
+    original = publish._personal_prefixes
+    calls = 0
+
+    def prefixes():
+        nonlocal calls
+        calls += 1
+        return original()
+
+    monkeypatch.setattr(publish, "_personal_prefixes", prefixes)
+    for index in range(2):
+        profile = f"Z:\\Sandbox\\Profile{index}"
+        monkeypatch.setenv("USERPROFILE", profile)
+        rows = [{profile.lower(): (profile + "\\notes", 1, True, None)} for _ in range(50)]
+        before = calls
+        text = publish.scrubbed_json(rows, indent=4)
+        assert calls - before == 2  # One value walk, one final check of the encoded text.
+        expected = [{"<home>": ["<home>\\notes", 1, True, None]}] * len(rows)
+        assert text == json.dumps(expected, indent=4) + "\n"
+
+
+def test_interrupted_atomic_replace_keeps_the_previous_file(tmp_path, monkeypatch):
+    target = tmp_path / "notes.txt"
+    publish.write_text_atomically(target, "previous")
+
+    def interrupted(source, destination):
+        assert source.read_text(encoding="utf-8") == "new"
+        assert destination == target
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(publish.os, "replace", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        publish.write_text_atomically(target, "new")
+    assert list(tmp_path.iterdir()) == [target]
+    assert target.read_text(encoding="utf-8") == "previous"
 
 
 def test_a_written_report_carries_no_user_name(tmp_path: Path):

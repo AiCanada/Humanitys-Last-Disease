@@ -384,6 +384,73 @@ _EDITED_DIR = "edited-inverse-fold"
 _RUN_DIR = "run"
 
 
+_PARTIAL = {
+    "refine": (0.8, 0.8, "partial-refine"),
+    "diversify": (0.3, 0.3, "partial-diversify"),
+}
+
+
+def partial_diffusion_command(mode: str) -> str:
+    """A local partial-diffusion command. Names stay inside the post-design folder.
+
+    ``refine`` starts near the end of the trajectory, so the fold stays close to
+    the structure that was given. ``diversify`` starts earlier, so the model can
+    leave a design that missed a filter. Neither value is a distance.
+    """
+    if mode not in _PARTIAL:
+        raise ValueError("Choose refine or diversify.")
+    backbone, latent, out_dir = _PARTIAL[mode]
+    from rfproteina.disease.shards import ORIGINAL_EXPERIMENT
+
+    return " ".join((
+        "rfd4-generate",
+        f"inference_experiment={ORIGINAL_EXPERIMENT}",
+        f"inputs=partial-{mode}.yaml",
+        f"generation.args.partial_t_backbone={backbone}",
+        f"generation.args.partial_t_latent={latent}",
+        "recycle_strategy=medium/front_loaded",
+        "num_replicates=8",
+        "batch_size=1",
+        f"out_dir={out_dir}",
+        "+disease.host=local",
+    ))
+
+
+def prepare_partial_diffusion(
+    structure: bytes, destination: Path, *, mode: str, designed_chain: str,
+) -> tuple[str, str]:
+    """Copy a finished complex and write a target-fixed partial-diffusion command.
+
+    The target backbone and sequence stay conditioned. The binder is the part
+    that is noised and denoised. Proteina is not started.
+    """
+    command = partial_diffusion_command(mode)
+    destination.mkdir(parents=True, exist_ok=True)
+    edited = destination / "structure.cif"
+    edited.write_bytes(structure)
+    try:
+        write_partial_diffusion_spec(edited, destination, designed_chain=designed_chain, mode=mode)
+    except ValueError:
+        edited.unlink(missing_ok=True)
+        raise
+    (destination / f"{mode}-command.txt").write_text(command + "\n", encoding="utf-8", newline="\n")
+    if mode == "refine":
+        what = (
+            "Partial diffusion will add a little noise and denoise the binder, "
+            "to refine its geometry while staying close to this complex."
+        )
+    else:
+        what = (
+            "Partial diffusion will add more noise and denoise the binder, "
+            "to explore variants when this design misses a filter."
+        )
+    sentence = (
+        f"{what} The target backbone and sequence stay fixed. The files are structure.cif and "
+        f"partial-{mode}.yaml, in post-design next to the structure."
+    )
+    return sentence, command
+
+
 def inverse_folding_command() -> str:
     """The local inverse-folding command, with names relative to its input folder.
 
@@ -411,7 +478,7 @@ def prepare_edited_inverse_fold(
     *,
     designed_chain: str,
     refold: Sequence[str] = (),
-) -> str:
+) -> tuple[str, str]:
     """Write an inverse-folding input for an edited structure and say what was not run.
 
     The edited coordinates are the backbone Proteina would hold fixed. The designed
@@ -437,8 +504,7 @@ def prepare_edited_inverse_fold(
         f"Proteina inverse-folding input is ready for chain {designed_chain}. "
         "That chain keeps this edited backbone and its sequence will be redesigned. "
         "Every other chain stays fixed. The files are edited-structure.cif and "
-        "inverse_folding.yaml, in edited-inverse-fold next to the structure you edited. "
-        f"Proteina was not started from this page. From that folder, run: {command}"
+        "inverse_folding.yaml, in edited-inverse-fold next to the structure you edited."
     )
     if refold:
         names = ", ".join(_REFOLD_LABELS[name] for name in refold)
@@ -448,7 +514,7 @@ def prepare_edited_inverse_fold(
         )
     else:
         sentence += " No optional refold was selected."
-    return sentence
+    return sentence, command
 
 
 def read_edited_sequence(destination: Path, *, designed_chain: str, refold: Sequence[str] = ()) -> str:
@@ -525,6 +591,12 @@ def _stored_refold(destination: Path) -> list[str]:
     return [name for name in methods if name in _REFOLD_LABELS]
 
 
+def finished_inverse_fold_text(destination: Path) -> str | None:
+    """The structure Proteina wrote for an edited inverse-folding run, if it has."""
+    text, _sample = _generated_text(destination / _RUN_DIR)
+    return text
+
+
 def _generated_text(run_dir: Path) -> tuple[str | None, str]:
     from rfproteina.disease.screen import _cif_text, _generated_cifs
 
@@ -579,6 +651,39 @@ def write_inverse_folding_spec(
     return dest
 
 
+def write_partial_diffusion_spec(
+    generated_cif: Path,
+    fresh_dir: Path,
+    *,
+    designed_chain: str,
+    mode: str,
+) -> Path:
+    """Write a spec that lets partial diffusion move the binder and holds the target.
+
+    The contig is the existing binder and target spans. Only the target is
+    conditioned, on backbone coordinates and sequence. The binder is left free
+    so the noise schedule can change it.
+    """
+    if mode not in _PARTIAL:
+        raise ValueError("Choose refine or diversify.")
+    if not generated_cif.is_file():
+        raise ValueError(f"{generated_cif.name} is not a generated structure.")
+    spans = backbone_spans(generated_cif)
+    designed = _resolve_chain(spans, designed_chain)
+    if designed is None:
+        raise ValueError("The designed chain is not in the generated structure.")
+    targets = sorted(name for name in spans if name != designed)
+    if not targets:
+        raise ValueError("The generated structure has no target chain to keep.")
+    fresh_dir.mkdir(parents=True, exist_ok=True)
+    dest = fresh_dir / f"partial-{mode}.yaml"
+    if dest.resolve() == generated_cif.resolve():
+        raise ValueError("The partial-diffusion spec would overwrite the generated structure.")
+    quoted = _spec_input(generated_cif, fresh_dir)
+    dest.write_text(_render_partial(quoted, spans, designed, targets), encoding="utf-8", newline="\n")
+    return dest
+
+
 def _resolve_chain(spans: dict[str, tuple[int, int]], chain: str) -> str | None:
     text = chain.strip()
     if text in spans:
@@ -622,6 +727,37 @@ def _render_inverse(
     lines = [
         "# Inverse folding keeps the designed backbone and redesigns its sequence.",
         "# The target keeps its backbone and its sequence. No hotspot is set.",
+        "binder:",
+        f"  input: {quoted_name}",
+        f'  contig: "{", ".join(tokens)}"',
+        "  conditions:",
+        "    C_CRDGRP:",
+        "      1:",
+        *backbone,
+        "    C_SEQ:",
+        "      true:",
+        *sequence,
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _render_partial(
+    quoted_name: str,
+    spans: dict[str, tuple[int, int]],
+    designed: str,
+    targets: list[str],
+) -> str:
+    tokens = [_span_token(designed, *spans[designed])]
+    for target in targets:
+        tokens.append("/0")
+        tokens.append(_span_token(target, *spans[target]))
+    backbone = [
+        f"        - select: \"sel('{target}/*/*/[N,CA,C,O]') and not has_nan_coord()\"" for target in targets
+    ]
+    sequence = [f"        - select: \"sel('{target}')\"" for target in targets]
+    lines = [
+        "# Partial diffusion moves the binder. The target backbone and sequence stay fixed.",
         "binder:",
         f"  input: {quoted_name}",
         f'  contig: "{", ".join(tokens)}"',

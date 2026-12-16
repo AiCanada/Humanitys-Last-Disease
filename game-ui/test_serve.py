@@ -1,0 +1,250 @@
+"""Regression checks for the game's separate local settings interface."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from library import RECORD_LIMIT
+from serve import GameServer
+
+from rfproteina.disease.key_store import KeySlot, key_directory, load_key_slots, load_model_choices, save_api_keys
+
+
+class SettingsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"RFD4_KEY_DIR": directory}))
+        self.server = self.enterContext(GameServer(0))
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.thread.join)
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, path: str, body: dict | None = None, *, origin: str | None = None) -> tuple[int, dict]:
+        headers = {}
+        data = None
+        if body is not None:
+            headers = {
+                "Content-Type": "application/json",
+                "X-Game-UI": "1",
+                "Origin": origin or self.server.origin,
+            }
+            data = json.dumps(body).encode()
+        request = Request(self.server.origin + path, data=data, headers=headers)
+        try:
+            reply = urlopen(request, timeout=4)
+        except HTTPError as error:
+            reply = error
+        with reply:
+            return reply.status, json.load(reply)
+
+    def test_key_updates_preserve_existing_slots_and_hide_secrets(self) -> None:
+        save_api_keys({"grok": "test-legacy-secret", "openai": "test-other-secret"})
+        _, started = self.request("/api/settings")
+        self.assertEqual(started["keys"]["grok"]["slots"], [{"model": ""}])
+        add = {
+            "mode": "add",
+            "provider": "grok",
+            "secret": "test-added-secret",
+            "revision": started["keys"]["grok"]["revision"],
+        }
+        status, answer = self.request("/api/keys", add)
+        self.assertEqual(status, 200)
+        self.assertNotIn("test-added-secret", json.dumps(answer))
+        self.assertNotIn(b"test-added-secret", (key_directory() / "api_keys.json").read_bytes())
+        self.assertEqual(load_key_slots()["openai"], (KeySlot("test-other-secret", ""),))
+        self.assertEqual(self.request("/api/keys", add)[0], 409)
+        self.assertEqual(len(load_key_slots()["grok"]), 2)
+
+        grok = next(provider for provider in started["providers"] if provider["id"] == "grok")
+        chosen = grok["choices"][1]["id"]
+        edit = {
+            "mode": "edit",
+            "provider": "grok",
+            "index": 0,
+            "model": chosen,
+            "revision": answer["keys"]["grok"]["revision"],
+        }
+        status, edited = self.request("/api/keys", edit)
+        self.assertEqual(status, 200)
+        self.assertEqual(load_key_slots()["grok"][0], KeySlot("test-legacy-secret", chosen))
+
+        remove = {"mode": "remove", "provider": "grok", "index": 1, "revision": edited["keys"]["grok"]["revision"]}
+        self.assertEqual(self.request("/api/keys", remove)[0], 200)
+        self.assertEqual(load_key_slots()["grok"], (KeySlot("test-legacy-secret", chosen),))
+
+    def test_model_save_requires_same_origin_and_valid_choice(self) -> None:
+        _, settings = self.request("/api/settings")
+        provider = settings["providers"][0]
+        chosen = provider["choices"][1]["id"]
+        update = {provider["id"]: chosen}
+        self.assertEqual(self.request("/api/models", update, origin="http://127.0.0.1:9999")[0], 403)
+        self.assertEqual(load_model_choices(), {})
+        self.assertEqual(self.request("/api/models", {provider["id"]: "not-offered"})[0], 400)
+        self.assertEqual(self.request("/api/models", update)[0], 200)
+        self.assertEqual(load_model_choices(), update)
+        _, after = self.request("/api/settings")
+        self.assertEqual(after["providers"][0]["selected"], chosen)
+
+    def test_library_serves_the_tracked_example_without_a_client_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, patch("library.generation_archive_root", return_value=Path(temp)):
+            status, catalog = self.request("/api/library")
+        self.assertEqual(status, 200)
+        specimen = next(item for item in catalog["structures"] if item["name"] == "cam_resolved.cif.gz")
+        self.assertEqual(specimen["format"], "cif")
+        self.assertEqual(specimen["runId"], "")
+        with urlopen(f"{self.server.origin}/api/structure/{specimen['id']}", timeout=4) as reply:
+            self.assertIn(b"_atom_site.", reply.read())
+        self.assertEqual(self.request("/api/structure/unlisted")[0], 404)
+
+    def test_catalog_groups_same_named_runs_and_reports_omitted_structures(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("serve.REPOSITORY", root))
+        self.enterContext(patch("library.ARCHIVE_LIMIT", 2))
+        disease = root / "disease_runs/generations/example"
+        saved = "2026-01-02T03:04:05+00:00"
+        for target in ("first", "second"):
+            run = disease / target / "run"
+            samples = run / "inference_samples"
+            samples.mkdir(parents=True)
+            (samples / "sample.cif").touch()
+            record = {"binder_kind": "protein", "saved_at": saved, "source": "private"}
+            (run / "generation.json").write_text(json.dumps(record), encoding="utf-8")
+        status, catalog = self.request("/api/library")
+        self.assertEqual(status, 200)
+        self.assertFalse(catalog["truncated"])
+        self.assertEqual(len(catalog["runs"]), 2)
+        self.assertEqual(len({run["id"] for run in catalog["runs"]}), 2)
+        self.assertEqual(len(catalog["structures"]), 2)
+        for item, run in zip(catalog["structures"], catalog["runs"], strict=True):
+            self.assertEqual(item["runId"], run["id"])
+            self.assertRegex(run["id"], r"^[0-9a-f]{24}$")
+            self.assertEqual(
+                run,
+                {
+                    "id": run["id"],
+                    "name": "run",
+                    "target": item["target"],
+                    "disease": "example",
+                    "binder": "protein",
+                    "savedAt": saved,
+                },
+            )
+        third = disease / "third/run"
+        third.mkdir(parents=True)
+        (third / "sample.pdb").touch()
+        _, limited = self.request("/api/library")
+        self.assertTrue(limited["truncated"])
+        self.assertEqual(limited["structures"], catalog["structures"])
+        self.assertEqual(len(limited["runs"]), 3)
+        self.assertEqual(limited["runs"][:2], catalog["runs"])
+
+    def test_saved_records_and_pdf_require_indexed_runs(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("serve.REPOSITORY", root))
+        run = root / "disease_runs/generations/example/target/run"
+        run.mkdir(parents=True)
+        (run / "generation.json").write_text('{"disease_name":"Example"}', encoding="utf-8")
+        _, library = self.request("/api/library")
+        run_id = library["runs"][0]["id"]
+        route = "/api/reports/" + run_id
+        _, index = self.request(route)
+        record = index["reports"][0]
+        self.assertEqual(record["category"], "generation")
+        self.assertEqual(self.request(route + "/" + record["id"])[1]["disease_name"], "Example")
+        self.assertEqual(self.request(route + "/generation.json")[0], 404)
+        self.assertEqual(self.request("/api/reports/unlisted")[0], 404)
+        body = {"runs": [run_id], "benchmarks": False}
+        self.assertEqual(self.request("/api/pdf", body, origin="http://127.0.0.1:9999")[0], 403)
+        self.assertEqual(self.request("/api/pdf", {"runs": [str(run)]})[0], 404)
+        self.assertEqual(self.request("/api/pdf", {"runs": [run_id, run_id]})[0], 400)
+        self.assertEqual(self.request("/api/pdf", {"runs": [run_id], "review": "false"})[0], 400)
+        headers = {"Content-Type": "application/json", "X-Game-UI": "1", "Origin": self.server.origin}
+        request = Request(self.server.origin + "/api/pdf", data=json.dumps(body).encode(), headers=headers)
+        with urlopen(request, timeout=30) as reply:
+            self.assertEqual(reply.headers.get_content_type(), "application/pdf")
+            self.assertTrue(reply.read().startswith(b"%PDF-"))
+        self.assertEqual([path.name for path in run.iterdir()], ["generation.json"])
+
+    def test_catalog_ignores_unreadable_metadata_and_links(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("serve.REPOSITORY", root))
+        target = root / "disease_runs/generations/example/target"
+        valid = '{"binder_kind":"peptide"}'
+        for name, data in (
+            ("broken", "{"),
+            ("oversize", valid + " " * RECORD_LIMIT),
+            ("invalid", '{"binder_kind":"other","saved_at":"abc"}'),
+        ):
+            run = target / name
+            run.mkdir(parents=True)
+            (run / "generation.json").write_text(data, encoding="utf-8")
+        external = root / "external"
+        external.mkdir()
+        (external / "generation.json").write_text(valid, encoding="utf-8")
+        (external / "sample.cif").touch()
+        (target / "outside").symlink_to(external, target_is_directory=True)
+        linked = target / "linked"
+        linked.mkdir()
+        (linked / "generation.json").symlink_to(external / "generation.json")
+        (linked / "sample.cif").symlink_to(external / "sample.cif")
+        status, catalog = self.request("/api/library")
+        self.assertEqual(status, 200)
+        self.assertEqual([item["name"] for item in catalog["runs"]], ["broken", "invalid", "linked", "oversize"])
+        self.assertTrue(all(item["binder"] == item["savedAt"] == "" for item in catalog["runs"]))
+        self.assertEqual(catalog["structures"], [])
+
+    def test_home_start_buttons_launch_only_the_selected_saved_run(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("serve.REPOSITORY", root))
+        run = root / "disease_runs/generations/example/target/run"
+        run.mkdir(parents=True)
+        (run / "generation.json").write_text("{}", encoding="utf-8")
+        (run / "binder.yaml").write_text("name: binder\n", encoding="utf-8")
+        _, listed = self.request("/api/starts")
+        self.assertEqual(listed["proteina"]["label"], "Proteina")
+        self.assertEqual([item["id"] for item in listed["refolds"]], ["esmfold2", "boltz2_msa", "opendde"])
+        self.assertTrue(listed["screens"])
+        self.assertNotIn("esmfold2", {item["id"] for item in listed["screens"]})
+        _, library = self.request("/api/library")
+        run_id = library["runs"][0]["id"]
+        self.assertEqual(self.request("/api/start", {"kind": "proteina", "runId": run_id}, origin="http://127.0.0.1:9")[0], 403)
+        self.assertEqual(self.request("/api/start", {"kind": "proteina", "runId": "missing"})[0], 404)
+        self.assertEqual(self.request("/api/start", {"kind": "proteina", "method": "esmfold2", "runId": run_id})[0], 400)
+        self.assertEqual(self.request("/api/start", {"kind": "screen", "method": "esmfold2", "runId": run_id})[0], 400)
+        self.server.start_lock.acquire()
+        try:
+            status, busy = self.request("/api/start", {"kind": "proteina", "runId": run_id})
+        finally:
+            self.server.start_lock.release()
+        self.assertEqual(status, 409)
+        self.assertEqual(busy["error"], "A start is already running.")
+        with patch("serve.start_proteina", return_value="Proteina started, process 99. Output goes to home-proteina in that run.") as started:
+            status, answer = self.request("/api/start", {"kind": "proteina", "runId": run_id})
+        self.assertEqual(status, 200)
+        self.assertIn("process 99", answer["sentence"])
+        self.assertNotIn(str(root), answer["sentence"])
+        self.assertNotIn("Users", answer["sentence"])
+        started.assert_called_once()
+        self.assertEqual(started.call_args.args[0].resolve(), run.resolve())
+        empty = root / "disease_runs/generations/example/other/plain"
+        empty.mkdir(parents=True)
+        (empty / "generation.json").write_text("{}", encoding="utf-8")
+        _, refreshed = self.request("/api/library")
+        plain = next(item["id"] for item in refreshed["runs"] if item["name"] == "plain")
+        status, refused = self.request("/api/start", {"kind": "proteina", "runId": plain})
+        self.assertEqual(status, 400)
+        self.assertIn("one condition spec", refused["error"])
+        self.assertNotIn(str(root), refused["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

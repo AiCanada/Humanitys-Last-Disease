@@ -538,6 +538,10 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
     assert 'id="atom-sample"' in page
     assert "Every heavy atom is drawn." in section
     assert 'href="#original-structure-folding"' in section
+    assert ">Folding tools</a>" in section
+    assert "Folding tools for original structures" not in page
+    assert "Folding tools use the original structures listed on this page." not in page
+    assert "finished Proteina sequence from an edited structure" in page
     assert 'id="original-structure-folding"' in page
     assert "Dark green carbon is the binder." in section
     assert ".lchain" in section
@@ -576,14 +580,23 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
                 assert f'class="atom-{axis}" type="text" inputmode="decimal"' in pane
             for label in ("Move atom", "Undo", "Redo", "Discard edits", "Download edited structure"):
                 assert f"disabled>{label}</button>" in pane
+            assert "Advanced tools" in pane
+            assert "Add listed atoms" in pane
+            assert "Line from pinned atom" in pane
             if 'id="atom-disease"' in pane:
                 assert "Sequence edited structure with Proteina" not in pane
+                assert "Refine geometry" not in pane
+                assert "Diversify variants" not in pane
+                assert "Redesign sequence and side chains" not in pane
             else:
                 assert "disabled>Sequence edited structure with Proteina</button>" in pane
                 assert "Optional refold after the sequence" in pane
                 assert "Prepare an AlphaFold 3 request" in pane
                 assert "Prepare a local refold request" in pane
                 assert "Read designed sequence" in pane
+                assert "Refine geometry" in pane
+                assert "Diversify variants" in pane
+                assert "Redesign sequence and side chains" in pane
     assert "127.0.0.1:4187" not in section
     assert '<option value="secondary">Protein secondary structure</option>' in section
     assert 'id="atom-color-mode"' in section
@@ -826,13 +839,27 @@ def _coordinate_cif() -> str:
     return "\n".join(lines) + "\n"
 
 
-def test_an_edited_complex_prepares_a_proteina_sequence_without_starting_it(tmp_path: Path) -> None:
+def _record_start(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], Path]]:
+    calls: list[tuple[list[str], Path]] = []
+
+    def start(argv: list[str], *, cwd: Path) -> int:
+        calls.append((argv, cwd))
+        return 4242
+
+    monkeypatch.setattr("rfproteina.disease.ui.start_local", start)
+    return calls
+
+
+def test_an_edited_complex_prepares_a_proteina_sequence_without_starting_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     source = tmp_path / "complex.cif"
     source.write_text(_coordinate_cif(), encoding="utf-8")
     session = BrowserSession(opener=lambda _url: None)
     session.note_structures([StructureTrio("test", "", source, ("B",), source, ("B",), ("A",))])
     token = _catalog(session.done_page())[0]["complex_token"]
     session._ensure()
+    started = _record_start(monkeypatch)
     try:
         assert session._server is not None
         url = f"http://127.0.0.1:{session._server.server_address[1]}/structure/sequence/{token}"
@@ -846,7 +873,9 @@ def test_an_edited_complex_prepares_a_proteina_sequence_without_starting_it(tmp_
             sentence = response.read().decode()
         assert "ready for chain A" in sentence
         assert "generation=inverse_folding" in sentence
-        assert "Proteina was not started" in sentence
+        assert "Proteina started, process 4242" in sentence
+        assert started and started[0][1].name == "edited-inverse-fold"
+        assert "generation=inverse_folding" in started[0][0]
         assert "AlphaFold 3" in sentence
         assert "not started" in sentence
         assert "Users" not in sentence and "\\" not in sentence
@@ -881,6 +910,97 @@ def test_an_edited_complex_prepares_a_proteina_sequence_without_starting_it(tmp_
             url,
             json.dumps({"edits": [{"row": 0, "original": [1.0, 0.0, 0.0], "x": 2.0, "y": 0.0, "z": 0.0}], "refold": ["nope"]}).encode(),
             {"Content-Type": "application/json"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            urllib.request.urlopen(refused, timeout=5)
+        assert rejected.value.code == 422
+    finally:
+        session.mark_sent()
+        session.close()
+
+
+def test_added_atoms_are_written_after_the_existing_coordinates(tmp_path: Path) -> None:
+    source = tmp_path / "complex.cif"
+    source.write_text(_coordinate_cif(), encoding="utf-8")
+    _kind, data = export_atom_edits(
+        source.read_bytes(),
+        {"additions": [{
+            "element": "C", "name": "CB", "chain": "A", "seq": 1, "comp": "ALA",
+            "x": 9.5, "y": 1.25, "z": -0.5,
+        }]},
+    )
+    text = data.decode()
+    assert text.count("ATOM") == 17
+    assert "CB" in text and "9.500" in text and "1.250" in text
+    refused = {"additions": [{"element": "carbon", "name": "CB", "chain": "A", "seq": 1, "comp": "ALA", "x": 1, "y": 2, "z": 3}]}
+    with pytest.raises(ValueError, match="cannot be written"):
+        export_atom_edits(source.read_bytes(), refused)
+
+
+def test_folding_tools_use_a_finished_proteina_sequence(tmp_path: Path) -> None:
+    source = tmp_path / "complex.cif"
+    source.write_text(_coordinate_cif(), encoding="utf-8")
+    session = BrowserSession(opener=lambda _url: None)
+    session.note_structures([StructureTrio("test", "", source, ("B",), source, ("B",), ("A",))])
+    session.done_page()
+    before = session.run_results_action("results-fasta")
+    assert "No binder sequence could be read" in before
+    generated = source.parent / "edited-inverse-fold" / "run" / "inference_samples" / "binder_0"
+    generated.mkdir(parents=True)
+    (generated / "binder_0_generated.cif").write_text(
+        "data_gen\n"
+        "_entity_poly.entity_id A\n"
+        "_entity_poly.type polypeptide(L)\n"
+        "_entity_poly.pdbx_strand_id A\n"
+        "_entity_poly.pdbx_seq_one_letter_code_can ACDE\n",
+        encoding="utf-8",
+    )
+    after = session.run_results_action("results-fasta")
+    assert "4 residues" in after
+    assert "ACDE" in session._payload
+    session.close()
+
+
+def test_a_finished_complex_prepares_partial_diffusion_and_in_model_repack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "complex.cif"
+    source.write_text(_coordinate_cif(), encoding="utf-8")
+    session = BrowserSession(opener=lambda _url: None)
+    session.note_structures([StructureTrio("test", "", source, ("B",), source, ("B",), ("A",))])
+    token = _catalog(session.done_page())[0]["complex_token"]
+    session._ensure()
+    started = _record_start(monkeypatch)
+    try:
+        assert session._server is not None
+        url = f"http://127.0.0.1:{session._server.server_address[1]}/structure/refine/{token}"
+        for mode, marker in (
+            ("refine", "partial_t_backbone=0.8"),
+            ("diversify", "partial_t_backbone=0.3"),
+        ):
+            request = urllib.request.Request(
+                url, json.dumps({"mode": mode}).encode(), {"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                sentence = response.read().decode()
+            assert marker in sentence and "partial_t_latent" in sentence
+            assert "Proteina started, process 4242" in sentence
+            assert "Users" not in sentence and "\\" not in sentence
+        folder = source.parent / "post-design"
+        assert (folder / "structure.cif").is_file()
+        refine_yaml = (folder / "partial-refine.yaml").read_text(encoding="utf-8")
+        assert "sel('B')" in refine_yaml and "sel('A')" not in refine_yaml
+        assert "inputs=partial-refine.yaml" in (folder / "refine-command.txt").read_text(encoding="utf-8")
+        assert "out_dir=partial-diversify" in (folder / "diversify-command.txt").read_text(encoding="utf-8")
+        repack = urllib.request.Request(
+            url, json.dumps({"mode": "sequence"}).encode(), {"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(repack, timeout=5) as response:
+            sentence = response.read().decode()
+        assert "generation=inverse_folding" in sentence
+        assert (source.parent / "edited-inverse-fold" / "inverse_folding.yaml").is_file()
+        refused = urllib.request.Request(
+            url, b'{"mode":"pack"}', {"Content-Type": "application/json"},
         )
         with pytest.raises(urllib.error.HTTPError) as rejected:
             urllib.request.urlopen(refused, timeout=5)

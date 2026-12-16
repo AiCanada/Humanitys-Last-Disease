@@ -161,7 +161,7 @@ Orange carbon marks other atoms.</p>
 <p class="hint">Ligands, ions, and water use element colors. Inspect an atom for its component
 or its protein secondary-structure code and assignment source.</p></div>
 <p class="atom-title"></p>
-<p class="atom-tools"><a href="#original-structure-folding">Folding tools for original structures</a>
+<p class="atom-tools"><a href="#original-structure-folding">Folding tools</a>
 {cellgemma_link}</p>
 <div class="atom-grid">
 {_figure("atom-disease", "Disease structure")}
@@ -247,6 +247,22 @@ def _atom_preview(stage_id: str) -> str:
 <span class="atom-count" aria-hidden="true"></span></label>
 <p id="{stage_id}-selection" class="atom-selection"></p>
 <div class="atom-coordinates">{coordinates}</div>
+<details class="atom-advanced">
+<summary>Advanced tools</summary>
+<p>Add one or more atoms. One line each: element name chain residue comp x y z.</p>
+<textarea class="atom-add-list" rows="4" spellcheck="false" autocomplete="off"
+ placeholder="C CB A 1 ALA 14.000 13.200 2.100"></textarea>
+<div class="atom-coordinates">
+<label>Copies<input class="atom-add-copies" type="number" min="1" max="24" value="3"></label>
+<label>Step (Å)<input class="atom-add-step" type="text" inputmode="decimal" value="1.5" autocomplete="off" spellcheck="false"></label>
+</div>
+<div class="atom-tools">
+<button type="button" class="atom-add-line" disabled>Line from pinned atom</button>
+<button type="button" class="atom-add-listed">Add listed atoms</button>
+<button type="button" class="atom-add-clear" disabled>Remove added atoms</button>
+</div>
+<p class="atom-added"></p>
+</details>
 <div class="atom-tools">
 <button type="button" class="atom-apply" disabled>Move atom</button>
 <button type="button" class="atom-undo" disabled>Undo</button>
@@ -261,6 +277,20 @@ Close the preview to see the original coordinates. Geometry is unchecked.</p>
 </details>"""
 
 
+def _post_design(stage_id: str) -> str:
+    """Refinement commands for a binder that already exists. The disease view is not one."""
+    if stage_id not in {"atom-complex", "atom-binder"}:
+        return ""
+    return """<fieldset class="atom-refine">
+<legend>After this design</legend>
+<p>Proteina can noise and denoise the binder while the target stays fixed, or redesign the binder sequence and its side chains in the same model. Each button starts that run on this machine.</p>
+<button type="button" class="atom-refine-geometry" disabled>Refine geometry</button>
+<button type="button" class="atom-diversify" disabled>Diversify variants</button>
+<button type="button" class="atom-repack" disabled>Redesign sequence and side chains</button>
+<p class="atom-refine-feedback" role="status"></p>
+</fieldset>"""
+
+
 def _figure(stage_id: str, caption: str) -> str:
     return (
         "<figure>"
@@ -273,6 +303,7 @@ def _figure(stage_id: str, caption: str) -> str:
         '<p class="atom-tools"><button type="button" class="atom-reset">Reset view</button>'
         f'<button type="button" class="atom-full" aria-describedby="{stage_id}-caption" hidden>Full screen</button></p>'
         f"{_atom_preview(stage_id)}"
+        f"{_post_design(stage_id)}"
         f'<p class="atom-legend atom-atomic-legend" hidden>{ATOMIC_DETAIL_LEGEND}</p>'
         f"{SECONDARY_STRUCTURE_NAVIGATOR}"
         '<p class="atom-status" role="status"></p>'
@@ -496,6 +527,9 @@ _ATOM_STYLE = """
 .atom-coordinates input { width: 100%; box-sizing: border-box; min-width: 0; font-size: 14px; }
 .atom-preview .atom-tools .atom-apply:enabled { background: #006457; border-color: #006457; color: white; }
 .atom-preview .atom-tools button:disabled { opacity: 0.55; cursor: default; }
+.atom-refine { margin: 8px 0; padding: 8px; border: 1px solid #cfdae4; border-radius: 8px; }
+.atom-refine p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.atom-refine button { margin: 6px 6px 0 0; }
 .atom-refold { flex-basis: 100%; margin: 6px 0 0; padding: 8px; border: 1px solid #78b6ae; border-radius: 8px; }
 .atom-refold label { display: block; font-weight: 600; }
 .atom-status, .atom-hover { min-height: 1.2em; margin: 4px 0 0; color: #3d4a57; font-size: 12px; }
@@ -717,6 +751,11 @@ _VIEWER_SCRIPT = """
     displayLayers();
     field(name, ".atom-atomic-detail").hidden = false;
     if (previews[name]) field(name, ".atom-preview").hidden = false;
+    var ready = Boolean(scenes[name] && scenes[name].sourceToken);
+    ["refine-geometry", "diversify", "repack"].forEach(function (key) {
+      var button = field(name, ".atom-" + key);
+      if (button) button.disabled = !ready;
+    });
     repaint[name] = function () {
       ribbons.forEach(function (ribbon) { ribbon?.remove(); });
       if (!atomicDetail(name)) paint();
@@ -811,6 +850,7 @@ _VIEWER_SCRIPT = """
     const downloadButton = control("download");
     const binderDownloadButton = control("download-binder");
     const edits = new Map();
+    const additions = [];
     const undo = [], redo = [];
     let downloading;
     const active = () => panel.open && !panel.hidden;
@@ -825,7 +865,7 @@ _VIEWER_SCRIPT = """
     });
     function updateDownload() {
       const scene = scenes[name];
-      const disabled = !active() || !scene?.sourceToken || !edits.size || downloading === scene;
+      const disabled = !active() || !scene?.sourceToken || (!edits.size && !additions.length) || downloading === scene;
       downloadButton.disabled = disabled;
       if (binderDownloadButton) binderDownloadButton.disabled = disabled;
       const sequenceButton = control("sequence");
@@ -858,8 +898,17 @@ _VIEWER_SCRIPT = """
         input.disabled = !valid;
         input.value = valid ? String(current[i]) : "";
       });
-      control("edits").textContent = edits.size
-        ? " · " + edits.size + (edits.size === 1 ? " atom moved" : " atoms moved") : "";
+      const moved = edits.size ? edits.size + (edits.size === 1 ? " atom moved" : " atoms moved") : "";
+      const added = additions.length ? additions.length + (additions.length === 1 ? " atom added" : " atoms added") : "";
+      control("edits").textContent = moved || added ? " · " + [moved, added].filter(Boolean).join(" · ") : "";
+      const addedLine = control("added");
+      if (addedLine) addedLine.textContent = additions.length
+        ? additions.map(atom => atom.element + " " + atom.name + " " + atom.chain + " " + atom.seq).join("; ")
+        : "";
+      const clearAdded = control("add-clear");
+      if (clearAdded) clearAdded.disabled = !additions.length;
+      const lineButton = control("add-line");
+      if (lineButton) lineButton.disabled = !valid;
       control("apply").disabled = !valid;
       control("undo").disabled = !undo.length;
       control("redo").disabled = !redo.length;
@@ -871,6 +920,34 @@ _VIEWER_SCRIPT = """
       return Array.from(edits, ([atom, {original, next: [x, y, z]}]) => (
         {row: atom.serial, original, x, y, z}
       ));
+    }
+    function additionRecords() {
+      return additions.map(atom => ({...atom}));
+    }
+    function drawAdded() {
+      const viewer = viewers[name];
+      if (!viewer) return;
+      if (viewer._addedShapes) viewer._addedShapes.forEach(shape => viewer.removeShape?.(shape));
+      viewer._addedShapes = additions.map(atom => viewer.addSphere({
+        center: {x: atom.x, y: atom.y, z: atom.z}, radius: 0.45, color: 0xc9a227
+      }));
+      viewer.render();
+    }
+    function parseAtomLine(line) {
+      const parts = line.trim().split(/\\s+/);
+      if (parts.length !== 8) return null;
+      const [element, atomName, chain, seq, comp, x, y, z] = parts;
+      const coordinates = [x, y, z].map(Number);
+      const residue = Number(seq);
+      if (!Number.isInteger(residue) || residue < 1 || !coordinates.every(displayNumber)) return null;
+      if (![element, atomName, chain, comp].every(value => /^[A-Za-z0-9]+$/.test(value))) return null;
+      return {element: element.toUpperCase(), name: atomName, chain, seq: residue, comp: comp.toUpperCase(),
+        x: coordinates[0], y: coordinates[1], z: coordinates[2]};
+    }
+    function rememberAdded(atoms, message) {
+      additions.push(...atoms);
+      drawAdded();
+      refresh(message);
     }
     function chosenRefold() {
       return ["af3", "local"].filter(key => control("refold-" + key)?.checked);
@@ -916,7 +993,9 @@ _VIEWER_SCRIPT = """
     function discard() {
       for (const [atom, edit] of edits) [atom.x, atom.y, atom.z] = edit.original;
       edits.clear();
+      additions.length = 0;
       undo.length = redo.length = 0;
+      drawAdded();
       const pane = control("refold");
       if (pane) {
         pane.hidden = true;
@@ -946,7 +1025,7 @@ _VIEWER_SCRIPT = """
         const response = await fetch("/structure/edit/" + scene.sourceToken + query, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({edits: changes}),
+          body: JSON.stringify({edits: changes, additions: additionRecords()}),
           redirect: "error"
         });
         const mime = response.headers.get("Content-Type")?.split(";")[0];
@@ -1015,7 +1094,10 @@ _VIEWER_SCRIPT = """
       let message;
       try {
         const body = {refold, action};
-        if (action !== "read") body.edits = changes;
+        if (action !== "read") {
+          body.edits = changes;
+          body.additions = additionRecords();
+        }
         const response = await fetch("/structure/sequence/" + scene.sourceToken, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
@@ -1041,6 +1123,84 @@ _VIEWER_SCRIPT = """
       }
     }
     control("apply").addEventListener("click", apply);
+    async function refine(mode) {
+      const button = field(name, ".atom-" + (mode === "refine" ? "refine-geometry" : mode === "diversify" ? "diversify" : "repack"));
+      const feedback = field(name, ".atom-refine-feedback");
+      if (!button || button.disabled || !feedback) return;
+      const scene = scenes[name];
+      const changes = edits.size ? editRecords() : [];
+      if (changes.some(({row}) => !Number.isSafeInteger(row) || row < 0)) {
+        feedback.textContent = "An edited atom could not be mapped to the source structure.";
+        return;
+      }
+      downloading = scene;
+      updateDownload();
+      feedback.textContent = "Preparing the Proteina run…";
+      let message;
+      try {
+        const body = {mode};
+        if (changes.length) body.edits = changes;
+        if (additions.length) body.additions = additionRecords();
+        const response = await fetch("/structure/refine/" + scene.sourceToken, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(body),
+          redirect: "error"
+        });
+        const reason = (await response.text()).trim();
+        message = reason && (response.ok || reason.length <= 400)
+          ? reason
+          : "Could not prepare the Proteina run.";
+      } catch {
+        message = "Could not prepare the Proteina run.";
+      } finally {
+        if (downloading === scene) {
+          downloading = undefined;
+          updateDownload();
+          feedback.textContent = message;
+        }
+      }
+    }
+    control("add-listed")?.addEventListener("click", () => {
+      const lines = (control("add-list").value || "").split(/\\n/).map(line => line.trim()).filter(Boolean);
+      const atoms = lines.map(parseAtomLine);
+      if (!lines.length || atoms.some(atom => !atom)) {
+        control("feedback").textContent = "Each added atom needs: element name chain residue comp x y z.";
+        return;
+      }
+      if (additions.length + atoms.length > 10000) {
+        control("feedback").textContent = "Too many atoms to add in one preview.";
+        return;
+      }
+      rememberAdded(atoms, atoms.length === 1 ? "1 atom added." : atoms.length + " atoms added.");
+    });
+    control("add-line")?.addEventListener("click", () => {
+      const atom = pinned();
+      const copies = Number(control("add-copies").value);
+      const step = readCoordinate(control("add-step"));
+      if (!atom || !Number.isInteger(copies) || copies < 1 || copies > 24 || !displayNumber(step)) {
+        control("feedback").textContent = "A line needs a pinned atom, 1 to 24 copies, and a finite step.";
+        return;
+      }
+      const chain = atom.chain || "A";
+      const seq = Number(atom.resi) || 1;
+      const comp = atom.resn || "UNK";
+      const atoms = Array.from({length: copies}, (_, index) => ({
+        element: "C", name: "C" + (index + 1), chain, seq, comp: String(comp).slice(0, 3),
+        x: atom.x + step * (index + 1), y: atom.y, z: atom.z
+      }));
+      const list = control("add-list");
+      list.value = atoms.map(item => [item.element, item.name, item.chain, item.seq, item.comp, item.x, item.y, item.z].join(" ")).join("\n");
+      rememberAdded(atoms, copies === 1 ? "1 atom added from the pin." : copies + " atoms added from the pin.");
+    });
+    control("add-clear")?.addEventListener("click", () => {
+      additions.length = 0;
+      drawAdded();
+      refresh("Added atoms removed.");
+    });
+    field(name, ".atom-refine-geometry")?.addEventListener("click", () => refine("refine"));
+    field(name, ".atom-diversify")?.addEventListener("click", () => refine("diversify"));
+    field(name, ".atom-repack")?.addEventListener("click", () => refine("sequence"));
     control("sequence")?.addEventListener("click", () => sequence([], "prepare"));
     control("refold-prepare")?.addEventListener("click", () => sequence(chosenRefold(), "prepare"));
     control("sequence-read")?.addEventListener("click", () => sequence(chosenRefold(), "read"));

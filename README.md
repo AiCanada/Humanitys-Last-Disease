@@ -60,6 +60,8 @@ Each card explains the current recommendation or why the batch skips that struct
 
 **Editing recommendations.** Click **Select recommended hotspots** to select ready sites across cards. **Clear recommended hotspots** reverses that batch and preserves manual choices. Late recommendations wait for another click. Each card also has its own site toggle when a recommendation is available. **Edit recommended locations in 3D** moves a fully matched site into that card’s draft. Click individual atoms to add or remove them, or use **Clear picked atoms** and **Undo**. Check **Use picked atoms for this structure** to apply your draft.
 
+**Manual hotspot drafts.** Use **Add/set hotspot** to add the inspected atom or region to your draft. The browser saves manual picks locally and restores them for review when you reopen the same structure on the same site. A restored draft opens with **Use picked atoms for this structure** unchecked.
+
 Inspect a residue to see whether its assignment came from the file or a P-SEA estimate. Missing coordinates break the ribbon. Regions without a usable assignment remain visible as atoms.
 
 OUTPUT=Target Binder, identifying promising candidates for experimental validation and potentially therapeutic development.

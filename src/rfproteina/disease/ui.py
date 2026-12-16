@@ -35,7 +35,14 @@ from urllib.parse import parse_qs, urlencode
 
 from rfproteina.disease import ui_toxscan
 from rfproteina.disease.archive import generation_archive_root
-from rfproteina.disease.design_spec import cif_text, prepare_edited_inverse_fold, read_edited_sequence
+from rfproteina.disease.dispatch import start_local
+from rfproteina.disease.design_spec import (
+    cif_text,
+    finished_inverse_fold_text,
+    prepare_edited_inverse_fold,
+    prepare_partial_diffusion,
+    read_edited_sequence,
+)
 from rfproteina.disease.dispatch import is_local_host
 from rfproteina.disease.dynamics import ANALYST_LABEL
 from rfproteina.disease.dynamics import TASK_MODES as DYNAMICS_TASK_MODES
@@ -2575,6 +2582,34 @@ def _viewer_etag(script: bytes) -> str:
     return f'"{hashlib.sha256(script).hexdigest()}"'
 
 
+def _posted_atoms(payload: Mapping[str, object]) -> dict[str, object]:
+    """The coordinate changes a results action may carry, and nothing else."""
+    posted: dict[str, object] = {}
+    if "edits" in payload:
+        posted["edits"] = payload["edits"]
+    if "additions" in payload:
+        posted["additions"] = payload["additions"]
+    return posted
+
+
+def _start_proteina(sentence: str, command: str, cwd: Path, out_name: str) -> str:
+    """Start the prepared command in its input folder and say what happened.
+
+    The sentence names the output folder, not this machine's path. A missing
+    program leaves the written command in the reply so the run can be started
+    by hand.
+    """
+    try:
+        pid = start_local(command.split(), cwd=cwd)
+    except OSError as error:
+        detail = error.strerror or "the program could not be started"
+        return f"{sentence} Proteina did not start: {detail}. From that folder, run: {command}"
+    return (
+        f"{sentence} Proteina started, process {pid}. Output goes to {out_name} in that folder. "
+        f"Command: {command}"
+    )
+
+
 class BrowserSession:
     """One localhost page. Each submit waits until the next page, or until close.
 
@@ -2964,12 +2999,23 @@ class BrowserSession:
                 # Other buttons post this same form. Keep even an explicitly cleared selection.
                 self._screen_method_selection = self._posted_screen_methods(fields or ())
 
-        from rfproteina.disease.results_actions import perform
+        from rfproteina.disease.results_actions import (
+            COMBINED_FASTA,
+            OUTPUT_FASTA,
+            PREPARE_AF3,
+            PREPARE_AF3C,
+            perform,
+        )
 
         with self._lock:
             catalog = [dict(item) for item in self._catalog]
             earlier = dict(self._action_record)
-        done = perform(action, catalog, self.structure_bytes, fields or [], held=earlier)
+        reader = (
+            self._folding_bytes
+            if action in {OUTPUT_FASTA, PREPARE_AF3, COMBINED_FASTA, PREPARE_AF3C}
+            else self.structure_bytes
+        )
+        done = perform(action, catalog, reader, fields or [], held=earlier)
         token = self.token_for_text(done.payload) if done.payload else ""
         with self._lock:
             self._payload = done.payload
@@ -2988,6 +3034,16 @@ class BrowserSession:
                     item[f"{which}_token"] = token
                     item[f"{which}_detail"] = detail
         return done.sentence
+
+    def _folding_bytes(self, token: str) -> bytes | None:
+        """The saved structure, or the finished Proteina sequence when that run has written one."""
+        raw = self.structure_bytes(token)
+        with self._lock:
+            path = self._files.get(token)
+        if path is None:
+            return raw
+        text = finished_inverse_fold_text(path.parent / "edited-inverse-fold")
+        return text.encode("utf-8") if text else raw
 
     def _reset_screen_methods(self) -> None:
         self._screen_scope_version += 1
@@ -3239,18 +3295,18 @@ class BrowserSession:
             return attachment if not self._shutdown and generation == self._structure_generation else None
 
     def prepare_edited_sequence(self, token: str, payload: object) -> str:
-        """Write an inverse-folding input for one edited complex. Do not start it.
+        """Write an inverse-folding input and start Proteina on it.
 
-        The sequence is what Proteina would design for the binder chain. A refold
-        named in the same request is recorded and left unstarted, because it needs
-        that sequence and this page does not run either model.
+        Reading a finished sequence does not start another run. A refold named
+        in the same request is recorded and left unstarted, because it needs
+        the sequence this run has not produced yet.
         """
-        if not isinstance(payload, dict) or set(payload) - {"edits", "refold", "action"}:
+        if not isinstance(payload, dict) or set(payload) - {"edits", "additions", "refold", "action"}:
             raise ValueError("Expected atom edits and an optional refold list.")
         action = payload.get("action", "prepare")
         if action not in {"prepare", "read"}:
             raise ValueError("Expected atom edits and an optional refold list.")
-        if action == "prepare" and "edits" not in payload:
+        if action == "prepare" and "edits" not in payload and "additions" not in payload:
             raise ValueError("Expected atom edits and an optional refold list.")
         refold = payload.get("refold", [])
         if not isinstance(refold, list) or any(type(item) is not str for item in refold):
@@ -3271,15 +3327,65 @@ class BrowserSession:
         destination = source.parent / "edited-inverse-fold"
         if action == "read":
             return read_edited_sequence(destination, designed_chain=chains[0], refold=refold)
-        attachment = self.edited_structure(token, {"edits": payload["edits"]})
+        attachment = self.edited_structure(token, _posted_atoms(payload))
         if attachment is None:
             raise LookupError(token)
         extension, data = attachment
         if extension != "cif":
             raise ValueError("Proteina inverse folding reads mmCIF. This source is PDB.")
-        return prepare_edited_inverse_fold(
+        sentence, command = prepare_edited_inverse_fold(
             data, destination, designed_chain=chains[0], refold=refold,
         )
+        return _start_proteina(sentence, command, destination, "run")
+
+    def prepare_refinement(self, token: str, payload: object) -> str:
+        """Write a partial-diffusion or inverse-folding input and start Proteina.
+
+        Edits, when present, are the coordinates the run starts from. Otherwise
+        the saved structure is copied.
+        """
+        if not isinstance(payload, dict) or set(payload) - {"mode", "edits", "additions"} or "mode" not in payload:
+            raise ValueError("Choose refine, diversify, or sequence.")
+        mode = payload["mode"]
+        if mode not in {"refine", "diversify", "sequence"}:
+            raise ValueError("Choose refine, diversify, or sequence.")
+        with self._lock:
+            if self._shutdown or token not in self._files:
+                raise LookupError(token)
+            source = self._files[token]
+            options = {
+                tuple(labels) for item in self._catalog
+                if item.get("complex_token") == token and isinstance(labels := item.get("binder_chains"), list)
+            }
+        if len(options) != 1:
+            raise ValueError("Refinement starts from the disease-with-binder view.")
+        chains = options.pop()
+        if len(chains) != 1 or type(chains[0]) is not str:
+            raise ValueError("Refinement needs one binder chain.")
+        if "edits" in payload or "additions" in payload:
+            attachment = self.edited_structure(token, _posted_atoms(payload))
+            if attachment is None:
+                raise LookupError(token)
+            extension, data = attachment
+            if extension != "cif":
+                raise ValueError("Proteina reads mmCIF. This source is PDB.")
+        else:
+            data = self.structure_bytes(token)
+            if data is None:
+                raise LookupError(token)
+            if looks_like_pdb(data.decode("utf-8-sig", errors="replace")):
+                raise ValueError("Proteina reads mmCIF. This source is PDB.")
+        if mode == "sequence":
+            destination = source.parent / "edited-inverse-fold"
+            sentence, command = prepare_edited_inverse_fold(
+                data, destination, designed_chain=chains[0],
+            )
+            return _start_proteina(sentence, command, destination, "run")
+        destination = source.parent / "post-design"
+        sentence, command = prepare_partial_diffusion(
+            data, destination, mode=mode, designed_chain=chains[0],
+        )
+        return _start_proteina(sentence, command, destination, f"partial-{mode}")
 
     def token_for_text(self, text: str) -> str | None:
         """A token serving ``text`` straight from memory.
@@ -3592,6 +3698,12 @@ class BrowserSession:
                             return
                         self._sequence_structure(path.removeprefix("/structure/sequence/"), length)
                         return
+                    if path.startswith("/structure/refine/"):
+                        if query:
+                            self._refuse(400)
+                            return
+                        self._refine_structure(path.removeprefix("/structure/refine/"), length)
+                        return
                     fields = _read_submission(
                         self.rfile,
                         length,
@@ -3662,6 +3774,32 @@ class BrowserSession:
                     return
                 try:
                     sentence = session.prepare_edited_sequence(token, payload)
+                except LookupError:
+                    self._missing()
+                    return
+                except ValueError as error:
+                    self._send(str(error).encode("utf-8"), "text/plain; charset=utf-8", status=422)
+                    return
+                self._send(sentence.encode("utf-8"), "text/plain; charset=utf-8")
+
+            def _refine_structure(self, token: str, length: int) -> None:
+                if length > MAX_EDIT_BYTES:
+                    self._refuse(413)
+                    return
+                if self.headers.get_content_type() != "application/json":
+                    self._refuse(415)
+                    return
+                raw = self.rfile.read(length)
+                if len(raw) != length:
+                    self._refuse(400)
+                    return
+                try:
+                    payload = json.loads(raw)
+                except (ValueError, RecursionError):
+                    self._refuse(400)
+                    return
+                try:
+                    sentence = session.prepare_refinement(token, payload)
                 except LookupError:
                     self._missing()
                     return
@@ -7300,7 +7438,7 @@ def _results_tools(
     if not (binder_on or combined_on or human_on or dynamics_on):
         binder_on = " checked"
     return f"""<section class="results-tools results-tabbed" id="original-structure-folding" tabindex="-1">
-<p class="hint">Folding tools use the original structures listed on this page.</p>
+<p class="hint">These tabs use a finished Proteina sequence from an edited structure when that run has written one. Until then they read the saved structures on this page.</p>
 <input type="radio" name="results-tab" id="results-tab-binder" value="binder"{binder_on}>
 <label for="results-tab-binder" class="results-tab">Binder only</label>
 <input type="radio" name="results-tab" id="results-tab-combined" value="combined"{combined_on}>

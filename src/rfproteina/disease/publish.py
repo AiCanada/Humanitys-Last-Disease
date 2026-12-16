@@ -78,15 +78,12 @@ def write_text_atomically(path: Path, text: str) -> None:
     try:
         temp.write_text(text, encoding="utf-8")
         os.replace(temp, path)
-    finally:
-        # A successful replace consumed the temp. Anything else leaves it: a
-        # failed write, a failed replace, or an interrupt between the two. The
-        # cleanup is in `finally` rather than `except OSError` so that a
-        # KeyboardInterrupt does not strand it, and its own failure is ignored
-        # so it cannot mask whatever went wrong first.
-        if temp.exists():
-            with suppress(OSError):
-                temp.unlink()
+    except BaseException:
+        # Clean up even on interruption, preserving the original exception.
+        # Successful replacement consumed the temp and needs no further I/O.
+        with suppress(OSError):
+            temp.unlink(missing_ok=True)
+        raise
 
 
 def repository_contains(path: Path) -> bool:
@@ -122,7 +119,8 @@ def repository_relative(path: Path) -> str:
     root = _repository_root()
     if root is not None:
         try:
-            return resolved.relative_to(root.resolve()).as_posix()
+            # _repository_root already walks the resolved module path.
+            return resolved.relative_to(root).as_posix()
         except ValueError:
             return str(resolved)
     return str(path)
@@ -130,9 +128,12 @@ def repository_relative(path: Path) -> str:
 
 def scrub_for_upload(text: str) -> str:
     """Remove API keys and personal paths from text that may be uploaded."""
+    return _scrub_text(text, _prefix_pattern(_personal_prefixes()))
+
+
+def _scrub_text(text: str, prefixes: re.Pattern[str] | None) -> str:
     cleaned = _SECRET.sub(_REDACTED, text)
     cleaned = _BEARER.sub(r"\1" + _REDACTED, cleaned)
-    prefixes = _prefix_pattern(_personal_prefixes())
     if prefixes is not None:
         cleaned = prefixes.sub(_HOME, cleaned)
     cleaned = _WIN_USER.sub(_HOME, cleaned)
@@ -197,17 +198,21 @@ def scrubbed_json(payload: object, *, indent: int = 2) -> str:
     The encoded document is scrubbed as well, so a value that reaches the
     document without passing through this walk is still covered.
     """
-    return scrub_for_upload(json.dumps(_scrubbed_values(payload), indent=indent) + "\n")
+    # Resolve home and profile paths once for the entire value walk. Keep the
+    # independent final pass over the encoded document.
+    prefixes = _prefix_pattern(_personal_prefixes())
+    document = json.dumps(_scrubbed_values(payload, prefixes), indent=indent) + "\n"
+    return scrub_for_upload(document)
 
 
-def _scrubbed_values(value: object) -> object:
-    """``value`` with :func:`scrub_for_upload` applied to every string inside it."""
+def _scrubbed_values(value: object, prefixes: re.Pattern[str] | None) -> object:
+    """Scrub every string in a document, including mapping keys."""
     if isinstance(value, str):
-        return scrub_for_upload(value)
+        return _scrub_text(value, prefixes)
     if isinstance(value, Mapping):
-        return {_scrubbed_values(key): _scrubbed_values(item) for key, item in value.items()}
+        return {_scrubbed_values(key, prefixes): _scrubbed_values(item, prefixes) for key, item in value.items()}
     if isinstance(value, list | tuple):
-        return [_scrubbed_values(item) for item in value]
+        return [_scrubbed_values(item, prefixes) for item in value]
     return value
 
 
@@ -235,9 +240,8 @@ def _personal_prefixes() -> tuple[str, ...]:
 def _repository_root() -> Path | None:
     """The checkout this module lives in, found once per process.
 
-    Cached because it walks the filesystem and every scrubbed string paid for
-    that walk. :func:`scrub_for_upload` calls :func:`_personal_prefixes` per
-    call and :func:`_scrubbed_values` calls it per string, so a 238-row
+    Cached because it walks the filesystem and every scrubbed string used to
+    pay for that walk. Before caching, a 238-row
     ``returned_structures.json`` -- 5620 strings -- did 5620 walks and took 58
     seconds where encoding the document and scrubbing it once took 28
     milliseconds. The panel pays that before drawing the structures page and

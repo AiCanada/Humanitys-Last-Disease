@@ -22,10 +22,12 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 import zlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
+from typing import BinaryIO, TypeVar
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 CELL = HERE.parent
@@ -179,6 +181,61 @@ class UnitTest(unittest.TestCase):
         request.method = "HEAD"
         relay._write(client, request, reply, keep_alive=True)
         self.assertEqual(client.sent, [header])
+
+    def test_keep_alive_releases_both_bodies_before_waiting_for_the_next_request(self) -> None:
+        relay = cell_relay.Relay(cell_relay.build_parser().parse_args(["--no-discovery"]))
+        read_head = cell_relay.read_head
+        completed = []
+        idle = []
+
+        def dispatch(request: cell_relay.Request) -> cell_relay.Response:
+            reply = cell_relay.Response(200, request.body.upper())
+            completed.extend((weakref.ref(request), weakref.ref(reply)))
+            return reply
+
+        def read(reader: BinaryIO, limit: int) -> cell_relay.Request | None:
+            if completed:
+                idle.extend(ref() is None for ref in completed)
+            return read_head(reader, limit)
+
+        phone, server = socket.socketpair()
+        with phone, server, patch.object(relay, "_dispatch", dispatch), patch.object(cell_relay, "read_head", read):
+            phone.sendall(
+                b"POST / HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost\r\nContent-Length: 3\r\n\r\nabc"
+            )
+            phone.shutdown(socket.SHUT_WR)
+            relay._slots.acquire()
+            relay._connection(server, "127.0.0.1")
+            reply = http.client.HTTPResponse(phone)
+            reply.begin()
+            self.assertEqual(reply.read(), b"ABC")
+        self.assertEqual(idle, [True, True])
+
+    def test_submission_releases_the_upload_before_waiting_for_the_panel(self) -> None:
+        class Upload(bytearray):
+            """A bytes-like payload that can be observed via weak reference."""
+
+        panel = FakePanel()
+        self.addCleanup(panel.stop)
+        relay = cell_relay.Relay(cell_relay.build_parser().parse_args(["--panel-port", str(panel.port)]))
+        request = cell_relay.Request("POST", "/", "/", {}, {"content-type": "application/x-www-form-urlencoded"}, True)
+        request.body = Upload(b"message=received")  # type: ignore[assignment]
+        upload = weakref.ref(request.body)
+        getresponse = http.client.HTTPConnection.getresponse
+        released = []
+
+        def receive(connection: http.client.HTTPConnection) -> http.client.HTTPResponse:
+            released.append(upload() is None)
+            return getresponse(connection)
+
+        with (
+            patch.object(relay.panel, "look", lambda: cell_relay.Look("open")),
+            patch.object(http.client.HTTPConnection, "getresponse", receive),
+        ):
+            reply = relay._action(request)
+        self.assertEqual(dict(reply.headers)["Location"], "/step/1")
+        self.assertEqual(panel.posts, [{"message": ["received"]}])
+        self.assertEqual(released, [True])
 
     def test_icon_is_a_valid_png(self) -> None:
         for size in (48, 180, 512):

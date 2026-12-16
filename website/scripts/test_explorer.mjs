@@ -51,6 +51,17 @@ test('the explorer revalidates the snapshot and matches sparse bars to their too
   assert.doesNotMatch(field('scatter').innerHTML, /log scale/);
   events.keydown({key: 'Escape'});
   assert.equal(bars, initialBars, 'axis changes and Escape leave the separate target chart intact');
+  field('detail').open = true;
+  field('detail').close = function () {
+    this.open = false;
+    bars[0].focus({});
+  };
+  field('sort').value = 'throughput';
+  field('sort').onchange();
+  assert.equal(field('detail').open, false);
+  assert.equal(field('tooltip').hidden, true, 'restoring focus after a dialog closes leaves the tooltip hidden');
+  field('clear-target').onclick();
+  assert.equal(bars, initialBars, 'overview sorting and drilldown reset keep the comparison chart');
   field('target-chart').clientWidth = 410;
   field('log').checked = true;
   field('log').onchange();
@@ -70,6 +81,29 @@ test('the explorer revalidates the snapshot and matches sparse bars to their too
   assert.equal(bars.length, 1);
   bars[0].focus({});
   assert.match(field('tooltip').innerHTML, /<strong>Second<\/strong>/);
+  const filteredBars = bars;
+  field('target-search').value = ' t1 ';
+  field('target-search').oninput();
+  assert.equal(bars, filteredBars, 'matching the same rows keeps the existing chart');
+  field('target-search').value = 'T0';
+  field('target-search').oninput();
+  assert.deepEqual(bars.map(bar => bar.dataset.target), ['T0'], 'same count with a different match redraws');
+  field('target-chart').clientWidth = 460;
+  field('target-search').oninput();
+  assert.match(field('target-chart').innerHTML, /<svg width="460"/, 'new width with the same search redraws');
+  field('target-search').value = 'no match';
+  field('target-search').oninput();
+  assert.equal(field('target-download').disabled, true);
+  field('target-search').value = '';
+  field('target-search').oninput();
+  assert.equal(field('target-download').disabled, false);
+  assert.deepEqual(bars.map(bar => bar.dataset.target), ['T0', 'T1']);
+  field('condition').value = 'ppi_all_atom';
+  field('condition').onchange();
+  assert.equal(field('target-download').disabled, true, 'a different conditioning filter replaces the groups');
+  field('condition').value = 'paper';
+  field('condition').onchange();
+  assert.equal(field('target-download').disabled, false);
 
   // Flush the debounced resize immediately and count actual SVG replacements.
   const plot = field('scatter');

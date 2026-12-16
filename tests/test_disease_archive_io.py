@@ -5,6 +5,7 @@ from threading import Barrier
 
 import pytest
 
+from rfproteina.disease import archive
 from rfproteina.disease.archive import save_generation
 
 
@@ -20,6 +21,48 @@ def _save(out_dir: Path, generation: Path) -> Path:
         chain="A",
         binder_kind="protein",
     )
+
+
+def test_archive_scrub_checks_only_supported_text_files(tmp_path, monkeypatch):
+    notes = tmp_path / "notes.TXT"
+    original = str(Path.home() / "notes.txt")
+    notes.write_text(original, encoding="utf-8")
+    large = tmp_path / "large.md"
+    large.write_text(original * 2, encoding="utf-8")
+    binary = tmp_path / "data.bin"
+    binary.write_text(original, encoding="utf-8")
+    (tmp_path / "nested.json").mkdir()
+    limit = notes.stat().st_size
+    monkeypatch.setattr(archive, "_SCRUB_LIMIT", limit)
+    checked = []
+    lstat = Path.lstat
+
+    def record(path):
+        if path.parent == tmp_path:
+            checked.append(path)
+        return lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", record)
+    assert archive._scrub_archived_text(tmp_path) == 1
+    assert checked.count(notes) == 1 and binary not in checked
+    assert notes.read_text(encoding="utf-8").startswith("<home>")
+    assert large.read_text(encoding="utf-8") == original * 2
+    assert binary.read_text(encoding="utf-8") == original
+
+
+def test_archive_scrub_never_rewrites_a_link_target(tmp_path):
+    folder = tmp_path / "archive"
+    folder.mkdir()
+    outside = tmp_path / "outside.txt"
+    original = str(Path.home() / "outside.txt")
+    outside.write_text(original, encoding="utf-8")
+    try:
+        (folder / "linked.txt").symlink_to(outside)
+        (folder / "missing.txt").symlink_to(tmp_path / "absent")
+    except OSError as exc:
+        pytest.skip(f"Cannot create symlinks for this test: {exc}")
+    assert archive._scrub_archived_text(folder) == 0
+    assert outside.read_text(encoding="utf-8") == original
 
 
 def test_concurrent_saves_reserve_separate_archives(tmp_path, monkeypatch):

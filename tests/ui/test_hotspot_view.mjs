@@ -86,7 +86,7 @@ class Element {
 
 function makeCard(name, mode = "pick") {
   const detail = new Element("details", {dataset: {hotspotPicker: `/${name}`, hotspotPickerMode: mode}});
-  const card = new Element();
+  const card = new Element("article", {dataset: {hotspotSelector: name.repeat(64)}});
   card.querySelectorAll = selector => card.children.flatMap(item => item.selectors.get(selector) || []);
   const none = new Element("input");
   detail.closest = () => card;
@@ -98,7 +98,7 @@ function makeCard(name, mode = "pick") {
   for (const [selector, element] of [
     [".hotspot-picker-stage", stage], [".hotspot-picker-help", new Element("p")], ["summary", new Element("summary")],
     ...["status", "summary", "list", "preview", "tooltip", "inspection", "evidence", "tools", "opt-in", "granularity-label", "radius-label", "value",
-      "inspection-radius-label", "set", "add", "remove", "focus", "undo", "clear", "use", "reset", "retry"].map(key => [
+      "inspection-radius-label", "add", "remove", "focus", "undo", "clear", "use", "reset", "retry"].map(key => [
       `[data-picker-${key}]`, new Element("div", {hidden: key !== "status", disabled: true}),
     ]),
     ["[data-picker-granularity]", new Element("select", {value: "atom"})],
@@ -151,6 +151,20 @@ function fixture(name, overrides = {}) {
 }
 
 function harness(...cards) {
+  return browserPage(undefined, ...cards);
+}
+
+function memoryStorage() {
+  const entries = new Map();
+  return {
+    entries,
+    getItem: key => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, value),
+    removeItem: key => entries.delete(key),
+  };
+}
+
+function browserPage(localStorage, ...cards) {
   const models = new Map();
   const requests = [];
   const viewers = [];
@@ -165,7 +179,7 @@ function harness(...cards) {
     head: new Element("head"), querySelectorAll: () => cards.map(card => card.detail)};
 
   const context = {
-    document, Event, AbortController, queueMicrotask, requestAnimationFrame: callback => setImmediate(callback),
+    document, localStorage, Event, AbortController, queueMicrotask, requestAnimationFrame: callback => setImmediate(callback),
     setTimeout(callback, delay) { const timer = {callback, delay}; timers.add(timer); return timer; },
     clearTimeout(timer) { timers.delete(timer); },
     fetch(path, options) {
@@ -958,7 +972,9 @@ test("manual atom and region actions edit the verified draft and reset preserves
   };
 
   viewer.pick(6);
-  click("set");
+  assert.match(source, /\bdata-picker-add\b[^>]*>\s*Add\/set hotspot\s*<\/button>/);
+  assert.doesNotMatch(source, /data-picker-set[\s\]]/);
+  click("add");
   assert.equal(card.control("value").value, encoded("6"));
   viewer.pick(0);
   radius.value = "4";
@@ -966,7 +982,7 @@ test("manual atom and region actions edit the verified draft and reset preserves
   click("add");
   assert.equal(card.control("value").value, encoded("0,2,4,6"),
     "the region includes its boundary and only eligible atoms");
-  if (!card.control("add").disabled) card.control("add").emit("click");
+  assert.equal(card.control("add").disabled, true, "a fully selected region cannot be added again");
   assert.equal(card.control("value").value, encoded("0,2,4,6"), "adding the same region is idempotent");
   assert.equal(card.control("use").checked, false);
 
@@ -995,8 +1011,8 @@ test("a manual-only card keeps multiple visual marks across reset without changi
   await mock.answer(mock.requests[0], fixture("a", {atoms: [], view_id: null}));
   const viewer = mock.viewers[0];
   viewer.pick(6);
-  assert.equal(card.control("set").disabled, false);
-  card.control("set").emit("click");
+  assert.equal(card.control("add").disabled, false);
+  card.control("add").emit("click");
   viewer.pick(4);
   const radius = card.control("inspection-radius");
   radius.value = "2";
@@ -1029,7 +1045,7 @@ test("manual marks belong to one card and one revision of its CIF", async () => 
   await open(first, model);
   const viewer = mock.viewers[0];
   viewer.pick(6);
-  first.control("set").emit("click");
+  first.control("add").emit("click");
   const queuedClick = viewer.clickable.callback;
   const oldAtom = viewer.displayed[0];
   await open(other, fixture("b", {atoms: [], view_id: null}));
@@ -1049,7 +1065,7 @@ test("manual marks belong to one card and one revision of its CIF", async () => 
   assert.doesNotMatch(first.control("status").textContent, /atoms? marked/i);
   viewer.pick(6);
   assert.equal(first.control("remove").disabled, true);
-  assert.equal(first.control("set").disabled, false, "reused serial numbers start unmarked on a new CIF");
+  assert.equal(first.control("add").disabled, false, "reused serial numbers start unmarked on a new CIF");
   assert.equal(first.control("value").value, "");
 });
 
@@ -1317,20 +1333,126 @@ test("reopening with a new view identity cannot restore stale serials or opt-in"
   assert.equal(card.control("use").checked, false);
 });
 
-test("a server-retained draft hydrates only with its matching rendered view", async () => {
+async function loadSavedPage(storage, model = fixture("a"), card = makeCard("a")) {
+  const mock = browserPage(storage, card);
+  await mock.open(card);
+  await mock.answer(mock.requests.at(-1), model);
+  return {card, viewer: mock.viewers[0]};
+}
+
+test("autosaved picks return for review and require fresh opt-in on the verified view", async () => {
+  const storage = memoryStorage();
+  const first = await loadSavedPage(storage);
+  assert.equal(storage.entries.size, 0, "loading a structure alone does not create a saved draft");
+  first.viewer.pick(2);
+  assert.equal(storage.entries.size, 1);
+  first.card.control("use").checked = true;
+  first.card.control("use").emit("change");
+
+  const current = fixture("a", {view_id: "b".repeat(64)});
+  const restored = await loadSavedPage(storage, current);
+  assert.match(restored.card.control("status").textContent, /Saved draft restored for review/);
+  assert.equal(restored.card.control("list").hidden, false);
+  assert.equal(restored.card.control("value").value, "", "review alone cannot change a submitted draft");
+  assert.equal(restored.card.control("use").checked, false);
+  assert.equal(restored.card.control("use").disabled, false);
+  restored.card.control("use").checked = true;
+  restored.card.control("use").emit("change");
+  assert.equal(restored.card.control("value").value, `${current.data.view_id}|2`);
+
+  const last = await loadSavedPage(storage, fixture("a", {view_id: "c".repeat(64)}));
+  assert.equal(last.card.control("clear").disabled, false);
+  last.card.control("clear").emit("click");
+  const cleared = await loadSavedPage(storage);
+  assert.equal(cleared.card.control("value").value, "");
+  assert.equal(cleared.card.control("list").hidden, true, "clearing the review forgets the saved picks");
+});
+
+test("a saved draft only restores under the same structure and current eligible rows", async () => {
+  for (const [reason, getCard, getModel] of [
+    ["a different structure", () => makeCard("b"), () => fixture("b")],
+    ["changed coordinates", () => makeCard("a"), () => fixture("a", {sha256: "e".repeat(64)})],
+    ["changed eligible atoms", () => makeCard("a"), () => {
+      const model = fixture("a", {view_id: "b".repeat(64)});
+      model.data.atoms = model.data.atoms.filter(row => row[0] !== 2);
+      return model;
+    }],
+  ]) {
+    const storage = memoryStorage();
+    const first = await loadSavedPage(storage);
+    first.viewer.pick(2);
+    const other = await loadSavedPage(storage, getModel(), getCard());
+    assert.equal(other.card.control("list").hidden, true, reason);
+    assert.equal(other.card.control("value").value, "", reason);
+    assert.equal(other.card.control("use").checked, false, reason);
+  }
+});
+
+test("unavailable browser storage does not block manual picks", async () => {
+  const unavailable = () => { throw new Error("Storage is unavailable"); };
+  const storage = {getItem: unavailable, setItem: unavailable, removeItem: unavailable};
+  const model = fixture("a");
+  const {card, viewer} = await loadSavedPage(storage, model);
+  viewer.pick(2);
+  assert.equal(card.control("value").value, `${model.data.view_id}|2`);
+  card.control("clear").emit("click");
+  assert.equal(card.control("value").value, "");
+});
+
+test("saved view-only marks remain visual and separate from verified drafts", async () => {
+  const storage = memoryStorage();
+  const viewOnly = () => fixture("a", {atoms: [], view_id: null});
+  const first = await loadSavedPage(storage, viewOnly(), makeCard("a", "view"));
+  first.viewer.pick(6);
+  assert.equal(storage.entries.size, 0, "inspection alone does not save a mark");
+  first.card.control("add").emit("click");
+  assert.match(first.card.control("status").textContent, /1 atom marked/);
+  const verified = await loadSavedPage(storage);
+  assert.equal(verified.card.control("value").value, "");
+  assert.equal(verified.card.control("list").hidden, true);
+  const restored = await loadSavedPage(storage, viewOnly(), makeCard("a", "view"));
+  assert.match(restored.card.control("status").textContent, /1 atom marked/);
+  assert.equal(restored.card.control("value").value, "");
+  assert.equal(restored.card.control("use").disabled, true);
+});
+
+test("moving a recommended site into the current draft preserves saved manual picks", async () => {
+  const storage = memoryStorage();
+  const model = fixture("a");
+  const first = await loadSavedPage(storage, model);
+  first.viewer.pick(6);
+  const saved = [...storage.entries];
+  const choice = first.card.editSite(editable);
+  assert.equal(choice.checked, false);
+  assert.equal(first.card.control("value").value, `${model.data.view_id}|0,2,6`);
+  assert.deepEqual([...storage.entries], saved);
+
+  const restored = await loadSavedPage(storage);
+  assert.match(restored.card.control("status").textContent, /Saved draft restored for review/);
+  assert.equal(restored.card.control("value").value, "");
+  restored.card.control("focus").emit("click");
+  assert.deepEqual(restored.viewer.framed, [6]);
+});
+
+test("a matching server-retained draft takes precedence over local browser storage", async () => {
+  const storage = memoryStorage();
+  const first = await loadSavedPage(storage);
+  first.viewer.pick(6);
+  const saved = [...storage.entries];
   const card = makeCard("a");
   const model = fixture("a");
   // Confirmation can be rendered again after a validation failure on another
   // card. Its retained value must still pass the viewer's binding checks.
   card.control("value").value = `${model.data.view_id}|2,4`;
   card.control("use").checked = true;
-  const mock = harness(card);
+  const mock = browserPage(storage, card);
   assert.equal(mock.requests.length, 0);
   await mock.open(card);
   await mock.answer(mock.requests.at(-1), model);
   assert.equal(card.control("value").value, `${model.data.view_id}|2,4`);
   assert.equal(card.control("use").checked, true);
   assert.match(card.control("summary").textContent, /2 atoms.*opted in/i);
+  assert.deepEqual([...storage.entries], saved, "rendering a retained draft does not replace saved browser picks");
   card.control("focus").emit("click");
   assert.deepEqual(mock.viewers[0].framed, [2, 4]);
 });

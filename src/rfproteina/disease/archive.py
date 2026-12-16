@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
+import stat
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +37,7 @@ _SCRUB_LIMIT = 8_388_608
 #: same name has no value on its line and does not match.
 _AUTHOR_ITEM = re.compile(r"^(_entry\.author[ \t]+)(\S.*?)[ \t]*$", re.MULTILINE)
 _AUTHOR_SUFFIXES = frozenset({".cif"})
+_TEXT_SUFFIXES = _SCRUBBED_SUFFIXES | _AUTHOR_SUFFIXES
 
 _ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED = frozenset(
@@ -145,13 +147,17 @@ def _scrub_archived_text(dest: Path) -> int:
     file outside the archive.
     """
     cleaned = 0
-    for path in sorted(dest.rglob("*")):
+    for path in sorted(path for path in dest.rglob("*") if path.suffix.casefold() in _TEXT_SUFFIXES):
         suffix = path.suffix.casefold()
-        if _is_link(path) or suffix not in _SCRUBBED_SUFFIXES | _AUTHOR_SUFFIXES:
+        # One non-following lookup supplies both the file type and size.
+        # Never open a symlink, junction or special file for rewriting.
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or path.is_junction() or info.st_size > _SCRUB_LIMIT:
             continue
         try:
-            if not path.is_file() or path.stat().st_size > _SCRUB_LIMIT:
-                continue
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             continue

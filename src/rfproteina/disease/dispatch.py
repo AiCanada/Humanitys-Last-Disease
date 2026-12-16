@@ -223,6 +223,44 @@ def execute_generation(
         return list(pool.map(launch, requests))
 
 
+_local_jobs: dict[tuple[str, tuple[str, ...]], subprocess.Popen[bytes]] = {}
+
+
+def start_local(argv: list[str], *, cwd: Path) -> int:
+    """Start ``argv`` in ``cwd`` and return the child pid without waiting.
+
+    A second request with the same folder and command returns the pid of the
+    child that is still running. The child is registered with :func:`stop_running`
+    until it exits.
+    """
+    if not argv:
+        raise ValueError("A generation command needs a program to run.")
+    folder = Path(cwd).resolve()
+    if not folder.is_dir():
+        raise OSError(f"The Proteina input folder is missing: {folder.name}")
+    key = (str(folder), tuple(argv))
+    program = local_program(argv[0])
+    with _running_lock:
+        existing = _local_jobs.get(key)
+        if existing is not None and existing.poll() is None:
+            return existing.pid
+        process = subprocess.Popen([program, *argv[1:]], cwd=folder)
+        _running.add(process)
+        _local_jobs[key] = process
+
+    def _wait() -> None:
+        try:
+            process.wait()
+        finally:
+            with _running_lock:
+                _running.discard(process)
+                if _local_jobs.get(key) is process:
+                    _local_jobs.pop(key, None)
+
+    threading.Thread(target=_wait, name="proteina-page", daemon=True).start()
+    return process.pid
+
+
 def subprocess_runner(argv: list[str]) -> int:
     """Run ``argv`` on this machine and return its exit code.
 

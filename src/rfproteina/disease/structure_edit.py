@@ -48,11 +48,26 @@ def _coordinates(values: object) -> _Coordinates:
     return float(x), float(y), float(z)
 
 
-def _edit_rows(payload: object) -> dict[int, _AtomEdit]:
-    if not isinstance(payload, dict) or set(payload) != {"edits"}:
+@dataclass(frozen=True)
+class _AddedAtom:
+    element: str
+    name: str
+    chain: str
+    seq: int
+    comp: str
+    position: _Coordinates
+
+
+def _token(value: object, *, limit: int) -> str:
+    if type(value) is not str or not value.isalnum() or not 1 <= len(value) <= limit:
+        raise ValueError("An added atom has a name, element, chain or residue that cannot be written.")
+    return value
+
+
+def _edit_rows(records: object) -> dict[int, _AtomEdit]:
+    if not isinstance(records, list):
         raise ValueError("Expected a list of atom edits.")
-    records = payload["edits"]
-    if not isinstance(records, list) or not 1 <= len(records) <= _MAX_EDITS:
+    if len(records) > _MAX_EDITS:
         raise ValueError(f"Provide between 1 and {_MAX_EDITS:,} atom edits.")
     edits = {}
     for record in records:
@@ -65,6 +80,45 @@ def _edit_rows(payload: object) -> dict[int, _AtomEdit]:
     return edits
 
 
+def _added_atoms(records: object) -> list[_AddedAtom]:
+    if not isinstance(records, list):
+        raise ValueError("Expected a list of added atoms.")
+    if len(records) > _MAX_EDITS:
+        raise ValueError(f"Provide between 1 and {_MAX_EDITS:,} added atoms.")
+    added = []
+    for record in records:
+        if not isinstance(record, dict) or set(record) != {"element", "name", "chain", "seq", "comp", *_AXES}:
+            raise ValueError("Each added atom needs an element, name, chain, residue, component and coordinates.")
+        seq = record["seq"]
+        if type(seq) is not int or not 1 <= seq <= 9999:
+            raise ValueError("An added atom needs a residue number from 1 to 9999.")
+        added.append(
+            _AddedAtom(
+                _token(record["element"], limit=2).upper(),
+                _token(record["name"], limit=4),
+                _token(record["chain"], limit=4),
+                seq,
+                _token(record["comp"], limit=3).upper(),
+                _coordinates([record[axis] for axis in _AXES]),
+            )
+        )
+    return added
+
+
+def _changes(payload: object) -> tuple[dict[int, _AtomEdit], list[_AddedAtom]]:
+    if not isinstance(payload, dict) or set(payload) - {"edits", "additions"}:
+        raise ValueError("Expected a list of atom edits.")
+    if "edits" not in payload and "additions" not in payload:
+        raise ValueError("Expected a list of atom edits.")
+    edits = _edit_rows(payload["edits"]) if "edits" in payload else {}
+    additions = _added_atoms(payload["additions"]) if "additions" in payload else []
+    if not edits and not additions:
+        raise ValueError(f"Provide between 1 and {_MAX_EDITS:,} atom edits.")
+    if len(edits) + len(additions) > _MAX_EDITS:
+        raise ValueError(f"Provide between 1 and {_MAX_EDITS:,} atom edits.")
+    return edits, additions
+
+
 def export_atom_edits(
     source: bytes,
     payload: object,
@@ -72,7 +126,7 @@ def export_atom_edits(
     binder_chains: frozenset[str] | None = None,
 ) -> tuple[str, bytes]:
     """Return an edited copy of the source or of its registered binder chains."""
-    edits = _edit_rows(payload)
+    edits, additions = _changes(payload)
     try:
         text = source.decode("utf-8-sig")
     except UnicodeDecodeError as error:
@@ -80,14 +134,19 @@ def export_atom_edits(
     if looks_like_pdb(text):
         if binder_chains is not None:
             raise ValueError("Binder-only downloads require a generated mmCIF structure.")
-        result = _edit_pdb(text, edits).encode("utf-8")
+        result = _edit_pdb(text, edits, additions).encode("utf-8")
         if source.startswith(b"\xef\xbb\xbf"):
             result = b"\xef\xbb\xbf" + result
         return "pdb", result
-    return "cif", _edit_cif(text, edits, binder_chains).encode("utf-8")
+    return "cif", _edit_cif(text, edits, additions, binder_chains).encode("utf-8")
 
 
-def _edit_cif(text: str, edits: dict[int, _AtomEdit], binder_chains: frozenset[str] | None) -> str:
+def _edit_cif(
+    text: str,
+    edits: dict[int, _AtomEdit],
+    additions: list[_AddedAtom],
+    binder_chains: frozenset[str] | None,
+) -> str:
     import gemmi
 
     try:
@@ -98,7 +157,7 @@ def _edit_cif(text: str, edits: dict[int, _AtomEdit], binder_chains: frozenset[s
         raise ValueError("The source must have one readable mmCIF coordinate block.") from error
     if not table:
         raise ValueError("The source has no mmCIF coordinate table.")
-    if max(edits) >= len(table):
+    if edits and max(edits) >= len(table):
         raise ValueError("An edited atom is outside the source coordinate table.")
     retained = []
     if binder_chains is not None:
@@ -107,6 +166,8 @@ def _edit_cif(text: str, edits: dict[int, _AtomEdit], binder_chains: frozenset[s
             raise ValueError("The registered binder chains are missing from the source structure.")
         if any(labels[index] not in binder_chains for index in edits):
             raise ValueError("A binder-only download requires every edited atom to be on a binder chain.")
+        if any(atom.chain not in binder_chains for atom in additions):
+            raise ValueError("A binder-only download requires every added atom to be on a binder chain.")
         retained = [index for index, label in enumerate(labels) if label in binder_chains]
     for index, edit in edits.items():
         row = table[index]
@@ -115,6 +176,11 @@ def _edit_cif(text: str, edits: dict[int, _AtomEdit], binder_chains: frozenset[s
         for axis, (old, new) in enumerate(zip(edit.original, edit.position, strict=True)):
             if new != old:
                 row[axis] = str(new)
+    if additions:
+        start = len(table)
+        _append_cif_atoms(block, additions)
+        if binder_chains is not None:
+            retained.extend(range(start, start + len(additions)))
     if binder_chains is not None:
         return _binder_cif(block, retained, binder_chains)
     return document.as_string()
@@ -192,7 +258,92 @@ def _pdb_row_keys(structure: gemmi.Structure) -> list[tuple[int, int]]:
     ]
 
 
-def _edit_pdb(text: str, edits: dict[int, _AtomEdit]) -> str:
+def _coord(value: float) -> str:
+    return f"{value:.3f}"
+
+
+def _append_cif_atoms(block: gemmi.cif.Block, additions: list[_AddedAtom]) -> None:
+    import gemmi
+
+    try:
+        loop = block.find_loop("_atom_site.Cartn_x").get_loop()
+    except (RuntimeError, ValueError) as error:
+        raise ValueError("Added atoms need an mmCIF coordinate loop.") from error
+    tags = list(loop.tags)
+    labels = [gemmi.cif.as_string(value) for value in block.find_values("_atom_site.label_asym_id")]
+    entities = [gemmi.cif.as_string(value) for value in block.find_values("_atom_site.label_entity_id")]
+    identifiers = [gemmi.cif.as_string(value) for value in block.find_values("_atom_site.id")]
+    next_id = 1
+    for value in identifiers:
+        if value.isdigit():
+            next_id = max(next_id, int(value) + 1)
+    entity_for = {}
+    if len(labels) == len(entities):
+        for label, entity in zip(labels, entities, strict=True):
+            entity_for.setdefault(label, entity)
+    for atom in additions:
+        values = {
+            "_atom_site.group_PDB": "ATOM",
+            "_atom_site.id": str(next_id),
+            "_atom_site.type_symbol": atom.element,
+            "_atom_site.label_atom_id": atom.name,
+            "_atom_site.auth_atom_id": atom.name,
+            "_atom_site.label_comp_id": atom.comp,
+            "_atom_site.auth_comp_id": atom.comp,
+            "_atom_site.label_asym_id": atom.chain,
+            "_atom_site.auth_asym_id": atom.chain,
+            "_atom_site.label_entity_id": entity_for.get(atom.chain, "."),
+            "_atom_site.label_seq_id": str(atom.seq),
+            "_atom_site.auth_seq_id": str(atom.seq),
+            "_atom_site.pdbx_PDB_ins_code": "?",
+            "_atom_site.Cartn_x": _coord(atom.position[0]),
+            "_atom_site.Cartn_y": _coord(atom.position[1]),
+            "_atom_site.Cartn_z": _coord(atom.position[2]),
+            "_atom_site.occupancy": "1.00",
+            "_atom_site.B_iso_or_equiv": "20.00",
+            "_atom_site.pdbx_PDB_model_num": "1",
+        }
+        next_id += 1
+        try:
+            loop.add_row([values.get(tag, ".") for tag in tags])
+        except (RuntimeError, ValueError) as error:
+            raise ValueError("An added atom could not be written into the coordinate table.") from error
+
+
+def _pdb_added_line(serial: int, atom: _AddedAtom) -> str:
+    if len(atom.chain) != 1 or serial > 99999:
+        raise ValueError("A PDB file can only add an atom on a one-character chain.")
+    name = f" {atom.name:<3}" if len(atom.name) < 4 else atom.name[:4]
+    x, y, z = (_coord(value) for value in atom.position)
+    fields = (f"{float(value):8.3f}" for value in (x, y, z))
+    rendered = "".join(fields)
+    if len(rendered) != 24:
+        raise ValueError("An added atom exceeds the PDB format's coordinate field width.")
+    element = f"{atom.element:>2}"
+    return (
+        f"ATOM  {serial:5d} {name} {atom.comp:>3} {atom.chain}{atom.seq:4d}    "
+        f"{rendered}  1.00 20.00          {element}\n"
+    )
+
+
+def _append_pdb_atoms(text: str, additions: list[_AddedAtom]) -> str:
+    import gemmi
+
+    try:
+        keys = _pdb_row_keys(gemmi.read_pdb_string(text))
+    except (RuntimeError, ValueError) as error:
+        raise ValueError("The PDB coordinate records could not be read.") from error
+    serial = max((key[1] for key in keys), default=0) + 1
+    lines = [_pdb_added_line(serial + offset, atom) for offset, atom in enumerate(additions)]
+    ending = text.endswith(("\n", "\r"))
+    body = text.splitlines(keepends=True)
+    insert = next((index for index, line in enumerate(body) if line.startswith("END")), len(body))
+    body[insert:insert] = lines
+    written = "".join(body)
+    return written if ending or written.endswith("\n") else written + "\n"
+
+
+def _edit_pdb(text: str, edits: dict[int, _AtomEdit], additions: list[_AddedAtom]) -> str:
     import gemmi
     from biotite.structure.io.pdb.hybrid36 import decode_hybrid36
 
@@ -200,7 +351,7 @@ def _edit_pdb(text: str, edits: dict[int, _AtomEdit]) -> str:
         keys = _pdb_row_keys(gemmi.read_pdb_string(text))
     except (RuntimeError, ValueError) as error:
         raise ValueError("The PDB coordinate records could not be read.") from error
-    if max(edits) >= len(keys):
+    if edits and max(edits) >= len(keys):
         raise ValueError("An edited atom is outside the source coordinate table.")
     key_counts = Counter(keys)
     changes = {keys[row]: edit for row, edit in edits.items()}
@@ -239,6 +390,7 @@ def _edit_pdb(text: str, edits: dict[int, _AtomEdit]) -> str:
             raise ValueError("An edit exceeds the PDB format's coordinate field width.")
         lines[index] = line[:30] + "".join(fields) + line[54:]
         replaced.add(key)
-    if replaced != changes.keys():
+    if edits and replaced != changes.keys():
         raise ValueError(ambiguous)
-    return "".join(lines)
+    written = "".join(lines)
+    return _append_pdb_atoms(written, additions) if additions else written

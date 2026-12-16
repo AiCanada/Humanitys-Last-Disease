@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from functools import partial
+from functools import lru_cache, partial
 from io import BytesIO
 from itertools import batched, groupby, islice
 from typing import TYPE_CHECKING
@@ -909,6 +909,9 @@ _RecordRow = tuple[Paragraph, Paragraph, Paragraph]
 
 
 def _record_rows(index: int, run: RunReport, review_layout: bool) -> Iterator[_RecordRow]:
+    # Status cells share one width and have no links. Reuse their parsed markup
+    # and line breaks within this table only, keeping mutable flowables local.
+    result_cell = lru_cache(maxsize=16)(_record_result)
     # Link only an exact, unique sample label within this run. File-order labels are not sample numbers.
     counts = Counter(panel.label for panel in run.structures)
     figures = {
@@ -923,7 +926,7 @@ def _record_rows(index: int, run: RunReport, review_layout: bool) -> Iterator[_R
             if review_layout:
                 scope = f"<u>{scope} · Structure</u>"
             scope = f'<link href="#{destination}">{scope}</link>'
-        result = _record_result(record.outcome)
+        result = result_cell(record.outcome)
         fields = record.details or ("No additional values",)
         for start, detail in enumerate(_detail_blocks(_metric_lines(fields), width=264, limit=8)):
             continuation = "  ·  continued" if start else ""
