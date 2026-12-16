@@ -98,7 +98,14 @@
     window.gameViewer.editing(id === "edits");
     if (id === "machines") void loadMachines();
     if (focus) content.focus({ preventScroll: true });
-    const destination = jump && element(jump);
+    const destination = jump ? element(jump) : null;
+    const sharedControls = destination?.closest("#home-start");
+    if (sharedControls && !sharedControls.hidden) {
+      const summary = sharedControls.querySelector("summary");
+      summary.focus({ preventScroll: true });
+      summary.scrollIntoView({ block: "nearest" });
+      return;
+    }
     if (destination && content.contains(destination)) {
       const details = destination.closest("details");
       if (details) details.open = true;
@@ -136,6 +143,10 @@
   }
 
   function useTool(id, jump = "", push = true) {
+    if (id === "home") {
+      openPanel(tabs[0], { focus: true, jump, push });
+      return;
+    }
     if (activeTab !== tabs[0] || panel.inert) openPanel(tabs[0], { top: true, push: false });
     if (push) remember("home", id);
     if (!inlineSection) {
@@ -258,12 +269,7 @@
   expandPanel.addEventListener("click", () => setExpanded(!workspace.classList.contains("expanded")));
   for (const tab of tabs) {
     tab.addEventListener("click", () => {
-      if (tab === tabs[0]) {
-        optionSearch.value = "";
-        optionPage.value = "";
-        renderOptions();
-      }
-      openPanel(tab, { top: tab === tabs[0] });
+      openPanel(tab);
       if (compact.matches) setRail(false);
     });
   }
@@ -350,7 +356,7 @@
     ["Saved results", "Screening", "screening", "", "screen review"],
     ["Saved results", "Refolding & confidence", "refolding", "", "refold records"],
     ["Saved results", "HUMAN Protocol", "human", "", "H.U.M.A.N. records"],
-    ["Saved results", "Longevity / Anti-aging", "longevity", "", "aging antiaging citations studies bibliography library"],
+    ["Saved results", "Longevity / Anti-aging", "longevity", "", "aging antiaging citations studies bibliography library structures"],
     ["Saved results", "Generation results", "results", "", "binder filter saved runs history kind", "runs"],
     ["Saved results", "PDF report", "pdf", "", "create export print maker benchmarks review classic layout"],
     ["Library", "Disease archive", "disease", "disease-search", "search target condition", "diseases"],
@@ -363,6 +369,10 @@
   ];
 
   const searchTargets = [
+    ["Library", "Longevity structures", "longevity", "longevity-structure-search", "find browse PDB CIF shortlist"],
+    ["Library", "Open files in Longevity", "longevity", "longevity-files", "local structures PDB mmCIF"],
+    ["Library", "Selected structures only", "longevity", "longevity-structure-only", "shortlist filter"],
+    ["Library", "Clear structure shortlist", "longevity", "longevity-structure-clear", "deselect files"],
     ["Saved results", "Search studies", "longevity", "longevity-search", "citations bibliography pubmed pmid doi"],
     ["Saved results", "Publication year", "longevity", "longevity-year", "filter date"],
     ["Saved results", "Order studies", "longevity", "longevity-sort", "sort year citation"],
@@ -415,6 +425,7 @@
     ["Saved results", "Use matches for PDF", "results", "results-to-pdf", "select multiple results"],
     ["Settings", "Molecular checkpoint", "model", "checkpoint", "model revision"],
     ["Runs", "Generation checkpoint", "home", "checkpoint-choice", "original modified switch"],
+    ["Runs", "Generations per structure", "home", "generations-per-structure", "count replicates designs"],
     ["Runs", "Run selected", "home", "run-selected", "screen refold generation validation"],
     ["Runs", "Select installed screens", "home", "screens-all", "all screens"],
     ["Runs", "Select recommended screens", "home", "screens-recommended", "recommended"],
@@ -424,6 +435,7 @@
     ["Viewer", "Reticle", "viewer", "reticle-toggle", "overlay rings"],
     ["Viewer", "Orientation axes", "viewer", "axis-toggle", "axis overlay"],
     ["Viewer", "Reset view", "viewer", "reset-view", "zoom center"],
+    ["Viewer", "Expand across page", "viewer", "page-view", "fit window enlarge molecular viewer"],
     ["Viewer", "Full screen", "viewer", "fullscreen", "fullscreen"],
     ["Viewer", "Save PNG", "viewer", "viewer-png", "download snapshot image export"],
     ["Viewer", "Camera angle", "dynamics", "turn-angle", "rotate degrees"],
@@ -872,28 +884,113 @@
     feedback("structure-status", label + (library?.truncated ? " · Structure index limited" : ""));
   }
 
-  function canSwitchFile() {
+  // The bibliography contains no structure IDs. Keep the view-only shortlist
+  // independent of both citation checkboxes and the current saved run.
+  const longevityFiles = element("longevity-files");
+  const longevitySearch = element("longevity-structure-search");
+  const longevityList = element("longevity-structure-list");
+  const longevityOnly = element("longevity-structure-only");
+  const longevityClear = element("longevity-structure-clear");
+  const longevityStatus = "longevity-structure-status";
+  const shortlist = new Set();
+  const viewButtons = new Map();
+  let viewedKey;
+
+  function markViewed(key) {
+    viewButtons.get(viewedKey)?.removeAttribute("aria-current");
+    viewedKey = key;
+    viewButtons.get(key)?.setAttribute("aria-current", "true");
+  }
+
+  function updateShortlist() {
+    longevityClear.disabled = longevityOnly.disabled = !shortlist.size;
+    if (!shortlist.size) longevityOnly.checked = false;
+    const count = viewButtons.size;
+    const summary = !library && !localFiles.length ? "Library unavailable" :
+      count ? count + " shown" : "No matching structures";
+    feedback("longevity-structure-count", summary + " · " + shortlist.size + " selected" +
+      (library?.truncated ? " · Limited index" : ""));
+  }
+
+  function renderLongevityStructures() {
+    const entries = [...localFiles, ...(library?.structures || [])];
+    const available = new Set(entries.map(item => item.id ?? item));
+    for (const key of shortlist) if (!available.has(key)) shortlist.delete(key);
+    if (!available.has(viewedKey)) markViewed(undefined);
+    if (!shortlist.size) longevityOnly.checked = false;
+    const names = new Map(library?.runs.map(run => [run.id, run.name]));
+    const rows = document.createDocumentFragment();
+    viewButtons.clear();
+    for (const [index, entry] of entries.entries()) {
+      const key = entry.id ?? entry;
+      if (longevityOnly.checked && !shortlist.has(key)) continue;
+      const source = entry instanceof File
+        ? ["Local " + (index + 1), entry.webkitRelativePath].filter(Boolean).join(" · ")
+        : [entry.disease, entry.target, names.get(entry.runId)].filter(Boolean).join(" · ") || "Project example";
+      if (!matches(longevitySearch.value, entry.name, source)) continue;
+      const row = node("div", "", "structure-choice");
+      const check = node("input");
+      check.type = "checkbox";
+      check.checked = shortlist.has(key);
+      check.setAttribute("aria-label", "Select " + entry.name + " · " + source);
+      check.onchange = () => {
+        if (check.checked) shortlist.add(key);
+        else shortlist.delete(key);
+        if (longevityOnly.checked) renderLongevityStructures();
+        else updateShortlist();
+      };
+      const view = button(entry.name, () => void showStructure(entry, longevityStatus), "result-button");
+      view.append(node("span", source));
+      if (key === viewedKey) view.setAttribute("aria-current", "true");
+      viewButtons.set(key, view);
+      row.append(check, view);
+      rows.append(row);
+    }
+    longevityList.replaceChildren(rows);
+    updateShortlist();
+  }
+  longevitySearch.oninput = () => {
+    renderLongevityStructures();
+    longevityList.scrollTop = 0;
+  };
+  longevityOnly.onchange = renderLongevityStructures;
+  longevityClear.onclick = () => {
+    shortlist.clear();
+    renderLongevityStructures();
+  };
+
+  function canSwitchFile(status = "structure-status") {
     if (!window.gameMovie.recording) return true;
-    feedback("structure-status", "Finish or cancel the recording before switching files.", true);
+    feedback(status, "Finish or cancel the recording before switching files.", true);
     return false;
   }
 
-  async function showStructure(read, name, format, local = false) {
-    if (!canSwitchFile()) return;
+  async function showStructure(entry, status = "structure-status") {
+    if (!canSwitchFile(status)) return;
+    const { name } = entry;
+    const local = entry instanceof File;
+    const format = local ? (/\.pdb$/i.test(name) ? "pdb" : "cif") : entry.format;
     const current = ++selection;
     if (local) pendingLocalRead = current;
     window.gameViewer.setLoading(true);
-    feedback("structure-status", "Loading coordinates…");
+    if (status !== longevityStatus) feedback(longevityStatus, "");
+    else feedback("structure-status", "");
+    feedback(status, "Loading coordinates…");
     try {
-      const coordinates = await read();
+      const coordinates = local ? await entry.text() : await request("/api/view/" + entry.id);
       if (current !== selection) return;
       await window.gameViewer.load(coordinates, format, name);
       if (current !== selection) return;
+      markViewed(entry.id ?? entry);
+      if (local && status === longevityStatus) {
+        localPicker.selectedIndex = localIndex = localFiles.indexOf(entry);
+      }
       cageButton.hidden = false;
       setExpanded(false);
-      feedback("structure-status", `Viewing ${name}`);
+      feedback(status, `Viewing ${name}`);
+      if (status === longevityStatus) feedback("structure-status", `Viewing ${name}`);
     } catch (error) {
-      if (current === selection) feedback("structure-status", error.message, true);
+      if (current === selection) feedback(status, error.message, true);
     } finally {
       if (pendingLocalRead === current) pendingLocalRead = undefined;
       if (current === selection) window.gameViewer.setLoading(false);
@@ -902,20 +999,7 @@
 
   function showSaved(structure) {
     if (structure.runId) window.gameRecords.selectRun(structure.runId);
-    return showStructure(() => request("/api/view/" + structure.id), structure.name, structure.format);
-  }
-
-  function showLocal(file) {
-    const extension = file.name.split(".").at(-1).toLowerCase();
-    if (!["cif", "mmcif", "pdb"].includes(extension)) {
-      feedback("structure-status", "Choose an uncompressed PDB or mmCIF file.", true);
-      return;
-    }
-    if (file.size > structureLimit) {
-      feedback("structure-status", "The structure exceeds the viewer limit.", true);
-      return;
-    }
-    void showStructure(() => file.text(), file.name, extension === "pdb" ? "pdb" : "cif", true);
+    return showStructure(structure);
   }
 
   function refreshLocal(index) {
@@ -926,6 +1010,7 @@
     element("local-collection").hidden = !localFiles.length;
     element("local-prev").disabled = element("local-next").disabled = localFiles.length < 2;
     renderStructures();
+    renderLongevityStructures();
   }
 
   function visitLocal(index) {
@@ -937,20 +1022,30 @@
     }
     localIndex = (index + localFiles.length) % localFiles.length;
     localPicker.selectedIndex = localIndex;
-    showLocal(localFiles[localIndex]);
+    void showStructure(localFiles[localIndex]);
   }
 
-  function addLocal(entries) {
-    if (!entries.length || !canSwitchFile()) return;
+  function addLocal(entries, fromLongevity = false) {
+    if (!entries.length || !canSwitchFile(fromLongevity ? longevityStatus : "structure-status")) return;
     const files = entries.filter(file => /\.(?:mmcif|cif|pdb)$/i.test(file.name) &&
       file.size > 0 && file.size <= structureLimit);
     const skipped = entries.length - files.length;
-    feedback("file-status", skipped ? `Skipped ${skipped}. Choose nonempty PDB or mmCIF files up to 12 MiB each.` : "", Boolean(skipped));
+    feedback(fromLongevity ? "longevity-file-status" : "file-status",
+      skipped ? `Skipped ${skipped}. Choose nonempty PDB or mmCIF files up to 12 MiB each.` : "", Boolean(skipped));
     if (!files.length) {
       return;
     }
     const index = localFiles.length;
     localFiles = localFiles.concat(files);
+    if (fromLongevity) {
+      for (const file of files) shortlist.add(file);
+      element("longevity-structures").open = true;
+      longevitySearch.value = "";
+      refreshLocal(index);
+      longevityList.scrollTop = 0;
+      void showStructure(files[0], longevityStatus);
+      return;
+    }
     archiveScope = null;
     structureSearch.value = "";
     sourceFilter.value = "local";
@@ -958,11 +1053,11 @@
     visitLocal(index);
   }
 
-  for (const picker of [filePicker, folderPicker]) {
+  for (const picker of [filePicker, folderPicker, longevityFiles]) {
     picker.onchange = () => {
       const files = Array.from(picker.files);
       picker.value = "";
-      addLocal(files);
+      addLocal(files, picker === longevityFiles);
     };
   }
   const scene = document.querySelector(".scene");
@@ -999,6 +1094,7 @@
     if (!canSwitchFile()) return;
     if (pendingLocalRead === selection) {
       ++selection;
+      feedback(longevityStatus, "");
       window.gameViewer.setLoading(false);
     }
     localFiles = [];
@@ -1013,6 +1109,8 @@
     const current = ++selection;
     await window.gameViewer.showCage();
     if (current !== selection) return;
+    markViewed(undefined);
+    feedback(longevityStatus, "");
     window.gameViewer.setLoading(false);
     cageButton.hidden = true;
     setExpanded(false);
@@ -1038,6 +1136,7 @@
       renderDiseases();
       renderRuns();
       renderStructures();
+      renderLongevityStructures();
       showSelectedRun();
       const example = library.structures.find(item => !item.runId && !item.disease);
       if (!selection && example) void showSaved(example);
@@ -1045,6 +1144,7 @@
       feedback("disease-status", error.message, true);
       feedback("run-status", error.message, true);
       feedback("structure-status", error.message, true);
+      if (!library) renderLongevityStructures();
     } finally {
       if (!selection) window.gameViewer.setLoading(false);
       for (const control of refreshButtons) control.disabled = false;
@@ -1125,6 +1225,13 @@
     }
   }
 
+  function generationCount() {
+    const raw = element("generations-per-structure").value.trim();
+    if (!/^[0-9]+$/.test(raw)) return null;
+    const count = Number(raw);
+    return Number.isSafeInteger(count) && count >= 1 ? count : null;
+  }
+
   function showCheckpoints(listed) {
     const select = element("checkpoint-choice");
     const choices = listed?.choices;
@@ -1154,6 +1261,12 @@
       feedback("start-status", "Select a saved run in Generation Results.", true);
       return;
     }
+    const wantsGeneration = chosen.some((box) => box.dataset.kind === "proteina");
+    const generations = generationCount();
+    if (wantsGeneration && generations === null) {
+      feedback("start-status", "Generations per structure must be a positive whole number.", true);
+      return;
+    }
     starting = true;
     const button = element("run-selected");
     button.disabled = true;
@@ -1165,6 +1278,7 @@
         const body = { kind: box.dataset.kind, runId };
         if (box.dataset.method) body.method = box.dataset.method;
         if (body.kind === "proteina" || body.kind === "design") body.checkpoint = element("checkpoint-choice").value;
+        if (body.kind === "proteina") body.generations = generations;
         const answer = await request("/api/start", { body });
         lines.push(answer.sentence || "Started.");
       }
@@ -1249,28 +1363,195 @@ function setupAI(request, feedback) {
   const toggle = ui("toggle");
   const provider = ui("provider");
   const message = ui("text");
+  const choice = ui("message-choice");
+  const messageName = ui("message-name");
+  const saveFields = ui("save-fields");
   const send = ui("send");
   const encoder = new TextEncoder();
+  const savedKey = "game-ui-ai-saved-messages-v1";
   let providers = new Map();
+  let presets = new Map();
+  let saved = readSavedMessages();
   let loading = false;
+  let loadingPresets = false;
   let sending = false;
+  let saving = false;
+
+  function readSavedMessages() {
+    try {
+      const data = JSON.parse(localStorage.getItem(savedKey) || "[]");
+      if (Array.isArray(data)) return data.filter(item => item && typeof item.id === "string" &&
+        typeof item.label === "string" && typeof item.message === "string" && typeof item.preset === "string");
+    } catch { /* Saved messages are optional when browser storage is blocked. */ }
+    return [];
+  }
+
+  function renderMessageChoices(value = choice.value) {
+    choice.replaceChildren(new Option("Write a message", ""));
+    const groups = [
+      ["Prepared messages", [...presets.values()], "preset:"],
+      ["Saved custom messages", saved, "saved:"],
+    ];
+    for (const [label, entries, prefix] of groups) {
+      if (!entries.length) continue;
+      const group = document.createElement("optgroup");
+      group.label = label;
+      for (const item of entries) group.append(new Option(item.label, prefix + item.id));
+      choice.append(group);
+    }
+    choice.value = value;
+    if (choice.selectedIndex < 0) choice.value = "";
+  }
+
+  function selectedSavedMessage() {
+    return saved.find(item => choice.value === "saved:" + item.id);
+  }
+
+  function selectedPreset() {
+    return choice.value.startsWith("preset:") ? choice.value.slice(7) : selectedSavedMessage()?.preset || "";
+  }
 
   function draft() {
-    return { provider: provider.value, model: providers.get(provider.value)?.model || "", message: message.value };
+    const body = { provider: provider.value, model: providers.get(provider.value)?.model || "", message: message.value };
+    const preset = selectedPreset();
+    if (preset) body.preset = preset;
+    return body;
   }
 
   function syncSend() {
     const body = draft();
+    const preset = presets.get(body.preset);
+    const missingContext = preset?.placeholders?.some(field => body.message.includes(field)) ?? false;
+    const missingPreset = Boolean(body.preset && !preset);
     const tooLong = encoder.encode(body.message).length > 12000 ||
       encoder.encode(JSON.stringify(body)).length > 16384;
-    ui("send-help").textContent = tooLong
-      ? "Shorten the message to fit the 12 KB text limit."
-      : "Send shares this text with the selected provider.";
-    provider.disabled = loading || sending || providers.size === 0;
-    message.readOnly = sending;
-    send.disabled = provider.disabled || !body.provider || !body.message.trim() || tooLong;
+    const hasText = Boolean(body.message.trim());
+    const locked = sending || saving;
+    let help = "Send shares this text with the selected provider.";
+    if (tooLong) help = "Shorten the message to fit the 12 KB text limit.";
+    else if (missingContext) help = "Fill in the bracketed fields before sending this message.";
+    else if (missingPreset) help = "This prepared message is unavailable. Reopen the panel to retry.";
+    ui("send-help").textContent = help;
+    provider.disabled = loading || locked || providers.size === 0;
+    choice.disabled = locked;
+    message.readOnly = locked;
+    messageName.disabled = locked;
+    ui("save-message").disabled = locked || !hasText || tooLong;
+    ui("save-confirm").disabled = locked || !hasText || tooLong || !messageName.value.trim();
+    ui("save-cancel").disabled = saving;
+    ui("delete-message").hidden = !selectedSavedMessage();
+    ui("delete-message").disabled = locked;
+    send.disabled = provider.disabled || !body.provider || !hasText || tooLong || missingContext || missingPreset;
     send.textContent = sending ? "Sending..." : "Send";
   }
+
+  async function loadPresets() {
+    if (loadingPresets || presets.size) return;
+    loadingPresets = true;
+    try {
+      const data = await request("/api/ai/presets");
+      presets = new Map(data.presets.map(item => [item.id, item]));
+      renderMessageChoices();
+      feedback("ai-presets-status", "");
+    } catch (error) {
+      const oldLauncher = [404, 405, 501].includes(error.status);
+      feedback("ai-presets-status", oldLauncher
+        ? "Restart Game UI to load prepared and saved message controls."
+        : "Prepared messages could not load. Reopen the panel to retry.", true);
+    } finally {
+      loadingPresets = false;
+      syncSend();
+    }
+  }
+
+  function showSaveFields(show) {
+    saveFields.hidden = !show;
+    ui("save-message").setAttribute("aria-expanded", String(show));
+    if (show) {
+      messageName.value = selectedSavedMessage()?.label || "";
+      messageName.focus();
+      messageName.select();
+    }
+    syncSend();
+  }
+
+  async function saveMessage() {
+    if (ui("save-confirm").disabled || saveFields.hidden) return;
+    const selected = selectedSavedMessage();
+    const preset = selectedPreset();
+    const original = { label: messageName.value.trim(), message: message.value };
+    let stored = false;
+    saving = true;
+    syncSend();
+    feedback("ai-saved-status", "Saving message...");
+    try {
+      const clean = await request("/api/ai/scrub-message", { body: original });
+      const latest = readSavedMessages();
+      const sameName = latest.find(item => item.label.toLowerCase() === clean.label.toLowerCase());
+      if (sameName && sameName.id !== selected?.id) {
+        feedback("ai-saved-status", "That name is already used. Choose a different name.", true);
+        return;
+      }
+      const entry = { id: sameName?.id || crypto.randomUUID(), label: clean.label, message: clean.message, preset };
+      const next = sameName ? latest.map(item => item.id === entry.id ? entry : item) : [...latest, entry];
+      localStorage.setItem(savedKey, JSON.stringify(next));
+      saved = next;
+      message.value = entry.message;
+      renderMessageChoices("saved:" + entry.id);
+      showSaveFields(false);
+      stored = true;
+      const redacted = clean.label !== original.label || clean.message !== original.message;
+      feedback("ai-saved-status", redacted ? "Saved after removing credentials or personal paths." : "Message saved in this browser.");
+    } catch {
+      feedback("ai-saved-status", "Could not save the message. Check the local launcher and browser storage.", true);
+    } finally {
+      saving = false;
+      syncSend();
+      if (stored) choice.focus({preventScroll: true});
+    }
+  }
+
+  ui("save-message").onclick = () => showSaveFields(saveFields.hidden);
+  ui("save-confirm").onclick = () => void saveMessage();
+  ui("save-cancel").onclick = () => {
+    showSaveFields(false);
+    ui("save-message").focus({preventScroll: true});
+  };
+  messageName.addEventListener("input", syncSend);
+  messageName.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    void saveMessage();
+  });
+  ui("delete-message").onclick = () => {
+    const selected = selectedSavedMessage();
+    if (!selected || sending || saving) return;
+    try {
+      const next = readSavedMessages().filter(item => item.id !== selected.id);
+      localStorage.setItem(savedKey, JSON.stringify(next));
+      saved = next;
+      renderMessageChoices(selected.preset ? "preset:" + selected.preset : "");
+      showSaveFields(false);
+      choice.focus({preventScroll: true});
+      feedback("ai-saved-status", "Saved message deleted. The draft is still in the composer.");
+    } catch {
+      feedback("ai-saved-status", "Could not delete the saved message.", true);
+    }
+  };
+  choice.addEventListener("change", () => {
+    const selected = selectedSavedMessage() || presets.get(selectedPreset());
+    if (selected) message.value = selected.message;
+    showSaveFields(false);
+    feedback("ai-saved-status", "");
+  });
+  window.addEventListener("storage", event => {
+    if (event.key !== savedKey && event.key !== null) return;
+    saved = readSavedMessages();
+    renderMessageChoices();
+    syncSend();
+  });
+  renderMessageChoices();
+  syncSend();
 
   async function loadProviders() {
     if (loading) return;
@@ -1329,6 +1610,7 @@ function setupAI(request, feedback) {
     if (open) {
       message.focus({preventScroll: true});
       void loadProviders();
+      void loadPresets();
     } else {
       toggle.focus({preventScroll: true});
     }

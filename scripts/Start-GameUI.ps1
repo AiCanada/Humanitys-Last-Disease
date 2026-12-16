@@ -1,0 +1,182 @@
+<#
+.SYNOPSIS
+  Restart the game UI server and open it in this computer's browser.
+
+.DESCRIPTION
+  Stops this checkout's Game UI servers on all ports in the selected WSL
+  distribution. Then a new server is started and the page is opened.
+  The launch stops if the requested port belongs to a different program or a
+  previous Game UI instance is still busy after waiting briefly.
+
+  Closing this window does not stop the server. Run the shortcut again to
+  restart it and open the page again.
+
+.PARAMETER Distro
+  The WSL distribution holding the checkout's environment. Default: the default one.
+
+.PARAMETER Port
+  Loopback port. Default 4174, the game UI's own port.
+
+.EXAMPLE
+  .\Start-GameUI.ps1
+  .\Start-GameUI.ps1 -Distro Ubuntu
+#>
+[CmdletBinding()]
+param(
+    [string]$Distro = "",
+    [int]$Port = 4174
+)
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+$here = $PSScriptRoot
+$repoRoot = Split-Path -Parent $here
+
+function Get-WslPath([string]$WindowsPath) {
+    # The same conversion Start-Human.ps1 uses, so both name this checkout the same way inside WSL.
+    $full = [System.IO.Path]::GetFullPath($WindowsPath)
+    $drive = [System.IO.Path]::GetPathRoot($full)
+    if ($drive -match '^([A-Za-z]):\\$') {
+        $rest = $full.Substring(3) -replace '\\', '/'
+        return "/mnt/" + $Matches[1].ToLower() + "/" + $rest
+    }
+    return $full -replace '\\', '/'
+}
+
+function Wait-Quiet {
+    if ($Host.Name -eq "ConsoleHost" -and -not $env:HUMAN_NO_PAUSE) {
+        Write-Host ""
+        Write-Host "Press Enter to close this window." -ForegroundColor DarkGray
+        [void](Read-Host)
+    }
+}
+
+if ($Port -lt 1 -or $Port -gt 65535) {
+    Write-Host "The game UI port must be a number from 1 to 65535." -ForegroundColor Yellow
+    Wait-Quiet
+    exit 2
+}
+
+$wsl = Join-Path $env:SystemRoot "System32\wsl.exe"
+if (-not (Test-Path $wsl)) {
+    Write-Host "WSL is not installed on this computer. Run scripts\Install-Human.ps1 first." -ForegroundColor Yellow
+    Wait-Quiet
+    exit 1
+}
+
+$mutex = New-Object System.Threading.Mutex($false, "Local\HumanGameUILaunch")
+$owned = $false
+try {
+    try {
+        $owned = $mutex.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+        $owned = $true
+    } catch {
+        $owned = $false
+    }
+    if (-not $owned) {
+        Write-Host "The game UI is already restarting." -ForegroundColor Yellow
+        Wait-Quiet
+        exit 0
+    }
+
+    $distroArgs = @()
+    if ($Distro) { $distroArgs = @("-d", $Distro) }
+    $repoInWsl = (Get-WslPath $repoRoot) -replace "'", "'\''"
+    $script = "$repoInWsl/scripts/restart_game_ui.sh"
+
+    $probe = & $wsl @distroArgs -- bash -lc "test -x '$repoInWsl/.venv/bin/python' && test -f '$repoInWsl/game-ui/serve.py' && echo present" 2>$null
+    if ($LASTEXITCODE -ne 0 -or "$probe".Trim() -ne "present") {
+        Write-Host "The game UI environment is not installed in this checkout." -ForegroundColor Yellow
+        Write-Host "Install it with scripts\Install-Human.ps1"
+        Wait-Quiet
+        exit 1
+    }
+
+    Write-Host "Checking for running Game UI instances." -ForegroundColor Cyan
+    & $wsl @distroArgs -- bash -lc "bash '$script' stop $Port"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "The game UI server was not restarted." -ForegroundColor Yellow
+        Wait-Quiet
+        exit $LASTEXITCODE
+    }
+
+    # One argument to bash -lc so the checkout path keeps its spaces.
+    # The server is its own process, not a child of this window: closing the
+    # window must leave it running.
+    $launch = "-- bash -lc `"exec bash '$script' serve $Port`""
+    if ($Distro) { $launch = "-d `"$Distro`" $launch" }
+    if (-not ("GameUiLaunch" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class GameUiLaunch {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  public struct STARTUPINFO {
+    public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+    public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+    public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  public struct PROCESS_INFORMATION {
+    public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId;
+  }
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool CreateProcess(string app, string cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string dir, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  public static extern bool CloseHandle(IntPtr handle);
+}
+"@
+    }
+    $commandLine = "`"$wsl`" $launch"
+    $startup = New-Object GameUiLaunch+STARTUPINFO
+    $startup.cb = [Runtime.InteropServices.Marshal]::SizeOf($startup)
+    $created = New-Object GameUiLaunch+PROCESS_INFORMATION
+    # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+    $flags = 0x08000000 -bor 0x00000200 -bor 0x01000000
+    $ok = [GameUiLaunch]::CreateProcess($wsl, $commandLine, [IntPtr]::Zero, [IntPtr]::Zero, $false, $flags, [IntPtr]::Zero, $repoRoot, [ref]$startup, [ref]$created)
+    if (-not $ok) {
+        $flags = 0x08000000 -bor 0x00000200
+        $ok = [GameUiLaunch]::CreateProcess($wsl, $commandLine, [IntPtr]::Zero, [IntPtr]::Zero, $false, $flags, [IntPtr]::Zero, $repoRoot, [ref]$startup, [ref]$created)
+    }
+    if (-not $ok) {
+        Write-Host "The game UI server could not be started." -ForegroundColor Yellow
+        Wait-Quiet
+        exit 1
+    }
+    if ($created.hThread -ne [IntPtr]::Zero) { [void][GameUiLaunch]::CloseHandle($created.hThread) }
+    if ($created.hProcess -ne [IntPtr]::Zero) { [void][GameUiLaunch]::CloseHandle($created.hProcess) }
+    $server = [System.Diagnostics.Process]::GetProcessById($created.dwProcessId)
+
+    $ready = $false
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline) {
+        if ($server.HasExited) { break }
+        try {
+            $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/starts" -UseBasicParsing -TimeoutSec 2
+            if ($response.StatusCode -eq 200 -and $response.Content -match '"proteina"') {
+                $ready = $true
+                break
+            }
+        } catch {
+            # The new server is not accepting connections yet.
+        }
+        Start-Sleep -Milliseconds 400
+    }
+
+    if (-not $ready) {
+        Write-Host "The game UI did not start." -ForegroundColor Yellow
+        & $wsl @distroArgs -- bash -lc "tail -n 40 ~/.local/state/human-game-ui.log" 2>$null
+        Wait-Quiet
+        exit 1
+    }
+
+    Start-Process "http://127.0.0.1:$Port/"
+    Write-Host "Game UI is running at http://127.0.0.1:$Port/" -ForegroundColor Green
+    Write-Host "Closing this window leaves the server running. Open Game UI again to restart it." -ForegroundColor DarkGray
+    exit 0
+} finally {
+    if ($owned) {
+        try { [void]$mutex.ReleaseMutex() } catch { }
+    }
+}

@@ -70,8 +70,8 @@
           <h3 class="overline" id="run-availability-title">Runs</h3>
           <p id="run-availability-message" class="feedback" role="status">Checking available controls…</p>
         </section>
-        <section class="home-start page-run" id="home-start" aria-labelledby="home-start-title" hidden>
-          <h3 id="home-start-title">Run from any page</h3>
+        <details class="home-start page-run" id="home-start" aria-labelledby="home-start-title" hidden>
+          <summary id="home-start-title">Run from any page</summary>
           <label class="field" for="checkpoint-choice">Generation checkpoint</label>
           <select id="checkpoint-choice" disabled>
             <option value="original">Original RFD4</option>
@@ -82,6 +82,9 @@
           <p id="start-status" class="feedback" role="status"></p>
           <details class="shortcuts" open>
             <summary>Generation</summary>
+            <label class="field" for="generations-per-structure">Generations per structure</label>
+            <input id="generations-per-structure" type="text" inputmode="numeric" pattern="[0-9]+" value="1" maxlength="9" autocomplete="off" aria-describedby="generations-note">
+            <p id="generations-note" class="input-help">A positive whole number. Proteina makes this many generations for the structure, the same count as the generation page.</p>
             <label class="check-line" for="start-proteina"><input type="checkbox" id="start-proteina" data-kind="proteina"><span id="start-proteina-label">Proteina</span></label>
             <div id="start-design-list" class="start-list"></div>
           </details>
@@ -107,7 +110,7 @@
             <div id="start-validation-list" class="start-list"></div>
           </details>
           <button type="button" class="action primary" id="run-selected">Run selected</button>
-        </section>
+        </details>
         <section class="panel-content" id="home" role="tabpanel" aria-labelledby="tab-home" tabindex="0">
           <div id="home-menu">
             <div class="quick-actions" id="quick-actions" role="group" aria-label="Quick actions">
@@ -123,6 +126,7 @@
                 <button type="button" class="action" data-tool="screening"><canvas class="icon" data-icon="screen" aria-hidden="true"></canvas>Screening results</button>
                 <button type="button" class="action" data-tool="refolding"><canvas class="icon" data-icon="refold" aria-hidden="true"></canvas>Refolding results</button>
                 <button type="button" class="action" data-tool="model"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>Research models</button>
+                <button type="button" class="action" data-tool="model" data-jump="checkpoint"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>View checkpoint</button>
               </div>
             </section>
             <div class="option-browser">
@@ -169,6 +173,21 @@
           <div data-records="human"></div>
         </section>
         <section class="panel-content" id="longevity" role="tabpanel" aria-labelledby="tab-longevity" tabindex="0" hidden>
+          <details id="longevity-structures" open>
+            <summary>Structures <span id="longevity-structure-count" role="status">Loading…</span></summary>
+            <div class="structure-tools">
+              <input type="search" id="longevity-structure-search" aria-label="Search saved and local structures" placeholder="Find structure" autocomplete="off">
+              <label class="action file-action">Open files<input type="file" id="longevity-files" multiple accept=".pdb,.cif,.mmcif" aria-label="Open local structures for viewing"></label>
+            </div>
+            <div class="field-head">
+              <label class="check-line"><input type="checkbox" id="longevity-structure-only" disabled>Selected only</label>
+              <button type="button" id="longevity-structure-clear" class="action" disabled>Clear</button>
+            </div>
+            <p class="feedback" id="longevity-file-status" role="status"></p>
+            <p class="feedback" id="longevity-structure-status" role="status"></p>
+            <div id="longevity-structure-list" role="group" aria-label="Structure selection"></div>
+            <p class="input-help">Choose a filename to view it. Tick files to keep a shortlist separate from the reading list.</p>
+          </details>
           <div id="longevity-library">
             <h3>Longevity &amp; anti-aging reading list</h3>
             <label class="field" for="longevity-search">Search references</label>
@@ -445,6 +464,7 @@
           </div>
           <div class="viewer-actions">
             <button type="button" class="action" id="reset-view" disabled>Reset view</button>
+            <button type="button" class="action" id="page-view" aria-controls="stage" aria-pressed="false">Expand across page</button>
             <button type="button" class="action" id="fullscreen">Full screen</button>
             <button type="button" class="action" data-snapshot id="viewer-png" disabled>Save PNG</button>
           </div>
@@ -475,6 +495,8 @@
           <button type="button" class="circle-button" id="zoom-out" disabled aria-label="Zoom out" title="Zoom out"><canvas class="icon" data-icon="minus" aria-hidden="true"></canvas></button>
           <button type="button" class="circle-button" id="zoom-in" disabled aria-label="Zoom in" title="Zoom in"><canvas class="icon" data-icon="plus" aria-hidden="true"></canvas></button>
           <button type="button" class="circle-button" id="reset" disabled aria-label="Reset view" title="Reset view"><canvas class="icon" data-icon="reset" aria-hidden="true"></canvas></button>
+          <button type="button" class="circle-button" id="scene-page" aria-controls="stage" aria-pressed="false" aria-label="Expand across page" title="Expand across page"><canvas class="icon" data-icon="widen" aria-hidden="true"></canvas></button>
+          <button type="button" class="circle-button" id="scene-fullscreen" aria-label="Full screen" title="Full screen"><canvas class="icon" data-icon="viewer" aria-hidden="true"></canvas></button>
         </div>
       </div>
       <div class="stage" id="stage" data-mode="still" role="group" aria-label="Interactive structure" aria-describedby="viewer-hint">
@@ -509,10 +531,26 @@
               <select id="ai-provider" required disabled><option value="">Choose a provider</option></select>
               <p id="ai-providers-status" class="feedback" role="status"></p>
               <button class="text-button" type="button" id="ai-keys" data-tool="power" hidden>Manage API keys</button>
+              <label for="ai-message-choice" class="field section-label">Prepared or saved message</label>
+              <select id="ai-message-choice"><option value="">Write a message</option></select>
+              <p id="ai-presets-status" class="feedback" role="status"></p>
               <label for="ai-text" class="field section-label">Message</label>
               <textarea id="ai-text" aria-describedby="ai-send-help" placeholder="Type or paste your prepared message" rows="4" required></textarea>
               <p id="ai-send-help" class="input-help">Send shares this text with the selected provider.</p>
-              <button type="submit" id="ai-send" class="action primary" disabled>Send</button>
+              <div class="form-actions">
+                <button type="submit" id="ai-send" class="action primary" disabled>Send</button>
+                <button type="button" id="ai-save-message" class="action" aria-expanded="false" aria-controls="ai-save-fields" disabled>Save message</button>
+                <button type="button" id="ai-delete-message" class="text-button" hidden>Delete saved message</button>
+              </div>
+              <div id="ai-save-fields" hidden>
+                <label for="ai-message-name" class="field section-label">Saved message name</label>
+                <input type="text" id="ai-message-name" maxlength="80" autocomplete="off">
+                <div class="form-actions">
+                  <button type="button" id="ai-save-confirm" class="action">Save to dropdown</button>
+                  <button type="button" id="ai-save-cancel" class="text-button">Cancel</button>
+                </div>
+              </div>
+              <p id="ai-saved-status" class="feedback" role="status"></p>
             </form>
             <p id="ai-status" class="feedback" role="status"></p>
             <section id="ai-answer" aria-labelledby="ai-reply-heading" hidden>

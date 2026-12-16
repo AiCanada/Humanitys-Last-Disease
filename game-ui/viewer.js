@@ -1,5 +1,7 @@
 (() => {
   const stage = document.getElementById("stage");
+  const scene = stage.closest(".scene");
+  const workspace = scene.parentElement;
   const host = document.getElementById("molecule");
   const axes = document.getElementById("axes");
   const spin = document.getElementById("spin");
@@ -13,8 +15,15 @@
   const autoSpin = document.getElementById("auto-spin");
   const resetButton = document.getElementById("reset-view");
   const fullscreen = document.getElementById("fullscreen");
+  const sceneFullscreen = document.getElementById("scene-fullscreen");
+  const pageView = document.getElementById("page-view");
+  const scenePage = document.getElementById("scene-page");
   const displayStatus = document.getElementById("display-status");
+  const reticle = document.getElementById("reticle");
+  const reticleToggle = document.getElementById("reticle-toggle");
   const el = id => document.getElementById(id);
+  const home = el("home");
+  const homeMenu = el("home-menu");
   const secondary = window.rfSecondaryStructure;
   const movie = window.gameMovie;
   const picking = el("pick-enable");
@@ -31,7 +40,11 @@
   const snapshotButtons = document.querySelectorAll("[data-snapshot]");
   const snapshotStatus = el("snapshot-status");
   const coarsePointer = matchMedia("(pointer: coarse)");
+  const desktopPointer = matchMedia("(pointer: fine)");
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  const cameraZ = 150;
+  const defaultFit = 0.88;
+  const homeZoom = 0.95 / defaultFit;
   const pose = [-0.25, 0.21, 0.215];
   pose.push(Math.sqrt(1 - pose.reduce((sum, value) => sum + value * value, 0)));
   const palette = {
@@ -44,6 +57,12 @@
   let viewer;
   let activeModel;
   let initialView;
+  let initialSlab;
+  let viewScale = 1;
+  let fitDistance = 0;
+  let fitPadding;
+  let fitPoints;
+  let updatingFit = false;
   let cage;
   let spinning = !motion.matches;
   let payload = null;
@@ -58,6 +77,10 @@
   let loading = true;
   let savingImage = false;
   let snapshotTimer;
+  let expandedView = false;
+  let wideView = false;
+  let enteringFullscreen = false;
+  let fullscreenTrigger = sceneFullscreen;
 
   function updateSnapshots() {
     for (const button of snapshotButtons) button.disabled = loading || !activeModel || movie.recording || savingImage;
@@ -187,6 +210,7 @@
       }
     }
     el("atomic-legend").hidden = !ribbons;
+    fitPadding = ribbons || mode === "cartoon" || mode === "space" ? 3.5 : 0.7;
     el("atomic-legend").dataset.palette = ribbonColors.value;
     model.setClickable({}, picking.checked, toggleMark);
     if (marks.length) {
@@ -206,7 +230,93 @@
     return atoms;
   }
 
-  function showModel(model, name, data = null, synthetic = false) {
+  function scaleView(view, ratio) {
+    if (ratio === 1) return view;
+    const scaled = [...view];
+    scaled[3] = cameraZ - (cameraZ - view[3]) / ratio;
+    return scaled;
+  }
+
+  function updateZoomLimits() {
+    const distance = cameraZ - initialView[3];
+    // setZoomLimits redraws the entire scene. During rotation syncZoom
+    // enforces the moving boundaries with a single camera update instead.
+    if (fitDistance) viewer.setZoomLimits(1, Number.MAX_VALUE);
+    else viewer.setZoomLimits(Math.max(5, distance * 0.4) / viewScale, distance * 3 / viewScale);
+  }
+
+  function measureFitPoints() {
+    const points = [];
+    const include = ({x, y, z}) => points.push(x + initialView[0], y + initialView[1], z + initialView[2]);
+    for (const atom of activeModel.selectedAtoms({})) {
+      include(atom);
+      atom.symmetries?.forEach(include);
+    }
+    return new Float64Array(points);
+  }
+
+  function viewportFitDistance(view) {
+    const width = host.clientWidth;
+    const height = host.clientHeight;
+    if (!width || !height) return 0;
+
+    const { Matrix4, Quaternion } = window.$3Dmol;
+    const points = fitPoints ??= measureFitPoints();
+    const rotation = new Matrix4().setRotationFromQuaternion(new Quaternion(...view.slice(4))).elements;
+    // 3Dmol uses a vertical 20° field of view. Reserve space at all four edges.
+    const vertical = 0.94 * Math.tan(Math.PI / 18);
+    const horizontal = vertical * width / height;
+    const paddingX = fitPadding * Math.hypot(1, 1 / horizontal);
+    const paddingY = fitPadding * Math.hypot(1, 1 / vertical);
+    const dx = view[0] - initialView[0];
+    const dy = view[1] - initialView[1];
+    const dz = view[2] - initialView[2];
+
+    // For camera distance d, every atom must satisfy |x| <= (d - z) * tan(FOV/2).
+    // Bound both axes and pad for spheres and ribbons so rotating cannot cut them.
+    let distance = 5;
+    for (let i = 0; i < points.length; i += 3) {
+      const x = points[i] + dx;
+      const y = points[i + 1] + dy;
+      const z = points[i + 2] + dz;
+      const px = x * rotation[0] + y * rotation[4] + z * rotation[8];
+      const py = x * rotation[1] + y * rotation[5] + z * rotation[9];
+      const pz = x * rotation[2] + y * rotation[6] + z * rotation[10];
+      distance = Math.max(distance, pz + Math.abs(px) / horizontal + paddingX,
+        pz + Math.abs(py) / vertical + paddingY);
+    }
+    return distance;
+  }
+
+  function inHomeView() {
+    return !expandedView && !home.hidden && !homeMenu.hidden;
+  }
+
+  function syncZoom(pose = viewer?.getView()) {
+    if (!initialView || updatingFit) return;
+    const isHome = inHomeView();
+    const desktopHome = isHome && desktopPointer.matches;
+    const zoomLimit = wideView || expandedView || desktopHome ? viewportFitDistance(pose) : 0;
+    const scale = zoomLimit ? (cameraZ - initialView[3]) / (zoomLimit * 1.12) : isHome ? homeZoom : 1;
+    const far = 3 * (cameraZ - initialView[3]) / scale;
+    const needsClamp = zoomLimit && (pose[3] > cameraZ - zoomLimit || pose[3] < cameraZ - far);
+    if (!needsClamp && scale === viewScale && zoomLimit === fitDistance) return;
+    // Keep the user's rotation, pan and relative zoom when switching views.
+    const view = scaleView(pose, scale / viewScale);
+    if (zoomLimit) view[3] = Math.max(cameraZ - far, Math.min(view[3], cameraZ - zoomLimit));
+    const changeLimits = !zoomLimit || !fitDistance;
+    fitDistance = zoomLimit;
+    viewScale = scale;
+    updatingFit = true;
+    try {
+      if (changeLimits) updateZoomLimits();
+      viewer.setView(view);
+    } finally {
+      updatingFit = false;
+    }
+  }
+
+  function showModel(model, name, data = null) {
     const atoms = validAtoms(model);
     stopPlayback();
     movie.cancel();
@@ -228,16 +338,22 @@
     updateFrames();
     listMarks();
     styleModel(model, atoms);
+    initialView = undefined;
+    fitPoints = undefined;
     if (activeModel) viewer.removeModel(activeModel);
     activeModel = model;
     viewer.setZoomLimits(0, Number.MAX_VALUE);
     viewer.zoomTo();
-    viewer.zoom(synthetic ? 0.88 : 1.12);
+    initialSlab = viewer.getSlab();
+    // Fit the rendered spheres and ribbons with space for the initial rotation.
+    viewer.zoom(defaultFit);
     const view = viewer.getView();
     initialView = [...view.slice(0, 4), ...pose];
+    fitDistance = 0;
+    viewScale = 1;
     viewer.setView(initialView);
-    const distance = 150 - view[3];
-    viewer.setZoomLimits(Math.max(5, distance * 0.4), distance * 3);
+    updateZoomLimits();
+    syncZoom();
     viewer.render();
 
     document.getElementById("viewer-caption").textContent = name;
@@ -330,6 +446,7 @@
     undo = [];
     listMarks();
     currentFrame = index;
+    fitPoints = undefined;
     updateFrames();
     repaint();
     viewer.setView(pose);
@@ -423,10 +540,21 @@
       new ResizeObserver(() => {
         if (host.clientWidth && host.clientHeight) viewer.resize();
       }).observe(host);
-      viewer.setViewChangeCallback((view) => window.previewArt.drawAxes(axes, view.slice(4)));
+      viewer.setViewChangeCallback(view => {
+        if (updatingFit) return;
+        // Compare against the previous orientation's fit. Rotating or
+        // resizing the window alone must never open the page overlay.
+        if (!wideView && inHomeView() && desktopPointer.matches && fitDistance &&
+            cameraZ - view[3] < fitDistance - 0.001 && !movie.recording) {
+          setWideView(true);
+        } else if (expandedView || wideView || (inHomeView() && desktopPointer.matches)) {
+          syncZoom(view);
+        }
+        window.previewArt.drawAxes(axes, view.slice(4));
+      });
       const model = viewer.addModel();
       model.addAtoms(cage);
-      showModel(model, "Synthetic atomic cage", null, true);
+      showModel(model, "Synthetic atomic cage");
       connectRecorder();
       return true;
     } catch {
@@ -456,14 +584,19 @@
     if (!await ready) return;
     const model = viewer.addModel();
     model.addAtoms(cage);
-    showModel(model, "Synthetic atomic cage", null, true);
+    showModel(model, "Synthetic atomic cage");
   }
 
   function resetView() {
     angle.value = 0;
     el("angle-label").value = "0°";
+    reticleToggle.checked = reticleToggle.defaultChecked;
+    updateReticle();
     setRotation(false);
-    viewer.setView(initialView);
+    if (!expandedView && wideView) setWideView(false);
+    viewer.setSlab(initialSlab.near, initialSlab.far);
+    syncZoom();
+    viewer.setView(scaleView(initialView, viewScale));
   }
 
   spin.addEventListener("click", () => setRotation(!spinning));
@@ -477,25 +610,108 @@
   style.addEventListener("change", repaint);
   layers.addEventListener("change", repaint);
   ribbonColors.addEventListener("change", repaint);
-  document.getElementById("reticle-toggle").addEventListener("change", (event) => {
-    document.getElementById("reticle").hidden = !event.target.checked;
-  });
+  function updateReticle() {
+    reticle.hidden = expandedView || wideView || !reticleToggle.checked;
+  }
+  reticleToggle.addEventListener("change", updateReticle);
   document.getElementById("axis-toggle").addEventListener("change", (event) => {
     axes.parentElement.hidden = !event.target.checked;
     if (event.target.checked && activeModel) window.previewArt.drawAxes(axes, viewer.getView().slice(4));
   });
-  fullscreen.hidden = !document.fullscreenEnabled;
-  fullscreen.addEventListener("click", async () => {
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await document.documentElement.requestFullscreen();
-    } catch {
-      displayStatus.textContent = "Full screen is unavailable in this browser.";
+
+  function passThroughControls(event) {
+    if (event.buttons) return;
+    // The transparent WebGL canvas covers the page. Leave native scrolling,
+    // text entry and clicks to any controls under the pointer.
+    const overControls = document.elementsFromPoint(event.clientX, event.clientY)
+      .some(item => item.matches(".rail, .panel, .masthead, .hud-footer, #ai-panel, .orbit-controls"));
+    stage.toggleAttribute("data-pass-through", overControls);
+  }
+
+  function setWideView(value) {
+    wideView = value && desktopPointer.matches;
+    const overlay = wideView && !expandedView;
+    // Keep the button clickable even if the mouse stays still after expanding.
+    const overButton = overlay && document.querySelector(".orbit-controls:hover, #page-view:hover");
+    workspace.toggleAttribute("data-viewer-wide", overlay);
+    stage.toggleAttribute("data-pass-through", Boolean(overButton));
+    if (overlay) document.addEventListener("pointermove", passThroughControls);
+    else document.removeEventListener("pointermove", passThroughControls);
+    const label = wideView ? "Restore viewer size" : "Expand across page";
+    pageView.hidden = scenePage.hidden = !desktopPointer.matches;
+    pageView.textContent = scenePage.title = label;
+    scenePage.setAttribute("aria-label", label);
+    for (const button of [pageView, scenePage]) button.setAttribute("aria-pressed", String(wideView));
+    window.previewArt.drawIcon(scenePage.querySelector("canvas"), wideView ? "narrow" : "widen");
+    updateReticle();
+    syncZoom();
+  }
+  for (const button of [pageView, scenePage]) button.addEventListener("click", () => setWideView(!wideView));
+  setWideView(false);
+
+  function syncFullscreen() {
+    const expanded = document.fullscreenElement === scene || workspace.hasAttribute("data-viewer-expanded");
+    if (expanded === expandedView) return;
+    expandedView = expanded;
+    setWideView(wideView);
+    const label = expanded ? "Exit full screen" : "Full screen";
+    fullscreen.textContent = label;
+    sceneFullscreen.title = label;
+    sceneFullscreen.setAttribute("aria-label", label);
+    window.previewArt.drawIcon(sceneFullscreen.querySelector("canvas"), expanded ? "close" : "viewer");
+    (expanded ? sceneFullscreen : fullscreenTrigger).focus({ preventScroll: true });
+  }
+
+  function leaveExpandedView() {
+    delete workspace.dataset.viewerExpanded;
+    syncFullscreen();
+  }
+
+  async function toggleFullscreen(event) {
+    if (enteringFullscreen) return;
+    if (workspace.hasAttribute("data-viewer-expanded")) {
+      leaveExpandedView();
+      return;
     }
+    if (document.fullscreenElement === scene) {
+      try { await document.exitFullscreen(); }
+      catch { displayStatus.textContent = "Press Escape to leave full screen."; }
+      return;
+    }
+    fullscreenTrigger = event.currentTarget;
+    if (document.fullscreenEnabled) {
+      enteringFullscreen = true;
+      try {
+        await scene.requestFullscreen();
+        return;
+      } catch { /* Use the viewport when native fullscreen is denied. */ }
+      finally { enteringFullscreen = false; }
+    }
+    workspace.dataset.viewerExpanded = "";
+    syncFullscreen();
+  }
+
+  fullscreen.addEventListener("click", toggleFullscreen);
+  sceneFullscreen.addEventListener("click", toggleFullscreen);
+  document.addEventListener("fullscreenchange", syncFullscreen);
+  const homeVisibility = new MutationObserver(() => {
+    if (wideView && !expandedView) setWideView(false);
+    else syncZoom();
   });
-  document.addEventListener("fullscreenchange", () => {
-    fullscreen.textContent = document.fullscreenElement ? "Exit full screen" : "Full screen";
-  });
+  homeVisibility.observe(home, {attributeFilter: ["hidden"]});
+  homeVisibility.observe(homeMenu, {attributeFilter: ["hidden"]});
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || (!expandedView && !wideView) || document.querySelector("dialog[open]")) return;
+    if (!expandedView && event.target.closest("#ai-search, input, textarea, select")) return;
+    event.stopPropagation();
+    if (!expandedView) {
+      event.preventDefault();
+      setWideView(false);
+    } else if (workspace.hasAttribute("data-viewer-expanded")) {
+      event.preventDefault();
+      leaveExpandedView();
+    }
+  }, true);
   host.addEventListener("pointerdown", () => {
     if (!activeModel || movie.recording) return;
     setRotation(false);
@@ -520,6 +736,7 @@
     updateControls();
   });
   coarsePointer.addEventListener("change", updateControls);
+  desktopPointer.addEventListener("change", () => setWideView(false));
   motion.addEventListener("change", (event) => {
     if (!event.matches) return;
     stopPlayback();

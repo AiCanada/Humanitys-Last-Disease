@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from library import RECORD_LIMIT
-from serve import AI_SYSTEM_MESSAGE, GameServer
+from serve import AI_SYSTEM_MESSAGE, STRUCTURE_EVIDENCE_SYSTEM, GameServer
 
 from rfproteina.disease.key_store import (
     KeySlot,
@@ -24,7 +24,9 @@ from rfproteina.disease.key_store import (
     save_key_slots,
     save_model_choices,
 )
-from rfproteina.disease.research import model_choices, panel_model
+from rfproteina.disease.lookup import Disease
+from rfproteina.disease.research import MISSING_PROMPT, RANK_PROMPT, _missing_prompt, _rank_prompt, model_choices, panel_model
+from rfproteina.disease.structures import StructureOption
 
 
 class SettingsTest(unittest.TestCase):
@@ -149,6 +151,122 @@ class SettingsTest(unittest.TestCase):
         ):
             with self.subTest(expected=expected):
                 self.assertEqual(self.request("/api/ai/message", payload)[0], expected)
+        complete.assert_not_called()
+
+    def test_ai_discovery_preset_keeps_original_prompt_and_role(self) -> None:
+        save_api_keys({"grok": "test-general-key"})
+        complete = self.enterContext(
+            patch("rfproteina.disease.research._request_completion", return_value="{}")
+        )
+        status, catalog = self.request("/api/ai/presets")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [item["id"] for item in catalog["presets"]],
+            ["find-missing-structures", "rank-structures", "rank-structure-evidence"],
+        )
+        preset = catalog["presets"][0]
+        self.assertEqual(preset["label"], "First search: find structures the program search missed")
+        fields = {
+            "[Disease name]": "Example condition",
+            "[Disease ID]": "TEST:1",
+            "[Target accessions]": "P12345",
+            "[Already found structure IDs and chains]": "- PDB 1ABC UniProt P12345 AlphaFold - chain A P12345",
+        }
+        self.assertEqual(preset["placeholders"], list(fields))
+        message = preset["message"]
+        for field, value in fields.items():
+            self.assertIn(field, message)
+            message = message.replace(field, value)
+        row = StructureOption("Example", "P12345", "1ABC", "A", "Example record", False, "rcsb")
+        self.assertEqual(message, _missing_prompt(Disease("Example condition", "TEST:1"), [row]))
+        model = panel_model("grok")
+        request = {"provider": "grok", "model": model, "preset": preset["id"], "message": message}
+        self.assertEqual(self.request("/api/ai/message", {**request, "message": preset["message"]})[0], 400)
+        self.assertEqual(self.request("/api/ai/message", {**request, "preset": "not-a-search"})[0], 400)
+        complete.assert_not_called()
+        self.assertEqual(
+            self.request("/api/ai/message", request), (200, {"provider": "grok", "model": model, "reply": "{}"})
+        )
+        complete.assert_called_once_with("grok", "test-general-key", MISSING_PROMPT, message, {"grok": model})
+
+    def test_ai_ranking_preset_is_the_structures_page_message(self) -> None:
+        save_api_keys({"grok": "test-general-key"})
+        complete = self.enterContext(
+            patch("rfproteina.disease.research._request_completion", return_value="{}")
+        )
+        _status, catalog = self.request("/api/ai/presets")
+        preset = catalog["presets"][1]
+        self.assertEqual(preset["id"], "rank-structures")
+        self.assertEqual(
+            preset["label"],
+            "Research: All found structures by highest value targets for generation",
+        )
+        self.assertNotIn("system", preset)
+        self.assertEqual(preset["placeholders"], ["[All found structures]"])
+        rows = [
+            StructureOption("Example", "P12345", "1ABC", "A", "First deposit", False, "rcsb"),
+            StructureOption("Example", "Q99999", "2XYZ", "B", "Second deposit", False, "rcsb"),
+        ]
+        expected = _rank_prompt(rows)
+        found = "\n".join(expected.splitlines()[1:-1])
+        self.assertEqual(preset["message"].replace("[All found structures]", found), expected)
+        model = panel_model("grok")
+        request = {"provider": "grok", "model": model, "preset": preset["id"], "message": preset["message"]}
+        self.assertEqual(self.request("/api/ai/message", request)[0], 400)
+        complete.assert_not_called()
+        request["message"] = preset["message"].replace("[All found structures]", found)
+        self.assertEqual(
+            self.request("/api/ai/message", request), (200, {"provider": "grok", "model": model, "reply": "{}"})
+        )
+        complete.assert_called_once_with("grok", "test-general-key", RANK_PROMPT, request["message"], {"grok": model})
+
+    def test_ai_evidence_review_uses_its_own_prepared_message(self) -> None:
+        save_api_keys({"grok": "test-general-key"})
+        complete = self.enterContext(
+            patch("rfproteina.disease.research._request_completion", return_value="Evidence review")
+        )
+        status, catalog = self.request("/api/ai/presets")
+        self.assertEqual(status, 200)
+        preset = catalog["presets"][2]
+        self.assertEqual(preset["id"], "rank-structure-evidence")
+        self.assertEqual(preset["label"], "Rank all found structures by evidence quality")
+        self.assertNotIn("system", preset)
+        self.assertEqual(preset["placeholders"], ["[All found structures and supporting evidence]"])
+
+        model = panel_model("grok")
+        request = {"provider": "grok", "model": model, "preset": preset["id"], "message": preset["message"]}
+        self.assertEqual(self.request("/api/ai/message", request)[0], 400)
+        complete.assert_not_called()
+        request["message"] = preset["message"].replace(
+            preset["placeholders"][0],
+            "Record A: experimental structure with a reported validation table.\n"
+            "Record B: predicted structure with no confidence values supplied.",
+        )
+        self.assertEqual(
+            self.request("/api/ai/message", request),
+            (200, {"provider": "grok", "model": model, "reply": "Evidence review"}),
+        )
+        complete.assert_called_once_with(
+            "grok", "test-general-key", STRUCTURE_EVIDENCE_SYSTEM, request["message"], {"grok": model}
+        )
+
+    def test_ai_message_scrub_is_local_and_cleans_title_and_body(self) -> None:
+        complete = self.enterContext(patch("rfproteina.disease.research._request_completion"))
+        fake_key = "sk-" + "r" * 32
+        private_path = "/home/" + "fixture-user"
+        payload = {"label": " Notes from " + private_path, "message": "  Review \n" + fake_key + "\n"}
+        route = "/api/ai/scrub-message"
+        self.assertEqual(self.request(route, payload, origin="http://127.0.0.1:9999")[0], 403)
+        status, answer = self.request(route, payload)
+        self.assertEqual(status, 200)
+        self.assertNotIn(private_path, answer["label"])
+        self.assertNotIn(fake_key, answer["message"])
+        self.assertTrue(answer["message"].startswith("  Review \n"))
+        self.assertTrue(answer["message"].endswith("\n"))
+        self.assertEqual(self.request(route, {**payload, "label": "x" * 81})[0], 400)
+        self.assertEqual(self.request(route, {**payload, "message": " "})[0], 400)
+        self.assertEqual(self.request(route, {**payload, "message": "é" * 6001})[0], 413)
+        self.assertEqual(list(key_directory().iterdir()), [])
         complete.assert_not_called()
 
     def test_ai_send_limits_concurrency_and_keeps_provider_errors_private(self) -> None:
@@ -346,6 +464,22 @@ class SettingsTest(unittest.TestCase):
         self.assertNotIn("Users", answer["sentence"])
         started.assert_called_once()
         self.assertEqual(started.call_args.args[0].resolve(), run.resolve())
+        self.assertEqual(started.call_args.kwargs["generations"], 1)
+        with patch("serve.start_proteina", return_value="Proteina started, process 7.") as counted:
+            status, answer = self.request(
+                "/api/start", {"kind": "proteina", "runId": run_id, "generations": 7},
+            )
+        self.assertEqual(status, 200)
+        self.assertIn("process 7", answer["sentence"])
+        self.assertEqual(counted.call_args.kwargs["generations"], 7)
+        self.assertEqual(
+            self.request("/api/start", {"kind": "proteina", "runId": run_id, "generations": 0})[0],
+            400,
+        )
+        self.assertEqual(
+            self.request("/api/start", {"kind": "screen", "method": "ligand_alerts", "runId": run_id, "generations": 2})[0],
+            400,
+        )
         empty = root / "disease_runs/generations/example/other/plain"
         empty.mkdir(parents=True)
         (empty / "generation.json").write_text("{}", encoding="utf-8")
@@ -400,6 +534,7 @@ class SettingsTest(unittest.TestCase):
         self.assertNotIn(str(root), answer["sentence"])
         started.assert_called_once()
         self.assertEqual(started.call_args.kwargs["model"], "modified")
+        self.assertEqual(started.call_args.kwargs["generations"], 1)
         self.assertEqual(started.call_args.kwargs["modified_ckpt"], ckpt.resolve())
 
 

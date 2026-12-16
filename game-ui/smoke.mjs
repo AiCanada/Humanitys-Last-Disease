@@ -48,13 +48,15 @@ async function smoke(binary, url) {
     const events = new EventEmitter();
     let id = 0, errors = 0;
     const aiRequests = [];
+    const saveRequests = [];
     function send(method, params = {}) {
       socket.send(JSON.stringify({id: ++id, method, params}));
     }
     async function call(method, params, timeout = 20000) {
       send(method, params);
       const [reply] = await once(events, String(id), {signal: AbortSignal.timeout(timeout)});
-      assert.ok(!reply.error && !reply.result.exceptionDetails, `Failed browser command ${method}`);
+      const error = reply.error?.message || reply.result?.exceptionDetails?.exception?.description;
+      assert.ok(!reply.error && !reply.result?.exceptionDetails, `Failed browser command ${method}${error ? `\n${error}` : ''}`);
       return reply.result;
     }
     socket.onmessage = event => {
@@ -67,13 +69,20 @@ async function smoke(binary, url) {
           requestId, responseCode, responseHeaders: [{name: 'Content-Type', value: 'application/json'}],
           body: Buffer.from(JSON.stringify(value)).toString('base64'),
         });
-        if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/ai/providers') {
+        if (target.origin === url.origin && request.method === 'GET' &&
+            ['/api/starts', '/api/plan'].includes(target.pathname)) {
+          stub({}, 404);
+        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/ai/providers') {
           stub({providers: [{id: 'openai', label: 'OpenAI', model: 'test-openai'},
             {id: 'claude', label: 'Claude', model: 'test-claude'}]});
         } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/ai/message') {
           aiRequests.push(JSON.parse(request.postData));
           if (aiRequests.length === 1) stub({error: 'Provider unavailable. Try again.'}, 502);
           else stub({provider: 'claude', model: 'test-claude', reply: 'Maple Harbor <tag>'});
+        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/ai/scrub-message') {
+          const payload = JSON.parse(request.postData);
+          saveRequests.push(payload);
+          stub(payload);
         } else if (request.method === 'GET' && target.origin === url.origin) {
           send('Fetch.continueRequest', {requestId});
         } else {
@@ -96,7 +105,9 @@ async function smoke(binary, url) {
     }
     for (const [width, height] of [[1366, 820], [390, 844]]) {
       aiRequests.length = 0;
+      saveRequests.length = 0;
       await call('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: width < 600});
+      await call('Emulation.setTouchEmulationEnabled', {enabled: width < 600});
       for (const reload of [false, true]) {
         await load(reload ? null : url.href);
         const {result} = await call('Runtime.evaluate', {
@@ -105,13 +116,24 @@ async function smoke(binary, url) {
         assert.equal(result.value, 'ok', `${width}px ${reload ? 'reload' : 'navigation'}: ${result.value}`);
       }
       const prepared = {provider: 'claude', model: 'test-claude', message: 'Maple harbor\n\nSummarize as a title.'};
-      assert.deepEqual(aiRequests, [prepared, prepared], 'Only explicit AI sends should reach the provider endpoint');
+      assert.equal(aiRequests.length, 5, 'Only explicit AI sends should reach the provider endpoint');
+      assert.deepEqual([aiRequests[0], aiRequests[1], aiRequests[4]], [prepared, prepared, prepared]);
+      assert.equal(aiRequests[2].preset, 'find-missing-structures');
+      assert.ok(aiRequests[2].message.startsWith('Disease: Example disease (TEST:1)'));
+      assert.equal(aiRequests[3].preset, 'rank-structure-evidence');
+      assert.ok(aiRequests[3].message.includes('Example record: experimental structure; validation report attached.'));
+      assert.deepEqual(saveRequests, [{label: 'Maple summary', message: prepared.message}]);
       if (width === 1366 && process.argv.includes('--movie')) {
         const {result} = await call('Runtime.evaluate', {
           expression: `(${checkMovie})()`, returnByValue: true, awaitPromise: true,
         }, 120000);
         assert.equal(result.value, 'ok', result.value);
         console.log('Viewer layers, multiple files, frame controls, PNG and MP4 exports passed');
+        const picker = await call('Runtime.evaluate', {
+          expression: `(${checkLongevityStructures})()`, returnByValue: true, awaitPromise: true,
+        });
+        assert.equal(picker.result.value, 'ok', picker.result.value);
+        console.log('Longevity structure selection and preview passed');
       }
       assert.equal(errors, 0, 'Unexpected script error or blocked request');
       console.log(`${width} × ${height} navigation, report browsing and PDF controls passed`);
@@ -140,6 +162,29 @@ async function checkMovie() {
   }
   if (el('movie-start').disabled) return 'Recording unavailable';
   if (!el('specimen-detail').textContent.includes('Alternate Display')) return 'Unexpected default view';
+  const reticle = el('reticle');
+  const reticleToggle = el('reticle-toggle');
+  const fullscreen = el('scene-fullscreen');
+  el('tab-home').click();
+  await pause();
+  reticleToggle.click();
+  el('zoom-in').click();
+  if (matchMedia('(pointer: fine)').matches &&
+      (el('scene-page').ariaPressed !== 'true' || document.fullscreenElement)) return 'zoom expands within Home';
+  el('reset').click();
+  if (el('scene-page').ariaPressed !== 'false') return 'reset restores the docked viewer';
+  if (!reticleToggle.checked || reticle.hidden) return 'normal Reset view restores the reticle';
+  reticleToggle.click();
+  fullscreen.click();
+  for (let i = 0; fullscreen.title !== 'Exit full screen' && i < 30; i++) await pause();
+  if (fullscreen.title !== 'Exit full screen' || !reticle.hidden) return 'expanded viewer hides reticle';
+  el('zoom-in').click();
+  el('reset').click();
+  if (!reticleToggle.checked || !reticle.hidden) return 'expanded viewer resets reticle without showing it';
+  fullscreen.click();
+  for (let i = 0; fullscreen.title !== 'Full screen' && i < 30; i++) await pause();
+  if (reticle.hidden || fullscreen.title !== 'Full screen') return 'reset reticle returns after fullscreen';
+  el('tab-dynamics').click();
   const change = (id, value) => {
     el(id).value = value;
     el(id).dispatchEvent(new Event('change', {bubbles: true}));
@@ -235,6 +280,40 @@ async function checkMovie() {
 }
 
 // Executed inside the test page. Only return test labels, never form values or archive data.
+async function checkLongevityStructures() {
+  const el = id => document.getElementById(id);
+  const waitFor = async name => {
+    for (let i = 0; i < 80 && el('specimen-title').textContent !== name; i++)
+      await new Promise(resolve => setTimeout(resolve, 50));
+    return el('specimen-title').textContent === name;
+  };
+  el('tab-longevity').click();
+  const run = window.gameRecords.selectedId();
+  const references = el('longevity-list').querySelector('input');
+  references.click();
+  const checked = references.checked;
+  const files = new DataTransfer();
+  const point = 'HETATM    1  C   LIG A   1       0.000   0.000   0.000  1.00  0.00           C  \nEND';
+  for (const name of ['view-01.pdb', 'view-02.pdb', 'skip.txt']) files.items.add(new File([point], name));
+  el('longevity-files').files = files.files;
+  el('longevity-files').dispatchEvent(new Event('change'));
+  const choices = el('longevity-structure-list');
+  if (!await waitFor('view-01.pdb') || !el('longevity-file-status').textContent ||
+      choices.querySelectorAll(':checked').length !== 2) return 'Longevity import';
+  el('longevity-structure-only').click();
+  if (choices.childElementCount !== 2) return 'Longevity selected only';
+  const query = el('longevity-structure-search');
+  query.value = 'view-02';
+  query.dispatchEvent(new Event('input'));
+  if (choices.childElementCount !== 1) return 'Longevity file filter';
+  choices.querySelector('button').click();
+  if (!await waitFor('view-02.pdb') || !choices.querySelector('button[aria-current="true"]')) return 'Longevity preview';
+  el('longevity-structure-clear').click();
+  if (choices.querySelector(':checked') || references.checked !== checked || window.gameRecords.selectedId() !== run)
+    return 'independent Longevity selections';
+  return 'ok';
+}
+
 async function checkPage(reload, width) {
   await document.fonts.ready;
   const find = selector => document.querySelector(selector);
@@ -267,11 +346,6 @@ async function checkPage(reload, width) {
     if (!tabs.some(tab => id(tab) === name)) return 'missing ' + name;
   }
   const model = tabs.find(tab => id(tab) === 'model');
-  if (reload) return active(model) ? 'ok' : 'Model was not restored';
-  const home = tabs[0];
-  if (id(home) !== 'home' || !active(home) || !visible(search)) return 'Home landing page';
-  if (!find('#home-menu #quick-actions') || find('.hud-footer #quick-actions, #quick-power') ||
-      !visible(find('.hud-footer #ai-toggle'))) return 'Home and footer actions';
   const input = (field, value) => {
     field.value = value;
     field.dispatchEvent(new Event('input', {bubbles: true}));
@@ -281,11 +355,38 @@ async function checkPage(reload, width) {
   const message = find('#ai-text');
   const send = find('#ai-send');
   const provider = find('#ai-provider');
+  const choice = find('#ai-message-choice');
   const aiStatus = find('#ai-status');
+  const prepared = 'Maple harbor\n\nSummarize as a title.';
+  const choose = (control, value) => {
+    control.value = value;
+    control.dispatchEvent(new Event('change'));
+  };
   const waitFor = async check => {
     for (let i = 0; !check() && i < 60; i++) await new Promise(done => setTimeout(done, 25));
     return check();
   };
+  if (reload) {
+    if (!active(model)) return 'Model was not restored';
+    const saved = [...choice.options].find(option => option.textContent === 'Maple summary');
+    if (!saved) return 'saved AI message survives reload';
+    toggleAI.click();
+    choose(choice, saved.value);
+    if (message.value !== prepared || !await waitFor(() => !provider.disabled)) return 'load saved AI draft';
+    choose(provider, 'claude');
+    if (send.disabled) return 'enable Send for a saved message';
+    send.click();
+    if (!await waitFor(() => aiStatus.textContent === 'Reply received.')) return 'send a saved message';
+    find('#ai-delete-message').click();
+    if ([...choice.options].some(option => option.value === saved.value) || message.value !== prepared)
+      return 'delete saved entry while keeping its draft';
+    find('#ai-close').click();
+    return 'ok';
+  }
+  const home = tabs[0];
+  if (id(home) !== 'home' || !active(home) || !visible(search)) return 'Home landing page';
+  if (!find('#home-menu #quick-actions') || find('.hud-footer #quick-actions, #quick-power') ||
+      !visible(find('.hud-footer #ai-toggle'))) return 'Home and footer actions';
   toggleAI.click();
   if (!visible(ai) || document.activeElement !== message || find('#ai-query, #ai-mode, #ai-files')) return 'open AI composer';
   const size = ai.offsetHeight;
@@ -294,7 +395,6 @@ async function checkPage(reload, width) {
   find('#ai-fit').click();
   if (ai.offsetHeight < size) return 'maximize message search';
   find('#ai-fit').click();
-  const prepared = 'Maple harbor\n\nSummarize as a title.';
   input(message, prepared);
   if (!await waitFor(() => !provider.disabled) || !send.disabled) return 'select a configured provider';
   provider.value = 'claude';
@@ -313,8 +413,79 @@ async function checkPage(reload, width) {
   if (!await waitFor(() => visible(reply)) || reply.textContent !== 'Maple Harbor <tag>' || reply.querySelector('tag'))
     return 'display provider reply as text';
   if (!find('#ai-reply-heading').textContent.includes('test-claude')) return 'show AI reply model';
+  find('#ai-save-message').click();
+  input(find('#ai-message-name'), 'Maple summary');
+  find('#ai-save-confirm').click();
+  if (!await waitFor(() => choice.selectedOptions[0]?.textContent === 'Maple summary')) return 'save custom AI message';
+  const preset = 'preset:find-missing-structures';
+  if (!await waitFor(() => [...choice.options].some(option => option.value === preset))) return 'load discovery message';
+  choose(choice, preset);
+  if (!message.value.startsWith('Disease: [Disease name] ([Disease ID])') || !send.disabled ||
+      !find('#ai-send-help').textContent.includes('bracketed')) return 'prepare discovery message with missing context';
+  input(message, message.value.replace('[Disease name]', 'Example disease').replace('[Disease ID]', 'TEST:1')
+    .replace('[Target accessions]', '(none)').replace('[Already found structure IDs and chains]', '(none)'));
+  if (send.disabled) return 'enable Send for a prepared message';
+  send.click();
+  if (!await waitFor(() => aiStatus.textContent === 'Reply received.')) return 'send the discovery message';
+  const ranking = 'preset:rank-structures';
+  if (![...choice.options].some(option => option.value === ranking &&
+      option.textContent === 'Research: All found structures by highest value targets for generation'))
+    return 'load structure ranking message';
+  choose(choice, ranking);
+  if (!message.value.startsWith('Structures to rate:') || !message.value.includes('[All found structures]') ||
+      !message.value.includes('Allosteric Binders') || !send.disabled)
+    return 'prepare the ranking message from the structures page';
+  const evidence = 'preset:rank-structure-evidence';
+  if (![...choice.options].some(option => option.value === evidence &&
+      option.textContent === 'Rank all found structures by evidence quality')) return 'load evidence ranking message';
+  choose(choice, evidence);
+  if (!message.value.includes('[All found structures and supporting evidence]') || !send.disabled)
+    return 'evidence review waits for structure records';
+  input(message, message.value.replace('[All found structures and supporting evidence]',
+    'Example record: experimental structure; validation report attached.'));
+  if (send.disabled) return 'enable Send for submitted evidence';
+  send.click();
+  if (!await waitFor(() => aiStatus.textContent === 'Reply received.')) return 'send the evidence review message';
   find('#ai-close').click();
   if (visible(ai) || !active(home) || document.activeElement !== toggleAI) return 'close message panel';
+  const scene = find('.scene');
+  const expandViewer = find('#scene-fullscreen');
+  const viewerWidth = () => find('#molecule').getBoundingClientRect().width;
+  const coversWindow = () => ['#stage', '#molecule'].every(selector => {
+    const rect = find(selector).getBoundingClientRect();
+    return Math.abs(rect.left) < 1 && Math.abs(rect.top) < 1 &&
+      Math.abs(rect.width - innerWidth) <= 1 && Math.abs(rect.height - innerHeight) <= 1;
+  });
+  const homeWidth = viewerWidth();
+  if (matchMedia('(pointer: fine)').matches) {
+    if (Math.abs(homeWidth - find('#stage').getBoundingClientRect().width) > 1) return 'desktop canvas fills its stage';
+    const widen = find('#scene-page');
+    widen.click();
+    if (!coversWindow() || document.fullscreenElement || !visible(panel) || !visible(find('.rail')) ||
+        !visible(toggleAI) || widen.ariaPressed !== 'true') return 'page overlay keeps the desktop workspace';
+    widen.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+    if (widen.ariaPressed !== 'false' || !active(home) || Math.abs(viewerWidth() - homeWidth) > 1)
+      return 'Escape restores the docked viewer without closing Home';
+  }
+  find('#tab-viewer').click();
+  if (!await waitFor(() => viewerWidth() < homeWidth - 8)) return 'Home gives the normal viewer more room';
+  const dockedCanvas = find('#molecule').getBoundingClientRect();
+  if (Math.abs(dockedCanvas.width - dockedCanvas.height) > 1) return 'docked Atomic View keeps its square framing';
+  home.click();
+  if (!await waitFor(() => Math.abs(viewerWidth() - homeWidth) < 1)) return 'normal viewer size returns on Home';
+  const normalSize = scene.getBoundingClientRect();
+  expandViewer.click();
+  if (!await waitFor(() => expandViewer.title === 'Exit full screen')) return 'expand viewer from Home';
+  const expandedSize = scene.getBoundingClientRect();
+  if (Math.abs(expandedSize.width - innerWidth) > 1 || Math.abs(expandedSize.height - innerHeight) > 1 ||
+      expandedSize.width <= normalSize.width || expandedSize.height <= normalSize.height || !find('#reticle').hidden)
+    return 'expanded viewer fills the viewport without the reticle';
+  if (!coversWindow()) return 'fullscreen canvas reaches all four viewport edges';
+  if (width < 600 && find('#workspace').hasAttribute('data-viewer-expanded')) {
+    expandViewer.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+  } else expandViewer.click();
+  if (!await waitFor(() => expandViewer.title === 'Full screen') || !active(home) ||
+      find('#reticle').hidden || document.activeElement !== expandViewer) return 'restore Home after fullscreen';
   if (document.body.innerText.includes('Resource unavailable.')) return 'unexplained server error on Home';
   input(search, 'saved');
   for (const [name, destination] of [
@@ -343,6 +514,37 @@ async function checkPage(reload, width) {
     browse.value = value;
     browse.dispatchEvent(new Event('change'));
   };
+  const sharedRuns = find('#home-start');
+  const availability = find('#run-availability');
+  sharedRuns.hidden = false;
+  availability.hidden = true;
+  const runSummary = find('#home-start-title');
+  if (!visible(runSummary) || visible(find('#run-selected'))) return 'run controls start collapsed';
+  runSummary.click();
+  if (!sharedRuns.open || !visible(find('#run-selected')) || getComputedStyle(sharedRuns).position === 'sticky')
+    return 'open run controls without covering the tab';
+  const disease = tabs.find(tab => id(tab) === 'disease');
+  filterPage('viewer');
+  input(search, 'reticle');
+  disease.click();
+  input(find('#disease-search'), 'saved filter');
+  if (!active(disease) || !sharedRuns.open) return 'tab keeps its controls when shared runs are open';
+  home.click();
+  if (browse.value !== 'viewer' || search.value !== 'reticle') return 'Home retains its directory filter';
+  disease.click();
+  if (find('#disease-search').value !== 'saved filter') return 'tab keeps its own filter';
+  input(find('#disease-search'), '');
+  runSummary.click();
+  home.click();
+  filterPage('all');
+  input(search, 'Run selected');
+  const runsShortcut = find('#option-list [data-tool="home"][data-jump="run-selected"]');
+  if (!runsShortcut) return 'shared controls appear in the directory';
+  runsShortcut.click();
+  if (!active(home) || sharedRuns.open || document.activeElement !== runSummary)
+    return 'shared directory shortcut keeps Home and its data in place';
+  sharedRuns.hidden = true;
+  availability.hidden = false;
   for (const tab of tabs.slice(1)) {
     filterPage(id(tab));
     if (!option(id(tab)) || find('#option-list [data-tool]:not([data-tool="' + id(tab) + '"])') ||
@@ -378,6 +580,10 @@ async function checkPage(reload, width) {
   if (!find('#machine-browser').hidden || tree.childElementCount) return 'release folder';
   find('#home-back').click();
   filterPage('longevity');
+  find('#option-list [data-tool="longevity"][data-jump="longevity-structure-search"]').click();
+  if (!active(home) || !visible(find('#longevity-files')) ||
+      document.activeElement !== find('#longevity-structure-search')) return 'inline Longevity structures';
+  find('#home-back').click();
   find('#option-list [data-tool="longevity"][data-jump="longevity-search"]').click();
   const references = find('#longevity-list');
   if (!visible(references) || references.childElementCount !== 100 || references.querySelectorAll('a').length !== 200)
@@ -409,6 +615,7 @@ async function checkPage(reload, width) {
   await navigate('forward');
   if (!active(home) || !visible(find('#movie-cycles')) || !find('#panel-forward').disabled) return 'inline history forward';
   home.click();
+  filterPage('all');
   const theme = find('#theme-switch');
   const background = () => getComputedStyle(document.documentElement).backgroundColor;
   if (!visible(theme) || theme.ariaPressed !== 'true' || background() !== 'rgb(4, 8, 12)') return 'default dark colors';
@@ -480,6 +687,7 @@ async function checkPage(reload, width) {
   if (!active(viewer) || !find('#reticle').hidden || reticle !== find('#reticle-toggle')) return 'shared viewer state';
   reticle.click();
   home.click();
+  input(search, '');
   find('#home-menu [data-tool="pdf"]').click();
   const layout = find('#pdf-layout');
   const before = layout.value;

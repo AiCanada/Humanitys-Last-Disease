@@ -173,6 +173,13 @@ MISSING_PROMPT = (
     "to then output 3D structure. "
     "Reply with an empty list when you know of none. Do not guess."
 )
+MISSING_STRUCTURE_PLACEHOLDERS = (
+    "[Disease name]",
+    "[Disease ID]",
+    "[Target accessions]",
+    "[Already found structure IDs and chains]",
+)
+RANK_STRUCTURE_PLACEHOLDERS = ("[All found structures]",)
 RANK_PROMPT = (
     "The user message lists deposited structures for one disease. Rate each for how "
     "valuable it is to design a new binder against, and reply with a single JSON object "
@@ -1204,16 +1211,27 @@ def result_models(results: list[dict[str, object]] | None) -> list[str]:
 
 
 def _missing_prompt(disease: Disease, rows: list[StructureOption]) -> str:
-    lines = [
-        f"Disease: {disease.name} ({disease.disease_id})",
-        "Targets: " + (", ".join(sorted({row.accession for row in rows if row.accession})) or "(none)"),
-        "Structures already found:",
-    ]
     # The ids and chains are what the model has to avoid repeating. Titles would make
     # the prompt many times longer on a list of a hundred structures, and a long prompt
     # is what times the call out.
-    for row in rows:
-        lines.append(_listed_structure_line(row, title=False))
+    targets = ", ".join(sorted({row.accession for row in rows if row.accession})) or "(none)"
+    found = [_listed_structure_line(row, title=False) for row in rows]
+    return _missing_structure_request(disease.name, disease.disease_id, targets, found)
+
+
+def missing_structure_message_template() -> str:
+    """Return the discovery prompt with spaces for context a person provides."""
+    name, disease_id, targets, found = MISSING_STRUCTURE_PLACEHOLDERS
+    return _missing_structure_request(name, disease_id, targets, [found])
+
+
+def structure_ranking_message_template() -> str:
+    """Return the second-search prompt with a space for every found structure."""
+    return _rank_structure_request(list(RANK_STRUCTURE_PLACEHOLDERS))
+
+
+def _missing_structure_request(name: str, disease_id: str, targets: str, found: list[str]) -> str:
+    lines = [f"Disease: {name} ({disease_id})", f"Targets: {targets}", "Structures already found:", *found]
     lines.append(
         "Find and Name deposited structures for this disease that are not on that list. "
         "Do not Search any of the 8 databases (UniProt, NCBI Gene, STRING, IntAct, "
@@ -1393,17 +1411,23 @@ def _proposal_id(item: dict) -> str:
 
 
 def _rank_prompt(rows: list[StructureOption]) -> str:
-    lines = ["Structures to rate:"]
-    for row in rows:
-        lines.append(_listed_structure_line(row, title=True))
-    lines.append(
-        "Rate each for designing a binder against it. Focus on research and reasoning with, "
-        "Mechanism of Therapeutic Action: Allosteric Binders, Occupancy-Driven Inhibitors, "
-        "Molecular Glues & PROTACs and also Immunogenicity and Biochemical Target Dynamics: "
-        "Selectivity, Binding Affinity (\\(K_{d}\\) or IC₅₀), Ect. "
-        "Reply with the JSON object only."
+    return _rank_structure_request([_listed_structure_line(row, title=True) for row in rows])
+
+
+def _rank_structure_request(lines: list[str]) -> str:
+    return "\n".join(
+        [
+            "Structures to rate:",
+            *lines,
+            (
+                "Rate each for designing a binder against it. Focus on research and reasoning with, "
+                "Mechanism of Therapeutic Action: Allosteric Binders, Occupancy-Driven Inhibitors, "
+                "Molecular Glues & PROTACs and also Immunogenicity and Biochemical Target Dynamics: "
+                "Selectivity, Binding Affinity (\\(K_{d}\\) or IC₅₀), Ect. "
+                "Reply with the JSON object only."
+            ),
+        ]
     )
-    return "\n".join(lines)
 
 
 def _rated_structures(

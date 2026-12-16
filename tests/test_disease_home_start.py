@@ -106,6 +106,34 @@ def test_modified_checkpoint_generates_only_when_the_file_is_present(tmp_path, m
     assert "Users" not in sentence
 
 
+def test_proteina_uses_the_generation_page_count(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "binder.yaml").write_text("name: binder\n", encoding="utf-8")
+    seen = {}
+
+    def fake_start(argv, *, cwd):
+        seen["argv"] = argv
+        return 7
+
+    monkeypatch.setattr("rfproteina.disease.home_start.start_local", fake_start)
+    sentence = start_proteina(run, generations=7)
+    assert seen["argv"] == [
+        "rfd4-generate",
+        "inference_experiment=inference_on_user_inputs",
+        "num_replicates=7",
+        "inputs=binder.yaml",
+        "out_dir=home-proteina",
+        "+disease.host=local",
+    ]
+    assert "7 generations per structure" in sentence
+    assert str(tmp_path) not in sentence
+    with pytest.raises(ValueError, match="positive whole number"):
+        start_proteina(run, generations=0)
+    with pytest.raises(ValueError, match="positive whole number"):
+        start_proteina(run, generations=True)
+
+
 def test_proteina_refuses_a_run_without_exactly_one_spec(tmp_path):
     run = tmp_path / "run"
     run.mkdir()

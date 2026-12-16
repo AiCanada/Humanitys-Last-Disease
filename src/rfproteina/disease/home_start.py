@@ -102,15 +102,24 @@ def checkpoint_choices(modified: Path | None) -> dict[str, object]:
     }
 
 
-def start_proteina(run: Path, *, model: str = "original", modified_ckpt: Path | None = None) -> str:
+def start_proteina(
+    run: Path,
+    *,
+    model: str = "original",
+    modified_ckpt: Path | None = None,
+    generations: int | None = None,
+) -> str:
     """Start generation from the one condition spec in ``run``.
 
-    ``model`` is ``original`` or ``modified``. The new samples go to
-    ``home-proteina`` inside that run. The reply names that folder, the model,
-    and the process, not a path on this machine.
+    ``model`` is ``original`` or ``modified``. ``generations`` is the generation
+    page's count, one positive whole number of designs for that structure.
+    The new samples go to ``home-proteina`` inside that run. The reply names
+    that folder, the model, and the process, not a path on this machine.
     """
     if model not in _MODELS:
         raise ValueError("Choose Original RFD4 or Modified Low Toxic.")
+    if generations is not None and (type(generations) is not int or generations < 1):
+        raise ValueError("Generations per structure must be a positive whole number.")
     chosen = usable_checkpoint(modified_ckpt) if model == "modified" else None
     if model == "modified" and chosen is None:
         raise ValueError(_MODIFIED_UNAVAILABLE)
@@ -119,6 +128,8 @@ def start_proteina(run: Path, *, model: str = "original", modified_ckpt: Path | 
     expected = MODIFIED_EXPERIMENT if model == "modified" else ORIGINAL_EXPERIMENT
     if f"inference_experiment={expected}" not in overrides:
         raise ValueError(_MODIFIED_UNAVAILABLE if model == "modified" else "Choose Original RFD4 or Modified Low Toxic.")
+    if generations is not None:
+        overrides = [*overrides, f"num_replicates={generations}"]
     argv = [
         "rfd4-generate",
         *overrides,
@@ -127,7 +138,8 @@ def start_proteina(run: Path, *, model: str = "original", modified_ckpt: Path | 
         "+disease.host=local",
     ]
     command = _public_command(argv)
-    sentence = f"Proteina will generate with {_MODELS[model]} from the condition spec in the selected run."
+    count = f"{generations} generations per structure with " if generations is not None else ""
+    sentence = f"Proteina will generate {count}{_MODELS[model]} from the condition spec in the selected run."
     try:
         pid = start_local(argv, cwd=spec.parent)
     except OSError as error:
