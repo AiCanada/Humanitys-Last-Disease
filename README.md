@@ -1,5 +1,7 @@
 ![PROJECT H.U.M.A.N   V0.8888. High Utility Molecular Affinity Nexus. Humanity's Last Disease.](docs/_static/program-name.png)
 
+![Game UI showing the Workspace tabs and molecular viewer](assets/readme/game-ui.png)
+
 DRAFT - Experimental
 
 Generative protein design with rich conditioning.
