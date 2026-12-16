@@ -875,7 +875,8 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
 .scene:fullscreen .orbit-controls { position: relative; z-index: 8; }
 .workspace[data-viewer-wide] .scene-foot { pointer-events: none; }
 .workspace[data-viewer-wide] .stage[data-pass-through] { pointer-events: none; }
-.workspace[data-viewer-wide] :is(.rail, .panel, .masthead, .hud-footer):is(:hover, :has(:focus-visible)) { z-index: 9; }
+.workspace[data-viewer-wide] :is(.rail, .panel, .masthead, .hud-footer, #window-stack):is(:hover, :has(:focus-visible)) { z-index: 9; }
+.workspace[data-viewer-wide]:has(#window-stack:hover, #window-stack :focus-visible) .panel { z-index: 10; }
 .workspace[data-viewer-expanded] #scene-page, .scene:fullscreen #scene-page { display: none; }
 
 .workspace[data-viewer-expanded] .scene, .scene:fullscreen {
@@ -883,7 +884,7 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
 }
 .workspace[data-viewer-expanded] .scene-foot, .scene:fullscreen .scene-foot { align-self: end; }
 
-.workspace:has(#home:not([hidden]) > #home-menu:not([hidden])):not([data-viewer-expanded], :has(.scene:fullscreen)) {
+.workspace:has(#workspace-panel #home:not([hidden]) > #home-menu:not([hidden])):not([data-viewer-expanded], :has(.scene:fullscreen)) {
   --scene-gap: min(8px, var(--gap) / 2);
   --scene-headroom: 6px;
 
@@ -897,6 +898,135 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   @media (pointer: coarse) and (max-width: 790px) and (orientation: portrait), (pointer: coarse) and (max-width: 575px) {
     --sheet: min(31dvh, 350px);
   }
+}
+
+/* The original Workspace tabs control all desktop windows. */
+#minimize-panel, #maximize-panel, #panel-resize { display: none; }
+.workspace[data-windows] {
+  --window-area: calc(100% - 2 * var(--edge) - var(--rail) - var(--gap));
+  --work-height: calc(100% - var(--header) - var(--footer));
+  /* Fit the open title bars above the front window, even with all tabs open. */
+  --peek: clamp(12px, (60dvh - var(--header) - var(--footer)) / max(1, var(--layers)), 32px);
+  --stack-offset: calc(var(--layers) * var(--peek));
+}
+.workspace[data-windows] .tabs button { position: relative; }
+.workspace[data-windows] .tabs button[aria-expanded="true"]::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  background: #ffcb62;
+  box-shadow: 0 0 4px #faac324d;
+}
+.workspace[data-windows] .panel {
+  top: calc(var(--header) + var(--stack-offset));
+  width: min(var(--window-width, var(--panel-width)), var(--window-area));
+  height: var(--window-height, 100%);
+  max-height: calc(var(--work-height) - var(--stack-offset));
+  container-type: inline-size;
+  padding-bottom: 22px;
+}
+.workspace[data-windows] .panel[data-maximized] {
+  width: var(--window-area);
+  height: var(--work-height);
+  padding-bottom: 0;
+}
+.workspace[data-windows] .panel-scroll { flex: 1; }
+.workspace[data-windows] .panel-head { gap: 3px; padding: 8px 7px 8px 11px; }
+.workspace[data-windows] .emblem { margin-right: 6px; }
+.workspace[data-windows] .panel-head .square-button { width: 29px; height: 31px; }
+.workspace[data-windows] .page-nav { gap: 0; padding-right: 3px; margin-right: 2px; border-right: 1px solid var(--line); }
+.workspace[data-windows] :is(#minimize-panel, #maximize-panel) { display: grid; font-size: 19px; }
+.workspace[data-windows] #maximize-panel { color: var(--mint); border-color: var(--line); }
+.workspace[data-windows] #maximize-panel[aria-pressed="true"] { font-size: 15px; }
+.workspace[data-windows] .panel:not([data-maximized]) #panel-resize {
+  position: absolute;
+  inset: auto auto 0 0;
+  display: block;
+  width: 30px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  cursor: nesw-resize;
+  touch-action: none;
+  color: var(--muted);
+  outline-offset: -3px;
+}
+#panel-resize::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  bottom: 4px;
+  width: 15px;
+  height: 15px;
+  background: repeating-linear-gradient(45deg, transparent 0 3px, currentColor 3px 4.5px);
+  clip-path: polygon(0 0, 100% 100%, 0 100%);
+}
+.workspace[data-windows] #panel-resize:is(:hover, :focus-visible, :active) { color: var(--mint); }
+#window-stack {
+  position: absolute;
+  z-index: 2;
+  right: var(--edge);
+  top: var(--header);
+  width: var(--window-area);
+  height: var(--work-height);
+  pointer-events: none;
+}
+.window-layer {
+  --shift: calc(var(--peek) * var(--level));
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  top: var(--shift);
+  z-index: var(--level);
+  right: 0;
+  width: min(100%, var(--window-width, var(--panel-width)));
+  height: min(calc(100% - var(--shift)), var(--window-height, 100%));
+  overflow: hidden;
+  pointer-events: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px 3px;
+  background: #0c1b25;
+  box-shadow: 0 -3px 13px #0003;
+}
+.window-preview { min-height: 0; overflow: hidden; opacity: .56; }
+.window-pick {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  padding: 0 12px;
+  height: calc(var(--peek) - 1px);
+  border: 0;
+  background: #132832;
+  color: var(--muted);
+  font-size: min(12px, var(--peek) * .75);
+  text-align: left;
+  outline-offset: -3px;
+}
+.window-pick span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.window-pick .icon { width: 16px; height: min(16px, var(--peek) - 2px); }
+.window-pick::before { position: absolute; inset: 0; z-index: 1; content: ""; }
+.window-pick::after { content: "↗"; margin-left: auto; }
+.window-pick:is(:hover, :focus-visible) { background: #1a3b44; color: var(--mint); }
+.classic .window-layer { background: #fff; }
+.classic .window-pick .icon { filter: brightness(.4) saturate(2) hue-rotate(39deg); }
+.classic .window-pick { background: var(--raised); }
+.classic .window-pick:is(:hover, :focus-visible) { background: var(--hover); }
+@container (max-width: 350px) {
+  .workspace[data-windows] .panel-head .emblem { display: none; }
+  .workspace[data-windows] .panel-head h2 { font-size: 14px; }
+  .workspace[data-windows] .panel-head .square-button { width: 25px; }
+}
+@container (max-width: 245px) {
+  .workspace[data-windows] .panel-head { flex-wrap: wrap; }
+  .workspace[data-windows] .panel-head h2 { flex-basis: 100%; }
+}
+@media (max-width: 670px) {
+  .workspace[data-windows] { --panel-slot: 0px; }
 }
 
 @media (pointer: coarse) {
@@ -1016,4 +1146,17 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   #record-print-document h1 { font-size: 18pt; }
   #record-print-document h2 { break-after: avoid; margin-top: 18pt; border-bottom: 1px solid #aaa; font-size: 12pt; }
   #record-print-document pre { white-space: pre-wrap; tab-size: 4; font: 9pt/1.4 monospace; }
+}
+
+#disease-workflow { margin-bottom: 18px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+#disease-workflow h2 { margin: 0 0 8px; font-size: 15px; font-weight: 500; }
+#disease-workflow .field-head { flex-wrap: wrap; gap: 8px; }
+#disease-workflow .action { width: auto; min-height: 34px; }
+#workflow-frame {
+  width: 100%;
+  height: min(78vh, 920px);
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f4f7f8;
 }

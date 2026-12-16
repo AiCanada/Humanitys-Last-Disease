@@ -849,6 +849,10 @@ def _read_refold_summary(argv: list[str]) -> int:
     return 0
 
 
+def _keep_panel_in_place(_url: str) -> None:
+    """Leave the panel on its own address. The game UI displays that address."""
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -866,7 +870,11 @@ def main(
     ask_desktop: AskDesktop | None = None,
     report: Report | None = None,
 ) -> int:
-    supplied = sys.argv[1:] if argv is None else argv
+    supplied = list(sys.argv[1:] if argv is None else argv)
+    # The game UI shows this panel itself. The flag never reaches the parser.
+    embed = "--panel-embed" in supplied
+    if embed:
+        supplied = [item for item in supplied if item != "--panel-embed"]
     if supplied[:1] == ["longevity-studies"]:
         return _read_longevity_studies(supplied[1:])
     if supplied[:1] == ["generation-report"]:
@@ -899,7 +907,7 @@ def main(
         )
         print(f"Run log: {written}", file=sys.stderr if machine_readable else sys.stdout)
     log().info("human started")
-    panel = OptionPanel(exchange)
+    panel = OptionPanel(exchange, opener=_keep_panel_in_place if embed else None)
     # Going back restarts the run, and the structure lookup is nearly all of what a
     # restart costs. The records it read outlive the restart, so Back no longer pays
     # for them twice. It is held here and not in a module global, so one run cannot
@@ -914,7 +922,7 @@ def main(
             try:
                 with contextlib.redirect_stdout(sys.stderr) if preview_requested else contextlib.nullcontext():
                     code = _run(
-                        argv,
+                        supplied,
                         panel=panel,
                         post=post,
                         get=get,

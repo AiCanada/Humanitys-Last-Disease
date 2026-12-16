@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Put a "Game UI" icon on your desktop that restarts the game UI and opens it.
+  Put a "Game UI" icon on your desktop that opens the game UI.
 
 .DESCRIPTION
   One shortcut, pointing at Start-GameUI.ps1 in this folder. Nothing else is
@@ -67,7 +67,7 @@ foreach ($path in $targets) {
     $shortcut.TargetPath = $powershell
     $shortcut.Arguments = $arguments
     $shortcut.WorkingDirectory = $repoRoot
-    $shortcut.Description = "Restart the game UI server and open it"
+    $shortcut.Description = "Open Game UI and keep active work running"
     $shortcut.WindowStyle = 1
     $shortcut.IconLocation = "$icon,0"
     $shortcut.Save()
@@ -75,5 +75,5 @@ foreach ($path in $targets) {
 }
 
 Write-Host ""
-Write-Host "Double-click $Name to restart the game UI server and open it."
+Write-Host "Double-click $Name to open Game UI. Active work stays running."
 Write-Host "The Human icon is unchanged. Remove this one with: .\Install-GameUIShortcut.ps1 -Remove"

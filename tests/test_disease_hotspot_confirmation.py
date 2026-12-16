@@ -160,7 +160,7 @@ def test_each_structure_has_a_labelled_count_outside_the_replaceable_evidence(ma
         assert f'aria-labelledby="{field_id}-label structure-title-{index}"' in article
         assert f'aria-describedby="{field_id}-note"' in article
         assert 'value="7" required' in article
-        assert "Linked across all 2 structures. 0 skips all." in article
+        assert "Each of the 2 selected structures is generated this many times. 0 skips all." in article
         assert article.index(f'id="{field_id}"') < article.index("<details") < article.index("data-hotspot-evidence")
 
 

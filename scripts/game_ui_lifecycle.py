@@ -1,4 +1,4 @@
-"""Stop this checkout's Game UI listeners before opening a new one in WSL."""
+"""Prepare this checkout's Game UI for the Windows shortcut without interrupting work."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[1] / "game-ui" / "serve.py"
 PID = re.compile(r"\bpid=(\d+),")
+# Start-GameUI.ps1 handles this result separately from startup errors.
+REUSE_EXISTING = 10
 
 
 def sockets(*options: str) -> list[str]:
@@ -51,8 +53,10 @@ def launcher_identity(pid: int) -> str | None:
         return None
 
 
-def find_launchers(port: int) -> dict[int, str]:
+def find_launchers(port: int) -> tuple[dict[int, str], set[int]]:
+    """Return this checkout's listeners and the owners of the requested loopback port."""
     launchers: dict[int, str] = {}
+    requested: set[int] = set()
     for line in sockets("-ltnp"):
         columns = line.split(maxsplit=5)
         if len(columns) < 5:
@@ -63,45 +67,58 @@ def find_launchers(port: int) -> dict[int, str]:
         for pid in owners:
             if (identity := launcher_identity(pid)) is not None:
                 matching[pid] = identity
-        if address.rsplit(":", 1)[-1] == str(port) and (not owners or owners != matching.keys()):
-            raise RuntimeError(f"Port {port} is already used by another program in WSL.")
+        if address.rsplit(":", 1)[-1] == str(port):
+            if address != f"127.0.0.1:{port}" or not owners or owners != matching.keys():
+                raise RuntimeError(f"Port {port} is already used by another program in WSL.")
+            requested.update(owners)
         launchers.update(matching)
-    return launchers
+    return launchers, requested
 
 
-def busy_launchers(launchers: dict[int, str]) -> bool:
+def busy_launchers(launchers: dict[int, str]) -> set[int]:
     connected = {int(pid) for row in sockets("-tnp", "state", "established") for pid in PID.findall(row)}
-    for pid in launchers:
-        if pid in connected:
-            return True
-        try:
-            if any(task.read_text().strip() for task in (Path("/proc") / str(pid) / "task").glob("*/children")):
-                return True
-        except FileNotFoundError:
-            continue  # The process or thread exited during the inspection.
-    return False
+    busy = connected.intersection(launchers)
+    for pid in launchers.keys() - busy:
+        for task in (Path("/proc") / str(pid) / "task").glob("*/children"):
+            try:
+                if task.read_text().strip():
+                    busy.add(pid)
+                    break
+            except FileNotFoundError:
+                continue  # A single thread may disappear while others are still working.
+    return busy
 
 
-def stop_launchers(port: int, wait: float = 8) -> None:
-    deadline = time.monotonic() + wait
-    while launchers := find_launchers(port):
-        if not busy_launchers(launchers):
-            break
-        if time.monotonic() >= deadline:
-            raise RuntimeError("A Game UI instance is still handling work. It was left running.")
-        time.sleep(0.25)
+def prepare_launch(port: int, wait: float = 8) -> int:
+    launchers, requested = find_launchers(port)
+    if not launchers:
+        return 0
+    busy = busy_launchers(launchers)
+    if requested & busy:
+        # Recheck ownership before asking Windows to open an existing page.
+        current, owners = find_launchers(port)
+        if owners != requested or any(current[pid] != launchers[pid] for pid in owners):
+            raise RuntimeError("The Game UI listener changed during startup. Please try again.")
+        return REUSE_EXISTING
 
+    stopping = {}
     for pid, identity in launchers.items():
-        if launcher_identity(pid) != identity:
+        if pid in busy or launcher_identity(pid) != identity:
             continue
         with suppress(ProcessLookupError):
             os.kill(pid, signal.SIGTERM)
+            stopping[pid] = identity
 
     deadline = time.monotonic() + wait
-    while find_launchers(port):
+    while stopping:
+        current, _ = find_launchers(port)
+        stopping = {pid: identity for pid, identity in stopping.items() if current.get(pid) == identity}
+        if not stopping:
+            break
         if time.monotonic() >= deadline:
             raise RuntimeError("A previous Game UI listener did not shut down. No forced stop was used.")
         time.sleep(0.25)
+    return 0
 
 
 def main() -> None:
@@ -111,7 +128,7 @@ def main() -> None:
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
     try:
-        stop_launchers(args.port)
+        parser.exit(prepare_launch(args.port))
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\n")
 

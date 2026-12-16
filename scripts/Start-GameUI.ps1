@@ -1,15 +1,14 @@
 <#
 .SYNOPSIS
-  Restart the game UI server and open it in this computer's browser.
+  Open the Game UI, reusing the server if it is handling work.
 
 .DESCRIPTION
-  Stops this checkout's Game UI servers on all ports in the selected WSL
-  distribution. Then a new server is started and the page is opened.
-  The launch stops if the requested port belongs to a different program or a
-  previous Game UI instance is still busy after waiting briefly.
+  A busy server on the requested port is opened in place. Otherwise, idle
+  servers for this checkout are restarted on the requested port. Busy
+  servers on other ports are left alone. A different program on the
+  requested port blocks the launch.
 
-  Closing this window does not stop the server. Run the shortcut again to
-  restart it and open the page again.
+  Closing this window does not stop the server.
 
 .PARAMETER Distro
   The WSL distribution holding the checkout's environment. Default: the default one.
@@ -48,6 +47,18 @@ function Wait-Quiet {
         Write-Host ""
         Write-Host "Press Enter to close this window." -ForegroundColor DarkGray
         [void](Read-Host)
+    }
+}
+
+function Test-GameUIPage([string]$Address) {
+    try {
+        $response = Invoke-WebRequest -Uri $Address -UseBasicParsing -TimeoutSec 3 -MaximumRedirection 0 -DisableKeepAlive -ErrorAction Stop
+        return ($response.StatusCode -eq 200 -and
+            $response.Content.Contains('id="workspace"') -and
+            $response.Content.Contains('id="molecule"') -and
+            $response.Content.Contains('src="game.js"'))
+    } catch {
+        return $false
     }
 }
 
@@ -94,11 +105,25 @@ try {
     }
 
     Write-Host "Checking for running Game UI instances." -ForegroundColor Cyan
+    $page = "http://127.0.0.1:$Port/"
     & $wsl @distroArgs -- bash -lc "bash '$script' stop $Port"
-    if ($LASTEXITCODE -ne 0) {
+    $check = $LASTEXITCODE
+    if ($check -eq 10) {
+        # REUSE_EXISTING from game_ui_lifecycle.py. Check the Windows side
+        # too, since the browser can reach a different listener than WSL.
+        if (-not (Test-GameUIPage $page)) {
+            Write-Host "Game UI is busy, but its page could not be verified. The server was left running." -ForegroundColor Yellow
+            Wait-Quiet
+            exit 1
+        }
+        Write-Host "Game UI is already running. Opening $page without interrupting work." -ForegroundColor Green
+        Start-Process $page
+        exit 0
+    }
+    if ($check -ne 0) {
         Write-Host "The game UI server was not restarted." -ForegroundColor Yellow
         Wait-Quiet
-        exit $LASTEXITCODE
+        exit $check
     }
 
     # One argument to bash -lc so the checkout path keeps its spaces.
@@ -152,14 +177,9 @@ public class GameUiLaunch {
     $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline) {
         if ($server.HasExited) { break }
-        try {
-            $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/starts" -UseBasicParsing -TimeoutSec 2
-            if ($response.StatusCode -eq 200 -and $response.Content -match '"proteina"') {
-                $ready = $true
-                break
-            }
-        } catch {
-            # The new server is not accepting connections yet.
+        if (Test-GameUIPage $page) {
+            $ready = $true
+            break
         }
         Start-Sleep -Milliseconds 400
     }
@@ -171,9 +191,9 @@ public class GameUiLaunch {
         exit 1
     }
 
-    Start-Process "http://127.0.0.1:$Port/"
-    Write-Host "Game UI is running at http://127.0.0.1:$Port/" -ForegroundColor Green
-    Write-Host "Closing this window leaves the server running. Open Game UI again to restart it." -ForegroundColor DarkGray
+    Start-Process $page
+    Write-Host "Game UI is running at $page" -ForegroundColor Green
+    Write-Host "Closing this window leaves the server running." -ForegroundColor DarkGray
     exit 0
 } finally {
     if ($owned) {

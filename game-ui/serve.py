@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import http.client
 import json
 import os
 import platform
@@ -18,6 +19,13 @@ from threading import Lock
 import yaml
 import zstandard
 from library import scan_library
+from workflow import (
+    DiseaseWorkflow,
+    WorkflowError,
+    live_target,
+    rewrite_location,
+    rewrite_panel_html,
+)
 
 from reports import list_reports, read_report
 from rfproteina.disease.home_start import (
@@ -136,8 +144,20 @@ STATIC = {
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; media-src blob:; "
-    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; frame-src http://127.0.0.1:*"
 )
+
+
+# The panel accepts a structure upload up to this size. The proxy uses the same bound.
+PROXY_BODY_LIMIT = 128 * 1024 * 1024
+_WORKFLOW_CLOSED = (
+    "<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\">"
+    "<title>Disease workflow</title><body><p>The disease workflow is not open.</p></body></html>"
+).encode()
+_WORKFLOW_DROPPED = (
+    "<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\">"
+    "<title>Disease workflow</title><body><p>The disease workflow closed. Open it again.</p></body></html>"
+).encode()
 
 
 class RequestError(Exception):
@@ -197,6 +217,7 @@ class GameServer(ThreadingHTTPServer):
         self.structures = {}
         self.runs = {}
         self.start_lock = Lock()
+        self.workflow = DiseaseWorkflow()
 
     def revision(self, provider: str, slots: tuple[KeySlot, ...]) -> str:
         state = json.dumps([provider, [(slot.model, slot.secret) for slot in slots]]).encode()
@@ -274,6 +295,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         try:
             self._check_host()
+            if live_target(self.path) is not None:
+                self._proxy_workflow()
+                return
             path = self.path.split("?", 1)[0]
             if path in STATIC:
                 file_path, mime = STATIC[path]
@@ -307,6 +331,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(
                     {"system": platform.system(), "processors": os.cpu_count(), "hosts": discover_remote_machines()}
                 )
+            elif path == "/api/workflow":
+                self._json(self.server.workflow.status())
             else:
                 self._json({"error": "Resource unavailable."}, HTTPStatus.NOT_FOUND)
         except RequestError as error:
@@ -319,8 +345,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         try:
             self._check_host()
+            if live_target(self.path) is not None:
+                if self.headers.get("Origin") != self.server.origin:
+                    raise RequestError(HTTPStatus.FORBIDDEN, "This action is available from the local game UI.")
+                self._proxy_workflow()
+                return
             if self.path not in (
                 "/api/keys", "/api/models", "/api/pdf", "/api/start", "/api/ai/message", "/api/ai/scrub-message",
+                "/api/workflow", "/api/workflow/stop",
             ):
                 raise RequestError(HTTPStatus.NOT_FOUND, "Resource unavailable.")
             if self.headers.get("Origin") != self.server.origin or self.headers.get("X-Game-UI") != "1":
@@ -336,6 +368,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._scrub_ai_message(data)
             elif self.path == "/api/keys":
                 self._json({"keys": self.server.update_key(data)})
+            elif self.path == "/api/workflow":
+                try:
+                    self._json(self.server.workflow.open())
+                except WorkflowError as error:
+                    raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE, str(error)) from None
+            elif self.path == "/api/workflow/stop":
+                self._json(self.server.workflow.stop())
             else:
                 self._json({"providers": self.server.update_models(data)})
         except RequestError as error:
@@ -566,6 +605,69 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(raw, "text/plain; charset=utf-8")
         except (EOFError, zstandard.ZstdError) as error:
             raise RequestError(HTTPStatus.UNPROCESSABLE_ENTITY, "The structure could not be decoded.") from error
+
+    def _proxy_workflow(self) -> None:
+        """Forward one panel request. The browser stays on this server's port."""
+        target = live_target(self.path)
+        upstream = self.server.workflow.upstream()
+        if target is None or upstream is None:
+            self._send(_WORKFLOW_CLOSED, "text/html; charset=utf-8", HTTPStatus.SERVICE_UNAVAILABLE)
+            return
+        host, port = upstream
+        length_header = self.headers.get("Content-Length", "0" if self.command == "POST" else "")
+        body = None
+        if self.command == "POST":
+            text = length_header.strip()
+            if not text.isascii() or not text.isdecimal() or len(text) > 10 or int(text) > PROXY_BODY_LIMIT:
+                self._send(
+                    b"<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\"><title>Disease workflow</title>"
+                    b"<body><p>That upload is too large.</p></body></html>",
+                    "text/html; charset=utf-8",
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                )
+                return
+            length = int(text)
+            body = self.rfile.read(length) if length else b""
+            if len(body) != length:
+                self._send(_WORKFLOW_DROPPED, "text/html; charset=utf-8", HTTPStatus.BAD_REQUEST)
+                return
+        forwarded = {}
+        content_type = self.headers.get("Content-Type")
+        if content_type:
+            forwarded["Content-Type"] = content_type
+        connection = http.client.HTTPConnection(host, port, timeout=None)
+        started = False
+        try:
+            connection.request(self.command, target, body=body, headers=forwarded)
+            upstream_reply = connection.getresponse()
+            payload = upstream_reply.read()
+            reply_type = upstream_reply.getheader("Content-Type", "")
+            if reply_type.startswith("text/html"):
+                payload = rewrite_panel_html(payload)
+            self.send_response(upstream_reply.status)
+            started = True
+            location = upstream_reply.getheader("Location")
+            if location:
+                self.send_header("Location", rewrite_location(location, upstream))
+            if reply_type:
+                self.send_header("Content-Type", reply_type)
+            for name in ("Cache-Control", "ETag", "Content-Disposition"):
+                value = upstream_reply.getheader(name)
+                if value:
+                    self.send_header(name, value)
+            if upstream_reply.getheader("Cache-Control") is None:
+                self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if payload:
+                self.wfile.write(payload)
+        except (OSError, http.client.HTTPException, TimeoutError, ValueError):
+            if not started:
+                with suppress(OSError):
+                    self._send(_WORKFLOW_DROPPED, "text/html; charset=utf-8", HTTPStatus.BAD_GATEWAY)
+        finally:
+            connection.close()
 
     def _check_host(self) -> None:
         if self.headers.get("Host") != self.server.host:

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Stop this checkout's Game UI servers, or start one on the requested port.
+# Prepare the desktop launch, or start the server after a successful check.
 set -euo pipefail
 
 usage() {
@@ -30,9 +30,10 @@ if [ ! -x "$python" ] || [ ! -f "$server" ] || [ ! -f "$lifecycle" ]; then
   exit 1
 fi
 
-"$python" -B "$lifecycle" "$port"
 if [ "$action" = "stop" ]; then
-  exit 0
+  # Forward the reuse status directly to the shortcut. The detached serve
+  # phase must never stop a listener that appeared after this check.
+  exec "$python" -B "$lifecycle" "$port"
 fi
 
 log_dir="${XDG_STATE_HOME:-$HOME/.local/state}"

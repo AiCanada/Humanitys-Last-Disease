@@ -289,7 +289,7 @@
   }
 
   function inHomeView() {
-    return !expandedView && !home.hidden && !homeMenu.hidden;
+    return !expandedView && !home.hidden && !homeMenu.hidden && Boolean(home.closest("#workspace-panel"));
   }
 
   function syncZoom(pose = viewer?.getView()) {
@@ -624,7 +624,7 @@
     // The transparent WebGL canvas covers the page. Leave native scrolling,
     // text entry and clicks to any controls under the pointer.
     const overControls = document.elementsFromPoint(event.clientX, event.clientY)
-      .some(item => item.matches(".rail, .panel, .masthead, .hud-footer, #ai-panel, .orbit-controls"));
+      .some(item => item.matches(".rail, .panel, .window-layer, .masthead, .hud-footer, #ai-panel, .orbit-controls"));
     stage.toggleAttribute("data-pass-through", overControls);
   }
 

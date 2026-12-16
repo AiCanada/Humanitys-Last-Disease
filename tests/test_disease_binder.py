@@ -2927,6 +2927,16 @@ def test_file_limit_zero_selects_nothing(tmp_path: Path):
     assert len(load_class_files(ready, file_limit=1)) == 1
 
 
+def test_each_selected_structure_is_generated_n_times(tmp_path: Path):
+    rows = [_option("protein", name) for name in ("1abc", "2def", "3ghi")]
+    commands = generation_commands(shard_for_hosts(rows, ["local"]), str(tmp_path), num_replicates=4)
+    assert len(commands) == len(rows)
+    for command, row in zip(commands, rows, strict=True):
+        assert command.count("num_replicates=4") == 1
+        assert any(part.startswith("inputs=") and row.entry_id in part for part in command)
+        assert any(part.startswith("out_dir=") and row.entry_id in part for part in command)
+
+
 def test_each_input_gets_its_own_output_directory(tmp_path: Path):
     # One deposit can be listed under several polymer groups. The input name carries the group,
     # so the output path has to as well, or the runs overwrite each other's metrics.

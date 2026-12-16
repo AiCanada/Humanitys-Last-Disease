@@ -14,7 +14,7 @@ A separate desktop icon does the same launch. From the repository root:
 powershell -ExecutionPolicy Bypass -File scripts\Install-GameUIShortcut.ps1
 ```
 
-**Game UI** stops this checkout’s running Game UI servers across all ports in the selected WSL distribution, starts one server on port 4174, and opens the page. It leaves other programs and checkouts alone. If a Game UI server is still handling work after a short wait, the launcher leaves it running. Closing the icon’s window leaves the server running. `-Remove` deletes the Game UI icon.
+**Game UI** opens the existing page when this checkout’s server on port 4174 has an active connection or child process. Otherwise it stops idle Game UI servers for this checkout in the selected WSL distribution and starts a fresh one. Busy servers on other ports stay running. The launcher checks the page before opening it and leaves unrelated programs and checkouts alone. Closing the shortcut window leaves the server running. `-Remove` deletes the Game UI icon.
 
 ## Landing page
 
@@ -24,7 +24,7 @@ Use **Browse by page** to list the controls for any of the 14 tool pages. **All 
 
 Choose a tool by name to work directly on Home. Switch tools with the dropdown or return to the list with **← All** or Escape. Choose **↗** to open a dedicated tab. Both views share the same controls, selections, and unsaved form values. The header arrows revisit previous panels, including tools opened inside Home. Returning to a panel does not repeat an export or reopen a file picker.
 
-**Run from any page** stays at the top of every page. **Generations per structure** is the generation page's count: Proteina makes that many designs for the structure. The default is 1. **Generation checkpoint** switches between Original RFD4 and Modified Low Toxic. Modified Low Toxic is available when the launcher was given a checkpoint file with `--modified-ckpt`. Select Proteina, geometry refinement, diversification, sequence redesign, any screens, any refolds, any results-page action, and any validation check, then **Run selected**. Screening can select every installed screen or the recommended ones for the saved run. These controls stay hidden when the server has no run controls.
+**Run from any page** stays at the top of every page. **Generations per structure** is the generation page's count: each selected structure is generated that many times. The default is 1. **Generation checkpoint** switches between Original RFD4 and Modified Low Toxic. Modified Low Toxic is available when the launcher was given a checkpoint file with `--modified-ckpt`. Select Proteina, geometry refinement, diversification, sequence redesign, any screens, any refolds, any results-page action, and any validation check, then **Run selected**. Screening can select every installed screen or the recommended ones for the saved run. These controls stay hidden when the server has no run controls.
 
 The four quick actions sit above **Find an option** on Home at all screen sizes. Power-Ups remains available through the tab rail and the Home directory.
 
@@ -35,12 +35,21 @@ The four quick actions sit above **Find an option** on Home at all screen sizes.
 
 While an export is running, its shortcut shows progress when pressed. When the file is ready, the shortcut downloads it and returns to its original action. To adjust settings or download the last export again, open Dynamic Viewer or PDF Report on Home.
 
-Press `/` to find an option or provider. Use Shift+Enter for the first result on Home or Enter for its tab. With a tab focused, use Up, Down, Home or End. Escape closes the panel from the main list. Each tab has a bookmarkable address and works with browser Back and Forward. On phones, use the double chevron to expand or shrink the panel.
+Press `/` to find an option or provider. Use Shift+Enter for the first result on Home or Enter for its tab. With a tab focused, use Up, Down, Home or End. Each tab has a bookmarkable address and works with browser Back and Forward. On phones, use the double chevron to expand or shrink the panel.
+
+### Desktop windows
+
+Use the Workspace tabs on the left to open multiple windows. A yellow mark on the right edge of each tab shows that its window is open. The newest window comes to the front.
+
+- Click a marked tab to close only its window, even if it is behind another one. Click the same tab to reopen it. Click an exposed window title to bring that window forward.
+- Choose **−** to minimize the front window or **+** to fill the space beside Workspace. Choose the restore icon to return to the previous size. Escape restores a maximized window, returns from an inline tool, or minimizes all open windows.
+- Drag the lower-left corner to change width and height. You can also focus the corner and use the arrow keys. Double-click it or press Enter to reset the size.
+- Each tab remembers its window size until you close the window with **×** or reload the page. Scrolling through the tabs leaves the current window in place.
 
 | Tab | Available options |
 | --- | --- |
 | [Home](http://127.0.0.1:4174/#home) | The same run controls as every other page, plus search, library counts, and the synthetic cage. |
-| [Disease](http://127.0.0.1:4174/#disease) | Find a saved disease and select a target to see its structures. |
+| [Disease](http://127.0.0.1:4174/#disease) | Open the disease panel inside this page: disease or biological condition, catalog, longevity search, PDB or CIF upload, structure-ID CSV, pathway search, mechanism of action, and generation. The browser stays on this address. The saved-disease list remains below it. |
 | [Structures](http://127.0.0.1:4174/#structures) | Filter by source, open files or folders, or drop PDB and mmCIF files on the viewer. Use the arrows to step through local files. Clearing the browser list leaves the files on disk. |
 | [Atomic View](http://127.0.0.1:4174/#viewer) | Choose a representation or coordinate model. For annotated structures, show atoms, ribbons or both and switch ribbon colors. Adjust rotation, overlays and framing. |
 | [Dynamic Viewer](http://127.0.0.1:4174/#dynamics) | Set the camera angle, step through models, play once or continuously at 1–60 fps, or export an MP4. |
@@ -63,7 +72,7 @@ The local file list lasts until you clear it or reload the page. You can add mor
 
 To make a video, choose a complete turn or frame playback in Dynamic Viewer. Frame playback requires a file containing multiple coordinate models. The selected model stays in sync with Atomic View. Choose 1–4 cycles within a clip of 1–30 seconds. The preview can repeat indefinitely. Keep the tab visible during export. The browser encodes the MP4 locally at 720 × 720 and 24 frames per second. A browser with WebCodecs H.264 encoding support is required. Rendering can take longer than the finished clip.
 
-Manual highlights are temporary. They clear when changing models or frames and leave coordinates and model inputs unchanged. Analysis tabs read saved outputs. **Run from any page** is where a run starts, on every page. **Generation checkpoint** chooses Original RFD4 or, when a checkpoint file was given to the launcher, Modified Low Toxic. Select Proteina, refinement, diversification, sequence redesign, any screens, any refolds, any results action, and any validation check, then **Run selected**. **Generations per structure** is a positive whole number, default 1. Proteina writes that many designs into `home-proteina` inside the selected saved run. Refinement and sequence redesign start from the one generated structure in that run. Each selected screen, refold, results action, or validation check runs that one method. The status stays on Running until each execution reports back. Saved text previews are limited to 96 KiB and CSV previews to 50 rows. Local text reports of up to 2 MiB can be opened in the browser.
+Manual highlights are temporary. They clear when changing models or frames and leave coordinates and model inputs unchanged. Analysis tabs read saved outputs. **Run from any page** is where a run starts, on every page. **Generation checkpoint** chooses Original RFD4 or, when a checkpoint file was given to the launcher, Modified Low Toxic. Select Proteina, refinement, diversification, sequence redesign, any screens, any refolds, any results action, and any validation check, then **Run selected**. **Generations per structure** is a positive whole number, default 1. Each selected structure is generated that many times. Proteina writes that many designs into `home-proteina` inside the selected saved run. Refinement and sequence redesign start from the one generated structure in that run. Each selected screen, refold, results action, or validation check runs that one method. The status stays on Running until each execution reports back. Saved text previews are limited to 96 KiB and CSV previews to 50 rows. Local text reports of up to 2 MiB can be opened in the browser.
 
 ### AI search
 

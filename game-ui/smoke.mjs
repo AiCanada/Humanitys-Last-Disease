@@ -111,7 +111,7 @@ async function smoke(binary, url) {
       for (const reload of [false, true]) {
         await load(reload ? null : url.href);
         const {result} = await call('Runtime.evaluate', {
-          expression: `(${checkPage})(${reload}, ${width})`, returnByValue: true, awaitPromise: true,
+          expression: `(${checkPage})(${reload}, ${width}, ${selectWindow})`, returnByValue: true, awaitPromise: true,
         });
         assert.equal(result.value, 'ok', `${width}px ${reload ? 'reload' : 'navigation'}: ${result.value}`);
       }
@@ -125,7 +125,7 @@ async function smoke(binary, url) {
       assert.deepEqual(saveRequests, [{label: 'Maple summary', message: prepared.message}]);
       if (width === 1366 && process.argv.includes('--movie')) {
         const {result} = await call('Runtime.evaluate', {
-          expression: `(${checkMovie})()`, returnByValue: true, awaitPromise: true,
+          expression: `(${checkMovie})(${selectWindow})`, returnByValue: true, awaitPromise: true,
         }, 120000);
         assert.equal(result.value, 'ok', result.value);
         console.log('Viewer layers, multiple files, frame controls, PNG and MP4 exports passed');
@@ -134,6 +134,15 @@ async function smoke(binary, url) {
         });
         assert.equal(picker.result.value, 'ok', picker.result.value);
         console.log('Longevity structure selection and preview passed');
+      }
+      if (width === 1366) {
+        await load('about:blank');
+        await load(url.href);
+        const {result} = await call('Runtime.evaluate', {
+          expression: `(${checkDesktopWindows})()`, returnByValue: true, awaitPromise: true,
+        });
+        assert.equal(result.value, 'ok', result.value);
+        console.log('Multiple desktop windows, sizing and independent Workspace tab toggles passed');
       }
       assert.equal(errors, 0, 'Unexpected script error or blocked request');
       console.log(`${width} × ${height} navigation, report browsing and PDF controls passed`);
@@ -152,10 +161,18 @@ async function smoke(binary, url) {
 }
 
 // Optional. Requires a live WebGL view and H.264 WebCodecs support.
-async function checkMovie() {
+// A marked Workspace tab closes its window. Use the exposed title to bring it forward.
+function selectWindow(tab) {
+  if (tab.ariaExpanded !== 'true') return tab.click();
+  if (tab.ariaSelected === 'true') return;
+  const id = tab.getAttribute('aria-controls');
+  document.querySelector(`.window-pick[aria-controls="${id}"]`).click();
+}
+
+async function checkMovie(selectWindow) {
   const el = id => document.getElementById(id);
   const pause = () => new Promise(done => setTimeout(done, 100));
-  el('tab-dynamics').click();
+  selectWindow(el('tab-dynamics'));
   for (let i = 0; i < 300; i++) {
     if (!el('movie-start').disabled && el('specimen-detail').textContent.includes('Alternate Display')) break;
     await pause();
@@ -165,7 +182,7 @@ async function checkMovie() {
   const reticle = el('reticle');
   const reticleToggle = el('reticle-toggle');
   const fullscreen = el('scene-fullscreen');
-  el('tab-home').click();
+  selectWindow(el('tab-home'));
   await pause();
   reticleToggle.click();
   el('zoom-in').click();
@@ -184,7 +201,7 @@ async function checkMovie() {
   fullscreen.click();
   for (let i = 0; fullscreen.title !== 'Full screen' && i < 30; i++) await pause();
   if (reticle.hidden || fullscreen.title !== 'Full screen') return 'reset reticle returns after fullscreen';
-  el('tab-dynamics').click();
+  selectWindow(el('tab-dynamics'));
   const change = (id, value) => {
     el(id).value = value;
     el(id).dispatchEvent(new Event('change', {bubbles: true}));
@@ -208,7 +225,7 @@ async function checkMovie() {
   if (preview.videoWidth !== 720 || preview.videoHeight !== 720) return 'MP4 dimensions';
   if (preview.duration !== 3) return 'MP4 duration';
   if (el('quick-movie').dataset.state !== 'ready') return 'MP4 shortcut did not update';
-  el('tab-home').click();
+  selectWindow(el('tab-home'));
   el('quick-movie').click();
   if (el('quick-movie').dataset.state !== '' || el('movie-download').hidden) return 'MP4 export reset';
   el('quick-movie').click();
@@ -229,7 +246,7 @@ async function checkMovie() {
   ].join('\n')).join('\n') + '\nEND';
   const files = new DataTransfer();
   for (const name of ['first.pdb', 'second.pdb', 'skip.txt']) files.items.add(new File([frames], name));
-  el('tab-structures').click();
+  selectWindow(el('tab-structures'));
   el('structure-file').files = files.files;
   el('structure-file').dispatchEvent(new Event('change'));
   const loaded = async name => {
@@ -241,15 +258,15 @@ async function checkMovie() {
   if (!await loaded('second.pdb')) return 'previous file';
   el('local-remove').click();
   if (!await loaded('first.pdb') || el('local-file').length !== 1) return 'remove file';
-  el('tab-dynamics').click();
+  selectWindow(el('tab-dynamics'));
   if (el('frame-select').length !== 3 || el('frame-browser').hidden) return 'frame picker';
   el('frame-prev').click();
   if (el('frame-index').value !== '2') return 'frame wrap';
   el('frame-next').click();
-  el('tab-viewer').click();
+  selectWindow(el('tab-viewer'));
   if (el('viewer-models').hidden || el('viewer-model').length !== 3) return 'viewer model list';
   change('viewer-model', '2');
-  el('tab-dynamics').click();
+  selectWindow(el('tab-dynamics'));
   if (el('frame-select').value !== '2') return 'shared frame selection';
   change('frame-select', '1');
   if (el('frame-index').value !== '1' || el('viewer-model').value !== '1') return 'frame selection';
@@ -314,7 +331,125 @@ async function checkLongevityStructures() {
   return 'ok';
 }
 
-async function checkPage(reload, width) {
+async function checkDesktopWindows() {
+  await document.fonts.ready;
+  const el = id => document.getElementById(id);
+  const panel = el('workspace-panel');
+  const workspaceTab = id => el('tab-' + id);
+  const marked = tab => {
+    const style = getComputedStyle(tab, '::before');
+    return style.content !== 'none' && parseFloat(style.right) < 10 && style.backgroundColor === 'rgb(255, 203, 98)';
+  };
+  const title = id => el('window-stack').querySelector(`.window-pick[aria-controls="${id}"]`);
+  const openCount = () => el('tabs').querySelectorAll('[aria-expanded="true"]').length;
+  const active = id => el('tabs').querySelector('[aria-selected="true"]') === el('tab-' + id) &&
+    !panel.inert && panel.checkVisibility() && panel.contains(el(id)) && !el(id).hidden &&
+    panel.querySelectorAll('[role="tabpanel"]:not([hidden])').length === 1 &&
+    workspaceTab(id).ariaExpanded === 'true' && marked(workspaceTab(id));
+  const closed = () => panel.inert && !panel.checkVisibility() && el('workspace').dataset.panel === 'closed' &&
+    !document.querySelector('#tabs [aria-selected="true"], #tabs [aria-expanded="true"], [role="tabpanel"]:not([hidden])');
+  const reachable = button => {
+    if (!button) return false;
+    const box = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + Math.min(12, box.height / 2)));
+  };
+  const key = (button, key) => button.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
+  const behind = id => workspaceTab(id).ariaExpanded === 'true' && workspaceTab(id).ariaSelected === 'false' && marked(workspaceTab(id)) &&
+    reachable(title(id)) && title(id).parentElement.contains(el(id)) && !el(id).hidden;
+  const rail = document.querySelector('.rail').getBoundingClientRect();
+  if (rail.left > 50 || rail.width < 200 || rail.right >= panel.getBoundingClientRect().left ||
+      document.querySelectorAll('[role="tablist"]').length !== 1) return 'single original full-size Workspace list on the left';
+  if (document.querySelector('#window-dock, .window-tab, #window-prev, #window-next, #window-count, [aria-roledescription="carousel"]'))
+    return 'unexpected duplicate tabs or carousel controls';
+  if (!active('home')) return 'fresh Home window';
+  const homeButton = workspaceTab('home');
+  homeButton.click();
+  if (!closed() || marked(homeButton) || !reachable(homeButton) || homeButton.ariaExpanded !== 'false') return 'close Home from Workspace tab';
+  homeButton.click();
+  if (!active('home') || homeButton.ariaExpanded !== 'true') return 'reopen Home from same Workspace tab';
+  el('tab-viewer').click();
+  el('tab-structures').click();
+  const toggle = workspaceTab('viewer');
+  if (!active('structures') || !reachable(toggle) || !behind('home') || !behind('viewer') || openCount() !== 3)
+    return 'latest window in front with two open windows behind it';
+  const {x, y, width, height} = toggle.getBoundingClientRect();
+  const underPointer = () => document.elementFromPoint(x + width / 2, y + height / 2).closest('button');
+  const address = location.href;
+  underPointer().click();
+  if (!active('structures') || !behind('home') || !el('viewer').hidden || toggle.ariaExpanded !== 'false' ||
+      openCount() !== 2 || address !== location.href || underPointer() !== toggle)
+    return 'Workspace tab closes only its background window without navigating';
+  underPointer().click();
+  if (!active('viewer') || !behind('structures') || !behind('home') || underPointer() !== toggle)
+    return 'open viewer at a fixed Workspace tab position';
+  toggle.dispatchEvent(new WheelEvent('wheel', {deltaY: 120, bubbles: true, cancelable: true}));
+  if (!active('viewer')) return 'scrolling the tab list must not switch windows';
+  underPointer().click();
+  if (!active('structures') || !behind('home') || !el('viewer').hidden || underPointer() !== toggle || toggle.ariaExpanded !== 'false' ||
+      !reachable(workspaceTab('structures')) || !reachable(homeButton))
+    return 'second click closes only the front window and reveals the previous one';
+  underPointer().click();
+  if (!active('viewer') || !reachable(el('panel-resize'))) return 'same Workspace tab reopens the intended window';
+  const original = panel.getBoundingClientRect();
+  key(el('panel-resize'), 'ArrowLeft');
+  key(el('panel-resize'), 'ArrowUp');
+  const size = panel.getBoundingClientRect();
+  if (size.width <= original.width || size.height >= original.height) return 'resize from bottom left';
+  const sameSize = () => Math.abs(panel.offsetWidth - size.width) < 1 && Math.abs(panel.offsetHeight - size.height) < 1;
+  el('maximize-panel').click();
+  if (el('maximize-panel').ariaPressed !== 'true' || panel.offsetWidth < innerWidth * 0.6 ||
+      panel.offsetHeight <= size.height || !reachable(el('tab-home')) || !reachable(toggle) || !marked(homeButton))
+    return 'maximize keeps the Workspace tabs accessible';
+  toggle.click();
+  if (!active('structures') || !behind('home') || !reachable(toggle) || openCount() !== 2)
+    return 'close maximized window from Workspace tab while preserving others';
+  toggle.click();
+  if (!active('viewer') || el('maximize-panel').ariaPressed !== 'true') return 'reopen maximized window';
+  el('maximize-panel').click();
+  if (!sameSize() || el('maximize-panel').ariaPressed !== 'false') return 'restore custom size';
+  el('minimize-panel').click();
+  if (!active('structures') || !behind('home') || !reachable(toggle) || toggle.ariaExpanded !== 'false' || marked(toggle))
+    return 'minimize only one window';
+  title('home').click();
+  if (!active('home') || !behind('structures') || openCount() !== 2) return 'raise window by its title';
+  toggle.click();
+  if (!active('viewer') || !sameSize()) return 'restore custom size from Workspace tab';
+  el('close-panel').click();
+  if (!reachable(toggle) || marked(toggle) || !active('home') || !behind('structures') || !reachable(homeButton) || !reachable(workspaceTab('structures')))
+    return 'close removes only the selected window';
+  key(el('tab-home'), 'Escape');
+  if (!closed() || !reachable(workspaceTab('structures'))) return 'Escape keeps the Workspace list usable';
+  workspaceTab('structures').click();
+  if (!active('structures')) return 'restore from Workspace';
+  const tabs = el('tabs').querySelectorAll('[role="tab"]');
+  for (const tab of tabs) if (tab.ariaExpanded !== 'true') tab.click();
+  if (el('tabs').childElementCount !== tabs.length || openCount() !== tabs.length)
+    return 'all windows open at once with one Workspace tab each';
+  const front = tabs[tabs.length - 1].getAttribute('aria-controls');
+  for (const tab of tabs) {
+    const id = tab.getAttribute('aria-controls');
+    if (id !== front && !behind(id)) return 'unreachable background window ' + id;
+  }
+  for (const [index, tab] of tabs.entries()) {
+    const id = tab.getAttribute('aria-controls');
+    if (!reachable(tab) || !marked(tab)) return 'unreachable open Workspace tab ' + id;
+    tab.click();
+    if (!el(id).hidden || marked(tab) || tab.ariaExpanded !== 'false' || openCount() !== tabs.length - index - 1 ||
+        (id !== front && !active(front))) return 'independent close from Workspace tab ' + id;
+  }
+  if (!closed()) return 'last Workspace tab clears the window area';
+  for (const tab of tabs) {
+    const id = tab.getAttribute('aria-controls');
+    if (!reachable(tab)) return 'unreachable Workspace tab ' + id;
+    tab.click();
+    if (!active(id)) return 'open from Workspace tab ' + id;
+    tab.click();
+    if (!closed() || !reachable(tab) || marked(tab)) return 'close from Workspace tab ' + id;
+  }
+  return 'ok';
+}
+
+async function checkPage(reload, width, selectWindow) {
   await document.fonts.ready;
   const find = selector => document.querySelector(selector);
   const tabs = [...document.querySelectorAll('#tabs [role="tab"]')];
@@ -467,11 +602,11 @@ async function checkPage(reload, width) {
     if (widen.ariaPressed !== 'false' || !active(home) || Math.abs(viewerWidth() - homeWidth) > 1)
       return 'Escape restores the docked viewer without closing Home';
   }
-  find('#tab-viewer').click();
+  selectWindow(find('#tab-viewer'));
   if (!await waitFor(() => viewerWidth() < homeWidth - 8)) return 'Home gives the normal viewer more room';
   const dockedCanvas = find('#molecule').getBoundingClientRect();
   if (Math.abs(dockedCanvas.width - dockedCanvas.height) > 1) return 'docked Atomic View keeps its square framing';
-  home.click();
+  selectWindow(home);
   if (!await waitFor(() => Math.abs(viewerWidth() - homeWidth) < 1)) return 'normal viewer size returns on Home';
   const normalSize = scene.getBoundingClientRect();
   expandViewer.click();
@@ -526,16 +661,16 @@ async function checkPage(reload, width) {
   const disease = tabs.find(tab => id(tab) === 'disease');
   filterPage('viewer');
   input(search, 'reticle');
-  disease.click();
+  selectWindow(disease);
   input(find('#disease-search'), 'saved filter');
   if (!active(disease) || !sharedRuns.open) return 'tab keeps its controls when shared runs are open';
-  home.click();
+  selectWindow(home);
   if (browse.value !== 'viewer' || search.value !== 'reticle') return 'Home retains its directory filter';
-  disease.click();
+  selectWindow(disease);
   if (find('#disease-search').value !== 'saved filter') return 'tab keeps its own filter';
   input(find('#disease-search'), '');
   runSummary.click();
-  home.click();
+  selectWindow(home);
   filterPage('all');
   input(search, 'Run selected');
   const runsShortcut = find('#option-list [data-tool="home"][data-jump="run-selected"]');
@@ -614,7 +749,7 @@ async function checkPage(reload, width) {
   if (!active(home) || !visible(search) || browse.value !== 'dynamics') return 'inline history back';
   await navigate('forward');
   if (!active(home) || !visible(find('#movie-cycles')) || !find('#panel-forward').disabled) return 'inline history forward';
-  home.click();
+  find('#home-back').click();
   filterPage('all');
   const theme = find('#theme-switch');
   const background = () => getComputedStyle(document.documentElement).backgroundColor;
@@ -628,9 +763,9 @@ async function checkPage(reload, width) {
   }
   for (const [index, tab] of tabs.entries()) {
     if (![...tab.querySelectorAll('span')].some(visible) || !tab.innerText.trim()) return 'missing tab label ' + index;
-    tab.click();
+    selectWindow(tab);
     if (!active(tab)) return 'tab ' + index;
-    home.click();
+    selectWindow(home);
     if (tab === home) continue;
     const inline = find(`#option-list [data-tool="${id(tab)}"]`);
     if (!visible(inline) || !inline.innerText.trim()) return 'missing inline tool ' + index;
@@ -644,7 +779,7 @@ async function checkPage(reload, width) {
     if (!visible(action) || !action.innerText.trim()) return 'missing Home option ' + index;
     action.click();
     if (!active(tab)) return 'Home option ' + index;
-    home.click();
+    selectWindow(home);
   }
   search.value = 'model';
   search.dispatchEvent(new Event('input', {bubbles: true}));
@@ -659,7 +794,7 @@ async function checkPage(reload, width) {
   press('Enter');
   if (!active(model)) return 'search result activation';
   const viewer = tabs.find(tab => id(tab) === 'viewer');
-  viewer.click();
+  selectWindow(viewer);
   const reticle = find('#reticle-toggle');
   reticle.click();
   if (!find('#reticle').hidden) return 'reticle toggle';
@@ -671,7 +806,7 @@ async function checkPage(reload, width) {
   search.dispatchEvent(new Event('input', {bubbles: true}));
   press('Enter');
   if (!active(viewer) || document.activeElement !== reticle) return 'direct option focus';
-  home.click();
+  selectWindow(home);
   let opens = 0;
   const intercept = event => { opens++; event.preventDefault(); };
   find('#structure-file').addEventListener('click', intercept);
@@ -683,16 +818,16 @@ async function checkPage(reload, width) {
   switcher.dispatchEvent(new Event('change'));
   if (!active(home) || !visible(reticle)) return 'inline tool switch';
   reticle.click();
-  viewer.click();
+  selectWindow(viewer);
   if (!active(viewer) || !find('#reticle').hidden || reticle !== find('#reticle-toggle')) return 'shared viewer state';
   reticle.click();
-  home.click();
+  selectWindow(home);
   input(search, '');
   find('#home-menu [data-tool="pdf"]').click();
   const layout = find('#pdf-layout');
   const before = layout.value;
   layout.value = 'classic';
-  find('#tab-pdf').click();
+  selectWindow(find('#tab-pdf'));
   if (layout !== find('#pdf-layout') || layout.value !== 'classic') return 'shared PDF form';
   layout.value = before;
   const pdfSearch = find('#pdf-search');
@@ -724,10 +859,10 @@ async function checkPage(reload, width) {
     if (selected() !== 1) return 'follow saved run';
     for (const inline of [true, false]) {
       if (inline) {
-        home.click();
+        selectWindow(home);
         filterPage('results');
         find('#option-list [data-tool="results"][data-jump="report-search"]').click();
-      } else find('#tab-results').click();
+      } else selectWindow(find('#tab-results'));
       const type = find('#report-category');
       if (!visible(type) || !visible(find('#report-search'))) return 'report directory';
       type.value = 'all';
@@ -747,7 +882,7 @@ async function checkPage(reload, width) {
       follow.click();
     }
   }
-  find('#tab-human').click();
+  selectWindow(find('#tab-human'));
   const transfer = new DataTransfer();
   for (const text of ['first', 'second']) transfer.items.add(new File([text], text + '.txt'));
   const picker = find('#local-human');
@@ -796,7 +931,7 @@ async function checkPage(reload, width) {
   find('#record-next').click();
   if (!await waitReport(() => record.textContent.includes('invalid JSON')) || !rowFilter.disabled) return 'report error';
   find('#record-close').click();
-  home.click();
+  selectWindow(home);
   if (width < 600) {
     const expand = find('#expand-panel');
     const original = panel.offsetHeight;

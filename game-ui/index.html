@@ -54,6 +54,7 @@
       </div>
     </nav>
 
+    <div id="window-stack" hidden></div>
     <aside class="panel" id="workspace-panel" aria-labelledby="panel-title">
       <header class="panel-head">
         <span class="emblem"><canvas class="icon" id="panel-icon" data-icon="atom" aria-hidden="true"></canvas></span>
@@ -62,8 +63,10 @@
           <button type="button" class="square-button" id="panel-back" aria-label="Previous panel" title="Back" disabled>←</button>
           <button type="button" class="square-button" id="panel-forward" aria-label="Next panel" title="Forward" disabled>→</button>
         </div>
+        <button class="square-button" id="minimize-panel" type="button" aria-label="Minimize window" title="Minimize window">−</button>
+        <button class="square-button" id="maximize-panel" type="button" aria-label="Maximize window" title="Maximize window" aria-pressed="false">+</button>
         <button class="square-button" id="expand-panel" type="button" aria-label="Expand panel" title="Expand panel" aria-pressed="false"><canvas class="icon" data-icon="expand" aria-hidden="true"></canvas></button>
-        <button class="square-button" id="close-panel" type="button" aria-label="Close panel" title="Close panel (Escape)"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
+        <button class="square-button" id="close-panel" type="button" aria-label="Close panel" title="Close window"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
       </header>
       <div class="panel-scroll" id="panel-scroll">
         <section class="run-availability" id="run-availability" aria-labelledby="run-availability-title">
@@ -84,7 +87,7 @@
             <summary>Generation</summary>
             <label class="field" for="generations-per-structure">Generations per structure</label>
             <input id="generations-per-structure" type="text" inputmode="numeric" pattern="[0-9]+" value="1" maxlength="9" autocomplete="off" aria-describedby="generations-note">
-            <p id="generations-note" class="input-help">A positive whole number. Proteina makes this many generations for the structure, the same count as the generation page.</p>
+            <p id="generations-note" class="input-help">A positive whole number. Each selected structure is generated this many times, the same count as the generation page.</p>
             <label class="check-line" for="start-proteina"><input type="checkbox" id="start-proteina" data-kind="proteina"><span id="start-proteina-label">Proteina</span></label>
             <div id="start-design-list" class="start-list"></div>
           </details>
@@ -154,6 +157,16 @@
         </section>
 
         <section class="panel-content" id="disease" role="tabpanel" aria-labelledby="tab-disease" tabindex="0" hidden>
+          <div id="disease-workflow">
+            <h2>Disease</h2>
+            <p class="input-help">This is the disease panel workflow. Enter a disease or biological condition, or leave it blank to use the files or identifiers below. Catalog JSON is an optional local file; leave it blank to search the disease name. For aging research, choose Life Extensions/Longevity Search and leave the disease field blank. Upload one or more PDB or CIF structures, or a CSV whose first column is one PDB ID, AlphaFold ID, or UniProt accession per row. The next pages search the disease pathway, choose the mechanism of action, and continue to generation with the same methods.</p>
+            <div class="field-head">
+              <button type="button" class="action primary" id="workflow-open">Open disease workflow</button>
+              <button type="button" class="action" id="workflow-close" hidden>Close workflow</button>
+            </div>
+            <p class="feedback" id="workflow-status" role="status"></p>
+            <iframe id="workflow-frame" title="Disease workflow" hidden></iframe>
+          </div>
           <div class="field-head"><label class="field" for="disease-search">Saved diseases &amp; targets</label>
             <button type="button" class="square-button" data-refresh aria-label="Refresh archive" title="Refresh archive"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
           </div>
@@ -477,7 +490,9 @@
               <dt>/</dt><dd>Find an option</dd>
               <dt>↑ ↓</dt><dd>Switch tabs on the rail</dd>
               <dt>Home / End</dt><dd>First or last tab</dd>
-              <dt>Esc</dt><dd>Close a panel</dd>
+              <dt>Esc</dt><dd>Restore a large window or minimize the stack</dd>
+              <dt>Enter / Space</dt><dd>Toggle the focused Workspace tab</dd>
+              <dt>← ↑ ↓ →</dt><dd>Resize from the lower-left corner</dd>
               <dt>← ↑ ↓ →</dt><dd>Rotate the focused viewer</dd>
               <dt>+ / −</dt><dd>Zoom the viewer</dd>
               <dt>0</dt><dd>Reset the view</dd>
@@ -485,6 +500,7 @@
           </details>
         </section>
       </div>
+      <button type="button" id="panel-resize" aria-label="Resize window with arrow keys" title="Drag to resize · Arrow keys to adjust · Double-click to reset"></button>
     </aside>
 
     <section class="scene" aria-labelledby="viewer-title">

@@ -135,7 +135,7 @@ HETATM 4 O O2 . EDO X 1 .  2.05 0.65 0.00 O2 EDO L 17 1
         .replaceAll('{field}', `generation-count-${index + 1}`).replace('{label}', '')
         .replace('{submit}', index === 0 ? ' name="generations_per_structure"' : ' disabled')
         .replace('{_esc(value)}', '1').replace('{heading}', ` structure-title-${index + 1}`)
-        .replace('{note}', 'Linked across all 8 structures. 0 skips all.') : '';
+        .replace('{note}', 'Each of the 8 selected structures is generated this many times. 0 skips all.') : '';
     return `<article id="card${chain}" class="hotspot-card" data-hotspot-selector="${chain}">${count}${markup}` +
       `<p data-hotspot-card-status hidden></p>` +
       `<button type="button" data-picker-toggle-recommended hidden>Select recommended site</button>` +

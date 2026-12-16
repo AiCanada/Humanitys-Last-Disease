@@ -673,8 +673,8 @@ _PAGE_SCRIPT = """
   }
   var generationsPerStructure = form.querySelector('input[name="generations_per_structure"]');
   if (generationsPerStructure) {
-    // Each card displays the same setting. Only the first field has a name
-    // so the form still posts exactly one value, even in the comparison grid.
+    // Each selected structure is generated this many times. The cards show the
+    // same count, and only the first field is posted.
     var countFields = form.querySelectorAll("[data-generation-count]");
     function syncGenerationCount(source) {
       countFields.forEach(function (input) {
@@ -1729,8 +1729,11 @@ class OptionPanel:
     #: client that keeps sending the same refused value would otherwise loop forever.
     MAX_REFUSED = 20
 
-    def __init__(self, exchange: Exchange | None = None) -> None:
+    def __init__(
+        self, exchange: Exchange | None = None, *, opener: Callable[[str], None] | None = None,
+    ) -> None:
         self._exchange = exchange
+        self._opener = opener
         self._session: BrowserSession | None = None
         self._key_store_error = ""
         #: Answers given in this pass, one per page shown.
@@ -2334,7 +2337,7 @@ class OptionPanel:
         token = secrets.token_hex(12) if preview is not None else ""
         if preview is not None and self._exchange is None:
             if self._session is None:
-                self._session = BrowserSession()
+                self._session = self._new_session()
                 self._flush_structures()
             self._session.set_hotspot_preview(preview, token, manual_hotspots=hotspots or None)
         if preview is not None:
@@ -2482,9 +2485,15 @@ class OptionPanel:
         if self._exchange is not None:
             return self._exchange(html)
         if self._session is None:
-            self._session = BrowserSession()
+            self._session = self._new_session()
             self._flush_structures()
         return self._session.exchange(html, step=index, confirmation_nonce=confirmation_nonce)
+
+    def _new_session(self) -> BrowserSession:
+        """A panel session. An opener replaces the separate browser window."""
+        if self._opener is None:
+            return BrowserSession()
+        return BrowserSession(self._opener)
 
     def close(self) -> None:
         """Release the browser step that is waiting for the next page."""
@@ -2525,7 +2534,7 @@ class OptionPanel:
     def note_validation_runs(self, directories: Sequence[Path], *, open_panel: bool = False) -> None:
         """Attach finished run directories to the results page."""
         if open_panel and self._session is None:
-            self._session = BrowserSession()
+            self._session = self._new_session()
         if self._session is not None:
             self._session.note_validation_runs(directories, standalone=open_panel)
 
@@ -4715,8 +4724,9 @@ def render_inference(
         "and starts them on the selected machines."
     )
     count_help = (
-        "The count fields are linked. Editing one updates all structures. "
-        if count > 1 else ""
+        f"Each of the {count} selected structures is generated this many times. "
+        "Editing one count updates the others. "
+        if count > 1 else "The selected structure is generated this many times. "
     ) + "Enter 0 to keep the downloads without starting inference."
     note = (
         f"Modified Low Toxic loads {_esc(modified)}."
@@ -4840,7 +4850,10 @@ def _render_structure_count(index: int, total: int, value: int, *, numbered: boo
     submit = ' name="generations_per_structure"' if index == 0 else " disabled"
     label = f"Structure {index + 1} · " if numbered else ""
     heading = "" if numbered else f" structure-title-{index + 1}"
-    note = f"Linked across all {total} structures. 0 skips all." if total > 1 else "0 skips inference."
+    note = (
+        f"Each of the {total} selected structures is generated this many times. 0 skips all."
+        if total > 1 else "This structure is generated this many times. 0 skips inference."
+    )
     return f'''<div class="structure-count">
 <label id="{field}-label" for="{field}">{label}Generations per structure</label>
 <input type="text" id="{field}"{submit} data-generation-count inputmode="numeric" pattern="[0-9]+"

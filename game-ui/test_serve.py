@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import tempfile
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -14,6 +16,7 @@ from urllib.request import Request, urlopen
 
 from library import RECORD_LIMIT
 from serve import AI_SYSTEM_MESSAGE, STRUCTURE_EVIDENCE_SYSTEM, GameServer
+from workflow import WorkflowError
 
 from rfproteina.disease.key_store import (
     KeySlot,
@@ -536,6 +539,112 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(started.call_args.kwargs["model"], "modified")
         self.assertEqual(started.call_args.kwargs["generations"], 1)
         self.assertEqual(started.call_args.kwargs["modified_ckpt"], ckpt.resolve())
+
+    def test_disease_page_opens_the_panel_workflow(self) -> None:
+        with urlopen(self.server.origin + "/", timeout=4) as reply:
+            page = reply.read().decode()
+        self.assertIn("Open disease workflow", page)
+        self.assertIn("disease or biological condition", page)
+        self.assertIn("Life Extensions/Longevity Search", page)
+        self.assertIn("mechanism of action", page)
+        self.assertIn('id="workflow-frame"', page)
+        self.server.workflow.open = lambda: {"running": True, "ready": True, "url": "http://127.0.0.1:9/"}
+        self.server.workflow.stop = lambda: {"running": False, "ready": False, "url": ""}
+        status, opened = self.request("/api/workflow", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(opened["url"], "http://127.0.0.1:9/")
+        self.assertEqual(self.request("/api/workflow/stop", {})[1]["running"], False)
+        self.assertEqual(self.request("/api/workflow", {}, origin="http://127.0.0.1:9")[0], 403)
+
+        def unavailable() -> dict:
+            raise WorkflowError("The disease workflow did not open.")
+
+        self.server.workflow.open = unavailable
+        status, refused = self.request("/api/workflow", {})
+        self.assertEqual(status, 503)
+        self.assertEqual(refused["error"], "The disease workflow did not open.")
+        self.assertNotIn("\\", refused["error"])
+
+    def test_disease_workflow_is_shown_through_this_server(self) -> None:
+        class Panel(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                path = self.path.split("?", 1)[0]
+                if path == "/":
+                    self.send_response(303)
+                    self.send_header("Location", "/step/0")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = (
+                    b'<form method="post" action="/"></form>'
+                    b'<script>window.location.replace("/step/" + next);'
+                    b'readPollJSON("/progress", poll.controller);</script>'
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                posted = self.rfile.read(length)
+                self.server.posted = (self.path, posted)
+                self.send_response(303)
+                self.send_header("Location", "http://127.0.0.1:%s/step/1" % self.server.server_address[1])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        panel = ThreadingHTTPServer(("127.0.0.1", 0), Panel)
+        panel.posted = None
+        thread = threading.Thread(target=panel.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(panel.server_close)
+        self.addCleanup(panel.shutdown)
+        self.server.workflow.upstream = lambda: ("127.0.0.1", panel.server_address[1])
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/workflow/live/?open=1")
+        opened = connection.getresponse()
+        self.assertEqual(opened.status, 303)
+        self.assertEqual(opened.getheader("Location"), "/workflow/live/step/0")
+        self.assertIsNone(opened.getheader("Content-Security-Policy"))
+        opened.read()
+        connection.request("GET", "/workflow/live/step/0")
+        page = connection.getresponse()
+        body = page.read()
+        self.assertEqual(page.status, 200)
+        self.assertIn(b'action="/workflow/live/"', body)
+        self.assertIn(b'replace("/workflow/live/step/" + next)', body)
+        self.assertIn(b'"/workflow/live/progress"', body)
+        self.assertNotIn(str(panel.server_address[1]).encode(), body)
+        self.assertIsNone(page.getheader("Content-Security-Policy"))
+        connection.request(
+            "POST",
+            "/workflow/live/",
+            b"disease=a",
+            {"Content-Type": "application/x-www-form-urlencoded", "Origin": self.server.origin, "Content-Length": "9"},
+        )
+        posted = connection.getresponse()
+        posted.read()
+        self.assertEqual(posted.status, 303)
+        self.assertEqual(posted.getheader("Location"), "/workflow/live/step/1")
+        self.assertEqual(panel.posted, ("/", b"disease=a"))
+        connection.request("POST", "/workflow/live/", b"disease=a", {"Content-Length": "9", "Origin": "http://127.0.0.1:9"})
+        blocked = connection.getresponse()
+        blocked.read()
+        self.assertEqual(blocked.status, 403)
+        self.server.workflow.upstream = lambda: None
+        connection.request("GET", "/workflow/live/")
+        closed = connection.getresponse()
+        closed_body = closed.read()
+        self.assertEqual(closed.status, 503)
+        self.assertIn(b"The disease workflow is not open.", closed_body)
+        self.assertNotIn(b"\\", closed_body)
 
 
 if __name__ == "__main__":

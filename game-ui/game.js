@@ -22,6 +22,8 @@
   let menuOrigin = null;
   const panelBack = element("panel-back");
   const panelForward = element("panel-forward");
+  const desktop = matchMedia("(pointer: fine), (min-width: 791px)");
+  const windows = setupWindows();
   let lastStep = 0;
   const session = crypto.randomUUID();
 
@@ -67,13 +69,13 @@
     railToggle.title = label;
   }
 
-  function openPanel(tab, { focus = false, jump = "", push = true, top = false } = {}) {
+  function openPanel(tab, { focus = false, jump = "", push = true, top = false, revealTab = true } = {}) {
     const id = tab.getAttribute("aria-controls");
     restoreSection();
     // Dedicated tabs can reveal or hide actions while Home is out of view.
     if (tab === tabs[0] && activeTab !== tab && (optionPage.value || optionSearch.value)) renderOptions();
     if (push) remember(id);
-    scrollPositions.set(activeTab, panelScroll.scrollTop);
+    if (!panel.inert) scrollPositions.set(activeTab, panelScroll.scrollTop);
     activeTab.setAttribute("aria-selected", "false");
     activeTab.tabIndex = -1;
     element(activeTab.getAttribute("aria-controls")).hidden = true;
@@ -81,13 +83,16 @@
     tab.setAttribute("aria-selected", "true");
     tab.tabIndex = 0;
     const content = element(id);
+    if (content.parentElement !== panelScroll) moveSection(panelScroll, content);
     content.hidden = false;
     element("panel-title").textContent = tab.dataset.title;
     window.previewArt.drawIcon(element("panel-icon"), tab.dataset.iconName);
     workspace.dataset.panel = "open";
+    panel.hidden = false;
     panel.inert = false;
+    windows.show(tab);
     panelScroll.scrollTop = top || jump ? 0 : scrollPositions.get(tab) || 0;
-    tab.scrollIntoView({ block: "nearest" });
+    if (revealTab) tab.scrollIntoView({ block: "nearest" });
     activate(content, focus, jump);
   }
 
@@ -155,6 +160,8 @@
     }
     if (inlineSection?.id !== id) {
       restoreSection();
+      // Home borrows this window's actual controls, including its selected files.
+      windows.minimize(element("tab-" + id));
       inlineSection = element(id);
       inlineSection.setAttribute("role", "region");
       homeMenu.hidden = true;
@@ -248,18 +255,178 @@
 
   function closePanel() {
     restoreSection();
+    scrollPositions.set(activeTab, panelScroll.scrollTop);
     void window.gameRecords.show("home");
     window.gameViewer.editing(false);
     activeTab.focus();
     activeTab.setAttribute("aria-selected", "false");
     workspace.dataset.panel = "closed";
     panel.inert = true;
+    panel.hidden = true;
+    element(activeTab.getAttribute("aria-controls")).hidden = true;
+    windows.collapse();
+  }
+
+  function setupWindows() {
+    const stack = element("window-stack");
+    const maximize = element("maximize-panel");
+    const grip = element("panel-resize");
+    // The Workspace list stays in place while open windows change their stacking order.
+    const entries = new Map();
+    const openTabs = new Set();
+    let drag;
+
+    function makeWindow(tab) {
+      const id = tab.getAttribute("aria-controls");
+      const title = tab.getAttribute("aria-label");
+      const layer = node("div", "", "window-layer");
+      const pick = button("", () => openPanel(tab, {focus: true}), "window-pick");
+      const preview = node("div", "", "window-preview");
+      preview.inert = true;
+      pick.setAttribute("aria-controls", id);
+      const icon = node("canvas", "", "icon");
+      icon.setAttribute("aria-hidden", "true");
+      window.previewArt.drawIcon(icon, tab.dataset.iconName);
+      pick.append(icon, node("span", tab.dataset.title));
+      pick.title = "Bring " + title + " to front";
+      pick.setAttribute("aria-label", pick.title);
+      layer.append(pick, preview);
+      stack.append(layer);
+      return {layer, preview, content: element(id), large: false};
+    }
+
+    function applySize(state, target = panel) {
+      target.style.setProperty("--window-width", state?.width ? state.width + "px" : "");
+      target.style.setProperty("--window-height", state?.height ? state.height + "px" : "");
+    }
+
+    function refresh() {
+      drag = null;
+      const current = !panel.inert && desktop.matches ? entries.get(activeTab) : null;
+      workspace.toggleAttribute("data-windows", desktop.matches);
+      const large = Boolean(current?.large);
+      panel.toggleAttribute("data-maximized", large);
+      maximize.textContent = large ? "❐" : "+";
+      maximize.title = large ? "Restore window size" : "Maximize window";
+      maximize.setAttribute("aria-label", maximize.title);
+      maximize.setAttribute("aria-pressed", String(large));
+      grip.disabled = large;
+      applySize(current);
+
+      stack.hidden = !current || large || openTabs.size < 2;
+      workspace.style.setProperty("--layers", stack.hidden ? 0 : openTabs.size - 1);
+      const order = [...openTabs];
+      for (const tab of tabs) {
+        const open = openTabs.has(tab);
+        const title = tab.getAttribute("aria-label");
+        if (desktop.matches) tab.setAttribute("aria-expanded", String(open));
+        else tab.removeAttribute("aria-expanded");
+        tab.title = open ? "Close " + title + " window" : title;
+        const state = entries.get(tab);
+        if (!state) continue;
+        const {layer, preview, content} = state;
+        layer.hidden = !open || state === current;
+        if (!layer.hidden) {
+          layer.style.setProperty("--level", order.indexOf(tab));
+          applySize(state, layer);
+          if (content.parentElement !== preview) moveSection(preview, content);
+          content.hidden = false;
+          preview.scrollTop = scrollPositions.get(tab) || 0;
+        } else if (content.parentElement === preview) {
+          content.hidden = true;
+          moveSection(panelScroll, content);
+        }
+      }
+    }
+
+    function show(tab) {
+      if (desktop.matches) {
+        if (!entries.has(tab)) entries.set(tab, makeWindow(tab));
+        openTabs.delete(tab);
+        openTabs.add(tab);
+      }
+      refresh();
+    }
+
+    function collapse() {
+      openTabs.clear();
+      refresh();
+    }
+
+    function minimize(tab) {
+      if (!openTabs.delete(tab)) return;
+      // Closing a background window must not navigate or disturb the front window.
+      if (tab !== activeTab) return refresh();
+      const next = [...openTabs].at(-1);
+      if (next) openPanel(next, {revealTab: false});
+      else closePanel();
+    }
+
+    function close() {
+      if (!desktop.matches) return closePanel();
+      const state = entries.get(activeTab);
+      state.layer.remove();
+      entries.delete(activeTab);
+      minimize(activeTab);
+    }
+
+    function toggleSize() {
+      const state = entries.get(activeTab);
+      if (!state) return;
+      state.large = !state.large;
+      refresh();
+    }
+    maximize.onclick = toggleSize;
+    element("minimize-panel").onclick = () => minimize(activeTab);
+    function size(width, height) {
+      const state = entries.get(activeTab);
+      if (!state || state.large) return;
+      state.width = Math.max(272, Math.round(width));
+      state.height = Math.max(180, Math.round(height));
+      applySize(state);
+    }
+    grip.onpointerdown = event => {
+      if (event.button !== 0 || drag) return;
+      grip.setPointerCapture(event.pointerId);
+      drag = {id: event.pointerId, x: event.clientX, y: event.clientY, w: panel.offsetWidth, h: panel.offsetHeight};
+    };
+    grip.onpointermove = event => {
+      if (drag?.id === event.pointerId) size(drag.w + drag.x - event.clientX, drag.h + event.clientY - drag.y);
+    };
+    grip.onlostpointercapture = () => { drag = null; };
+    function resetSize() {
+      const state = entries.get(activeTab);
+      if (!state) return;
+      delete state.width;
+      delete state.height;
+      applySize(state);
+    }
+    grip.onkeydown = event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        return resetSize();
+      }
+      const delta = {ArrowLeft: [24, 0], ArrowRight: [-24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24]}[event.key];
+      if (!Array.isArray(delta)) return;
+      event.preventDefault();
+      size(panel.offsetWidth + delta[0], panel.offsetHeight + delta[1]);
+    };
+    grip.ondblclick = resetSize;
+    desktop.addEventListener("change", () => {
+      if (!desktop.matches || panel.inert) collapse();
+      else show(activeTab);
+    });
+    function toggle(tab) {
+      if (openTabs.has(tab)) minimize(tab);
+      else openPanel(tab);
+    }
+    return {show, minimize, collapse, close, toggle, toggleSize, maximized: () => !!entries.get(activeTab)?.large};
   }
 
   setRail(!compact.matches);
   compact.addEventListener("change", (event) => setRail(!event.matches));
   railToggle.addEventListener("click", () => setRail(workspace.dataset.rail === "compact"));
-  element("close-panel").addEventListener("click", closePanel);
+  element("close-panel").addEventListener("click", windows.close);
   function setExpanded(expanded) {
     expandPanel.setAttribute("aria-pressed", String(expanded));
     expandPanel.title = expanded ? "Shrink panel" : "Expand panel";
@@ -269,8 +436,8 @@
   expandPanel.addEventListener("click", () => setExpanded(!workspace.classList.contains("expanded")));
   for (const tab of tabs) {
     tab.addEventListener("click", () => {
-      openPanel(tab);
-      if (compact.matches) setRail(false);
+      windows.toggle(tab);
+      if (compact.matches && !desktop.matches) setRail(false);
     });
   }
   workspace.addEventListener("click", (event) => {
@@ -359,6 +526,7 @@
     ["Saved results", "Longevity / Anti-aging", "longevity", "", "aging antiaging citations studies bibliography library structures"],
     ["Saved results", "Generation results", "results", "", "binder filter saved runs history kind", "runs"],
     ["Saved results", "PDF report", "pdf", "", "create export print maker benchmarks review classic layout"],
+    ["Library", "Disease workflow", "disease", "workflow-open", "condition catalog longevity pathway mechanism generation PDB CIF structure IDs"],
     ["Library", "Disease archive", "disease", "disease-search", "search target condition", "diseases"],
     ["Library", "Saved structures", "structures", "structure-search", "search library directory PDB CIF mmCIF", "structures"],
     ["Library", "Open local files", "structures", "structure-file", "multiple import PDB CIF mmCIF", "", "import"],
@@ -606,7 +774,8 @@
     } else if (event.key === "Escape" && workspace.dataset.panel === "open") {
       if (event.target.type === "search" && event.target.value) return;
       event.preventDefault();
-      if (inlineSection) returnToMenu();
+      if (desktop.matches && windows.maximized()) windows.toggleSize();
+      else if (inlineSection) returnToMenu();
       else closePanel();
     }
   });
@@ -792,6 +961,66 @@
     const source = fields.join(" ").toLowerCase();
     return query.trim().toLowerCase().split(/\s+/).every((term) => source.includes(term));
   }
+
+  const workflowFrame = element("workflow-frame");
+  const workflowClose = element("workflow-close");
+  let workflowWatch = 0;
+
+  function showWorkflow(status) {
+    const page = typeof status.url === "string" && status.url.startsWith("/workflow/live/") ? status.url : "";
+    if (!page) {
+      feedback("workflow-status", "The disease workflow could not be shown in this page. Restart the game UI from its desktop icon, then open it again.", true);
+      return;
+    }
+    workflowFrame.src = page + (page.includes("?") ? "&" : "?") + "open=" + Date.now();
+    workflowFrame.hidden = false;
+    workflowClose.hidden = false;
+    feedback("workflow-status", "The disease workflow is open. Continue through pathway search, mechanism of action, and generation.");
+    clearInterval(workflowWatch);
+    workflowWatch = setInterval(async () => {
+      try {
+        const current = await request("/api/workflow");
+        if (!current.running) {
+          workflowFrame.hidden = true;
+          workflowFrame.removeAttribute("src");
+          workflowClose.hidden = true;
+          feedback("workflow-status", "The disease workflow has closed.");
+          clearInterval(workflowWatch);
+        }
+      } catch {
+        // Leave the open panel in place when a status check fails.
+      }
+    }, 3000);
+  }
+
+  element("workflow-open").addEventListener("click", async () => {
+    const button = element("workflow-open");
+    button.disabled = true;
+    feedback("workflow-status", "Opening the disease workflow…");
+    try {
+      showWorkflow(await request("/api/workflow", { body: {} }));
+    } catch (error) {
+      feedback("workflow-status", error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  workflowClose.addEventListener("click", async () => {
+    workflowClose.disabled = true;
+    try {
+      await request("/api/workflow/stop", { body: {} });
+      clearInterval(workflowWatch);
+      workflowFrame.hidden = true;
+      workflowFrame.removeAttribute("src");
+      workflowClose.hidden = true;
+      feedback("workflow-status", "The disease workflow is closed.");
+    } catch (error) {
+      feedback("workflow-status", error.message, true);
+    } finally {
+      workflowClose.disabled = false;
+    }
+  });
 
   function renderDiseases() {
     if (!library) return;
