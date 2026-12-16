@@ -576,6 +576,14 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
                 assert f'class="atom-{axis}" type="text" inputmode="decimal"' in pane
             for label in ("Move atom", "Undo", "Redo", "Discard edits", "Download edited structure"):
                 assert f"disabled>{label}</button>" in pane
+            if 'id="atom-disease"' in pane:
+                assert "Sequence edited structure with Proteina" not in pane
+            else:
+                assert "disabled>Sequence edited structure with Proteina</button>" in pane
+                assert "Optional refold after the sequence" in pane
+                assert "Prepare an AlphaFold 3 request" in pane
+                assert "Prepare a local refold request" in pane
+                assert "Read designed sequence" in pane
     assert "127.0.0.1:4187" not in section
     assert '<option value="secondary">Protein secondary structure</option>' in section
     assert 'id="atom-color-mode"' in section
@@ -789,3 +797,94 @@ def test_browser_chooses_screens_only_for_finished_runs_with_samples(tmp_path, m
     assert events == [("trace", empty), ("choose", ready), ("screen", ready), ("trace", ready)]
     assert validation_runs == [ready]
     assert any("Screening skipped for 3EGF" in line for line in lines)
+
+
+def _coordinate_cif() -> str:
+    lines = [
+        "data_fixture",
+        "loop_",
+        "_atom_site.group_PDB",
+        "_atom_site.id",
+        "_atom_site.label_atom_id",
+        "_atom_site.label_comp_id",
+        "_atom_site.label_asym_id",
+        "_atom_site.label_entity_id",
+        "_atom_site.label_seq_id",
+        "_atom_site.auth_asym_id",
+        "_atom_site.Cartn_x",
+        "_atom_site.Cartn_y",
+        "_atom_site.Cartn_z",
+    ]
+    serial = 1
+    for asym, count in (("A", 2), ("B", 2)):
+        for seq in range(1, count + 1):
+            for atom in ("N", "CA", "C", "O"):
+                lines.append(
+                    f"ATOM {serial} {atom} ALA {asym} 1 {seq} {asym} {float(serial):.3f} 0.000 0.000"
+                )
+                serial += 1
+    return "\n".join(lines) + "\n"
+
+
+def test_an_edited_complex_prepares_a_proteina_sequence_without_starting_it(tmp_path: Path) -> None:
+    source = tmp_path / "complex.cif"
+    source.write_text(_coordinate_cif(), encoding="utf-8")
+    session = BrowserSession(opener=lambda _url: None)
+    session.note_structures([StructureTrio("test", "", source, ("B",), source, ("B",), ("A",))])
+    token = _catalog(session.done_page())[0]["complex_token"]
+    session._ensure()
+    try:
+        assert session._server is not None
+        url = f"http://127.0.0.1:{session._server.server_address[1]}/structure/sequence/{token}"
+        body = json.dumps({
+            "edits": [{"row": 0, "original": [1.0, 0.0, 0.0], "x": 2.0, "y": 0.0, "z": 0.0}],
+            "refold": ["af3"],
+        }).encode()
+        request = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.headers.get_content_type() == "text/plain"
+            sentence = response.read().decode()
+        assert "ready for chain A" in sentence
+        assert "generation=inverse_folding" in sentence
+        assert "Proteina was not started" in sentence
+        assert "AlphaFold 3" in sentence
+        assert "not started" in sentence
+        assert "Users" not in sentence and "\\" not in sentence
+        folder = source.parent / "edited-inverse-fold"
+        text = (folder / "inverse_folding.yaml").read_text(encoding="utf-8")
+        assert "C_CRDGRP" in text and "C_SEQ" in text
+        assert "generation=inverse_folding" in (folder / "command.txt").read_text(encoding="utf-8")
+        waiting = urllib.request.Request(
+            url, json.dumps({"action": "read"}).encode(), {"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(waiting, timeout=5) as response:
+            assert "No designed sequence yet" in response.read().decode()
+        generated = folder / "run" / "inference_samples" / "binder_0" / "binder_0_generated.cif"
+        generated.parent.mkdir(parents=True)
+        generated.write_text(
+            "data_gen\n"
+            "_entity_poly.entity_id A\n"
+            "_entity_poly.type polypeptide(L)\n"
+            "_entity_poly.pdbx_strand_id A\n"
+            "_entity_poly.pdbx_seq_one_letter_code_can ACDE\n",
+            encoding="utf-8",
+        )
+        found = urllib.request.Request(
+            url, json.dumps({"action": "read"}).encode(), {"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(found, timeout=5) as response:
+            read = response.read().decode()
+        assert "Designed sequence for chain A" in read and "ACDE" in read
+        fasta = (folder / "refold" / "edited.fasta").read_text(encoding="utf-8")
+        assert "ACDE" in fasta and "design" in fasta
+        refused = urllib.request.Request(
+            url,
+            json.dumps({"edits": [{"row": 0, "original": [1.0, 0.0, 0.0], "x": 2.0, "y": 0.0, "z": 0.0}], "refold": ["nope"]}).encode(),
+            {"Content-Type": "application/json"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            urllib.request.urlopen(refused, timeout=5)
+        assert rejected.value.code == 422
+    finally:
+        session.mark_sent()
+        session.close()

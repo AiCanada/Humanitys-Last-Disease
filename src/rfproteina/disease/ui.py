@@ -35,7 +35,7 @@ from urllib.parse import parse_qs, urlencode
 
 from rfproteina.disease import ui_toxscan
 from rfproteina.disease.archive import generation_archive_root
-from rfproteina.disease.design_spec import cif_text
+from rfproteina.disease.design_spec import cif_text, prepare_edited_inverse_fold, read_edited_sequence
 from rfproteina.disease.dispatch import is_local_host
 from rfproteina.disease.dynamics import ANALYST_LABEL
 from rfproteina.disease.dynamics import TASK_MODES as DYNAMICS_TASK_MODES
@@ -3238,6 +3238,49 @@ class BrowserSession:
         with self._lock:
             return attachment if not self._shutdown and generation == self._structure_generation else None
 
+    def prepare_edited_sequence(self, token: str, payload: object) -> str:
+        """Write an inverse-folding input for one edited complex. Do not start it.
+
+        The sequence is what Proteina would design for the binder chain. A refold
+        named in the same request is recorded and left unstarted, because it needs
+        that sequence and this page does not run either model.
+        """
+        if not isinstance(payload, dict) or set(payload) - {"edits", "refold", "action"}:
+            raise ValueError("Expected atom edits and an optional refold list.")
+        action = payload.get("action", "prepare")
+        if action not in {"prepare", "read"}:
+            raise ValueError("Expected atom edits and an optional refold list.")
+        if action == "prepare" and "edits" not in payload:
+            raise ValueError("Expected atom edits and an optional refold list.")
+        refold = payload.get("refold", [])
+        if not isinstance(refold, list) or any(type(item) is not str for item in refold):
+            raise ValueError("Expected atom edits and an optional refold list.")
+        with self._lock:
+            if self._shutdown or token not in self._files:
+                raise LookupError(token)
+            source = self._files[token]
+            options = {
+                tuple(labels) for item in self._catalog
+                if item.get("complex_token") == token and isinstance(labels := item.get("binder_chains"), list)
+            }
+        if len(options) != 1:
+            raise ValueError("Sequence design starts from the disease-with-binder view.")
+        chains = options.pop()
+        if len(chains) != 1 or type(chains[0]) is not str:
+            raise ValueError("Sequence design needs one binder chain.")
+        destination = source.parent / "edited-inverse-fold"
+        if action == "read":
+            return read_edited_sequence(destination, designed_chain=chains[0], refold=refold)
+        attachment = self.edited_structure(token, {"edits": payload["edits"]})
+        if attachment is None:
+            raise LookupError(token)
+        extension, data = attachment
+        if extension != "cif":
+            raise ValueError("Proteina inverse folding reads mmCIF. This source is PDB.")
+        return prepare_edited_inverse_fold(
+            data, destination, designed_chain=chains[0], refold=refold,
+        )
+
     def token_for_text(self, text: str) -> str | None:
         """A token serving ``text`` straight from memory.
 
@@ -3543,6 +3586,12 @@ class BrowserSession:
                             return
                         self._edit_structure(path.removeprefix("/structure/edit/"), length, binder_only=bool(query))
                         return
+                    if path.startswith("/structure/sequence/"):
+                        if query:
+                            self._refuse(400)
+                            return
+                        self._sequence_structure(path.removeprefix("/structure/sequence/"), length)
+                        return
                     fields = _read_submission(
                         self.rfile,
                         length,
@@ -3594,6 +3643,32 @@ class BrowserSession:
                 content_type = "chemical/x-pdb" if extension == "pdb" else "chemical/x-mmcif"
                 filename = "edited-binder" if binder_only else "edited-structure"
                 self._send(data, content_type, attachment=f"{filename}.{extension}")
+
+            def _sequence_structure(self, token: str, length: int) -> None:
+                if length > MAX_EDIT_BYTES:
+                    self._refuse(413)
+                    return
+                if self.headers.get_content_type() != "application/json":
+                    self._refuse(415)
+                    return
+                raw = self.rfile.read(length)
+                if len(raw) != length:
+                    self._refuse(400)
+                    return
+                try:
+                    payload = json.loads(raw)
+                except (ValueError, RecursionError):
+                    self._refuse(400)
+                    return
+                try:
+                    sentence = session.prepare_edited_sequence(token, payload)
+                except LookupError:
+                    self._missing()
+                    return
+                except ValueError as error:
+                    self._send(str(error).encode("utf-8"), "text/plain; charset=utf-8", status=422)
+                    return
+                self._send(sentence.encode("utf-8"), "text/plain; charset=utf-8")
 
             def log_message(self, format: str, *args: object) -> None:
                 return

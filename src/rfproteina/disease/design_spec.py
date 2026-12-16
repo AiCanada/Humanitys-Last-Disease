@@ -13,6 +13,7 @@ import gzip
 import hashlib
 import io
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -376,6 +377,175 @@ def backbone_spans(source_cif: Path) -> dict[str, tuple[int, int]]:
         ordered = sorted(set(seq_ids))
         spans[asym] = (ordered[0], ordered[-1])
     return spans
+
+
+_REFOLD_LABELS = {"af3": "AlphaFold 3", "local": "a local refold"}
+_EDITED_DIR = "edited-inverse-fold"
+_RUN_DIR = "run"
+
+
+def inverse_folding_command() -> str:
+    """The local inverse-folding command, with names relative to its input folder.
+
+    The working directory is the folder that holds ``inverse_folding.yaml``.
+    Nothing in the command is a path on this machine.
+    """
+    from rfproteina.disease.shards import ORIGINAL_EXPERIMENT
+
+    return " ".join((
+        "rfd4-generate",
+        f"inference_experiment={ORIGINAL_EXPERIMENT}",
+        "inputs=inverse_folding.yaml",
+        f"out_dir={_RUN_DIR}",
+        "+disease.host=local",
+        "generation=inverse_folding",
+        "recycle_strategy=medium/flat",
+        "num_replicates=8",
+        "batch_size=1",
+    ))
+
+
+def prepare_edited_inverse_fold(
+    edited_cif: bytes,
+    destination: Path,
+    *,
+    designed_chain: str,
+    refold: Sequence[str] = (),
+) -> str:
+    """Write an inverse-folding input for an edited structure and say what was not run.
+
+    The edited coordinates are the backbone Proteina would hold fixed. The designed
+    chain's sequence is what that run would redesign. A refold is recorded only when
+    one was asked for, and neither the sequence model nor the refold is started here.
+    The sentence names files, not the directory that holds them.
+    """
+    if any(name not in _REFOLD_LABELS for name in refold):
+        raise ValueError("An optional refold is not one this page prepares.")
+    destination.mkdir(parents=True, exist_ok=True)
+    edited = destination / "edited-structure.cif"
+    edited.write_bytes(edited_cif)
+    try:
+        write_inverse_folding_spec(edited, destination, designed_chain=designed_chain)
+    except ValueError:
+        edited.unlink(missing_ok=True)
+        raise
+    command = inverse_folding_command()
+    (destination / "command.txt").write_text(command + "\n", encoding="utf-8", newline="\n")
+    if refold:
+        _write_refold_request(destination, refold, status="waiting_for_sequence")
+    sentence = (
+        f"Proteina inverse-folding input is ready for chain {designed_chain}. "
+        "That chain keeps this edited backbone and its sequence will be redesigned. "
+        "Every other chain stays fixed. The files are edited-structure.cif and "
+        "inverse_folding.yaml, in edited-inverse-fold next to the structure you edited. "
+        f"Proteina was not started from this page. From that folder, run: {command}"
+    )
+    if refold:
+        names = ", ".join(_REFOLD_LABELS[name] for name in refold)
+        sentence += (
+            f" Optional refold recorded and not started: {names}. "
+            "It applies only after that new sequence exists."
+        )
+    else:
+        sentence += " No optional refold was selected."
+    return sentence
+
+
+def read_edited_sequence(destination: Path, *, designed_chain: str, refold: Sequence[str] = ()) -> str:
+    """Read a finished inverse-folding sequence, and write a refold FASTA if one was asked for.
+
+    The sequence is the polymer sequence in the generated structure, not the
+    sequence the edited coordinates already carried. When that run has not been
+    done, the sentence says so and repeats the command. A refold file is written
+    only once a sequence exists.
+    """
+    if any(name not in _REFOLD_LABELS for name in refold):
+        raise ValueError("An optional refold is not one this page prepares.")
+    spec = destination / "inverse_folding.yaml"
+    if not spec.is_file():
+        raise ValueError("Prepare the Proteina sequence input before reading a designed sequence.")
+    if refold:
+        _write_refold_request(destination, refold, status="waiting_for_sequence")
+    text, sample = _generated_text(destination / _RUN_DIR)
+    if text is None:
+        return (
+            "No designed sequence yet. Proteina has not written a structure in "
+            f"edited-inverse-fold/{_RUN_DIR}. From the edited-inverse-fold folder, run: "
+            f"{inverse_folding_command()}"
+        )
+    from rfproteina.disease.screen import _polymer_sequences
+
+    named = _polymer_sequences(text)
+    sequence = named.get(designed_chain)
+    if not sequence:
+        raise ValueError(f"The generated structure {sample} has no sequence for chain {designed_chain}.")
+    sentence = (
+        f"Designed sequence for chain {designed_chain} from {sample}, "
+        f"{len(sequence)} residues: {sequence}"
+    )
+    stored = _stored_refold(destination)
+    methods = list(refold) or stored
+    if methods:
+        written = _write_refold_fasta(destination, text, designed_chain)
+        _write_refold_request(destination, methods, status="fasta_ready" if written else "waiting_for_sequence")
+        names = ", ".join(_REFOLD_LABELS[name] for name in methods)
+        if written:
+            sentence += (
+                f" Optional refold FASTA written and not started: {names}. "
+                "The request is edited-inverse-fold/refold/edited.fasta."
+            )
+        else:
+            sentence += f" Optional refold recorded and not started: {names}."
+    return sentence
+
+
+def _write_refold_request(destination: Path, refold: Sequence[str], *, status: str) -> None:
+    import json
+
+    (destination / "refold-request.json").write_text(
+        json.dumps({"methods": list(refold), "status": status}, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def _stored_refold(destination: Path) -> list[str]:
+    import json
+
+    path = destination / "refold-request.json"
+    if not path.is_file():
+        return []
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    methods = payload.get("methods") if isinstance(payload, dict) else None
+    if not isinstance(methods, list):
+        return []
+    return [name for name in methods if name in _REFOLD_LABELS]
+
+
+def _generated_text(run_dir: Path) -> tuple[str | None, str]:
+    from rfproteina.disease.screen import _cif_text, _generated_cifs
+
+    found = _generated_cifs(run_dir)
+    if not found:
+        return None, ""
+    text = _cif_text(found[0])
+    return text, found[0].name
+
+
+def _write_refold_fasta(destination: Path, text: str, designed_chain: str) -> bool:
+    from rfproteina.disease.refold_export import design_fasta
+
+    made = design_fasta(text, example_id="edited", chain_of_interest=designed_chain)
+    if isinstance(made, str):
+        return False
+    fasta, _chains, _residues = made
+    folder = destination / "refold"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "edited.fasta").write_text(fasta, encoding="utf-8", newline="\n")
+    return True
 
 
 def write_inverse_folding_spec(

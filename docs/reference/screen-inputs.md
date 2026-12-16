@@ -309,8 +309,18 @@ keeps atom annotations and recorded connections within those chains. Use
 **Download edited structure** in the same pane for the full complex.
 
 **Folding tools for original structures** jumps to the existing controls for the
-saved structures listed on the page. RFD4-Proteina sequence prediction and
-refolding use their own prepared inputs. [Inverse folding](../how-to/partial-diffusion.md#inverse-folding) ·
+saved structures listed on the page. Those controls still read the saved files,
+not the preview.
+
+In the complex view and the binder view, **Sequence edited structure with Proteina**
+writes an inverse-folding input next to the structure, in `edited-inverse-fold`.
+The binder chain keeps those coordinates and its sequence is the part Proteina
+would redesign. Every other chain stays fixed. The page shows the
+`rfd4-generate` command and does not start it. After that run has written a
+structure, **Read designed sequence** shows the new sequence. **Optional refold
+after the sequence** can record an AlphaFold 3 request or a local refold
+request. The FASTA for that request is written only once the new sequence
+exists, and the refold is not started. [Inverse folding](../how-to/partial-diffusion.md#inverse-folding) ·
 [Refolding](../how-to/refolding.md)
 
 ## CellGemma residual gene response

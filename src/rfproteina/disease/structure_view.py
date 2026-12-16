@@ -228,6 +228,17 @@ def _atom_preview(stage_id: str) -> str:
             '\n<button type="button" class="atom-download-binder" disabled>'
             "Download edited binder only</button>"
         )
+    sequence = ""
+    if stage_id in {"atom-complex", "atom-binder"}:
+        sequence = """
+<button type="button" class="atom-sequence" disabled>Sequence edited structure with Proteina</button>
+<fieldset class="atom-refold" hidden>
+<legend>Optional refold after the sequence</legend>
+<label><input class="atom-refold-af3" type="checkbox"> Prepare an AlphaFold 3 request</label>
+<label><input class="atom-refold-local" type="checkbox"> Prepare a local refold request</label>
+<button type="button" class="atom-refold-prepare" disabled>Record selected refold</button>
+<button type="button" class="atom-sequence-read" disabled>Read designed sequence</button>
+</fieldset>"""
     return f"""<details class="atom-preview" hidden>
 <summary aria-describedby="{stage_id}-caption">Edit atom preview <span class="atom-edits"></span></summary>
 <label class="atom-browse">Atom in view
@@ -242,6 +253,7 @@ def _atom_preview(stage_id: str) -> str:
 <button type="button" class="atom-redo" disabled>Redo</button>
 <button type="button" class="atom-discard" disabled>Discard edits</button>
 <button type="button" class="atom-download" disabled>Download edited structure</button>{binder_download}
+{sequence}
 </div>
 <p class="atom-feedback" role="status"></p>
 <p>Download a copy of the full structure before switching designs or models.
@@ -484,6 +496,8 @@ _ATOM_STYLE = """
 .atom-coordinates input { width: 100%; box-sizing: border-box; min-width: 0; font-size: 14px; }
 .atom-preview .atom-tools .atom-apply:enabled { background: #006457; border-color: #006457; color: white; }
 .atom-preview .atom-tools button:disabled { opacity: 0.55; cursor: default; }
+.atom-refold { flex-basis: 100%; margin: 6px 0 0; padding: 8px; border: 1px solid #78b6ae; border-radius: 8px; }
+.atom-refold label { display: block; font-weight: 600; }
 .atom-status, .atom-hover { min-height: 1.2em; margin: 4px 0 0; color: #3d4a57; font-size: 12px; }
 .atom-options { display: flex; align-items: end; flex-wrap: wrap; gap: 10px 20px; margin: 0 0 12px; }
 .atom-sample { display: grid; gap: 5px; min-width: 0; margin: 0; font-weight: 700; }
@@ -814,6 +828,15 @@ _VIEWER_SCRIPT = """
       const disabled = !active() || !scene?.sourceToken || !edits.size || downloading === scene;
       downloadButton.disabled = disabled;
       if (binderDownloadButton) binderDownloadButton.disabled = disabled;
+      const sequenceButton = control("sequence");
+      if (sequenceButton) sequenceButton.disabled = disabled;
+      const refoldButton = control("refold-prepare");
+      const readButton = control("sequence-read");
+      const refoldPane = control("refold");
+      if (refoldButton && refoldPane) {
+        refoldButton.disabled = refoldPane.hidden || !chosenRefold().length || downloading === scene;
+      }
+      if (readButton && refoldPane) readButton.disabled = refoldPane.hidden || downloading === scene;
     }
     function sync(message = "") {
       const atom = pinned();
@@ -843,6 +866,14 @@ _VIEWER_SCRIPT = """
       control("discard").disabled = !undo.length && !redo.length;
       control("feedback").textContent = message;
       updateDownload();
+    }
+    function editRecords() {
+      return Array.from(edits, ([atom, {original, next: [x, y, z]}]) => (
+        {row: atom.serial, original, x, y, z}
+      ));
+    }
+    function chosenRefold() {
+      return ["af3", "local"].filter(key => control("refold-" + key)?.checked);
     }
     function refresh(message) {
       const viewer = viewers[name];
@@ -886,6 +917,14 @@ _VIEWER_SCRIPT = """
       for (const [atom, edit] of edits) [atom.x, atom.y, atom.z] = edit.original;
       edits.clear();
       undo.length = redo.length = 0;
+      const pane = control("refold");
+      if (pane) {
+        pane.hidden = true;
+        for (const key of ["af3", "local"]) {
+          const box = control("refold-" + key);
+          if (box) box.checked = false;
+        }
+      }
     }
     async function download(button, binderOnly = false) {
       if (button.disabled) return;
@@ -893,9 +932,7 @@ _VIEWER_SCRIPT = """
       const part = binderOnly ? "binder" : "structure";
       const query = binderOnly ? "?scope=binder" : "";
       // The text CIF parser uses zero-based source rows even when a pane filters atoms.
-      const changes = Array.from(edits, ([atom, {original, next: [x, y, z]}]) => (
-        {row: atom.serial, original, x, y, z}
-      ));
+      const changes = editRecords();
       const feedback = control("feedback");
       if (changes.some(({row}) => !Number.isSafeInteger(row) || row < 0)) {
         feedback.textContent = "An edited atom could not be mapped to the source structure.";
@@ -960,7 +997,56 @@ _VIEWER_SCRIPT = """
       event.preventDefault();
       apply();
     }));
+    async function sequence(refold, action) {
+      const button = control(action === "read" ? "sequence-read" : refold.length ? "refold-prepare" : "sequence");
+      if (!button || button.disabled) return;
+      const changes = action === "read" ? [] : editRecords();
+      const feedback = control("feedback");
+      if (changes.some(({row}) => !Number.isSafeInteger(row) || row < 0)) {
+        feedback.textContent = "An edited atom could not be mapped to the source structure.";
+        return;
+      }
+      const scene = scenes[name];
+      downloading = scene;
+      updateDownload();
+      feedback.textContent = action === "read"
+        ? "Reading the designed sequence…"
+        : refold.length ? "Recording the optional refold…" : "Preparing the Proteina sequence input…";
+      let message;
+      try {
+        const body = {refold, action};
+        if (action !== "read") body.edits = changes;
+        const response = await fetch("/structure/sequence/" + scene.sourceToken, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(body),
+          redirect: "error"
+        });
+        const reason = (await response.text()).trim();
+        if (!response.ok) {
+          message = reason && reason.length <= 400 ? reason : "Could not prepare the Proteina sequence input.";
+          return;
+        }
+        message = reason;
+        const pane = control("refold");
+        if (pane) pane.hidden = false;
+      } catch {
+        message = "Could not prepare the Proteina sequence input.";
+      } finally {
+        if (downloading === scene) {
+          downloading = undefined;
+          updateDownload();
+          if (active()) feedback.textContent = message;
+        }
+      }
+    }
     control("apply").addEventListener("click", apply);
+    control("sequence")?.addEventListener("click", () => sequence([], "prepare"));
+    control("refold-prepare")?.addEventListener("click", () => sequence(chosenRefold(), "prepare"));
+    control("sequence-read")?.addEventListener("click", () => sequence(chosenRefold(), "read"));
+    for (const key of ["af3", "local"]) {
+      control("refold-" + key)?.addEventListener("change", updateDownload);
+    }
     downloadButton.addEventListener("click", () => download(downloadButton));
     binderDownloadButton?.addEventListener("click", () => download(binderDownloadButton, true));
     control("undo").addEventListener("click", () => replay(undo, redo, "before", "Undid move for"));
