@@ -151,7 +151,7 @@ class Program:
                 # $$ is the shell's id, and exec keeps it, so the first line names the
                 # program's own Linux process. A login shell gives it the same PATH a
                 # terminal would. The script carries no quotes: it crosses wsl.exe.
-                script = "echo CELL-PID $$; export PYTHONUNBUFFERED=1; exec " + self._command
+                script = "echo CELL-PID $$; export PYTHONUNBUFFERED=1 HUMAN_PANEL_CLIENT=cell; exec " + self._command
                 argv = [*self._wsl(), "--cd", self._repo, "-e", "bash", "-lc", script]
             try:
                 proc = subprocess.Popen(

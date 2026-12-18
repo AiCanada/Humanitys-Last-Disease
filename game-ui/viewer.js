@@ -1,4 +1,150 @@
 (() => {
+  // Read-only display groups. Indexed views use the same atom-site rows as the ribbons.
+  const localCodes = new Map([["h", "H"], ["s", "E"], ["c", "C"]]);
+  const protein = new Set("ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL SEC PYL MSE".split(" "));
+
+  // Indexed views use original atom-site row numbers, even on a later frame.
+  // Walk the visible atoms rather than expanding potentially sparse ranges.
+  function assignedRows(atoms, rows) {
+    const ranges = [], assigned = new Map();
+    if (!Array.isArray(rows)) return assigned;
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length !== 5) continue;
+      const [anchor, modelId, chain, number, spans] = row;
+      if (!Number.isSafeInteger(anchor) || typeof modelId !== "string" || typeof chain !== "string" ||
+          !Number.isSafeInteger(number) || !Array.isArray(spans) || !spans.length || spans.length % 2 ||
+          !spans.every((n, i) => Number.isSafeInteger(n) && n >= 0 &&
+            (i === 0 || (i % 2 ? n >= spans[i - 1] : n > spans[i - 1])))) continue;
+      const residue = {modelId, chain, number, insertion: "", order: ranges.length};
+      for (let i = 0; i < spans.length; i += 2) ranges.push({start: spans[i], end: spans[i + 1], residue});
+    }
+    ranges.sort((a, b) => a.start - b.start);
+    if (!ranges.length || ranges.some((r, i) => i && r.start <= ranges[i - 1].end)) return assigned;
+    const sorted = atoms.filter(a => Number.isSafeInteger(a.serial)).sort((a, b) => a.serial - b.serial);
+    let i = 0;
+    for (const atom of sorted) {
+      while (i < ranges.length && atom.serial > ranges[i].end) i++;
+      if (i === ranges.length) break;
+      const {start, residue} = ranges[i];
+      if (atom.serial >= start && (!atom.lchain || atom.lchain === residue.chain)) assigned.set(atom, residue);
+    }
+    return assigned;
+  }
+
+  function adjacent(left, right) {
+    if (left.modelId !== right.modelId || left.chain !== right.chain) return false;
+    if (left.number + 1 === right.number) return !right.insertion;
+    if (left.number !== right.number || !/^[A-Z]$/.test(right.insertion)) return false;
+    return left.insertion ? right.insertion.charCodeAt(0) === left.insertion.charCodeAt(0) + 1 : right.insertion === "A";
+  }
+
+  function residueNumber(value) {
+    // Local CIF label identifiers may be strings. Never coerce missing markers to zero.
+    if (typeof value === "string" && /^[+-]?\d+$/.test(value.trim())) value = Number(value);
+    return Number.isSafeInteger(value) ? value : null;
+  }
+
+  function buildMarkGroups(atoms, data, secondary) {
+    const byAtom = new Map(), segments = [], groups = new Map(), local = new Map();
+    const assigned = data == null ? null : assignedRows(atoms, data.secondary_residues);
+    for (const atom of atoms) {
+      if (byAtom.has(atom)) continue;
+      let residue = assigned?.get(atom) ?? null;
+      const chain = residue?.chain ?? String((assigned && atom.lchain) || atom.chain || "").trim();
+      let code = residue && secondary?.get(atom)?.code;
+      const number = residueNumber(atom.resi);
+      if (!residue && number !== null) {
+        const modelId = String(atom.model ?? "");
+        const insertion = String(atom.icode ?? "").trim().replace(/^[.?]$/, "");
+        const key = JSON.stringify([modelId, chain, number, insertion, atom.resn, !!atom.hetflag]);
+        if (!local.has(key)) local.set(key, {modelId, chain, number, insertion, order: local.size});
+        residue = local.get(key);
+        // Only direct file views use 3Dmol's own labels. A missing assignment
+        // in an indexed view must stay missing, even if 3Dmol defaults to coil.
+        if (!assigned && !atom.hetflag && protein.has(atom.resn)) code = localCodes.get(atom.ss);
+      }
+      byAtom.set(atom, {chain, residue, segment: null});
+      if (!residue || !["H", "E", "C"].includes(code)) continue;
+      if (!groups.has(residue)) groups.set(residue, {residue, code, atoms: []});
+      const group = groups.get(residue);
+      if (code !== group.code) group.code = null;
+      group.atoms.push(atom);
+    }
+
+    let previous, segment;
+    for (const group of [...groups.values()].sort((a, b) => a.residue.order - b.residue.order)) {
+      const {residue, code, atoms: members} = group;
+      if (!code) continue;
+      if (!previous || previous.code !== code || !adjacent(previous.residue, residue) ||
+          previous.atoms.some(a => a.ssend) || members.some(a => a.ssbegin)) {
+        segment = {code, chain: residue.chain, start: residue.number, end: residue.number, atoms: []};
+        segments.push(segment);
+      }
+      segment.end = residue.number;
+      for (const atom of members) {
+        segment.atoms.push(atom);
+        byAtom.get(atom).segment = segment;
+      }
+      previous = group;
+    }
+    return {segments, byAtom};
+  }
+
+  function elementOf(atom) {
+    return String(atom.elem || "").trim().toUpperCase();
+  }
+
+  function residueLabel(residue) {
+    return String(residue.number) + residue.insertion;
+  }
+
+  function selectMarks(index, selected, {whole, limit, element, chain, names, first, last, rules = {}}) {
+    const groups = new Map();
+    if (whole) groups.set(null, {limit, element, matches: []});
+    else for (const segment of selected) {
+      const rule = rules[segment.code];
+      groups.set(segment, {limit: rule?.limit ?? limit, element: rule?.element ?? element, matches: []});
+    }
+    for (const [atom, info] of index.byAtom) {
+      const group = groups.get(whole ? null : info.segment);
+      if (!group || (group.limit && group.matches.length >= group.limit)) continue;
+      if (group.element && elementOf(atom) !== group.element) continue;
+      if (chain && info.chain !== chain) continue;
+      if (names.size && !names.has(String(atom.atom || "").trim().toUpperCase())) continue;
+      if (first !== null && (!info.residue || info.residue.number < first)) continue;
+      if (last !== null && (!info.residue || info.residue.number > last)) continue;
+      group.matches.push(atom);
+    }
+    const atoms = new Set(), segments = new Set(), residues = new Set(), chains = new Set(), elements = new Set();
+    const included = {H: 0, E: 0, C: 0};
+    const perSegment = new Map();
+    let skipped = 0;
+    for (const [segment, group] of groups) {
+      const cap = segment && rules[segment.code]?.maxGroups;
+      if (cap && included[segment.code] >= cap) continue;
+      if (group.limit && group.matches.length < group.limit) { skipped++; continue; }
+      if (!group.matches.length) continue;
+      if (segment) {
+        included[segment.code]++;
+        perSegment.set(segment, group.matches.length);
+      }
+      for (const atom of group.matches) {
+        const info = index.byAtom.get(atom);
+        atoms.add(atom);
+        if (info.segment) segments.add(info.segment);
+        if (info.residue) residues.add(info.residue);
+        if (info.chain) chains.add(info.chain);
+        if (elementOf(atom)) elements.add(elementOf(atom));
+      }
+    }
+    return {atoms, skipped, included, perSegment, counts: [segments.size, residues.size, chains.size, elements.size]};
+  }
+
+  if (typeof document === "undefined") {
+    module.exports = {build: buildMarkGroups, selectMarks};
+    return;
+  }
+
   const stage = document.getElementById("stage");
   const scene = stage.closest(".scene");
   const workspace = scene.parentElement;
@@ -27,10 +173,22 @@
   const secondary = window.rfSecondaryStructure;
   const movie = window.gameMovie;
   const picking = el("pick-enable");
+  const pickMode = el("mark-pick");
+  const batch = el("mark-batch");
+  const whole = el("mark-model");
+  const kinds = [...el("mark-kinds").querySelectorAll("input")];
+  const segmentNames = { H: "Helix", E: "Sheet strand", C: "Coil" };
+  const ruleControls = new Map();
+  const previewButton = el("mark-3d");
+  const markPageSize = 40;
   const frameIndex = el("frame-index");
   const framePlay = el("frame-play");
   const frameRate = el("frame-rate");
   const frameSelect = el("frame-select");
+  const frameStart = el("frame-start");
+  const frameEnd = el("frame-end");
+  const rangeReset = el("frame-range-reset");
+  const rangeStatus = el("frame-range-status");
   const modelSelect = el("viewer-model");
   const frameLoop = el("frame-loop");
   const layers = el("display-layers");
@@ -69,10 +227,17 @@
   let ribbons;
   let frameIds = [];
   let currentFrame = 0;
+  let playRange = null;
   let playTimer;
   let capture;
   let marks = [];
   let undo = [];
+  let redo = [];
+  let markPage = 0;
+  let markIndex;
+  let previewAtoms = new Set();
+  let previewTimer;
+  const segmentChecks = new Map();
   let inEditor = false;
   let loading = true;
   let savingImage = false;
@@ -90,6 +255,7 @@
     loading = value;
     movie.setLoading(value);
     updateSnapshots();
+    updateMarkControls();
   }
 
   async function downloadImage() {
@@ -100,6 +266,7 @@
     snapshotStatus.dataset.error = "false";
     snapshotStatus.textContent = "Preparing PNG…";
     try {
+      if (previewButton.ariaPressed === "true") setPreview(false);
       const source = host.querySelector("canvas");
       if (!source?.width || !source.height) throw new Error("No view");
       // 3Dmol may composite onto a 2D display canvas from a separate WebGL surface.
@@ -138,12 +305,11 @@
     const live = Boolean(activeModel);
     const locked = !live || movie.recording;
     updateSnapshots();
+    updateMarkControls();
     for (const button of [spin, zoomIn, zoomOut, reset, style, speed, autoSpin, resetButton, picking,
       angle, el("dynamic-spin"), movieMode, el("mark-color"), el("dynamic-reset"), layers, ribbonColors]) button.disabled = locked;
     autoSpin.checked = el("dynamic-spin").checked = live && spinning;
-    for (const control of [frameIndex, framePlay, frameRate, frameLoop, frameSelect, modelSelect, el("frame-prev"), el("frame-next")]) {
-      control.disabled = locked || frameIds.length < 2;
-    }
+    updateFrameControls();
     host.inert = movie.recording;
     stage.dataset.mode = live ? "live" : "still";
     if (live) stage.tabIndex = 0;
@@ -156,6 +322,7 @@
     status.dataset.rotation = live && spinning ? "moving" : "paused";
     status.lastElementChild.textContent = live ? (spinning ? "Auto-rotating" : "Rotation paused") : "Static view";
     hint.textContent = !live ? "Interactive viewer unavailable" : movie.recording ? "Recording MP4"
+      : picking.checked && pickMode.value === "segment" ? "Click an atom to select its segment"
       : picking.checked ? "Select an atom to toggle its highlight"
         : coarsePointer.matches ? "Drag to rotate · Pinch to zoom" : "Drag to rotate · Scroll to zoom · Arrow keys to rotate";
     displayStatus.textContent = live ? "" : "3D controls require WebGL. Showing the static cage.";
@@ -212,13 +379,18 @@
     el("atomic-legend").hidden = !ribbons;
     fitPadding = ribbons || mode === "cartoon" || mode === "space" ? 3.5 : 0.7;
     el("atomic-legend").dataset.palette = ribbonColors.value;
-    model.setClickable({}, picking.checked, toggleMark);
+    model.setClickable({}, picking.checked, pickMark);
     if (marks.length) {
       const highlighted = new Set(marks);
       model.setStyle({ predicate: atom => highlighted.has(atom) },
         { sphere: { color: el("mark-color").value, radius: 0.62 } }, true);
     }
-    const display = style.querySelector(`[value="${mode}"]`).textContent;
+    if (inEditor && !movie.recording && previewButton.ariaPressed === "true") {
+      model.setStyle({ predicate: atom => previewAtoms.has(atom) },
+        { sphere: { color: "#56d7ff", radius: 0.58 } }, true);
+    }
+    const option = style.querySelector(`[value="${mode}"]`);
+    const display = window.gameLocale?.original(option) ?? option.textContent;
     document.getElementById("specimen-detail").textContent = `${atoms.length.toLocaleString()} atoms · ${display}`;
   }
 
@@ -321,8 +493,6 @@
     stopPlayback();
     movie.cancel();
     payload = data;
-    marks = [];
-    undo = [];
     currentFrame = 0;
     angle.value = 0;
     el("angle-label").value = "0°";
@@ -335,8 +505,9 @@
     frameIndex.max = Math.max(0, frameIds.length - 1);
     movieMode.lastElementChild.disabled = frameIds.length < 2;
     movieMode.value = "turn";
+    resetFrameRange();
     updateFrames();
-    listMarks();
+    resetMarks();
     styleModel(model, atoms);
     initialView = undefined;
     fitPoints = undefined;
@@ -356,40 +527,309 @@
     syncZoom();
     viewer.render();
 
-    document.getElementById("viewer-caption").textContent = name;
-    document.getElementById("specimen-title").textContent = name;
-    for (const label of document.querySelectorAll(".active-file")) label.textContent = name;
+    for (const label of document.querySelectorAll("#viewer-caption, #specimen-title, .active-file")) {
+      label.translate = !data && name === "Synthetic atomic cage";
+      label.textContent = name;
+    }
     updateControls();
   }
 
   function repaint() {
+    clearTimeout(previewTimer);
     styleModel(activeModel, activeModel.selectedAtoms({}));
     viewer.render();
   }
 
+  function setPreview(active, redraw = true) {
+    clearTimeout(previewTimer);
+    previewButton.ariaPressed = String(active);
+    previewButton.textContent = active ? "Hide preview" : "Preview in 3D";
+    if (redraw && activeModel) repaint();
+  }
+  previewButton.onclick = () => setPreview(previewButton.ariaPressed !== "true");
+
+  // Index on entry to Manual Edits, never during normal playback or capture.
+  function updateMarkControls() {
+    const locked = !activeModel || loading || movie.recording || !inEditor;
+    batch.disabled = pickMode.disabled = locked;
+    el("undo-mark").disabled = locked || !undo.length;
+    el("redo-mark").disabled = locked || !redo.length;
+    el("clear-marks").disabled = locked || !marks.length;
+    el("marks").inert = locked;
+    if (!locked && !markIndex) prepareSegments();
+  }
+
+  function resetMarks() {
+    marks = [];
+    undo = [];
+    redo = [];
+    setPreview(false, false);
+    markIndex = null;
+    segmentChecks.clear();
+    previewAtoms.clear();
+    el("mark-options").replaceChildren();
+    listMarks();
+  }
+
+  function prepareRules() {
+    const table = el("mark-rules");
+    ruleControls.clear();
+    table.querySelectorAll("label, input, select").forEach(node => node.remove());
+    for (const kind of kinds) {
+      const code = kind.value;
+      const field = (key, description) => {
+        const input = document.createElement(key === "element" ? "select" : "input");
+        input.id = "mark-" + code + "-" + key;
+        input.disabled = kind.disabled;
+        input.setAttribute("aria-label", segmentNames[code] + " " + description);
+        if (key !== "element") {
+          input.type = "number";
+          input.min = input.step = "1";
+          input.placeholder = key === "groups" ? "All" : "Auto";
+        } else {
+          input.append(new Option("Auto", ""), new Option("All", "*"));
+          for (const opt of el("mark-element").options) if (opt.value) input.append(opt.cloneNode(true));
+        }
+        input.addEventListener("input", () => {
+          if (input.value && !kind.checked && !kind.indeterminate) checkKind(kind, true);
+        });
+        return input;
+      };
+      const label = document.createElement("label");
+      label.textContent = {H: "Helix", E: "Sheet", C: "Coil"}[code];
+      const groups = field("groups", "segment limit");
+      const limit = field("limit", "atoms per segment");
+      const element = field("element", "element");
+      label.htmlFor = groups.id;
+      table.append(label, groups, limit, element);
+      ruleControls.set(code, {groups, limit, element});
+    }
+  }
+
+  function checkKind(kind, checked) {
+    for (const [segment, check] of segmentChecks) if (segment.code === kind.value) check.checked = checked;
+  }
+
+  function clearRules() {
+    for (const {groups, limit, element} of ruleControls.values()) groups.value = limit.value = element.value = "";
+  }
+
+  function prepareSegments() {
+    const atoms = activeModel.selectedAtoms({});
+    markIndex = buildMarkGroups(atoms, payload, secondary);
+    const {segments, byAtom} = markIndex;
+    const populate = (id, values) => {
+      const select = el(id);
+      const options = [...new Set(values.filter(Boolean))].sort().map(value =>
+        new Option(secondary.displayId(value), value));
+      select.replaceChildren(select.options[0], ...options);
+    };
+    populate("mark-element", atoms.map(elementOf));
+    populate("mark-chain", [...byAtom.values()].map(info => info.chain));
+    const options = document.createDocumentFragment();
+    for (const segment of segments) {
+      const label = document.createElement("label");
+      label.className = "mark-check";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      const {code, chain} = segment;
+      const start = residueLabel(byAtom.get(segment.atoms[0]).residue);
+      const end = residueLabel(byAtom.get(segment.atoms.at(-1)).residue);
+      const range = start === end ? start : start + "–" + end;
+      const name = [segmentNames[code], chain, range].filter(Boolean).map(secondary.displayId).join(" · ");
+      label.dataset.count = segment.atoms.length === 1 ? "1 atom" : segment.atoms.length.toLocaleString() + " atoms";
+      label.append(checkbox, name);
+      options.append(label);
+      segmentChecks.set(segment, checkbox);
+    }
+    el("mark-options").replaceChildren(options);
+    for (const kind of kinds) {
+      const count = segments.filter(s => s.code === kind.value).length;
+      kind.disabled = !count;
+      kind.dataset.total = count;
+      kind.nextElementSibling.textContent = count.toLocaleString();
+    }
+    whole.disabled = pickMode.options[1].disabled = !segments.length;
+    if (!segments.length) pickMode.value = "atom";
+    el("mark-unassigned").hidden = Boolean(segments.length);
+    prepareRules();
+    resetBatch();
+  }
+
+  function resetBatch() {
+    if (previewButton.ariaPressed === "true") setPreview(false);
+    clearRules();
+    for (const check of segmentChecks.values()) check.checked = false;
+    whole.checked = whole.disabled;
+    for (const id of ["mark-element", "mark-chain", "mark-limit", "mark-first", "mark-last", "mark-names"]) {
+      el(id).value = "";
+    }
+    previewBatch();
+  }
+
+  function previewBatch() {
+    if (!markIndex) return;
+    const selected = new Set();
+    const counts = {H: 0, E: 0, C: 0};
+    for (const [segment, checkbox] of segmentChecks) {
+      if (!checkbox.checked) continue;
+      selected.add(segment);
+      counts[segment.code]++;
+    }
+    for (const kind of kinds) {
+      const count = counts[kind.value];
+      kind.checked = count > 0 && count === Number(kind.dataset.total);
+      kind.indeterminate = count > 0 && !kind.checked;
+    }
+    el("mark-kinds").hidden = el("mark-segments").hidden = el("mark-custom").hidden = whole.checked;
+    el("mark-limit-label").textContent = whole.checked ? "Atom count" : "Atoms per segment";
+    const numeric = ["mark-limit", "mark-first", "mark-last"].map(el);
+    const [limit, first, last] = numeric.map(input => input.value === "" ? null : input.valueAsNumber);
+    const rules = {};
+    let customized = 0;
+    if (!whole.checked) {
+      for (const [code, controls] of ruleControls) {
+        const {groups, limit: amount, element} = controls;
+        if (!counts[code]) continue;
+        numeric.push(groups, amount);
+        if (groups.value || amount.value || element.value) customized++;
+        rules[code] = {
+          maxGroups: groups.value ? groups.valueAsNumber : null,
+          limit: amount.value ? amount.valueAsNumber : null,
+          element: element.value === "*" ? "" : element.value || null,
+        };
+      }
+    }
+    el("mark-custom-count").textContent = customized ? " · " + customized + " active" : "";
+    el("mark-limit-help").hidden = whole.checked || (limit === null && !Object.values(rules).some(rule => rule.limit));
+    const names = new Set(el("mark-names").value.toUpperCase().split(/[\s,]+/).filter(Boolean));
+    let error = "";
+    if (numeric.some(input => !input.validity.valid || (input.value && !Number.isSafeInteger(input.valueAsNumber)))) {
+      error = "Use whole numbers. Group and atom counts must be positive.";
+    } else if (first !== null && last !== null && first > last) {
+      error = "First residue must be at or before the last residue.";
+    } else if (!names.size && el("mark-names").value.trim()) {
+      error = "Enter atom names separated by commas.";
+    }
+    const empty = !whole.checked && !selected.size;
+    const result = error || empty ? {atoms: new Set(), counts: [0, 0, 0, 0]} :
+      selectMarks(markIndex, selected, {whole: whole.checked, limit, first, last, names, rules,
+        element: el("mark-element").value, chain: el("mark-chain").value});
+    previewAtoms = result.atoms;
+    const matched = result.counts[0];
+    const limited = !whole.checked && !error && matched < selected.size;
+    el("mark-chosen").textContent = limited
+      ? "(" + matched + " of " + selected.size + " checked)" : "(" + selected.size + ")";
+    for (const kind of kinds) {
+      const total = kind.dataset.total;
+      const included = result.included?.[kind.value] || 0;
+      const showMatches = counts[kind.value] && !whole.checked && !error;
+      kind.nextElementSibling.textContent = showMatches ? included + " / " + total : total;
+      kind.nextElementSibling.title = showMatches ? "Matching / available segments" : "Available segments";
+    }
+    for (const [segment, check] of segmentChecks) {
+      const total = segment.atoms.length.toLocaleString();
+      const text = check.checked && !whole.checked && !error
+        ? (result.perSegment?.get(segment) || 0).toLocaleString() + " / " + total
+        : total + (segment.atoms.length === 1 ? " atom" : " atoms");
+      if (check.parentElement.dataset.count !== text) check.parentElement.dataset.count = text;
+    }
+    const message = el("mark-preview");
+    message.dataset.error = String(Boolean(error || (!empty && !previewAtoms.size)));
+    message.textContent = error || (empty ? "Choose one or more groups above." :
+      previewAtoms.size.toLocaleString() + (previewAtoms.size === 1 ? " atom selected" : " atoms selected") +
+        (result.skipped ? (whole.checked ? " · too few matches" : " · " + result.skipped + " too small") : ""));
+    ["segment", "residue", "chain", "element"].forEach((key, i) => {
+      el("mark-" + key + "-count").textContent = result.counts[i].toLocaleString();
+    });
+    updateBatchButtons();
+    if (previewButton.ariaPressed === "true") {
+      if (previewButton.disabled) setPreview(false);
+      else {
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(repaint, 90);
+      }
+    }
+  }
+
+  function updateBatchButtons() {
+    const overlap = marks.reduce((n, atom) => n + Number(previewAtoms.has(atom)), 0);
+    previewButton.disabled = !previewAtoms.size;
+    el("mark-overlap").textContent = previewAtoms.size
+      ? (previewAtoms.size - overlap).toLocaleString() + " new · " + overlap.toLocaleString() + " marked" : "";
+    el("mark-add").disabled = overlap === previewAtoms.size;
+    el("mark-remove").disabled = !overlap;
+  }
+
+  batch.addEventListener("input", event => {
+    const kind = event.target;
+    if (kinds.includes(kind)) checkKind(kind, kind.checked);
+    previewBatch();
+  });
+  el("mark-defaults").onclick = () => { clearRules(); previewBatch(); };
+  el("mark-reset").onclick = resetBatch;
+  el("mark-add").onclick = () => changeMarks([...new Set([...marks, ...previewAtoms])]);
+  el("mark-remove").onclick = () => changeMarks(marks.filter(atom => !previewAtoms.has(atom)));
+  pickMode.onchange = () => {
+    picking.checked = true;
+    if (pickMode.value === "segment") {
+      whole.checked = false;
+      previewBatch();
+    }
+    refreshPicking();
+  };
+
+  function pickMark(atom) {
+    if (!inEditor || loading || movie.recording || !picking.checked) return;
+    if (pickMode.value === "atom") return toggleMark(atom);
+    const check = segmentChecks.get(markIndex?.byAtom.get(atom)?.segment);
+    if (!check) {
+      hint.textContent = "No segment label on this atom. Try Toggle atom.";
+      return;
+    }
+    whole.checked = false;
+    check.checked = !check.checked;
+    previewBatch();
+    const segmentName = window.gameLocale?.original(check.parentElement) ?? check.parentElement.textContent;
+    hint.textContent = segmentName + (check.checked ? " selected" : " deselected");
+    if (!previewButton.disabled && previewButton.ariaPressed !== "true") setPreview(true);
+  }
+
   function listMarks() {
     el("mark-status").textContent = marks.length ? marks.length + " marked · select a row to remove it" : "No atoms marked.";
-    el("undo-mark").disabled = !undo.length;
-    el("clear-marks").disabled = !marks.length;
-    el("marks").replaceChildren(...marks.map(atom => {
+    updateBatchButtons();
+    const pages = Math.ceil(marks.length / markPageSize);
+    markPage = Math.max(0, Math.min(markPage, pages - 1));
+    el("mark-pages").hidden = pages <= 1;
+    el("mark-prev").disabled = !markPage;
+    el("mark-next").disabled = markPage >= pages - 1;
+    el("mark-page").textContent = (markPage + 1) + " / " + pages;
+    const start = markPage * markPageSize;
+    el("marks").replaceChildren(...marks.slice(start, start + markPageSize).map(atom => {
       const control = document.createElement("button");
       control.type = "button";
       control.className = "result-button";
-      const name = [atom.chain, atom.resn, atom.resi, atom.atom || atom.elem].filter(Boolean).join(" ");
+      const {chain, residue} = markIndex.byAtom.get(atom);
+      const name = [chain, atom.resn, residue && residueLabel(residue), atom.atom || atom.elem].filter(Boolean).join(" ");
       control.textContent = (atom.index + 1) + " · " + secondary.displayId(name) + " ×";
       control.onclick = () => toggleMark(atom);
       return control;
     }));
   }
+  el("mark-prev").onclick = () => { markPage--; listMarks(); el("marks").scrollTop = 0; };
+  el("mark-next").onclick = () => { markPage++; listMarks(); el("marks").scrollTop = 0; };
 
   function changeMarks(next, remember = true) {
-    if (movie.recording) return;
+    if (batch.disabled) return;
+    setPreview(false, false);
     if (remember) {
       undo.push(marks);
       if (undo.length > 64) undo.shift();
+      redo = [];
     }
     marks = next;
     listMarks();
+    updateMarkControls();
     repaint();
   }
   function toggleMark(atom) {
@@ -398,6 +838,7 @@
   }
   function editing(active) {
     if (active === inEditor) return;
+    if (!active) setPreview(false, false);
     inEditor = active;
     picking.checked = active && !movie.recording;
     refreshPicking();
@@ -415,7 +856,54 @@
   picking.onchange = refreshPicking;
   el("mark-color").onchange = repaint;
   el("clear-marks").onclick = () => changeMarks([]);
-  el("undo-mark").onclick = () => { if (undo.length && !movie.recording) changeMarks(undo.pop(), false); };
+  function stepHistory(from, to) {
+    if (!from.length || batch.disabled) return;
+    to.push(marks);
+    changeMarks(from.pop(), false);
+  }
+  el("undo-mark").onclick = () => stepHistory(undo, redo);
+  el("redo-mark").onclick = () => stepHistory(redo, undo);
+
+  function updateFrameControls() {
+    const locked = !activeModel || movie.recording || frameIds.length < 2;
+    for (const control of [frameIndex, frameRate, frameLoop, frameSelect, modelSelect, frameStart, frameEnd]) {
+      control.disabled = locked;
+    }
+    rangeReset.disabled = locked || playRange?.count === frameIds.length;
+    framePlay.disabled = el("frame-prev").disabled = el("frame-next").disabled = locked || !playRange;
+  }
+  function resetFrameRange() {
+    frameStart.min = frameEnd.min = 1;
+    frameStart.max = frameEnd.max = Math.max(1, frameIds.length);
+    frameStart.value = 1;
+    frameEnd.value = Math.max(1, frameIds.length);
+    applyFrameRange();
+  }
+  function applyFrameRange() {
+    stopPlayback();
+    // Endpoints are one-based positions in file order, independent of the
+    // model identifiers in a coordinate file. The viewer uses zero-based indices.
+    const start = frameStart.valueAsNumber;
+    const end = frameEnd.valueAsNumber;
+    const multiple = frameIds.length > 1;
+    const valid = n => Number.isInteger(n) && n >= 1 && n <= frameIds.length;
+    const ordered = end > start;
+    const error = !multiple ? "" : !valid(start) || !valid(end)
+      ? "Enter whole frame numbers from 1 to " + frameIds.length + "."
+      : !ordered ? "The end frame must follow the start frame." : "";
+    frameStart.setAttribute("aria-invalid", String(multiple && !valid(start)));
+    frameEnd.setAttribute("aria-invalid", String(multiple && (!valid(end) || (valid(start) && !ordered))));
+    playRange = multiple && !error ? {first: start - 1, last: end - 1, count: end - start + 1} : null;
+    rangeStatus.dataset.error = String(Boolean(error));
+    rangeStatus.textContent = playRange ? "Forward · " + start + " → " + end + " · " + playRange.count + " saved frames" : error;
+    if (playRange && (currentFrame < playRange.first || currentFrame > playRange.last)) showFrame(playRange.first);
+    updateFrameControls();
+    movie.refresh();
+  }
+  for (const field of [frameStart, frameEnd]) {
+    field.oninput = field.onchange = applyFrameRange;
+  }
+  rangeReset.onclick = resetFrameRange;
 
   function updateFrames() {
     frameIndex.value = currentFrame;
@@ -442,10 +930,9 @@
       activeModel.setFrame(index);
       try { validAtoms(activeModel); } catch (error) { activeModel.setFrame(currentFrame); throw error; }
     }
-    marks = [];
-    undo = [];
-    listMarks();
+    resetMarks();
     currentFrame = index;
+    updateMarkControls();
     fitPoints = undefined;
     updateFrames();
     repaint();
@@ -464,23 +951,30 @@
   }
   function seek(index) {
     stopPlayback();
-    showFrame((index + frameIds.length) % frameIds.length);
+    if (index >= 0 && index < frameIds.length) showFrame(index);
+  }
+  // The scrubber and model menus can inspect the whole file. Stepping or
+  // resuming outside the playback interval re-enters at the nearest loop edge.
+  function nextFrame(step) {
+    const {first, last} = playRange;
+    const next = currentFrame + step;
+    return next >= first && next <= last ? next : step > 0 ? first : last;
   }
   frameIndex.oninput = () => seek(Number(frameIndex.value));
   frameSelect.onchange = () => seek(frameSelect.selectedIndex);
   modelSelect.onchange = () => seek(modelSelect.selectedIndex);
-  el("frame-prev").onclick = () => seek(currentFrame - 1);
-  el("frame-next").onclick = () => seek(currentFrame + 1);
+  el("frame-prev").onclick = () => seek(nextFrame(-1));
+  el("frame-next").onclick = () => seek(nextFrame(1));
   const fps = () => Math.max(1, Math.min(60, Math.round(frameRate.valueAsNumber || 4)));
   frameRate.onchange = () => { frameRate.value = fps(); };
   framePlay.onclick = () => {
     if (playTimer) return stopPlayback();
     framePlay.textContent = "Pause frames";
-    const atEnd = () => !frameLoop.checked && currentFrame === frameIds.length - 1;
+    const atEnd = () => !frameLoop.checked && currentFrame === playRange.last;
     function advance(first = false) {
       // Only an explicit Play can restart from the end after Repeat is turned off.
       if (!first && atEnd()) return stopPlayback();
-      if (!showFrame((currentFrame + 1) % frameIds.length)) return;
+      if (!showFrame(nextFrame(1))) return;
       if (atEnd()) return stopPlayback();
       playTimer = setTimeout(advance, 1000 / fps());
     }
@@ -497,17 +991,20 @@
   function connectRecorder() {
     movie.connect({
       canvas: host.querySelector("canvas"),
-      get frameCount() { return movieMode.value === "frames" ? frameIds.length : 0; },
+      get canRecord() { return movieMode.value !== "frames" || Boolean(playRange); },
+      get frameCount() { return movieMode.value === "frames" && playRange ? playRange.count : 0; },
       begin() {
         if (!activeModel) return false;
+        if (previewButton.ariaPressed === "true") setPreview(false);
         stopPlayback();
-        capture = { view: viewer.getView(), spinning, frame: currentFrame };
+        const range = movieMode.value === "frames" ? playRange : null;
+        capture = { view: viewer.getView(), spinning, frame: currentFrame, range };
         spinning = false;
         updateControls();
       },
-      turn(delta, phase) {
-        if (movieMode.value === "frames") {
-          const index = Math.floor(phase * frameIds.length);
+      turn(delta, offset) {
+        if (capture.range) {
+          const index = capture.range.first + offset;
           // A held pose must also be drawn on the current WebGL buffer.
           if (index === currentFrame) viewer.render();
           else frameAt(index);
@@ -577,6 +1074,33 @@
     } catch {
       if (model && model !== activeModel) viewer.removeModel(model);
       throw new Error("The file does not contain readable atomic coordinates.");
+    }
+  }
+
+  // The two frames are independent views. Preserve every supplied coordinate
+  // and bond and never create a path, alignment or intermediate structure.
+  async function loadPair(start, end) {
+    if (!await ready) throw new Error("The interactive viewer is unavailable.");
+    let first, last;
+    try {
+      first = viewer.addModelsAsFrames(start.text, start.format);
+      last = viewer.addModelsAsFrames(end.text, end.format);
+      if (first.getNumFrames() !== 1 || last.getNumFrames() !== 1) {
+        throw new Error("Choose one model in each file. Open multi-model files through Structures.");
+      }
+      validAtoms(first);
+      const atoms = validAtoms(last);
+      viewer.removeModel(last);
+      last = null;
+      first.addFrame(atoms);
+      showModel(first, start.name + " → " + end.name);
+      for (const control of [frameSelect, modelSelect]) {
+        control.options[0].text = "Start · " + start.name;
+        control.options[1].text = "End · " + end.name;
+      }
+    } finally {
+      if (last) viewer.removeModel(last);
+      if (first && first !== activeModel) viewer.removeModel(first);
     }
   }
 
@@ -743,5 +1267,5 @@
     if (capture) capture.spinning = false;
     setRotation(false);
   });
-  window.gameViewer = { load, showCage, editing, setLoading };
+  window.gameViewer = { load, loadPair, showCage, editing, setLoading };
 })();

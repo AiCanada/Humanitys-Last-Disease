@@ -89,11 +89,12 @@ def busy_launchers(launchers: dict[int, str]) -> set[int]:
     return busy
 
 
-def prepare_launch(port: int, wait: float = 8) -> int:
+def prepare_launch(port: int, wait: float = 8, *, inspect_only: bool = False) -> int:
     launchers, requested = find_launchers(port)
-    if not launchers:
+    if not launchers or (inspect_only and not requested):
         return 0
-    busy = busy_launchers(launchers)
+    # An alternate port must never trigger cleanup of another running version.
+    busy = requested if inspect_only else busy_launchers(launchers)
     if requested & busy:
         # Recheck ownership before asking Windows to open an existing page.
         current, owners = find_launchers(port)
@@ -104,6 +105,11 @@ def prepare_launch(port: int, wait: float = 8) -> int:
     stopping = {}
     for pid, identity in launchers.items():
         if pid in busy or launcher_identity(pid) != identity:
+            continue
+        # Another browser or a child process can arrive after the first scan.
+        if busy_launchers({pid: identity}):
+            if pid in requested:
+                raise RuntimeError("The Game UI became busy during startup. Please try again.")
             continue
         with suppress(ProcessLookupError):
             os.kill(pid, signal.SIGTERM)
@@ -124,11 +130,12 @@ def prepare_launch(port: int, wait: float = 8) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port", type=int, help="Port requested for the new launcher")
+    parser.add_argument("--inspect", action="store_true", help="Only check ownership. Never stop any server.")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
     try:
-        parser.exit(prepare_launch(args.port))
+        parser.exit(prepare_launch(args.port, inspect_only=args.inspect))
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\n")
 

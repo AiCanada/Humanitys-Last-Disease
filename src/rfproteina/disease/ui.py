@@ -13,7 +13,6 @@ import contextlib
 import hashlib
 import io
 import json
-import os
 import re
 import secrets
 import subprocess
@@ -28,14 +27,12 @@ from email.feedparser import BytesFeedParser
 from functools import lru_cache
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from itertools import islice
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import parse_qs, urlencode
 
-from rfproteina.disease import ui_toxscan
+from rfproteina.disease import output_directories, ui_toxscan
 from rfproteina.disease.archive import generation_archive_root
-from rfproteina.disease.dispatch import start_local
 from rfproteina.disease.design_spec import (
     cif_text,
     finished_inverse_fold_text,
@@ -43,7 +40,7 @@ from rfproteina.disease.design_spec import (
     prepare_partial_diffusion,
     read_edited_sequence,
 )
-from rfproteina.disease.dispatch import is_local_host
+from rfproteina.disease.dispatch import is_local_host, start_local
 from rfproteina.disease.dynamics import ANALYST_LABEL
 from rfproteina.disease.dynamics import TASK_MODES as DYNAMICS_TASK_MODES
 from rfproteina.disease.dynamics import TASK_PURPOSE as DYNAMICS_TASK_PURPOSE
@@ -98,6 +95,11 @@ from rfproteina.disease.longevity_recommendations import (
 from rfproteina.disease.longevity_studies import LongevityStudy, StudyCommentary
 from rfproteina.disease.lookup import Disease, related_names
 from rfproteina.disease.machines import LOCAL_NAMES, discover_remote_machines, pick_remote_machine
+from rfproteina.disease.output_directories import display_directory
+from rfproteina.disease.output_directories import output_files_hint as _output_files_hint
+from rfproteina.disease.output_directories import process_path as _process_path
+from rfproteina.disease.output_directories import safe_resolve as _safe_resolve
+from rfproteina.disease.output_directories import same_path as _same_path
 from rfproteina.disease.research import (
     PROVIDER_LABELS,
     PROVIDERS,
@@ -174,6 +176,9 @@ from rfproteina.disease.validation_checks import (
     candidate_validation_plan,
     run_validation_checks,
 )
+
+if TYPE_CHECKING:
+    from rfproteina.disease.game_desktop import GameDesktop
 
 Exchange = Callable[[str], dict[str, list[str]]]
 #: Where :py:func:`with_nav` puts the Back and Forward buttons. The renderers do not
@@ -259,6 +264,10 @@ class ReviewSelectionError(Exception):
     """Reopen the current run's structure checklist without replaying earlier steps."""
 
 
+class DesktopClosedError(Exception):
+    """The user closed the waiting form from its attached Game UI window."""
+
+
 class ReturnToStartError(Exception):
     """The panel was asked to show the first page again, keeping this run's answers."""
 
@@ -272,6 +281,7 @@ class _StaleConfirmationError(Exception):
 
 
 _CONFIRMATION_FIELD = "__inference_confirmation"
+_WORKFLOW_REVISION = "__workflow_revision"
 
 
 BINDER_KINDS = ("protein", "ligand", "peptide", "nucleic")
@@ -355,6 +365,7 @@ table.protocol-readout caption .state-untested { color: #3d4a57; }
 .grid { display: grid; gap: 12px; align-items: start; grid-template-columns: 1fr; }
 .stack { display: grid; gap: 12px; align-items: start; align-content: start; }
 .stack > section { margin: 0; }
+[data-directory-summary] { overflow-wrap: anywhere; }
 .wide { grid-column: 1 / -1; }
 @media (min-width: 700px) {
   .grid { grid-template-columns: 1fr 1fr; }
@@ -377,7 +388,7 @@ h2 { margin: 0 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em;
    bind, locally)" wraps to a second line in half a panel and "Custom local
    workers" does not -- and with each label a plain block, the control under the
    taller caption sat lower than the control beside it. So the pair shares three
-   row tracks, caption / control / note, the same way .llm below shares its rows,
+   row tracks, caption / control / note,
    and the two controls stay level whatever the captions and notes do.
    Where subgrid is unsupported the track rule is dropped and `span 3` leaves
    each label one block spanning the three rows, which is the old behaviour. */
@@ -390,33 +401,11 @@ h2 { margin: 0 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em;
   font-weight: 600; font-size: 13px; line-height: 1.25; color: inherit; }
 .row.workers label.field > select,
 .row.workers label.field > input { align-self: start; }
-.llm-list { display: grid; }
-/* Captions share row 1. The password, model list, and buttons share row 2.
-   A saved-key note stays on row 3 under the password, so it cannot drop the model. */
-.llm { display: grid; column-gap: 12px; row-gap: 2px; align-items: center;
-  grid-template-columns: 1fr 1fr auto; }
-.llm-caption { margin: 0; font-weight: 600; font-size: 13px; }
-.llm-key-caption { grid-column: 1; grid-row: 1; }
-.llm-model-caption { grid-column: 2; grid-row: 1; }
-.llm > input[type=password] { grid-column: 1; grid-row: 2; margin-top: 0; }
-.llm > select { grid-column: 2; grid-row: 2; margin-top: 0; }
-.llm-actions { grid-column: 3; grid-row: 2; display: flex; gap: 6px;
-  align-items: center; margin: 0; }
-@media (max-width: 375px) {
-  .panel-api .llm-actions { flex-direction: column; }
-}
-.llm-saved { grid-column: 1; grid-row: 3; margin: 0; }
 label.field { display: block; margin: 0 0 9px; font-weight: 600; font-size: 13px; }
-label.field span, .hint, .llm-saved { display: block; font-weight: 400; color: #52616e;
+label.field span, .hint { display: block; font-weight: 400; color: #52616e;
   font-size: 12px; line-height: 1.3; margin-top: 2px; }
 .hint { margin: 0 0 9px; }
 .longevity-studies { margin-bottom: 12px; overflow-wrap: anywhere; }
-.report-editor { margin: 10px 0 4px; padding: 10px; background: #f2f8f6; border-radius: 6px; }
-.report-editor summary { cursor: pointer; font-weight: 600; }
-.report-editor .benchmark { display: grid; min-width: 0; margin: 12px 0; padding: 10px; gap: 8px;
-  border: 1px solid #9dbeb6; border-radius: 6px; }
-.report-editor textarea, .report-editor input[type=text] { width: 100%; min-width: 0; box-sizing: border-box; }
-.report-editor .benchmark button { justify-self: start; }
 .longevity-studies summary { cursor: pointer; font-weight: 600; }
 .longevity-studies ul { margin: 4px 0 12px; padding-left: 20px; }
 .longevity-studies li { margin-bottom: 8px; line-height: 1.45; max-width: 88ch; }
@@ -584,8 +573,6 @@ form.landing > :not(h1):not(.page-actions-top) { grid-column: 1 / -1; }
 .site-status[data-state="protected"] { color: #704816; background: #fff3df; }
 .hotspot-evidence li { margin-bottom: 8px; }
 .hotspot-retry { border-left: 3px solid #9b451f; padding: 6px 10px; background: #fff3e9; }
-button.llm-add, button.llm-remove { margin: 0; padding: 3px 8px; border-radius: 6px;
-  font-size: 11px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
 #run-status { margin: 8px 0 12px; }
 #run-status p { margin: 0 0 6px; font-weight: 700; }
 progress { width: 100%; height: 16px; accent-color: #0b6e4f; }
@@ -599,20 +586,6 @@ _PAGE_SCRIPT = """
 (function () {
   var form = document.querySelector("form");
   if (!form) return;
-  var editor = form.querySelector("[data-report-editor]");
-  if (editor) {
-    var benchmarkList = editor.querySelector("[data-benchmark-list]");
-    var addBenchmark = editor.querySelector("[data-add-benchmark]");
-    editor.addEventListener("click", function (event) {
-      if (event.target === addBenchmark) {
-        var template = editor.querySelector("[data-benchmark-template]");
-        benchmarkList.appendChild(template.content.cloneNode(true));
-        benchmarkList.lastElementChild.querySelector("input").focus();
-      } else if (event.target.hasAttribute("data-remove-benchmark")) {
-        event.target.closest("[data-benchmark]").remove();
-      }
-    });
-  }
   var reviewQuestion = form.querySelector("[data-longevity-question]");
   if (reviewQuestion) {
     function showReviews() {
@@ -693,8 +666,8 @@ _PAGE_SCRIPT = """
   var diseaseBox = form.querySelector('input[name="disease"]');
   if (diseaseBox) {
     var catalog = form.querySelector('input[name="catalog"]');
-    var retry = form.querySelector('input[name="longevity_search"]');
     function syncDiseaseRequirement() {
+      var retry = form.querySelector('input[name="longevity_search"]');
       var uploads = ["target_structure", "structures_csv"];
       var fresh = uploads.some(function (name) {
         return form.querySelector('input[type=file][name="' + name + '"]').files.length > 0;
@@ -1133,65 +1106,6 @@ _PAGE_SCRIPT = """
       pressed.textContent = "Processing";
       pressed.setAttribute("aria-busy", "true");
     }
-  });
-  function placeAdd(rows) {
-    var provider = rows && rows.closest(".llm-provider");
-    if (!provider) return;
-    var adds = provider.querySelectorAll(".llm-add");
-    var add = null;
-    for (var i = 0; i < adds.length; i++) {
-      if (!add) add = adds[i];
-      else adds[i].remove();
-    }
-    if (!add) return;
-    var visible = rows.querySelectorAll(".llm:not([hidden])");
-    var last = visible.length ? visible[visible.length - 1] : null;
-    var actions = last && last.querySelector(".llm-actions");
-    if (actions) actions.appendChild(add);
-    else provider.appendChild(add);
-  }
-  document.addEventListener("click", function (event) {
-    var add = event.target.closest && event.target.closest(".llm-add");
-    if (!add) return;
-    var provider = add.closest(".llm-provider");
-    var rows = provider && provider.querySelector(".llm-rows");
-    var last = rows && rows.querySelector(".llm:last-of-type");
-    if (!rows || !last) return;
-    var copy = last.cloneNode(true);
-    copy.hidden = false;
-    copy.querySelectorAll("input, select, button").forEach(function (el) { el.disabled = false; });
-    var slot = copy.querySelector('input[type="hidden"]');
-    if (slot) slot.value = "new";
-    var password = copy.querySelector('input[type="password"]');
-    if (password) password.value = "";
-    var note = copy.querySelector(".llm-saved");
-    if (note) note.remove();
-    var copiedAdd = copy.querySelector(".llm-add");
-    if (copiedAdd) copiedAdd.remove();
-    rows.appendChild(copy);
-    placeAdd(rows);
-  });
-  document.addEventListener("click", function (event) {
-    var button = event.target.closest && event.target.closest(".llm-remove");
-    if (!button) return;
-    var row = button.closest(".llm");
-    var rows = row && row.parentElement;
-    if (!row || !rows) return;
-    var kept = rows.querySelectorAll(".llm:not([hidden])");
-    if (kept.length <= 1) {
-      var slot = row.querySelector('input[type="hidden"]');
-      if (!slot || slot.value === "new") return;
-      var staying = row.querySelector(".llm-add");
-      if (staying) rows.parentElement.appendChild(staying);
-      slot.disabled = true;
-      row.querySelectorAll("input, select").forEach(function (el) { el.disabled = true; });
-      row.hidden = true;
-      return;
-    }
-    var parked = row.querySelector(".llm-add");
-    if (parked) rows.appendChild(parked);
-    row.remove();
-    placeAdd(rows);
   });
   // Model ticks live in .llm-search. Structure-row ticks stay outside it.
   var view = document.querySelector(".structure-view");
@@ -1731,9 +1645,12 @@ class OptionPanel:
 
     def __init__(
         self, exchange: Exchange | None = None, *, opener: Callable[[str], None] | None = None,
+        embedded: bool = False, desktop: GameDesktop | None = None,
     ) -> None:
         self._exchange = exchange
         self._opener = opener
+        self._desktop = desktop
+        self._embedded = embedded or desktop is not None
         self._session: BrowserSession | None = None
         self._key_store_error = ""
         #: Answers given in this pass, one per page shown.
@@ -1761,14 +1678,8 @@ class OptionPanel:
         self._pending_structures: list[StructureTrio] = []
         #: Every saved key, with the model it is sent with. The first secret is ``_api_keys``.
         self._key_slots: dict[str, list[KeySlot]] = {}
-        try:
-            loaded = load_key_slots()
-        except ValueError as exc:
-            self._api_keys = {}
-            self._key_store_error = str(exc)
-        else:
-            self._key_slots = {name: list(rows) for name, rows in loaded.items()}
-            self._api_keys = {name: rows[0].secret for name, rows in self._key_slots.items() if rows}
+        self._api_keys: dict[str, str] = {}
+        self._reload_keys()
 
     def collect(self, incoming: list[str], parser: argparse.ArgumentParser) -> list[str]:
         """Show the option panel and return the argv the rest of the program parses."""
@@ -1781,6 +1692,9 @@ class OptionPanel:
 
     def _until_named(self, current: OptionForm, notice: str) -> list[str]:
         where = ""
+        report_error = ""
+        binder_error = ""
+        hotspot_error = ""
         hosts_text: str | None = None
         machine_search = ""
         out_file_search = ""
@@ -1803,13 +1717,20 @@ class OptionPanel:
                     where=where,
                     hosts_text=hosts_text,
                     slots=self._key_slots,
-                    machines=tuple(discover_remote_machines(machine_search)),
+                    embedded=self._embedded,
+                    report_error=report_error,
+                    binder_error=binder_error,
+                    hotspot_error=hotspot_error,
+                    machines=() if self._embedded else tuple(discover_remote_machines(machine_search)),
                     machine_search=machine_search,
                     out_file_search=out_file_search,
                     selected_out_file=selected_out_file,
                     include_saved_results=file_steps > 0,
                 )
             )
+            report_error = ""
+            binder_error = ""
+            hotspot_error = ""
             log().info("option panel submitted: %s", redact_fields(fields))
             action = _first(fields, "__action")
             picked = _first(fields, "out_pick")
@@ -1854,8 +1775,7 @@ class OptionPanel:
                         out_file_search = ""
                 continue
             try:
-                self._remember_keys(fields)
-                self._remember_models(fields)
+                self._read_provider_settings(fields)
                 form = form_from_fields(fields)
             except ValueError as exc:
                 # A field the reader refuses is the user's to correct. The page comes
@@ -1867,6 +1787,12 @@ class OptionPanel:
                     log().error("option panel gave up after %s refused submissions", refused)
                     raise
                 notice = str(exc)
+                if self._embedded and isinstance(exc, _ReportFieldError):
+                    report_error, notice = notice, ""
+                elif self._embedded and isinstance(exc, _BinderFieldError):
+                    binder_error, notice = notice, ""
+                elif self._embedded and isinstance(exc, _HotspotFieldError):
+                    hotspot_error, notice = notice, ""
                 current = draft_from_fields(fields)
                 where = _first(fields, "where")
                 hosts_text = _first(fields, "hosts")
@@ -1955,12 +1881,15 @@ class OptionPanel:
         ``scores`` gives each row its program score, which is how many public
         databases returned a record.
         """
+        if self._embedded:
+            self._reload_keys()
         keyed = providers_with_keys(self._api_keys)
         fields = self.ask(
             render_structures(
                 rows,
                 saved=keyed,
                 scores=scores,
+                embedded=self._embedded,
                 ranking=ranking,
                 results=results,
                 notice=notice,
@@ -1972,6 +1901,12 @@ class OptionPanel:
             ),
             review_forward=reviewing is not None,
         )
+        if self._embedded:
+            # Power-Ups can change while the page waits. Never use a removed
+            # key, or add an unseen provider to "every listed model".
+            self._reload_keys()
+            current = providers_with_keys(self._api_keys)
+            keyed = tuple(name for name in keyed if name in current)
         action = "download" if reviewing is not None else _first(fields, "next") or "download"
         if action not in STRUCTURE_ACTIONS:
             known = ", ".join(STRUCTURE_ACTIONS)
@@ -2073,20 +2008,27 @@ class OptionPanel:
         return {name: tuple(rows) for name, rows in self._key_slots.items()}
 
     def models(self) -> dict[str, str]:
-        """Model ids chosen on the landing page during this run."""
+        """Model defaults from the standalone form or the Game UI."""
         return dict(self._chat_models)
 
+    def _read_provider_settings(self, fields: dict[str, list[str]]) -> None:
+        """Only the standalone panel writes settings. The Game UI owns its own edits."""
+        if self._embedded:
+            self._reload_keys()
+        else:
+            self._remember_keys(fields)
+            self._remember_models(fields)
+
     def _remember_models(self, fields: dict[str, list[str]]) -> None:
-        labels = dict(_PROVIDER_LABELS)
         chosen: dict[str, str] = {}
-        for provider, name in _MODEL_FIELDS:
-            value = _first(fields, name)
+        for provider, label in PROVIDER_LABELS:
+            value = _first(fields, f"{provider}_model")
             if not value:
                 continue
             allowed = tuple(model_id for model_id, _label in model_choices(provider))
             if value not in allowed:
                 known = ", ".join(allowed)
-                raise ValueError(f"Unknown {labels[provider]} model {value!r}. Expected one of {known}.")
+                raise ValueError(f"Unknown {label} model {value!r}. Expected one of {known}.")
             chosen[provider] = value
         if not chosen:
             return
@@ -2103,9 +2045,9 @@ class OptionPanel:
         """
         changed = False
         updated = {name: list(rows) for name, rows in self._key_slots.items()}
-        for provider, name in _API_KEY_FIELDS:
+        for provider, _ in PROVIDER_LABELS:
             listed = f"{provider}_listed" in fields
-            posted = name in fields or f"{provider}_slot" in fields
+            posted = f"{provider}_key" in fields or f"{provider}_slot" in fields
             if not posted and not listed:
                 continue
             current = self._key_slots.get(provider, [])
@@ -2149,6 +2091,9 @@ class OptionPanel:
             index,
             confirmation_nonce=confirmation_nonce,
         )
+        if self._embedded:
+            # Keep even stale form submissions out of navigation history and logs.
+            fields = {name: values for name, values in fields.items() if name not in _PROVIDER_FORM_FIELDS}
         move = _first(fields, "__nav")
         if move == "start":
             # The posted fields are this page. Keeping them is what puts the same
@@ -2273,18 +2218,23 @@ class OptionPanel:
     def _keep_posted(self, fields: dict[str, list[str]]) -> None:
         """Save keys and model choices from the page being left, when they are valid."""
         try:
-            self._remember_keys(fields)
-            self._remember_models(fields)
+            self._read_provider_settings(fields)
         except (OSError, ValueError) as exc:
             log().warning("panel kept the page without saving a field: %s", exc)
 
     def _reload_keys(self) -> None:
-        """Read the saved keys again. A fresh start keeps what was already stored."""
+        """Refresh the encrypted slots and, in the Game UI, the displayed model defaults."""
+        if self._embedded:
+            saved = load_model_choices()
+            self._chat_models = {provider: panel_model(provider, saved) for provider, _ in PROVIDER_LABELS}
         try:
             loaded = load_key_slots()
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
+            self._key_slots = {}
             self._api_keys = {}
-            self._key_store_error = str(exc)
+            if isinstance(exc, OSError) and not self._embedded:
+                raise
+            self._key_store_error = "Saved API keys could not be read. Check Power-Ups." if self._embedded else str(exc)
             return
         self._key_slots = {name: list(rows) for name, rows in loaded.items()}
         self._api_keys = {name: rows[0].secret for name, rows in self._key_slots.items() if rows}
@@ -2354,6 +2304,7 @@ class OptionPanel:
                 fields = self.ask(
                     render_inference(
                         count,
+                        embedded=self._embedded,
                         modified=modified,
                         confirmed=confirmed,
                         hosts=hosts,
@@ -2491,9 +2442,7 @@ class OptionPanel:
 
     def _new_session(self) -> BrowserSession:
         """A panel session. An opener replaces the separate browser window."""
-        if self._opener is None:
-            return BrowserSession()
-        return BrowserSession(self._opener)
+        return BrowserSession(self._opener, embedded=self._embedded, desktop=self._desktop)
 
     def close(self) -> None:
         """Release the browser step that is waiting for the next page."""
@@ -2626,13 +2575,20 @@ class BrowserSession:
     Refreshing loads that page again. With no page stored, the GET is the main page.
     """
 
-    def __init__(self, opener: Callable[[str], None] | None = None) -> None:
+    def __init__(
+        self, opener: Callable[[str], None] | None = None, *,
+        embedded: bool = False, desktop: GameDesktop | None = None,
+    ) -> None:
         self._opener = opener or _open_browser
+        self._desktop = desktop
+        self._cancelled = False
+        self._embedded = embedded or desktop is not None
         self._lock = threading.Lock()
         self._html = ""
         self._posted = threading.Event()
         self._fields: dict[str, list[str]] = {}
         self._confirmation_nonce: str | None = None
+        self._workflow_revision = 0
         self._next_ready = threading.Event()
         self._next_html: str | None = None
         self._opened = False
@@ -2700,6 +2656,12 @@ class BrowserSession:
         """Serve ``html`` as panel step ``step`` and block until it is submitted."""
         self._ensure()
         with self._lock:
+            if self._embedded:
+                # Two Game UI windows may show the same session. Even a retry
+                # at the same step opens a new form and retires the preceding one.
+                self._workflow_revision += 1
+                revision = f'<input type="hidden" name="{_WORKFLOW_REVISION}" value="{self._workflow_revision}">'
+                html = html.replace("</form>", revision + "</form>", 1)
             self._posted.clear()
             self._html = html
             self._next_html = html
@@ -2711,13 +2673,28 @@ class BrowserSession:
             self._opened = True
             assert self._server is not None
             port = self._server.server_address[1]
-            url = f"http://127.0.0.1:{port}/"
+            if self._desktop is not None:
+                url = self._desktop.attach(port, self.cancel_waiting_form)
+                print(f"Game UI: {url}", flush=True)
+            else:
+                url = f"http://127.0.0.1:{port}/"
+                print(f"Option panel: {url}")
             if self._opener is _open_browser:
-                self._window_port = str(port)
-            print(f"Option panel: {url}")
+                self._window_port = _panel_port(url)
             self._opener(url)
         self._posted.wait()
+        if self._cancelled:
+            raise DesktopClosedError
         return dict(self._fields)
+
+    def cancel_waiting_form(self) -> None:
+        """Close a waiting CLI form without synthesizing a submitted answer."""
+        with self._lock:
+            if self._inflight or self._posted.is_set() or self._shutdown:
+                raise ValueError("The workflow is busy.")
+            self._cancelled = True
+            self._sent.set()
+            self._posted.set()
 
     def submit(self, fields: dict[str, list[str]]) -> str | None:
         """Record one POST and wait for the next page. ``None`` means the panel is done.
@@ -2726,6 +2703,10 @@ class BrowserSession:
         Both answers use the page prepared for the first submission.
         """
         with self._lock:
+            if self._embedded and (
+                self._cancelled or self._inflight or fields.get(_WORKFLOW_REVISION) != [str(self._workflow_revision)]
+            ):
+                raise _StaleConfirmationError
             expected = self._confirmation_nonce
             posted = fields.get(_CONFIRMATION_FIELD)
             if posted != ([expected] if expected is not None else None):
@@ -2736,6 +2717,8 @@ class BrowserSession:
                 self._inflight = True
                 follower = False
                 self._fields = {name: values for name, values in fields.items() if name != _CONFIRMATION_FIELD}
+                if self._embedded:
+                    self._fields.pop(_WORKFLOW_REVISION)
                 self._next_html = None
                 self._result.clear()
         if follower:
@@ -2820,7 +2803,10 @@ class BrowserSession:
         """Ask the waiting flow to go back to ``target`` and return the page it shows."""
         with self._lock:
             nonce = self._confirmation_nonce
+            revision = self._workflow_revision
         fields = {"__nav": ["back"], "__to": [str(target)]}
+        if self._embedded:
+            fields[_WORKFLOW_REVISION] = [str(revision)]
         if nonce is not None:
             fields[_CONFIRMATION_FIELD] = [nonce]
         return self.submit(fields)
@@ -2861,6 +2847,10 @@ class BrowserSession:
             reported["step"] = self._step
             reported["closed"] = self._closed
             reported["results"] = self._results_version
+            if self._embedded:
+                # Cell auto-discovery needs a self-contained panel. This one
+                # depends on controls supplied by the surrounding Game UI.
+                reported["embedded"] = True
             preview = self._hotspot_preview
             if preview is not None:
                 reported["hotspots"] = {"token": preview.token, "revision": preview.model.revision}
@@ -3571,13 +3561,15 @@ class BrowserSession:
         if not html:
             return
         with self._lock:
+            if self._embedded and self._workflow_revision and html != self._next_html:
+                return  # A late response cannot replace the current embedded form.
             self._html = html
 
     def page_for_get(self) -> str:
         """The stored page, or the main page when nothing is stored."""
         with self._lock:
             html = self._html
-        return html or _main_page()
+        return html or _main_page(embedded=self._embedded)
 
     def _ensure(self) -> None:
         if self._server is not None:
@@ -3729,7 +3721,16 @@ class BrowserSession:
                     else:
                         self._send_page(session.done_page(), closed=True)
                 except _StaleConfirmationError:
-                    self._redirect(session.step_url())
+                    if session._embedded:
+                        # A redirect looks like a successful restart to the parent
+                        # window and would cause it to discard its unsaved drafts.
+                        self._send(
+                            b'<!doctype html><title>Workflow changed</title>'
+                            b'<p data-workflow-conflict>The workflow changed. Your action was not applied.</p>',
+                            status=409,
+                        )
+                    else:
+                        self._redirect(session.step_url())
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     return
                 finally:
@@ -3928,6 +3929,10 @@ def render_options(
     notice: str = "",
     saved: tuple[str, ...] = (),
     *,
+    embedded: bool = False,
+    report_error: str = "",
+    binder_error: str = "",
+    hotspot_error: str = "",
     where: str = "",
     hosts_text: str | None = None,
     slots: dict[str, Sequence[KeySlot]] | None = None,
@@ -3960,8 +3965,6 @@ def render_options(
     derived, derived_names = _where(form.hosts)
     where = where if where in dict(_WHERE) else derived
     remote_names = derived_names if hosts_text is None else hosts_text
-    worker, custom = _worker_choice(form.local_workers)
-    remote_worker, remote_custom = _worker_choice(form.remote_workers)
     choice = "" if form.choice is None else str(form.choice)
     # Flags can still set these. The main page no longer shows their labels.
     carried = ""
@@ -3974,6 +3977,24 @@ def render_options(
     if form.longevity_search:
         mode = "with_uploads" if uploaded or csv_upload else "yes"
         carried += f'<input type="hidden" name="longevity_search" value="{mode}">\n'
+    disease_only = " data-disease-only" if embedded else ""
+    if embedded:
+        retry = " data-longevity-retry" if form.longevity_search else ""
+        longevity_hint = (
+            '<p class="hint" data-disease-only>For aging research '
+            '<button type="button" class="nav" data-open-longevity '
+            f'data-longevity-action="{LONGEVITY_SEARCH_ACTION}"{retry}>Open in Longevity</button></p>'
+        )
+        longevity_button = ""
+    else:
+        longevity_hint = (
+            f'<p class="hint">For aging research, choose <strong>{_esc(LONGEVITY_SEARCH_LABEL)}</strong>.\n'
+            "You can leave the disease field blank.</p>"
+        )
+        longevity_button = (
+            '<button type="submit" name="__action" '
+            f'value="{LONGEVITY_SEARCH_ACTION}" formnovalidate>{_esc(LONGEVITY_SEARCH_LABEL)}</button>'
+        )
     disease_required = " required" if form.catalog or not (form.longevity_search or uploaded or csv_upload) else ""
     carried += _carried_screening(form)
     carried += _carried_research(form)
@@ -3986,28 +4007,10 @@ def render_options(
         kept_structures += f'<input type="hidden" name="pick" value="{_esc(form.pick)}">\n'
     shown_out = display_directory(form.out_dir)
     shown_download = shown_out if form.download_dir is None else display_directory(form.download_dir)
-    # Named, not created. Drawing this page must not write into the folder on
-    # screen: the file list offers a `parent` row, so looking around with `..`
-    # would otherwise leave a `generations` directory in every folder visited.
-    # `save_generation` creates the archive when a generation is actually saved.
-    shown_archive = display_directory(str(generation_archive_root(form.out_dir)))
-    # The live setup form only reads previous reports after an explicit file search or folder click.
-    history = _screen_readout(form.out_dir) if include_saved_results else ""
-    if history:
-        history = f"<details><summary>Saved results from previous runs</summary>{history}</details>"
-    stored_models = load_model_choices()
-    labels = dict(_PROVIDER_LABELS)
-    key_rows = slots or {}
-    key_html = "\n".join(
-        _api_key_block(provider, labels[provider], key_name, saved, stored_models, key_rows.get(provider, ()))
-        for provider, key_name in _API_KEY_FIELDS
-    )
     body = f"""
-<div class="grid">
-<div class="stack">
 <section class="panel-disease">
 <h2>Disease</h2>
-<div class="row">
+<div class="row"{disease_only}>
 <label class="field">Disease or Biological Condition
 <input type="text" name="disease" value="{_esc(form.disease or "")}"{disease_required}>
 <span>Leave blank to use just the files or identifiers below.</span>
@@ -4017,8 +4020,7 @@ def render_options(
 <span>Optional local file. Leave blank to search the disease name.</span>
 </label>
 </div>
-<p class="hint">For aging research, choose <strong>{_esc(LONGEVITY_SEARCH_LABEL)}</strong>.
-You can leave the disease field blank.</p>
+{longevity_hint}
 <div class="row uploads">
 <div><label class="field">Upload Individual Custom Disease to Investigate - Atomic level Shape .PDB .CIF files
 <input type="file" name="target_structure" accept=".pdb,.cif,.PDB,.CIF" multiple>
@@ -4034,39 +4036,34 @@ UniProt accessions request the published AlphaFold F1 model.</span></label>
 Confirm inference without another prompt (useful for uploaded targets)</label>
 </div>
 </div>
-{form.generation_report.html()}
-{carried}</section>
-<section class="panel-binder">
-<h2>Binder and model</h2>
-<div class="row">
-<label class="field">Binder kind
-<select name="binder_kind">
-{_select_options(((kind, kind) for kind in BINDER_KINDS), form.binder_kind)}
-</select>
-<span>Choose the type of binder to generate.</span>
-</label>
-<label class="field">Modified checkpoint
-<input type="text" name="modified_ckpt" value="{_esc(form.modified_ckpt or "")}">
-<span>Leave blank to use the original release model.</span>
-</label>
-</div>
-<label class="field">Target hotspots (optional)
-<input type="text" name="hotspots" value="{_esc(form.hotspots or '')}" placeholder="residue, residue:atom">
-<span>Select one chain of the verified human 1YCR structure for a protein or peptide binder.
-Enter mmCIF label_seq_id numbers and separate entries with commas. A number selects observed side-chain heavy atoms
-(C&alpha; for glycine). Use residue:atom to name a single atom. Leave blank for no site guidance.</span>
-</label>
+{form.generation_report.html(report_error, embedded=embedded)}
+{carried}{kept_structures}</section>
+"""
+    if embedded:
+        body += _embedded_binder_settings(form, binder_error, hotspot_error)
+        body += '<button type="button" class="nav" data-open-power>Manage API keys in Power-Ups</button>\n'
+        body += _embedded_machines(
+            form.local_workers, form.remote_workers, where=where, hosts=remote_names, remote_dir=form.remote_dir,
+        )
+        summary = (
+            f"Output and downloads use {shown_out}."
+            if shown_out == shown_download else f"Output goes to {shown_out}. Downloads go to {shown_download}."
+        )
+        body += f"""<section data-structure-directories>
+<h2>Structures Directory</h2>
+<input type="hidden" name="out_dir" value="{_esc(shown_out)}">
+<input type="hidden" name="download_dir" value="{_esc(shown_download)}">
+<p class="hint" data-directory-summary>{_esc(summary)}</p>
+<button type="button" class="nav" data-open-directories>Edit in Structures</button>
 </section>
-<section class="panel-api">
-<h2>API keys</h2>
-<p class="hint">Optional. Each key is tied to the model beside it.
-A saved key is shown as ***** and is stored encrypted on this computer for the next run.
-It is not written into the command, the job file, or the research report.
-Add another key for the same provider when a different model should use a different key.</p>
-<div class="llm-list">
-{key_html}
-</div>
-</section>
+"""
+        body = f'<div class="stack">{body}</div>'
+    else:
+        body += _standalone_binder_editor(form)
+        body += _standalone_key_editor(saved, slots)
+        worker, custom = _worker_choice(form.local_workers)
+        remote_worker, remote_custom = _worker_choice(form.remote_workers)
+        body += f"""
 <section class="panel-machines">
 <h2>Machines</h2>
 <div class="row">
@@ -4131,8 +4128,79 @@ one of them.</span>
 </label>
 </div>
 </section>
+"""
+        editor = _standalone_directory_editor(
+            form.out_dir, shown_out, shown_download, out_file_search, selected_out_file, include_saved_results,
+        )
+        body = f'<div class="grid"><div class="stack">{body}</div><div class="stack">{editor}</div></div>'
+    alert = f'<p class="notice">{_esc(notice)}</p>\n' if notice else ""
+    return _page(
+        PANEL_TITLE, alert + body, "Continue", extra_actions=longevity_button,
+        extra_script="" if embedded else _KEY_EDITOR_SCRIPT + _REPORT_EDITOR_SCRIPT,
+        extra_style="" if embedded else _KEY_EDITOR_STYLE + _REPORT_EDITOR_STYLE,
+    )
+
+
+def _embedded_binder_settings(form: OptionForm, error: str, hotspot_error: str) -> str:
+    """Model and Manual Edits share a single setup draft and workflow submission."""
+    checkpoint = "Modified checkpoint supplied" if form.modified_ckpt else "Original release"
+    summary = f"{form.binder_kind} · {checkpoint}"
+    if form.hotspots:
+        summary += " · Custom hotspots"
+    notice = f'<p class="notice" role="alert" data-binder-error>{_esc(error)}</p>' if error else ""
+    hotspot_notice = (
+        f'<p class="notice" role="alert" data-hotspot-error>{_esc(hotspot_error)}</p>' if hotspot_error else ""
+    )
+    return f"""<section data-binder-settings="setup">
+<h2>Binder and model</h2>
+<input type="hidden" name="binder_kind" value="{_esc(form.binder_kind)}">
+<input type="hidden" name="modified_ckpt" value="{_esc(form.modified_ckpt or '')}">
+<input type="hidden" name="hotspots" value="{_esc(form.hotspots or '')}">
+<p class="hint" data-binder-summary>{_esc(summary)}</p>
+{notice}
+<button type="button" class="nav" data-open-model>Edit in Model</button>
+{hotspot_notice}
+<button type="button" class="nav" data-open-edits>Hotspots in Manual Edits</button>
+</section>
+"""
+
+
+def _standalone_binder_editor(form: OptionForm) -> str:
+    return f"""
+<section class="panel-binder">
+<h2>Binder and model</h2>
+<div class="row">
+<label class="field">Binder kind
+<select name="binder_kind">
+{_select_options(((kind, kind) for kind in BINDER_KINDS), form.binder_kind)}
+</select>
+<span>Choose the type of binder to generate.</span>
+</label>
+<label class="field">Modified checkpoint
+<input type="text" name="modified_ckpt" value="{_esc(form.modified_ckpt or "")}">
+<span>Leave blank to use the original release model.</span>
+</label>
 </div>
-<div class="stack">
+<label class="field">Target hotspots (optional)
+<input type="text" name="hotspots" value="{_esc(form.hotspots or '')}" placeholder="residue, residue:atom">
+<span>Select one chain of the verified human 1YCR structure for a protein or peptide binder.
+Enter mmCIF label_seq_id numbers and separate entries with commas. A number selects observed side-chain heavy atoms
+(C&alpha; for glycine). Use residue:atom to name a single atom. Leave blank for no site guidance.</span>
+</label>
+</section>
+"""
+
+
+def _standalone_directory_editor(
+    directory: str, shown_out: str, shown_download: str, query: str, selected: str, include_saved_results: bool,
+) -> str:
+    """The standalone setup page lists output files and reads reports after an explicit search or click."""
+    # Merely browsing a parent folder should never create a generations directory.
+    shown_archive = display_directory(str(generation_archive_root(directory)))
+    history = _screen_readout(directory) if include_saved_results else ""
+    if history:
+        history = f"<details><summary>Saved results from previous runs</summary>{history}</details>"
+    return f"""
 <section class="panel-structures">
 <h2>Structures Directory</h2>
 <div class="row">
@@ -4149,17 +4217,42 @@ one of them.</span>
 <input type="text" name="generation_archive" value="{_esc(shown_archive)}" readonly>
 <span>Finished generations are saved here by disease name, then target, for later search or training.</span>
 </label>
-{history}{_output_file_browser(form.out_dir, out_file_search, selected_out_file)}
-{kept_structures}</section>
-</div>
-</div>
+{history}{_output_file_browser(directory, query, selected)}
+</section>
 """
-    alert = f'<p class="notice">{_esc(notice)}</p>\n' if notice else ""
-    longevity_button = (
-        '<button type="submit" name="__action" '
-        f'value="{LONGEVITY_SEARCH_ACTION}" formnovalidate>{_esc(LONGEVITY_SEARCH_LABEL)}</button>'
-    )
-    return _page(PANEL_TITLE, alert + body, "Continue", extra_actions=longevity_button)
+
+
+def _embedded_machines(
+    local_workers: int | None,
+    remote_workers: int | None,
+    *,
+    hosts: str | None,
+    where: str | None = None,
+    remote_dir: str = "",
+) -> str:
+    """The Game UI edits these form values in Machines. Only limits remain editable at review."""
+    fields: dict[str, str] = {}
+    notice = ""
+    if where is not None:
+        stage = "setup"
+        fields = {"where": where, "remote_dir": remote_dir, "hosts": hosts or ""}
+    else:
+        stage = "workers"
+        notice = (
+            f'<p class="hint">{_esc(_where_summary(hosts))} The machines and remote directory selected on the '
+            "first page are now fixed. This is the last page where you can change worker limits.</p>"
+        )
+    fields["local_workers"], fields["local_workers_custom"] = _worker_choice(local_workers)
+    fields["remote_workers"], fields["remote_workers_custom"] = _worker_choice(remote_workers)
+    hidden = "\n".join(f'<input type="hidden" name="{name}" value="{_esc(value)}">' for name, value in fields.items())
+    return f"""<section data-machine-settings="{stage}">
+<h2>Machines</h2>
+{hidden}
+{notice}
+<p class="hint" data-machine-summary></p>
+<button type="button" class="nav">Edit in Machines</button>
+</section>
+"""
 
 
 def _machine_ticks(machines: tuple[str, ...]) -> str:
@@ -4186,15 +4279,13 @@ def _machine_hint(machines: tuple[str, ...], query: str) -> str:
 def remote_names_from_fields(fields: dict[str, list[str]]) -> list[str]:
     """Remote names from the text box and the ticked list, in that order.
 
-    This machine is never one of them: the dropdown is what adds it.
+    Each typed occurrence requests a worker. A tick adds a name only once.
+    The dropdown is what adds this machine.
     """
-    names: list[str] = []
-    typed = _split_hosts(_first(fields, "hosts"))
-    picked = [value.strip() for value in fields.get("remote_pick", []) if value.strip()]
-    for name in [*typed, *picked]:
-        if name.casefold() in LOCAL_NAMES:
-            continue
-        if name not in names:
+    names = [name for name in _split_hosts(_first(fields, "hosts")) if name.casefold() not in LOCAL_NAMES]
+    for value in fields.get("remote_pick", []):
+        name = value.strip()
+        if name and name.casefold() not in LOCAL_NAMES and name not in names:
             names.append(name)
     return names
 
@@ -4343,7 +4434,7 @@ def _research_grouped_html(saved: tuple[str, ...] = ()) -> str:
 Search every listed model (With saved API Key)</label>"""
     ]
     allowed = {name.casefold() for name in saved}
-    for provider, _label in _PROVIDER_LABELS:
+    for provider, _label in PROVIDER_LABELS:
         if provider not in allowed:
             continue
         for model_id, _model_label in model_choices(provider):
@@ -4666,9 +4757,40 @@ def _inference_draft(
     return _InferenceRetry(error, model, workers, choices, kept, opted_in, without, declined)
 
 
+def _model_review_controls(model: str, modified: str, *, embedded: bool) -> str:
+    """Use the review's available models and retry selection in both interfaces."""
+    if embedded:
+        available = "true" if modified else "false"
+        label = "Modified Low Toxic" if model == "modified" else "Original RFD4"
+        return f"""<div data-binder-settings="review" data-modified-available="{available}">
+<h3>Generation model</h3>
+<input type="hidden" name="generate_with" value="{_esc(model)}">
+<p class="hint" data-binder-summary>{label}</p>
+<button type="button" class="nav" data-open-model>Review in Model</button>
+</div>"""
+
+    held = "" if modified else " disabled"
+    note = (
+        f"Modified Low Toxic loads {_esc(modified)}."
+        if modified
+        else "Modified Low Toxic needs a checkpoint file, and none was named on the first page, "
+        "so the original is the one model this run can generate with."
+    )
+    return f"""<h3>Generate with</h3>
+<div class="ticks">
+<label><input type="radio" name="generate_with" value="original"{_on(model == "original")}>
+Original RFD4</label>
+<label><input type="radio" name="generate_with" value="modified"{held}{_on(model == "modified")}>
+Modified Low Toxic</label>
+</div>
+<p class="hint">{note} One model generates: every structure goes through the model
+picked here, and the designs say which one in the report beside them.</p>"""
+
+
 def render_inference(
     count: int,
     *,
+    embedded: bool = False,
     modified: str = "",
     confirmed: bool = False,
     hosts: str | None = None,
@@ -4705,7 +4827,6 @@ def render_inference(
     it is shown and not offered.
     """
     ready = bool(modified)
-    held = "" if ready else " disabled"
     model = "modified" if ready else "original"
     retry_note = ""
     cards = tuple(hotspot_cards) if hotspot_cards is not None else None
@@ -4715,8 +4836,6 @@ def render_inference(
         remote_workers = retry.workers.remote
         if retry.error is not None and not any(card.selector == retry.error.selector for card in cards or ()):
             retry_note = _render_hotspot_retry(retry.error)
-    local_choice, local_custom = _worker_choice(local_workers)
-    remote_choice, remote_custom = _worker_choice(remote_workers)
     downloaded = f'{count} downloaded {"structure" if count == 1 else "structures"}'
     opening = (
         ("Inference confirmed for " if confirmed else "Review ") + downloaded + ". "
@@ -4728,12 +4847,6 @@ def render_inference(
         "Editing one count updates the others. "
         if count > 1 else "The selected structure is generated this many times. "
     ) + "Enter 0 to keep the downloads without starting inference."
-    note = (
-        f"Modified Low Toxic loads {_esc(modified)}."
-        if ready
-        else "Modified Low Toxic needs a checkpoint file, and none was named on the first page, "
-        "so the original is the one model this run can generate with."
-    )
     hotspot_note = (
         f'<p class="hint">The requested target hotspots are {_esc(hotspots)}. '
         "The program checks them against the target before generation.</p>"
@@ -4744,13 +4857,19 @@ def render_inference(
     if cards is not None:
         hotspot_section = _render_hotspot_cards(
             cards, hotspot_token, revision=hotspot_revision, manual=bool(hotspots), retry=retry,
-            generations_per_structure=generations_per_structure,
+            generations_per_structure=generations_per_structure, include_counts=not embedded,
         )
-    # A form without a preview has no structure IDs. Keep the fields in
-    # download order and give each one a visible numbered label.
-    counts = "" if cards else "".join(
+    # The embedded preview lives in Manual Edits. Keep every required count
+    # visible on the confirmation page, in the same order as the cards.
+    counts = "" if cards and not embedded else "".join(
         _render_structure_count(index, count, generations_per_structure, numbered=True) for index in range(count)
     )
+    if embedded and (hotspot_section or hotspot_note):
+        hotspot_note = (
+            f'<div data-edit-summary data-manual-entry="{_esc(hotspots or "")}">'
+            '<button type="button" class="nav" data-open-edits>'
+            'Hotspots in Manual Edits</button></div>'
+        )
     confirmation_field = (
         f'<input type="hidden" name="{_CONFIRMATION_FIELD}" value="{_esc(confirmation_nonce)}">'
         if confirmation_nonce is not None else ""
@@ -4765,18 +4884,17 @@ def render_inference(
 {confirmation_field}
 <p class="hint">{count_help}</p>
 {counts}
-<h3>Generate with</h3>
-<div class="ticks">
-<label><input type="radio" name="generate_with" value="original"{_on(model == "original")}>
-Original RFD4</label>
-<label><input type="radio" name="generate_with" value="modified"{held}{_on(model == "modified")}>
-Modified Low Toxic</label>
-</div>
-<p class="hint">{note} One model generates: every structure goes through the model
-picked here, and the designs say which one in the report beside them.</p>
-{generation_report.html(report_error)}
+{_model_review_controls(model, modified, embedded=embedded)}
+{generation_report.html(report_error, embedded=embedded)}
 </section>
 {hotspot_section}
+"""
+    if embedded:
+        body += _embedded_machines(local_workers, remote_workers, hosts=hosts)
+    else:
+        local_choice, local_custom = _worker_choice(local_workers)
+        remote_choice, remote_custom = _worker_choice(remote_workers)
+        body += f"""
 <section class="panel-machines">
 <h2>Machines</h2>
 <p class="hint">{_esc(_where_summary(hosts))} This is the last page where you can change worker limits.</p>
@@ -4815,7 +4933,8 @@ changing them here would not change where the designs go.</p>
 """
     return _page(
         "Confirm inference", body, "Continue",
-        extra_style=PICKER_STYLE if hotspot_section else "", extra_script=PICKER_SCRIPT if hotspot_section else "",
+        extra_style=("" if embedded else _REPORT_EDITOR_STYLE) + (PICKER_STYLE if hotspot_section else ""),
+        extra_script=("" if embedded else _REPORT_EDITOR_SCRIPT) + (PICKER_SCRIPT if hotspot_section else ""),
     )
 
 
@@ -4865,7 +4984,7 @@ def _render_structure_count(index: int, total: int, value: int, *, numbered: boo
 
 def _render_hotspot_cards(
     cards: Iterable[Card], token: str, *, revision: int, manual: bool, retry: _InferenceRetry | None = None,
-    generations_per_structure: int = 1,
+    generations_per_structure: int = 1, include_counts: bool = True,
 ) -> str:
     cards = tuple(cards)
     rows = []
@@ -4898,7 +5017,7 @@ def _render_hotspot_cards(
         rows.append(f'''<article class="hotspot-card" data-hotspot-selector="{selector}">
 <h3 id="structure-title-{index + 1}">{_esc(card.structure_id)} · Chain {_esc(card.requested_chain)}</h3>
 {retry_note}
-{_render_structure_count(index, len(cards), generations_per_structure)}
+{_render_structure_count(index, len(cards), generations_per_structure) if include_counts else ""}
 {site_actions}
 {picker}
 {decline_field}
@@ -5344,6 +5463,7 @@ def render_structures(
     saved: tuple[str, ...] = (),
     scores: dict[str, RecordScore] | None = None,
     *,
+    embedded: bool = False,
     ranking: list[dict[str, object]] | None = None,
     results: list[dict[str, object]] | None = None,
     notice: str = "",
@@ -5484,7 +5604,10 @@ All Structure</label>"""
         biological=focus is not None,
     )
     context = f'<p class="hint">{_esc(search_context)}</p>' if search_context else ""
-    context += _longevity_studies_html(matched_targets)
+    evidence = _longevity_studies_html(matched_targets)
+    if embedded and evidence:
+        evidence = f"<template data-longevity-evidence>{evidence}</template>"
+    context += evidence
     if reviewing is not None:
         return _page("Choose structures", f"""
 <section>
@@ -5647,7 +5770,7 @@ def _rank_subject_options(
     for key in [*_ranking_models(ranking), *extra]:
         add(key)
     allowed = {name.casefold() for name in saved}
-    for provider, _label in _PROVIDER_LABELS:
+    for provider, _label in PROVIDER_LABELS:
         if provider not in allowed:
             continue
         for model_id, _model_label in model_choices(provider):
@@ -6062,20 +6185,38 @@ def _longevity_from_fields(fields: dict[str, list[str]]) -> bool:
     )
 
 
+class _ReportFieldError(ValueError):
+    """Identify the setup error that belongs in the PDF tab."""
+
+
+class _BinderFieldError(ValueError):
+    """Identify a setup error belonging to the Model tab."""
+
+
+class _HotspotFieldError(ValueError):
+    """Route an existing manual entry error to Manual Edits."""
+
+
 def form_from_fields(fields: dict[str, list[str]]) -> OptionForm:
     """Read one submitted option panel."""
     kind = _first(fields, "binder_kind") or "protein"
     if kind not in BINDER_KINDS:
         known = ", ".join(BINDER_KINDS)
-        raise ValueError(f"Unknown binder kind {kind!r}. Expected one of {known}.")
+        raise _BinderFieldError(f"Unknown binder kind {kind!r}. Expected one of {known}.")
     hotspots = _blank(_first(fields, "hotspots"))
-    parse_hotspots(hotspots, kind)
+    try:
+        parse_hotspots(hotspots, kind)
+    except ValueError as exc:
+        raise _HotspotFieldError(str(exc)) from exc
     choice = _optional_int(_first(fields, "choice"), "Similar-name choice")
     out_dir = _process_path(_first(fields, "out_dir") or "disease_runs")
     remote_dir = _first(fields, "remote_dir") or "disease_runs"
     report_form = ReportForm.initial().posted(fields)
     if report_form.enabled:
-        report_form.benchmarks()
+        try:
+            report_form.benchmarks()
+        except ValueError as exc:
+            raise _ReportFieldError(str(exc)) from exc
     return OptionForm(
         generation_report=report_form,
         disease=_blank(_first(fields, "disease")),
@@ -6205,241 +6346,27 @@ def _download_dir_arg(download_dir: Path | None, out_dir: Path) -> str | None:
     return str(download_dir)
 
 
-def _same_path(left: Path | str, right: Path | str) -> bool:
-    return Path(_process_path(str(left))).resolve() == Path(_process_path(str(right))).resolve()
-
-
-_WIN_DRIVE = re.compile(r"^([A-Za-z]):[/\\](.*)$")
-_WSL_MOUNT = re.compile(r"/mnt/([A-Za-z])(?:/(.*))?$")
-
-
-def display_directory(text: str, *, already_resolved: bool = False) -> str:
-    """Complete path for the Structures Directory fields, using forward slashes.
-
-    A Windows drive path is shown as ``A:/...``. A WSL mount ``/mnt/a/...`` is
-    shown the same way. A network share is shown exactly as it was typed. Any
-    other path is the absolute path.
-    """
-    raw = text.strip()
-    if not raw:
-        return raw
-    if raw.startswith(("\\\\", "//")):
-        # A UNC share has no local parent to resolve against. Resolving it would
-        # relocate it under the working directory, and because this value is
-        # what the page posts back, the relocation would then be adopted as the
-        # user's choice. Shown unchanged, it round-trips.
-        return raw
-    windows = _WIN_DRIVE.match(raw)
-    if windows:
-        return _drive_text(windows.group(1), windows.group(2).replace("\\", "/"))
-    try:
-        resolved = Path(raw)
-        if not already_resolved or not resolved.is_absolute() or raw != text:
-            resolved = resolved.expanduser().resolve()
-    except (OSError, RuntimeError, ValueError):
-        # RuntimeError and ValueError as well as OSError, because neither of the
-        # two calls on this line raises only OSError. On POSIX
-        # ``expanduser()`` raises RuntimeError for ``~name`` when there is no
-        # such account, and ``resolve()`` raises ValueError for a path pathlib
-        # cannot process. So ``~someon`` typed for ``~someone`` was caught neither
-        # here nor by the ``(OSError, ValueError)`` around the panel: it closed
-        # the run at exit 2 and took every other field on the page with it,
-        # naming nothing. A path that cannot be resolved is shown exactly as
-        # typed, which is what the field posts back, so the value round-trips.
-        resolved = Path(raw)
-    posix = resolved.as_posix()
-    mount = _WSL_MOUNT.fullmatch(posix)
-    if mount:
-        return _drive_text(mount.group(1), mount.group(2) or "")
-    if resolved.drive:
-        return _drive_text(resolved.drive[:1], posix.split(":", 1)[-1].lstrip("/"))
-    return posix
-
-
-def _drive_text(letter: str, rest: str) -> str:
-    """``A:/`` plus the remainder, with no doubled slash after the drive."""
-    tail = rest.lstrip("/")
-    return f"{letter.upper()}:/{tail}" if tail else f"{letter.upper()}:/"
-
-
-def _process_path(text: str) -> str:
-    """The path this process can open.
-
-    A posted ``A:/...`` value is the Windows form of a WSL mount. Relative paths
-    and paths that already work here are kept as posted.
-    """
-    raw = text.strip()
-    windows = _WIN_DRIVE.match(raw)
-    if not windows or sys.platform.startswith("win"):
-        return raw
-    letter = windows.group(1).lower()
-    if not Path(f"/mnt/{letter}").is_dir():
-        return raw
-    rest = windows.group(2).replace("\\", "/").lstrip("/")
-    return f"/mnt/{letter}/{rest}" if rest else f"/mnt/{letter}"
-
-
-#: How many output files and folders one page lists.
-_LIST_LIMIT = 40
-#: Names read from one directory before the page stops and sorts.
-_SCAN_CAP = 2000
-#: Directories a name search will open before it stops.
-_WALK_CAP = 800
+_LIST_LIMIT = output_directories.LIST_LIMIT
+_SCAN_CAP = output_directories.SCAN_CAP
+_WALK_CAP = output_directories.WALK_CAP
 #: File-list clicks accepted in one panel pass. Browsing is not a refused field.
 _MAX_FILE_BROWSE = 200
-_SKIP_WALK = frozenset({".git", ".venv", "__pycache__", "node_modules", ".grok"})
 
 
 def list_output_entries(directory: str, query: str = "", *, limit: int = _LIST_LIMIT) -> tuple[tuple[str, str], ...]:
-    """Files and folders under the output directory, for the mouse list.
-
-    Each row is ``(kind, path)``. ``kind`` is ``parent``, ``dir``, or ``file``.
-    ``parent`` is the folder above, so a click can move up. An empty query lists
-    the directory itself. A query matches names inside it.
-    """
-    root = _safe_resolve(Path(_process_path(directory or "disease_runs")))
-    rows: list[tuple[str, str]] = []
-    parent = root.parent
-    if parent != root:
-        rows.append(("parent", str(parent)))
-    # `is_dir()` is a stat, and a path component over the filesystem's limit
-    # raises ENAMETOOLONG rather than answering False. Pathlib ignores only
-    # some errno values, so this is guarded like the resolve and the listing
-    # around it: an unusable path offers no rows, it does not end the run.
-    try:
-        if not root.is_dir():
-            return tuple(rows)
-    except OSError:
-        return tuple(rows)
-    needle = query.strip().casefold()
-    matches = _search_output(root, needle, limit) if needle else _list_children(root, limit)
-    rows.extend((kind, str(path)) for kind, path in matches)
-    return tuple(rows)
+    """List output entries with the standalone panel's traversal limits."""
+    return output_directories.list_output_entries(
+        directory, query, limit=limit, scan_cap=_SCAN_CAP, walk_cap=_WALK_CAP
+    )
 
 
 def choose_output_entry(form: OptionForm, picked: str) -> tuple[OptionForm, str]:
-    """Move the output directory to a clicked folder, or to the folder of a clicked file.
-
-    A file stays selected. A folder becomes the output directory and clears that
-    selection. A path that is neither is ignored.
-    """
-    raw = picked.strip()
-    if not raw:
+    """Move the form to a selected folder or to the parent of a selected file."""
+    choice = output_directories.choose_output_path(picked)
+    if choice is None:
         return form, ""
-    path = _safe_resolve(Path(_process_path(raw)))
-    if _is_dir(path):
-        return replace(form, out_dir=str(path)), ""
-    if _is_file(path):
-        return replace(form, out_dir=str(path.parent)), str(path)
-    return form, ""
-
-
-def _safe_resolve(path: Path) -> Path:
-    try:
-        return path.expanduser().resolve()
-    except (OSError, RuntimeError, ValueError):
-        # RuntimeError for an unknown ``~name`` on POSIX, as in
-        # :func:`display_directory`: neither an OSError nor anything a page can
-        # show, so it closed the panel instead of redrawing it. ValueError
-        # because ``resolve()`` raises it for a path pathlib cannot process --
-        # an embedded NUL among them -- which ``is_dir()`` quietly answers False
-        # for while this would have ended the run.
-        return path
-
-
-def _is_dir(path: Path) -> bool:
-    """Whether ``path`` is a directory, with a stat that cannot end the run.
-
-    ``Path.is_dir()`` answers False for the errno values pathlib chooses to
-    ignore and raises for the rest, so a child inside a tree this process
-    cannot traverse raises ``PermissionError`` and a component past the
-    filesystem's length limit raises ``ENAMETOOLONG``. Either one reached
-    :func:`list_output_entries` from *past* its own guard -- the stats below
-    run after ``iterdir()`` has already succeeded -- and closed the panel with
-    a bare errno line, where the useful answer is that this row is not a folder
-    the browser can open.
-    """
-    try:
-        return path.is_dir()
-    except OSError:
-        return False
-
-
-def _is_file(path: Path) -> bool:
-    """Whether ``path`` is a file. Guarded like :func:`_is_dir`."""
-    try:
-        return path.is_file()
-    except OSError:
-        return False
-
-
-def _list_children(root: Path, limit: int) -> list[tuple[str, Path]]:
-    # Reuse the directory's type information. On a mounted drive a separate
-    # stat for each of the first 2,000 entries can dominate the entire page.
-    usable: list[tuple[os.DirEntry[str], str]] = []
-    try:
-        with os.scandir(root) as entries:
-            for child in islice(entries, _SCAN_CAP):
-                try:
-                    kind = "dir" if child.is_dir() else "file"
-                except OSError:
-                    # Pathlib treats some errors (e.g. a symlink loop) as
-                    # non-directories. Preserve its answer for these cases.
-                    kind = _entry_kind(Path(child))
-                    if kind is None:
-                        continue
-                usable.append((child, kind))
-    except OSError:
-        return []
-    usable.sort(key=lambda item: (item[1] != "dir", item[0].name.casefold()))
-    rows = []
-    for entry, _ in usable:
-        if limit >= 0 and len(rows) >= limit:
-            break
-        # A readable directory can still deny access to its children. Only
-        # check the rows we are about to offer, skipping inaccessible paths.
-        child = Path(entry)
-        kind = _entry_kind(child)
-        if kind is None:
-            continue
-        # The parent was resolved once by list_output_entries. Windows also
-        # needs resolve() for junctions and other reparse points.
-        try:
-            resolve = os.name == "nt" or not root.is_absolute() or entry.is_symlink()
-        except OSError:
-            resolve = True
-        if resolve:
-            child = _safe_resolve(child)
-        rows.append((kind, child))
-    return rows if limit >= 0 else rows[:limit]
-
-
-def _entry_kind(path: Path) -> str | None:
-    """``"dir"``, ``"file"``, or None when the filesystem will not answer."""
-    try:
-        return "dir" if path.is_dir() else "file"
-    except OSError:
-        return None
-
-
-def _ignore_walk_error(_error: OSError) -> None:
-    """Skip a directory the search cannot open."""
-    return
-
-
-def _search_output(root: Path, needle: str, limit: int) -> list[tuple[str, Path]]:
-    found: list[tuple[str, Path]] = []
-    walk = root.walk(top_down=True, on_error=_ignore_walk_error, follow_symlinks=False)
-    for dirpath, dirnames, filenames in islice(walk, _WALK_CAP):
-        dirnames[:] = [name for name in dirnames if name not in _SKIP_WALK and not name.startswith(".")]
-        # Keep the walk order intact. Only matching names need sorting.
-        for kind, names in (("dir", dirnames), ("file", filenames)):
-            matches = (name for name in names if needle in name.casefold())
-            for name in sorted(matches, key=str.casefold):
-                found.append((kind, _safe_resolve(dirpath / name)))
-                if len(found) >= limit:
-                    return found
-    return found
+    directory, selected = choice
+    return replace(form, out_dir=directory), selected
 
 
 def _screen_readout(directory: str) -> str:
@@ -6518,34 +6445,6 @@ def _output_file_buttons(rows: tuple[tuple[str, str], ...], selected: str) -> st
             f" formnovalidate{pressed}>{_esc(label)}</button>"
         )
     return "\n".join(parts)
-
-
-def _output_files_hint(directory: str, rows: tuple[tuple[str, str], ...], query: str, selected: str) -> str:
-    root = _safe_resolve(Path(_process_path(directory or "disease_runs")))
-    files = sum(kind == "file" for kind, _path in rows)
-    folders = sum(kind == "dir" for kind, _path in rows)
-    try:
-        exists, is_dir = root.exists(), root.is_dir()
-    except OSError:
-        # A path the filesystem will not even stat -- a component past its
-        # length limit -- is reported as not existing rather than ending the
-        # run from inside a page the user is still filling in.
-        exists, is_dir = False, False
-    if not exists:
-        text = "This output directory does not exist yet. Click .. to choose a folder that does."
-    elif not is_dir:
-        text = "That output path is a file. Click .. to choose the folder around it."
-    elif query.strip() and files + folders == 0:
-        text = f"No file or folder matches {query.strip()}."
-    elif files + folders == 0:
-        text = "No files or folders in this directory. Click .. to move up."
-    else:
-        text = f"{files} file(s) and {folders} folder(s). Click one to select it."
-        if files + folders >= _LIST_LIMIT:
-            text += f" Showing the first {files + folders}."
-    if selected:
-        text += f" Selected {display_directory(selected)}."
-    return text
 
 
 def to_argv(form: OptionForm) -> list[str]:
@@ -6661,22 +6560,9 @@ def _form_from_namespace(args: argparse.Namespace) -> OptionForm:
     )
 
 
-_API_KEY_FIELDS = (
-    ("grok", "grok_key"),
-    ("claude", "claude_key"),
-    ("openai", "openai_key"),
-    ("nvidia", "nvidia_key"),
-    ("openrouter", "openrouter_key"),
+_PROVIDER_FORM_FIELDS = frozenset(
+    f"{provider}_{suffix}" for provider, _ in PROVIDER_LABELS for suffix in ("key", "model", "listed", "slot")
 )
-_MODEL_FIELDS = (
-    ("grok", "grok_model"),
-    ("claude", "claude_model"),
-    ("openai", "openai_model"),
-    ("nvidia", "nvidia_model"),
-    ("openrouter", "openrouter_model"),
-)
-#: The research module owns these, so a report key and a page agree on the name.
-_PROVIDER_LABELS = PROVIDER_LABELS
 _WHERE = (
     ("local", "This machine only"),
     ("local-and-remote", "This machine and remote machines"),
@@ -6701,6 +6587,142 @@ _WORKERS = (
     ("8", "8 processes on this machine"),
     ("custom", "Custom"),
 )
+
+
+_REPORT_EDITOR_STYLE = """
+.report-editor { margin: 10px 0 4px; padding: 10px; background: #f2f8f6; border-radius: 6px; }
+.report-editor summary { cursor: pointer; font-weight: 600; }
+.report-editor .benchmark { display: grid; min-width: 0; margin: 12px 0; padding: 10px; gap: 8px;
+  border: 1px solid #9dbeb6; border-radius: 6px; }
+.report-editor textarea, .report-editor input[type=text] { width: 100%; min-width: 0; box-sizing: border-box; }
+.report-editor .benchmark button { justify-self: start; }
+"""
+
+_REPORT_EDITOR_SCRIPT = """
+(function () {
+  var editor = document.querySelector("form [data-report-editor]");
+  if (!editor) return;
+  var benchmarkList = editor.querySelector("[data-benchmark-list]");
+  var addBenchmark = editor.querySelector("[data-add-benchmark]");
+  editor.addEventListener("click", function (event) {
+    if (event.target === addBenchmark) {
+      var template = editor.querySelector("[data-benchmark-template]");
+      benchmarkList.appendChild(template.content.cloneNode(true));
+      benchmarkList.lastElementChild.querySelector("input").focus();
+    } else if (event.target.hasAttribute("data-remove-benchmark")) {
+      event.target.closest("[data-benchmark]").remove();
+    }
+  });
+})();
+"""
+
+_KEY_EDITOR_STYLE = """
+.llm-list { display: grid; }
+/* Captions share row 1. The password, model list, and buttons share row 2.
+   A saved-key note stays on row 3 under the password, so it cannot drop the model. */
+.llm { display: grid; column-gap: 12px; row-gap: 2px; align-items: center;
+  grid-template-columns: 1fr 1fr auto; }
+.llm-caption { margin: 0; font-weight: 600; font-size: 13px; }
+.llm-key-caption { grid-column: 1; grid-row: 1; }
+.llm-model-caption { grid-column: 2; grid-row: 1; }
+.llm > input[type=password] { grid-column: 1; grid-row: 2; margin-top: 0; }
+.llm > select { grid-column: 2; grid-row: 2; margin-top: 0; }
+.llm-actions { grid-column: 3; grid-row: 2; display: flex; gap: 6px;
+  align-items: center; margin: 0; }
+@media (max-width: 375px) {
+  .panel-api .llm-actions { flex-direction: column; }
+}
+.llm-saved { grid-column: 1; grid-row: 3; display: block; font-weight: 400; color: #52616e;
+  font-size: 12px; line-height: 1.3; margin: 2px 0 0; }
+button.llm-add, button.llm-remove { margin: 0; padding: 3px 8px; border-radius: 6px;
+  font-size: 11px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
+"""
+
+_KEY_EDITOR_SCRIPT = """
+(function () {
+  function placeAdd(rows) {
+    var provider = rows && rows.closest(".llm-provider");
+    if (!provider) return;
+    var adds = provider.querySelectorAll(".llm-add");
+    var add = null;
+    for (var i = 0; i < adds.length; i++) {
+      if (!add) add = adds[i];
+      else adds[i].remove();
+    }
+    if (!add) return;
+    var visible = rows.querySelectorAll(".llm:not([hidden])");
+    var last = visible.length ? visible[visible.length - 1] : null;
+    var actions = last && last.querySelector(".llm-actions");
+    if (actions) actions.appendChild(add);
+    else provider.appendChild(add);
+  }
+  document.addEventListener("click", function (event) {
+    var add = event.target.closest && event.target.closest(".llm-add");
+    if (!add) return;
+    var provider = add.closest(".llm-provider");
+    var rows = provider && provider.querySelector(".llm-rows");
+    var last = rows && rows.querySelector(".llm:last-of-type");
+    if (!rows || !last) return;
+    var copy = last.cloneNode(true);
+    copy.hidden = false;
+    copy.querySelectorAll("input, select, button").forEach(function (el) { el.disabled = false; });
+    var slot = copy.querySelector('input[type="hidden"]');
+    if (slot) slot.value = "new";
+    var password = copy.querySelector('input[type="password"]');
+    if (password) password.value = "";
+    var note = copy.querySelector(".llm-saved");
+    if (note) note.remove();
+    var copiedAdd = copy.querySelector(".llm-add");
+    if (copiedAdd) copiedAdd.remove();
+    rows.appendChild(copy);
+    placeAdd(rows);
+  });
+  document.addEventListener("click", function (event) {
+    var button = event.target.closest && event.target.closest(".llm-remove");
+    if (!button) return;
+    var row = button.closest(".llm");
+    var rows = row && row.parentElement;
+    if (!row || !rows) return;
+    var kept = rows.querySelectorAll(".llm:not([hidden])");
+    if (kept.length <= 1) {
+      var slot = row.querySelector('input[type="hidden"]');
+      if (!slot || slot.value === "new") return;
+      var staying = row.querySelector(".llm-add");
+      if (staying) rows.parentElement.appendChild(staying);
+      slot.disabled = true;
+      row.querySelectorAll("input, select").forEach(function (el) { el.disabled = true; });
+      row.hidden = true;
+      return;
+    }
+    var parked = row.querySelector(".llm-add");
+    if (parked) rows.appendChild(parked);
+    row.remove();
+    placeAdd(rows);
+  });
+})();
+"""
+
+
+def _standalone_key_editor(saved: tuple[str, ...], slots: dict[str, Sequence[KeySlot]] | None) -> str:
+    """The standalone landing page owns this editor. The Game UI uses Power-Ups."""
+    stored_models = load_model_choices()
+    key_rows = slots or {}
+    key_html = "\n".join(
+        _api_key_block(provider, label, f"{provider}_key", saved, stored_models, key_rows.get(provider, ()))
+        for provider, label in PROVIDER_LABELS
+    )
+    return f"""
+<section class="panel-api">
+<h2>API keys</h2>
+<p class="hint">Optional. Each key is tied to the model beside it.
+A saved key is shown as ***** and is stored encrypted on this computer for the next run.
+It is not written into the command, the job file, or the research report.
+Add another key for the same provider when a different model should use a different key.</p>
+<div class="llm-list">
+{key_html}
+</div>
+</section>
+"""
 
 
 def _api_key_block(
@@ -6780,7 +6802,7 @@ def _accepted_model(provider: str, raw: str, previous: str) -> str:
         return previous
     if not is_offered_model(provider, value):
         allowed = tuple(model_id for model_id, _label in model_choices(provider))
-        label = dict(_PROVIDER_LABELS)[provider]
+        label = dict(PROVIDER_LABELS)[provider]
         known = ", ".join(allowed)
         raise ValueError(f"Unknown {label} model {value!r}. Expected one of {known}.")
     return value
@@ -7451,7 +7473,8 @@ def _results_tools(
     if not (binder_on or combined_on or human_on or dynamics_on):
         binder_on = " checked"
     return f"""<section class="results-tools results-tabbed" id="original-structure-folding" tabindex="-1">
-<p class="hint">These tabs use a finished Proteina sequence from an edited structure when that run has written one. Until then they read the saved structures on this page.</p>
+<p class="hint">These tabs use a finished Proteina sequence from an edited structure when that run has written one.
+Until then they read the saved structures on this page.</p>
 <input type="radio" name="results-tab" id="results-tab-binder" value="binder"{binder_on}>
 <label for="results-tab-binder" class="results-tab">Binder only</label>
 <input type="radio" name="results-tab" id="results-tab-combined" value="combined"{combined_on}>
@@ -7997,11 +8020,11 @@ def _heading_line(line: str) -> str:
     return re.sub(r" {2,}", lambda match: "&nbsp;" * len(match.group(0)), _esc(line))
 
 
-def _main_page() -> str:
+def _main_page(*, embedded: bool = False) -> str:
     """Landing page shown when a refresh has no stored step."""
     # Match the initial setup page. Reading old run reports on this GET can
     # block a refresh for seconds on a mounted output directory.
-    return render_options(OptionForm(), include_saved_results=False)
+    return render_options(OptionForm(), include_saved_results=False, embedded=embedded)
 
 
 def _select_options(options: Iterable[tuple[str, str]], selected: str) -> str:

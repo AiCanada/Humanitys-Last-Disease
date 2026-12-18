@@ -1,17 +1,13 @@
 <#
 .SYNOPSIS
-  Start the `human` program and let it open its panel in this computer's browser.
+  Open the Game UI or start a command-line session.
 
 .DESCRIPTION
-  The program runs inside WSL, where the environment is, and it opens the panel
-  itself: `ui._open_browser` notices it is in WSL and asks Windows to open its
-  own window, so nothing here needs to find the address or launch a browser.
-  That matters -- the panel binds to port 0, so its port is different on every
-  start, and a second opinion about which port to open would be wrong half the
-  time.
+  The Human desktop shortcut opens the Game UI with Start-GameUI.ps1.
+  Closing the launcher window leaves the Game UI server running.
 
-  This is the thing the desktop shortcut runs. Closing the window stops the
-  program, which is also how the panel's own Close page ends it.
+  Prefilled launches keep their console and use the Game UI in a dedicated
+  window. Closing that console stops its session.
 
   For reaching the panel from a phone instead, use Cell\Start-Cell.ps1. That
   publishes it over Tailscale and is a different job from this one.
@@ -20,7 +16,10 @@
   The WSL distribution holding the checkout's environment. Default: the default one.
 
 .PARAMETER Arguments
-  Extra arguments for the program, after --ui. For example -Arguments "--disease asthma".
+  Pass arguments directly to the program while keeping the session attached.
+
+.PARAMETER LegacyUi
+  Request the deprecated standalone client for compatibility.
 
 .PARAMETER NoUi
   Run the program without --ui, as a terminal session in this window.
@@ -28,17 +27,24 @@
 .EXAMPLE
   .\Start-Human.ps1
   .\Start-Human.ps1 -Distro Ubuntu
+  .\Start-Human.ps1 -LegacyUi
   .\Start-Human.ps1 -Arguments "--catalog my_catalog.json"
 #>
 [CmdletBinding()]
 param(
     [string]$Distro = "",
     [string]$Arguments = "",
-    [switch]$NoUi
+    [switch]$NoUi,
+    [switch]$LegacyUi
 )
 
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
+if (-not $NoUi -and -not $LegacyUi -and [string]::IsNullOrWhiteSpace($Arguments)) {
+    & (Join-Path $here "Start-GameUI.ps1") -Distro $Distro
+    exit $LASTEXITCODE
+}
+
 $repoRoot = Split-Path -Parent $here
 
 function Get-WslPath([string]$WindowsPath) {
@@ -82,6 +88,11 @@ Install it with:
 
 $flags = @()
 if (-not $NoUi) { $flags += "--ui" }
+if ($NoUi -and [string]::IsNullOrWhiteSpace($Arguments)) { $flags += "--help" }
+if ($LegacyUi -and -not $NoUi) {
+    Write-Warning "The standalone client is deprecated. Omit -LegacyUi to use Game UI."
+    $program = "env HUMAN_PANEL_CLIENT=standalone $program"
+}
 $tail = ($flags -join " ")
 if ($Arguments) { $tail = ($tail + " " + $Arguments).Trim() }
 

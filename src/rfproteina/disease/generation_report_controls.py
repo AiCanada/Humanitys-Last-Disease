@@ -1,11 +1,11 @@
-"""The same editable comparison list appears before search and at final confirmation."""
+"""Shared PDF report fields for setup, review, and the Game UI."""
 
 from dataclasses import dataclass
 from html import escape
 
 from rfproteina.disease.generation_benchmarks import DEFAULT_BENCHMARKS, Benchmark, validated_benchmarks
 
-_FIELDS = ("name", "method", "passed", "total", "source", "targets")
+BENCHMARK_FIELDS = ("name", "method", "passed", "total", "source", "targets")
 
 
 def _count(value: str) -> int:
@@ -58,7 +58,7 @@ class ReportForm:
     def posted(self, fields: dict[str, list[str]]) -> "ReportForm":
         if "report_editor" not in fields:
             return ReportForm(True, self.rows) if fields.get("generation_pdf") else self
-        values = [fields.get("benchmark_" + name, []) for name in _FIELDS]
+        values = [fields.get("benchmark_" + name, []) for name in BENCHMARK_FIELDS]
         length = max(map(len, values))
         rows = tuple(tuple(column[i].strip() if i < len(column) else "" for column in values) for i in range(length))
         return ReportForm(bool(fields.get("generation_pdf")), rows)
@@ -66,7 +66,35 @@ class ReportForm:
     def benchmarks(self) -> tuple[Benchmark, ...]:
         return validated_benchmarks([_entry(row) for row in self.rows])
 
-    def html(self, error: str = "") -> str:
+    def row_dicts(self) -> list[dict[str, str]]:
+        """Keep raw input strings, including incomplete edits, for the PDF tab."""
+        return [dict(zip(BENCHMARK_FIELDS, row, strict=True)) for row in self.rows]
+
+    def _embedded_html(self, error: str) -> str:
+        fields = '<input type="hidden" name="report_editor" value="yes">'
+        if self.enabled:
+            fields += '<input type="hidden" name="generation_pdf" value="yes">'
+        for row in self.row_dicts():
+            for name, value in row.items():
+                # Preserve carriage returns through the browser's HTML newline normalization.
+                encoded = escape(value).replace("\r", "&#13;")
+                fields += f'<input type="hidden" name="benchmark_{name}" value="{encoded}">'
+        summary = "PDF report disabled."
+        if self.enabled:
+            count = len(self.rows)
+            summary = f'PDF report enabled with {count} comparison {"benchmark" if count == 1 else "benchmarks"}.'
+        notice = f'<p class="notice" role="alert" data-report-error>{escape(error)}</p>' if error else ""
+        return f"""
+<section data-report-settings>
+<div data-report-fields>{fields}</div>
+<p class="hint" data-report-summary>{summary}</p>
+{notice}
+<button type="button" class="nav" data-open-pdf>Edit in PDF</button>
+</section>"""
+
+    def html(self, error: str = "", *, embedded: bool = False) -> str:
+        if embedded:
+            return self._embedded_html(error)
         checked = " checked" if self.enabled else ""
         opened = " open" if error else ""
         notice = f'<p class="notice" role="alert">{escape(error)}</p>' if error else ""
@@ -83,7 +111,7 @@ Save the PDF in the output folder and download it from the results page.</p>
 <p class="hint">The default comes from the 11 Dec 2026 comparison report. Changes apply to this report only.
 Remove all benchmarks to show just the new run. Benchmarks never change screening.</p>
 <div data-benchmark-list>{rows}</div>
-<template data-benchmark-template>{_row_html(("",) * len(_FIELDS))}</template>
+<template data-benchmark-template>{_row_html(("",) * len(BENCHMARK_FIELDS))}</template>
 <button type="button" data-add-benchmark>Add benchmark</button>
 </details></div>"""
 

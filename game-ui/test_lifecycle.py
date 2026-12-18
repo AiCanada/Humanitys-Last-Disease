@@ -34,6 +34,15 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(lifecycle.prepare_launch(4174), lifecycle.REUSE_EXISTING)
         self.kill.assert_not_called()
 
+    def test_alternate_port_check_never_stops_either_server(self) -> None:
+        self.assertEqual(lifecycle.prepare_launch(4175, inspect_only=True), 0)
+        self.rows.append(listener(4175, 22))
+        self.assertEqual(lifecycle.prepare_launch(4175, inspect_only=True), lifecycle.REUSE_EXISTING)
+        self.identity.side_effect = lambda pid: "start" if pid == 21 else None
+        with self.assertRaisesRegex(RuntimeError, "another program"):
+            lifecycle.prepare_launch(4175, inspect_only=True)
+        self.kill.assert_not_called()
+
     def test_busy_other_port_does_not_prevent_idle_restart(self) -> None:
         self.rows.append(listener(4200, 22))
         self.connections.append("users:((pid=22,fd=7))")
@@ -66,6 +75,14 @@ class LauncherTest(unittest.TestCase):
         self.connections.append("users:((pid=21,fd=7))")
         with self.assertRaisesRegex(RuntimeError, "changed"):
             lifecycle.prepare_launch(4174)
+        self.kill.assert_not_called()
+
+    def test_work_arriving_after_the_first_scan_prevents_shutdown(self) -> None:
+        with (
+            patch.object(lifecycle, "busy_launchers", side_effect=[set(), {21}]),
+            self.assertRaisesRegex(RuntimeError, "became busy"),
+        ):
+            lifecycle.prepare_launch(4174, wait=0)
         self.kill.assert_not_called()
 
     def test_shutdown_timeout_does_not_escalate(self) -> None:

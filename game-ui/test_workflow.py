@@ -12,6 +12,7 @@ from workflow import (
     DiseaseWorkflow,
     WorkflowError,
     live_target,
+    panel_request,
     rewrite_location,
     rewrite_panel_html,
 )
@@ -85,6 +86,41 @@ class WorkflowTest(unittest.TestCase):
         )
         self.assertEqual(rewrite_location("https://example.com/step/0"), "https://example.com/step/0")
         self.assertEqual(rewrite_panel_html(b"\xff"), b"\xff")
+
+    def test_navigation_polling_forms_and_resources_follow_their_original_session(self) -> None:
+        session = "a" * 32
+        prefix = "/workflow/live/" + session
+        self.assertEqual(panel_request("/?open=1&session=" + session), (session, "/?open=1"))
+        self.assertEqual(panel_request("/" + session + "/step/4"), (session, "/step/4"))
+        self.assertEqual(panel_request("/" + session + "/path?x=1"), (session, "/path?x=1"))
+        self.assertEqual(panel_request("/step/4"), ("", "/step/4"))
+        self.assertEqual(panel_request("/?session=" + session + "&session=" + session)[0], "")
+        self.assertEqual(panel_request("/?session=bad")[0], "")
+        self.assertEqual(rewrite_location("/step/0", session=session), prefix + "/step/0")
+        self.assertEqual(rewrite_location(prefix + "/step/0", session=session), prefix + "/step/0")
+        self.assertEqual(
+            rewrite_location("http://127.0.0.1:9/step/1", ("127.0.0.1", 9), session=session),
+            prefix + "/step/1",
+        )
+        markup = (
+            b'<form action="/"><a href="/structure/report/entry">Report</a></form>'
+            b'<script src="/viewer/library.js"></script><script>'
+            b'window.location.replace("/step/" + next);readPollJSON("/progress", poll);'
+            b'fetch("/structure/view/" + token);window.location.replace("/closed");</script>'
+        )
+        bound = rewrite_panel_html(markup, session=session)
+        for path in ("/", "/structure/report/entry", "/viewer/library.js", "/step/", "/progress",
+                     "/structure/view/", "/closed"):
+            self.assertIn(f'"{prefix}{path}"'.encode(), bound)
+        self.assertEqual(rewrite_panel_html(bound, session=session), bound)
+
+    def test_timed_out_opener_cannot_close_a_replacement_session(self) -> None:
+        workflow = DiseaseWorkflow()
+        old = workflow._ready
+        replacement = type(old)()
+        workflow._ready = replacement
+        workflow.stop(opening=old)
+        self.assertFalse(replacement.is_set())
 
     def test_a_panel_that_exits_without_an_address_stays_closed(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

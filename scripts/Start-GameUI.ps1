@@ -3,7 +3,9 @@
   Open the Game UI, reusing the server if it is handling work.
 
 .DESCRIPTION
-  A busy server on the requested port is opened in place. Otherwise, idle
+  A compatible busy server on the requested port is opened in place. An older
+  busy instance on the default port stays open while a separate Game UI
+  opens on 4175. An explicit -Port always selects that port. Otherwise, idle
   servers for this checkout are restarted on the requested port. Busy
   servers on other ports are left alone. A different program on the
   requested port blocks the launch.
@@ -50,16 +52,20 @@ function Wait-Quiet {
     }
 }
 
-function Test-GameUIPage([string]$Address) {
+function Get-GameUIPageState([string]$Address) {
     try {
         $response = Invoke-WebRequest -Uri $Address -UseBasicParsing -TimeoutSec 3 -MaximumRedirection 0 -DisableKeepAlive -ErrorAction Stop
-        return ($response.StatusCode -eq 200 -and
+        if ($response.StatusCode -eq 200 -and
             $response.Content.Contains('id="workspace"') -and
             $response.Content.Contains('id="molecule"') -and
-            $response.Content.Contains('src="game.js"'))
+            $response.Content.Contains('src="game.js"')) {
+            if ($response.Headers['X-Game-UI-Protocol'] -eq '3') { return 'Ready' }
+            return 'Incompatible'
+        }
     } catch {
-        return $false
+        return 'Unavailable'
     }
+    return 'Unavailable'
 }
 
 if ($Port -lt 1 -or $Port -gt 65535) {
@@ -93,7 +99,8 @@ try {
 
     $distroArgs = @()
     if ($Distro) { $distroArgs = @("-d", $Distro) }
-    $repoInWsl = (Get-WslPath $repoRoot) -replace "'", "'\''"
+    $repoPath = Get-WslPath $repoRoot
+    $repoInWsl = $repoPath -replace "'", "'\''"
     $script = "$repoInWsl/scripts/restart_game_ui.sh"
 
     $probe = & $wsl @distroArgs -- bash -lc "test -x '$repoInWsl/.venv/bin/python' && test -f '$repoInWsl/game-ui/serve.py' && echo present" 2>$null
@@ -111,12 +118,23 @@ try {
     if ($check -eq 10) {
         # REUSE_EXISTING from game_ui_lifecycle.py. Check the Windows side
         # too, since the browser can reach a different listener than WSL.
-        if (-not (Test-GameUIPage $page)) {
-            Write-Host "Game UI is busy, but its page could not be verified. The server was left running." -ForegroundColor Yellow
+        $state = Get-GameUIPageState $page
+        if ($state -eq 'Incompatible' -and -not $PSBoundParameters.ContainsKey('Port')) {
+            Write-Host "Keep the existing workflow open on $page. Checking a separate Game UI on port 4175." -ForegroundColor Yellow
+            $Port = 4175
+            $page = "http://127.0.0.1:$Port/"
+            & $wsl @distroArgs --exec "$repoPath/.venv/bin/python" -B "$repoPath/scripts/game_ui_lifecycle.py" --inspect $Port
+            $check = $LASTEXITCODE
+            if ($check -eq 10) { $state = Get-GameUIPageState $page }
+        }
+        if ($check -eq 10 -and $state -ne 'Ready') {
+            Write-Host "The busy Game UI could not be verified as compatible. Keep its tab open. Choose a free port with -Port." -ForegroundColor Yellow
             Wait-Quiet
             exit 1
         }
-        Write-Host "Game UI is already running. Opening $page without interrupting work." -ForegroundColor Green
+    }
+    if ($check -eq 10) {
+        Write-Host "Opening $page without interrupting work." -ForegroundColor Green
         Start-Process $page
         exit 0
     }
@@ -177,7 +195,7 @@ public class GameUiLaunch {
     $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline) {
         if ($server.HasExited) { break }
-        if (Test-GameUIPage $page) {
+        if ((Get-GameUIPageState $page) -eq 'Ready') {
             $ready = $true
             break
         }

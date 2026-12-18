@@ -2,6 +2,10 @@
 
 ![Game UI with Workspace tabs and a rotating structure in the molecular viewer](assets/readme/game-ui.webp)
 
+The [Game UI](game-ui/README.md) is the default desktop interface. The standalone
+desktop client is deprecated. See the [workflow review](game-ui/WORKFLOW_REVIEW.md)
+for compatibility and testing details.
+
 DRAFT - Experimental
 
 Generative protein design with rich conditioning.

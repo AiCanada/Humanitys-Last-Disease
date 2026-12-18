@@ -15,19 +15,12 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
+from urllib.parse import parse_qs
 
 import yaml
 import zstandard
-from library import scan_library
-from workflow import (
-    DiseaseWorkflow,
-    WorkflowError,
-    live_target,
-    rewrite_location,
-    rewrite_panel_html,
-)
 
-from reports import list_reports, read_report
+from rfproteina.disease.generation_report_controls import BENCHMARK_FIELDS, ReportForm
 from rfproteina.disease.home_start import (
     checkpoint_choices,
     offerings,
@@ -41,7 +34,7 @@ from rfproteina.disease.home_start import (
     usable_checkpoint,
 )
 from rfproteina.disease.key_store import KeySlot, load_key_slots, load_model_choices, save_key_slots, save_model_choices
-from rfproteina.disease.machines import discover_remote_machines
+from rfproteina.disease.machines import discover_remote_machines, pick_remote_machine
 from rfproteina.disease.publish import scrub_for_upload
 from rfproteina.disease.research import (
     MISSING_PROMPT,
@@ -59,6 +52,34 @@ from rfproteina.disease.research import (
     structure_ranking_message_template,
 )
 from rfproteina.disease.secondary_structure import SECONDARY_STRUCTURE_SCRIPT, secondary_structure_view
+
+if __package__:
+    from .attached import AttachedWorkflow
+    from .directories import DirectoryError, directory_view
+    from .library import scan_library
+    from .reports import list_reports, read_report
+    from .workflow import (
+        DiseaseWorkflow,
+        WorkflowError,
+        live_target,
+        panel_request,
+        rewrite_location,
+        rewrite_panel_html,
+    )
+else:
+    from attached import AttachedWorkflow
+    from directories import DirectoryError, directory_view
+    from library import scan_library
+    from workflow import (
+        DiseaseWorkflow,
+        WorkflowError,
+        live_target,
+        panel_request,
+        rewrite_location,
+        rewrite_panel_html,
+    )
+
+    from reports import list_reports, read_report
 
 UI = Path(__file__).resolve().parent
 REPOSITORY = UI.parent
@@ -126,9 +147,23 @@ def _prepared_message(preset_id: object) -> dict[str, object] | None:
     return next((item for item in _prepared_messages() if item["id"] == preset_id), None)
 
 
+# Bump with incompatible changes to the page/launcher contract. An older
+# process can serve the current files without understanding their requests.
+GAME_UI_PROTOCOL = "3"
+LANGUAGE_CATALOGS = ("shell", "forms", "workspace", "viewer")
+
 STATIC = {
     "/": (UI / "index.html", "text/html; charset=utf-8"),
     "/game.css": (UI / "game.css", "text/css; charset=utf-8"),
+    "/locale.js": (UI / "locale.js", "application/javascript; charset=utf-8"),
+    "/directories.js": (UI / "directories.js", "application/javascript; charset=utf-8"),
+    "/generation-report.js": (UI / "generation-report.js", "application/javascript; charset=utf-8"),
+    "/binder-settings.js": (UI / "binder-settings.js", "application/javascript; charset=utf-8"),
+    "/manual-edits.js": (UI / "manual-edits.js", "application/javascript; charset=utf-8"),
+    "/dynamic-viewer.js": (UI / "dynamic-viewer.js", "application/javascript; charset=utf-8"),
+    "/workflow.js": (UI / "workflow.js", "application/javascript; charset=utf-8"),
+    "/workflow-pages.js": (UI / "workflow-pages.js", "application/javascript; charset=utf-8"),
+    "/workflow.css": (UI / "workflow.css", "text/css; charset=utf-8"),
     "/game.js": (UI / "game.js", "application/javascript; charset=utf-8"),
     "/viewer.js": (UI / "viewer.js", "application/javascript; charset=utf-8"),
     "/movie.js": (UI / "movie.js", "application/javascript; charset=utf-8"),
@@ -151,13 +186,14 @@ CSP = (
 # The panel accepts a structure upload up to this size. The proxy uses the same bound.
 PROXY_BODY_LIMIT = 128 * 1024 * 1024
 _WORKFLOW_CLOSED = (
-    "<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\">"
-    "<title>Disease workflow</title><body><p>The disease workflow is not open.</p></body></html>"
-).encode()
+    b'<!DOCTYPE html><html lang="en"><meta charset="utf-8">'
+    b"<title>Disease workflow</title><body><p>The disease workflow is not open.</p></body></html>"
+)
 _WORKFLOW_DROPPED = (
-    "<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\">"
-    "<title>Disease workflow</title><body><p>The disease workflow closed. Open it again.</p></body></html>"
-).encode()
+    b'<!DOCTYPE html><html lang="en"><meta charset="utf-8">'
+    b"<title>Disease workflow</title><body><p>The disease workflow closed. Open it again.</p></body></html>"
+)
+_WORKFLOW_CHANGED = "This workflow has ended or changed. Reopen it to see the current page."
 
 
 class RequestError(Exception):
@@ -217,7 +253,10 @@ class GameServer(ThreadingHTTPServer):
         self.structures = {}
         self.runs = {}
         self.start_lock = Lock()
-        self.workflow = DiseaseWorkflow()
+        # Serialize lifecycle changes with binding a connection to a specific
+        # instance. Long uploads and waiting for panel responses stay outside.
+        self.workflow_lock = Lock()
+        self.workflow: DiseaseWorkflow | AttachedWorkflow = DiseaseWorkflow()
 
     def revision(self, provider: str, slots: tuple[KeySlot, ...]) -> str:
         state = json.dumps([provider, [(slot.model, slot.secret) for slot in slots]]).encode()
@@ -298,14 +337,28 @@ class Handler(BaseHTTPRequestHandler):
             if live_target(self.path) is not None:
                 self._proxy_workflow()
                 return
-            path = self.path.split("?", 1)[0]
+            path, _, query = self.path.partition("?")
             if path in STATIC:
                 file_path, mime = STATIC[path]
-                self._send(file_path.read_bytes(), mime)
+                body = file_path.read_bytes()
+                if path == "/" and isinstance(self.server.workflow, AttachedWorkflow):
+                    body = body.replace(b'<html lang="en">', b'<html lang="en" data-attached-workflow>', 1)
+                self._send(body, mime)
             elif path == "/assets/secondary.js":
                 self._send(SECONDARY_STRUCTURE_SCRIPT.encode(), "application/javascript; charset=utf-8")
+            elif path == "/api/locale/fr-CA":
+                # The client requests the bundled dictionary only. No text
+                # from a form or saved record is sent for translation.
+                catalog = {}
+                for section in LANGUAGE_CATALOGS:
+                    source = UI / "locales" / f"{section}.fr-CA.json"
+                    catalog.update(json.loads(source.read_text(encoding="utf-8")))
+                self._json(catalog)
             elif path == "/api/settings":
                 self._settings()
+            elif path == "/api/generation-report":
+                report = ReportForm.initial()
+                self._json({"enabled": report.enabled, "rows": report.row_dicts()})
             elif path == "/api/ai/providers":
                 self._ai_providers()
             elif path == "/api/ai/presets":
@@ -328,8 +381,13 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/plan":
                 self._plan()
             elif path == "/api/machines":
+                search = parse_qs(query).get("q", [""])[0]
                 self._json(
-                    {"system": platform.system(), "processors": os.cpu_count(), "hosts": discover_remote_machines()}
+                    {
+                        "system": platform.system(),
+                        "processors": os.cpu_count(),
+                        "hosts": discover_remote_machines(search),
+                    }
                 )
             elif path == "/api/workflow":
                 self._json(self.server.workflow.status())
@@ -352,14 +410,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.path not in (
                 "/api/keys", "/api/models", "/api/pdf", "/api/start", "/api/ai/message", "/api/ai/scrub-message",
-                "/api/workflow", "/api/workflow/stop",
+                "/api/workflow", "/api/workflow/stop", "/api/machines/browse", "/api/directories",
+                "/api/generation-report",
             ):
                 raise RequestError(HTTPStatus.NOT_FOUND, "Resource unavailable.")
             if self.headers.get("Origin") != self.server.origin or self.headers.get("X-Game-UI") != "1":
                 raise RequestError(HTTPStatus.FORBIDDEN, "This action is available from the local game UI.")
-            data = self._read_json()
+            # A generation report can carry the same long target lists as the workflow form.
+            data = self._read_json(limit=PROXY_BODY_LIMIT if self.path == "/api/generation-report" else BODY_LIMIT)
             if self.path == "/api/pdf":
                 self._export_pdf(data)
+            elif self.path == "/api/generation-report":
+                self._validate_generation_report(data)
             elif self.path == "/api/start":
                 self._start(data)
             elif self.path == "/api/ai/message":
@@ -368,13 +430,39 @@ class Handler(BaseHTTPRequestHandler):
                 self._scrub_ai_message(data)
             elif self.path == "/api/keys":
                 self._json({"keys": self.server.update_key(data)})
+            elif self.path == "/api/directories":
+                try:
+                    view = directory_view(data)
+                except DirectoryError as error:
+                    raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
+                except (OSError, RuntimeError, ValueError):
+                    raise RequestError(HTTPStatus.INTERNAL_SERVER_ERROR, "Could not read the directory.") from None
+                self._json(view)
+            elif self.path == "/api/machines/browse":
+                try:
+                    host = pick_remote_machine()
+                except ValueError as error:
+                    raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
+                self._json({"host": host})
             elif self.path == "/api/workflow":
                 try:
-                    self._json(self.server.workflow.open())
+                    with self.server.workflow_lock:
+                        opened = self.server.workflow.open()
+                        session = self.server.workflow.status().get("session")
+                        if session:
+                            opened["session"] = session
+                    self._json(opened)
                 except WorkflowError as error:
                     raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE, str(error)) from None
             elif self.path == "/api/workflow/stop":
-                self._json(self.server.workflow.stop())
+                with self.server.workflow_lock:
+                    if data.get("session") != self.server.workflow.status().get("session"):
+                        raise RequestError(HTTPStatus.CONFLICT, _WORKFLOW_CHANGED)
+                    try:
+                        stopped = self.server.workflow.stop()
+                    except WorkflowError as error:
+                        raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE, str(error)) from None
+                self._json(stopped)
             else:
                 self._json({"providers": self.server.update_models(data)})
         except RequestError as error:
@@ -482,6 +570,24 @@ class Handler(BaseHTTPRequestHandler):
             raise FileNotFoundError
         return folder
 
+    def _validate_generation_report(self, data: dict) -> None:
+        """Check the workflow's editable comparisons without saving or rendering a report."""
+        rows = data.get("rows")
+        if data.keys() != {"rows"} or not isinstance(rows, list):
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Supply a list of report benchmarks.")
+        names = set(BENCHMARK_FIELDS)
+        for index, row in enumerate(rows, 1):
+            if not isinstance(row, dict) or row.keys() != names or not all(isinstance(v, str) for v in row.values()):
+                raise RequestError(HTTPStatus.BAD_REQUEST, f"Benchmark {index}. Supply all six fields as text.")
+        fields = {"report_editor": ["yes"], "generation_pdf": ["yes"]}
+        for name in BENCHMARK_FIELDS:
+            fields["benchmark_" + name] = [row[name] for row in rows]
+        try:
+            ReportForm().posted(fields).benchmarks()
+        except ValueError as error:
+            raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
+        self._json({"valid": True})
+
     def _export_pdf(self, data: dict) -> None:
         ids, title = data.get("runs"), data.get("title", "")
         review, benchmarks = data.get("review", True), data.get("benchmarks", True)
@@ -501,7 +607,10 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as error:
             raise RequestError(HTTPStatus.NOT_FOUND, "Refresh the archive and select the runs again.") from error
         try:
-            from report_export import render_saved_pdf
+            if __package__:
+                from .report_export import render_saved_pdf
+            else:
+                from report_export import render_saved_pdf
 
             with self.server.pdf_lock:
                 payload = render_saved_pdf(folders, title=title.strip(), review_layout=review, benchmarks=benchmarks)
@@ -609,11 +718,10 @@ class Handler(BaseHTTPRequestHandler):
     def _proxy_workflow(self) -> None:
         """Forward one panel request. The browser stays on this server's port."""
         target = live_target(self.path)
-        upstream = self.server.workflow.upstream()
-        if target is None or upstream is None:
+        if target is None:
             self._send(_WORKFLOW_CLOSED, "text/html; charset=utf-8", HTTPStatus.SERVICE_UNAVAILABLE)
             return
-        host, port = upstream
+        session, target = panel_request(target)
         length_header = self.headers.get("Content-Length", "0" if self.command == "POST" else "")
         body = None
         if self.command == "POST":
@@ -632,23 +740,40 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(_WORKFLOW_DROPPED, "text/html; charset=utf-8", HTTPStatus.BAD_REQUEST)
                 return
         forwarded = {}
+        if self.command == "GET" and target.startswith("/step/"):
+            # A delayed page load or browser history entry must not roll back
+            # shared state. The panel's explicit Back and Forward controls POST.
+            forwarded["X-Cell-No-Rewind"] = "1"
         content_type = self.headers.get("Content-Type")
         if content_type:
             forwarded["Content-Type"] = content_type
-        connection = http.client.HTTPConnection(host, port, timeout=None)
+        connection = None
         started = False
         try:
+            # Recheck after reading the request. The original session can end
+            # during an upload and a new one can even reuse its loopback port.
+            with self.server.workflow_lock:
+                if session != self.server.workflow.status().get("session", ""):
+                    self._send(_WORKFLOW_CHANGED.encode(), "text/plain; charset=utf-8", HTTPStatus.CONFLICT)
+                    return
+                upstream = self.server.workflow.upstream()
+                if upstream is None:
+                    self._send(_WORKFLOW_CLOSED, "text/html; charset=utf-8", HTTPStatus.SERVICE_UNAVAILABLE)
+                    return
+                connection = http.client.HTTPConnection(*upstream, timeout=5)
+                connection.connect()
+                connection.sock.settimeout(None)
             connection.request(self.command, target, body=body, headers=forwarded)
             upstream_reply = connection.getresponse()
             payload = upstream_reply.read()
             reply_type = upstream_reply.getheader("Content-Type", "")
             if reply_type.startswith("text/html"):
-                payload = rewrite_panel_html(payload)
+                payload = rewrite_panel_html(payload, session=session)
             self.send_response(upstream_reply.status)
             started = True
             location = upstream_reply.getheader("Location")
             if location:
-                self.send_header("Location", rewrite_location(location, upstream))
+                self.send_header("Location", rewrite_location(location, upstream, session=session))
             if reply_type:
                 self.send_header("Content-Type", reply_type)
             for name in ("Cache-Control", "ETag", "Content-Disposition"):
@@ -659,6 +784,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "same-origin")
             self.end_headers()
             if payload:
                 self.wfile.write(payload)
@@ -667,21 +793,22 @@ class Handler(BaseHTTPRequestHandler):
                 with suppress(OSError):
                     self._send(_WORKFLOW_DROPPED, "text/html; charset=utf-8", HTTPStatus.BAD_GATEWAY)
         finally:
-            connection.close()
+            if connection is not None:
+                connection.close()
 
     def _check_host(self) -> None:
         if self.headers.get("Host") != self.server.host:
             raise RequestError(HTTPStatus.FORBIDDEN, "Open the loopback address printed by the launcher.")
 
-    def _read_json(self) -> dict:
+    def _read_json(self, *, limit: int) -> dict:
         if self.headers.get_content_type() != "application/json":
             raise RequestError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Send JSON settings.")
         length = self.headers.get("Content-Length", "")
-        if not length.isascii() or not length.isdecimal() or len(length) > 5 or int(length) > BODY_LIMIT:
+        if not length.isascii() or not length.isdecimal() or len(length) > len(str(limit)) or int(length) > limit:
             raise RequestError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Invalid settings request length.")
         try:
             data = json.loads(self.rfile.read(int(length)))
-        except (UnicodeError, ValueError) as error:
+        except (UnicodeError, ValueError, RecursionError) as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, "Invalid settings request.") from error
         if not isinstance(data, dict):
             raise RequestError(HTTPStatus.BAD_REQUEST, "Invalid settings request.")
@@ -692,6 +819,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, data: bytes, mime: str, status: HTTPStatus = HTTPStatus.OK) -> None:
         self.send_response(status)
+        self.send_header("X-Game-UI-Protocol", GAME_UI_PROTOCOL)
         self.send_header("Content-Type", mime)
         if mime == "application/pdf":
             self.send_header("Content-Disposition", 'attachment; filename="generation-report.pdf"')

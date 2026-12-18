@@ -1,0 +1,400 @@
+/* The Game UI hosts specific views of the active workflow document. */
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("assets/plex-mono.woff2") format("woff2");
+}
+:is(.game-workflow, .longevity-setup, .manual-review, .dynamic-review) {
+  color-scheme: dark;
+  --surface: #0a141c;
+  --control: #10242e;
+  --input: #08141d;
+  scrollbar-width: thin;
+}
+:is(.game-workflow, .longevity-setup, .manual-review, .dynamic-review).classic {
+  color-scheme: light;
+  --surface: #fff;
+  --control: #edf4fa;
+  --input: #f8fafb;
+}
+:is(.game-workflow, .longevity-setup, .manual-review, .dynamic-review) body {
+  background: var(--surface);
+  color: var(--ink);
+  font: 12px/1.55 "IBM Plex Mono", ui-monospace, monospace;
+}
+
+/* The same document can move to a dedicated tab. Keep these rules local to
+   the main workflow so each of those views retains its own layout. */
+html.game-workflow:not(:where(.manual-review, .dynamic-review, .longevity-setup)) {
+  --warning: #ffcd92;
+  --error: #ffb3a1;
+  --field-line: #50717b;
+  --inset: clamp(8px, 2vw, 16px);
+  scrollbar-color: var(--field-line) transparent;
+  &.classic {
+    --warning: #7d4c08;
+    --error: #982f1a;
+    --field-line: #728699;
+  }
+
+  main { margin: 0 auto; padding: var(--inset); overflow-wrap: anywhere; }
+  :is(section, fieldset, details, label, .stack, .row, .ticks, .structure-view) {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+  }
+  section {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    margin: 0 0 10px;
+    padding: var(--inset);
+  }
+  section > :last-child { margin-bottom: 0; }
+  :is(.stack, .grid) { gap: 10px; }
+  .stack { grid-template-columns: minmax(0, 1fr); }
+  .stack > section { margin: 0; }
+  h2, h3, h4 { color: var(--ink); margin: 14px 0 8px; font-size: 13px; line-height: 1.45; }
+  h2 { color: var(--mint); letter-spacing: 0; text-transform: none; }
+  :is(h2, h3, h4):first-child { margin-top: 0; }
+  :is(label.field, .structure-view label, legend) { font-size: 12px; }
+  :is(label.field span, .structure-view label span, .hint, .screen-validation, small) {
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.55;
+  }
+  p:not(.step-title, .project-name) { margin-block: 6px 9px; }
+  :is(a, summary) { color: var(--mint); cursor: pointer; }
+  :is(a:hover, summary:hover) { text-decoration: underline; text-underline-offset: 3px; }
+  :is(ul, ol):not(.campaign, .llm-results, .llm-review, .status-grid) { padding-inline-start: 20px; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+  :focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+
+  /* Let the input shrink before a long option, path or filename can widen the frame. */
+  :is(input, select, textarea, button) { box-sizing: border-box; max-width: 100%; }
+  :is(input, progress) { accent-color: var(--mint); }
+  :is(input[type=text], input[type=password], input[type=number], input[type=file], select, textarea) {
+    min-width: 0;
+    min-height: 34px;
+    padding: 6px 8px;
+    border: 1px solid var(--field-line);
+    border-radius: 4px;
+    background: var(--input);
+    color: var(--ink);
+    font: 12px/1.5 "IBM Plex Mono", ui-monospace, monospace;
+  }
+  :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
+  :is(input, textarea)[readonly] { background: var(--control); }
+  input[type=file] { padding: 4px; margin-top: 4px; font-size: 11px; }
+  input[type=file]::file-selector-button {
+    padding: 5px 7px;
+    border-radius: 3px;
+    border: 1px solid var(--line);
+    background: var(--control);
+    color: var(--ink);
+    font: inherit;
+    cursor: pointer;
+  }
+  :is(input[type=checkbox], input[type=radio]) { flex: none; vertical-align: middle; }
+  :is(section, .stack) button {
+    margin: 3px 0;
+    border-radius: 4px;
+    border: 1px solid var(--field-line);
+    background: var(--control);
+    color: var(--ink);
+    padding: 7px 9px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font: inherit;
+  }
+  :is(section, .stack) button:enabled:hover { border-color: var(--mint); }
+  :is(section, .stack) button:disabled { color: var(--muted); opacity: .7; cursor: default; }
+  :is(section, .stack) button[aria-busy=true] { cursor: progress; color: var(--mint); }
+  .notice, .screen-readout {
+    border-radius: 4px;
+    background: var(--control);
+    color: var(--ink);
+    border-left: 3px solid var(--mint);
+    padding: 8px 10px;
+  }
+  .notice { border-color: var(--error); color: var(--error); }
+
+  /* A panel may be narrower than the phone viewport. Size grids against
+     the actual available space, including nested controls and long responses. */
+  :is(.ticks, .row:not(.uploads), .structure-view) {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  }
+  .structure-view { padding-block: 10px; margin: 8px 0; border-block: 1px solid var(--line); }
+  .ticks.structure-rows, ul.campaign { grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); }
+  :is(.ticks, ul.campaign) label {
+    padding: 8px;
+    border-color: var(--line);
+    color: var(--ink);
+    background: var(--control);
+    font: inherit;
+    line-height: 1.5;
+  }
+  :is(.ticks, ul.campaign) label:has(input:enabled) { cursor: pointer; }
+  :is(.ticks, ul.campaign) label:has(input:enabled):hover { border-color: var(--field-line); }
+  :is(.ticks, ul.campaign) label:has(input:checked) {
+    background: color-mix(in srgb, var(--mint) 10%, var(--surface));
+    border-color: var(--mint);
+  }
+  :is(.ticks, ul.campaign) label:has(.badge) { display: block; }
+  .badge { color: var(--warning); font-size: 11px; }
+  .llm-ask-actions { gap: 6px; }
+  .llm-searches { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); }
+  .llm-searches button, .llm-ask-actions button { margin: 0; }
+  .notice:has(+ .llm-review) { color: var(--ink); border-color: var(--mint); }
+  .llm-review { list-style: none; padding: 0; }
+  :is(.llm-results, .llm-review) > li { border-bottom: 1px solid var(--line); padding-block: 8px; }
+  label.prior-reply { font-weight: 400; cursor: pointer; }
+
+  .structure-count { padding: 8px; background: var(--control); }
+  .structure-count label { font-size: 12px; color: var(--ink); }
+  .structure-count input[type=text] { background: var(--input); font-size: 12px; }
+  .structure-count:focus-within { box-shadow: none; }
+  .results-row:has(> button) { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; }
+  .results-row > button { margin: 0; }
+  .results-row > label { flex: 1 1 190px; }
+  [data-screening-methods] fieldset { padding: 8px; margin: 12px 0; border-radius: 5px; }
+  [data-screening-methods] legend { color: var(--mint); padding-inline: 5px; }
+  :is([data-screening-methods] fieldset, [data-validation-checks]) > div:has(> label > input[type=checkbox]) {
+    padding-block: 9px;
+    border-top: 1px solid var(--line);
+  }
+  [data-screening-methods] p[id^="screen-performance-"] { font-size: 11px; color: var(--muted); }
+  [data-validation-checks] label small, [data-screening-count] { color: var(--mint); }
+  .results-tab { color: var(--ink); background: var(--control); border-color: var(--line); border-radius: 4px; }
+  .results-tabbed > input:checked + label.results-tab {
+    background: var(--mint);
+    color: var(--surface);
+    border-color: var(--mint);
+  }
+  :is(.results-tabbed, .axis-board) > input:focus-visible + label,
+  .atom-views .atom-tools button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+  :is(.results-panel, fieldset, table td, table th) { border-color: var(--line); }
+  .results-panel { border-top-width: 1px; }
+  .results-payload textarea { font-size: 11px; }
+  [data-candidate-decisions] [data-decision=pass] { color: var(--mint); }
+  [data-candidate-decisions] [data-decision=fail] { color: var(--error); }
+  [data-candidate-decisions] [data-decision=undecided] { color: var(--warning); }
+  .cellgemma-genes thead th { background: var(--control); }
+  .axis-board > input:checked ~ .axis-panels { background: var(--surface); border-color: var(--line); }
+  .axis-todo { background: var(--control); border-color: var(--line); }
+  .status-hit { color: var(--error); }
+  .status-clear { color: var(--mint); }
+  :is(.status-untested, .chart-name) { color: var(--muted); }
+  /* The existing charts carry dark labels on transparent SVG backgrounds. */
+  .scale-chart { background: #fbfdfe; border-radius: 4px; }
+  .atom-views :is(.atom-detail, .atom-status, .atom-hover, .atom-legend, [data-secondary-value]) { color: var(--muted); }
+  .atom-views :is(.atom-preview summary, .atom-edits, .atom-feedback) { color: var(--mint); }
+  .atom-preview, .atom-preview[open], .atom-grid figure:fullscreen {
+    background: var(--surface);
+    border-color: var(--line);
+    color: var(--ink);
+  }
+  .atom-coordinates { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); }
+  .atom-views .atom-tools button:enabled:hover:not([aria-pressed=true], .atom-apply) {
+    background: var(--input);
+    color: var(--ink);
+  }
+  .atom-views .atom-tools button[aria-pressed=true] { background: var(--mint); color: var(--surface); }
+  @media (max-width: 780px) {
+    .atom-grid { grid-template-columns: minmax(0, 1fr); }
+    .atom-grid .atom-stage { height: clamp(220px, 46vh, 400px); }
+  }
+}
+.longevity-setup main { margin: 0; padding: 10px; }
+.longevity-setup .title-row > :not(nav),
+.longevity-setup form > .notice,
+.longevity-setup .panel-disease > h2,
+.longevity-setup .uploads > div:has(input[type="file"]),
+.longevity-setup [data-open-power],
+.longevity-setup [data-machine-settings],
+.longevity-setup [data-structure-directories] { display: none; }
+.longevity-setup form.landing { display: block; }
+.longevity-setup .title-row { display: block; margin-bottom: 6px; }
+.longevity-setup form :is(.step-nav, .page-actions-top) { justify-content: flex-start; gap: 6px; flex-wrap: wrap; }
+.longevity-setup form .page-actions-top { margin: 10px 0 0; }
+.longevity-setup :is(.step-nav, .page-actions-top) button {
+  background: var(--control);
+  color: var(--ink);
+  font: inherit;
+  border: 1px solid var(--line);
+  padding: 6px 9px;
+  margin: 0;
+}
+.longevity-setup button:enabled:hover { border-color: var(--mint); }
+.longevity-setup button:disabled { opacity: .55; }
+.longevity-setup section { padding: 10px; border: 1px solid var(--line); background: var(--surface); }
+.longevity-setup .ticks { grid-template-columns: minmax(0, 1fr); }
+.longevity-setup .ticks label { background: var(--control); border-color: var(--line); }
+.longevity-setup :is([data-report-settings], [data-binder-settings]) button {
+  font: inherit;
+  color: var(--ink);
+  background: var(--control);
+  border: 1px solid var(--line);
+}
+.longevity-setup :is(h2, h3, label, summary) { color: var(--ink); font-size: 12px; }
+.longevity-setup :is(.hint, .field span) { color: var(--muted); font-size: 11px; }
+.longevity-setup :is(input[type="text"], select, textarea) {
+  color: var(--ink);
+  background: var(--input);
+  font: inherit;
+  border: 1px solid var(--line);
+}
+.longevity-setup input { accent-color: var(--mint); }
+
+/* Keep every field in its original form. Only the active section is visible
+   while the frame is in Manual Edits. The main workflow keeps its own styles. */
+.manual-review main { margin: 0; padding: 0; max-width: none; }
+.manual-review form.landing { display: block; }
+.manual-review form.landing > :not([data-hotspot-preview]),
+.manual-review [data-hotspot-preview] > h2 { display: none !important; }
+.manual-review [data-hotspot-preview] {
+  margin: 0;
+  padding: 10px;
+  border: none;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.manual-review :is(.hint, small, .hotspot-picker-help, .hotspot-picker-status, .hotspot-picker-legend) {
+  font-size: 11px;
+  color: var(--muted);
+}
+.manual-review :is(h3, label, .hotspot-picker summary, .hotspot-picker-display label, .hotspot-picker-display) {
+  color: var(--ink);
+  font-size: 12px;
+}
+.manual-review :is(.hotspot-card, .hotspot-picker) {
+  min-width: 0;
+  padding: 9px;
+  background: var(--surface);
+  border-color: var(--line);
+}
+.manual-review :is(.hotspot-card .site-status, .hotspot-picker-summary, .hotspot-picker-preview) {
+  background: var(--control);
+  color: var(--ink);
+  font-size: 11px;
+}
+.manual-review :is(a, summary) { color: var(--mint); }
+.manual-review :is(button.nav, select, .hotspot-picker-tools button, .hotspot-picker-display button) {
+  font: inherit;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  background: var(--control);
+  max-width: 100%;
+  white-space: normal;
+  padding: 6px 8px;
+}
+.manual-review :is(button, select):enabled:hover { border-color: var(--mint); }
+.manual-review button[aria-pressed="true"] { background: var(--mint); color: var(--surface); }
+.manual-review :is(input, progress) { accent-color: var(--mint); }
+:is(.manual-review, .game-workflow) .hotspot-retry { background: #fff3e9; color: #752e0a; }
+.manual-review :is(ul, ol) { padding-inline-start: 18px; }
+.manual-review .hotspot-picker-stage { min-height: 220px; }
+.manual-review .hotspot-picker-display label { flex-wrap: wrap; }
+
+.dynamic-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 5px 0 10px; }
+.dynamic-review main { margin: 0; padding: 0; max-width: none; }
+.dynamic-review form.landing { display: block; }
+.dynamic-review form.landing > :not(#original-structure-folding, #run-status),
+.dynamic-review .results-tabbed > :not(.results-panel, .screen-readout),
+.dynamic-review .results-panel > h2 { display: none !important; }
+.dynamic-review #original-structure-folding {
+  margin: 0; padding: 10px; background: var(--surface); border: 0; overflow-wrap: anywhere;
+}
+.dynamic-review .results-panel { border: 0; padding: 0; }
+.dynamic-review :is(.hint, .protocol-why) { font-size: 11px; color: var(--muted); }
+.dynamic-review :is(.protocol-limit, .screen-readout, fieldset.results-retrieve) {
+  border: 1px solid var(--line); color: var(--ink); background: var(--control);
+  font-size: 12px; margin: 10px 0; padding: 9px; min-width: 0;
+}
+.dynamic-review :is(legend, .field, label, .protocol-readout, .protocol-readout caption) {
+  color: var(--ink); font-size: 12px; max-width: 100%;
+}
+.dynamic-review :is(input[type=text], textarea, button.nav) {
+  border: 1px solid var(--line); border-radius: 4px; background: var(--input); color: var(--ink);
+  max-width: 100%; font: inherit; padding: 6px; white-space: normal;
+}
+.dynamic-review :is(input[type=text], textarea) { display: block; width: 100%; min-width: 0; }
+.dynamic-review :is(input, progress) { accent-color: var(--mint); }
+.dynamic-review button.nav { background: var(--control); }
+.dynamic-review button.nav:enabled:hover { border-color: var(--mint); }
+.dynamic-review :is(.protocol-readout th, .protocol-readout td, ul.protocol-picks > li) {
+  color: var(--ink); border-color: var(--line); font-size: 11px; overflow-wrap: anywhere;
+}
+/* Older browsers keep the same readouts in the main workflow. */
+html:is(.game-workflow, .dynamic-review):not(.classic) {
+  .protocol-why { color: var(--muted); }
+  :is(.protocol-readout, .protocol-against) .state-hit { color: #ffc1ae; }
+  :is(.protocol-readout, .protocol-against) .state-clear { color: var(--mint); }
+  :is(.protocol-readout, .protocol-against) .state-untested { color: var(--muted); }
+}
+.dynamic-review .protocol-readout { display: block; overflow-x: auto; }
+.dynamic-review :is(a, summary) { color: var(--mint); }
+
+/* Game UI supplies the page heading. Keep the real step and session buttons
+   in the workflow form so keyboard navigation and submission stay native. */
+html.game-workflow:not(:where(.manual-review, .dynamic-review)) {
+  .title-row > :is(h1, .project-name), .step-title { display: none; }
+  form.landing {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 10px;
+    align-items: center;
+  }
+  form.landing > .title-row { display: block; grid-row: 1; min-width: 0; margin: 0 0 6px; }
+  form.landing :is(.step-nav, .page-actions-top) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    justify-content: flex-start;
+    min-width: 0;
+    gap: 6px;
+    margin: 0;
+  }
+  form.landing > .page-actions-top { grid-row: 2; margin-bottom: 10px; }
+  :is(.step-nav, .page-actions-top) > button {
+    flex: 1 1 0;
+    box-sizing: border-box;
+    margin: 0;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 34px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: var(--control);
+    color: var(--ink);
+    font: 12px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding: 6px 8px;
+  }
+  form .page-actions-top > button[type=submit]:last-child:not(.nav) {
+    flex-basis: 100%;
+    border-color: var(--mint);
+    background: color-mix(in srgb, var(--mint) 13%, var(--surface));
+    color: var(--mint);
+    font-weight: 600;
+  }
+  form :is(.step-nav, .page-actions-top) > button:enabled:hover {
+    background: color-mix(in srgb, var(--mint) 18%, var(--surface));
+    border-color: var(--mint);
+  }
+  form :is(.step-nav, .page-actions-top) > button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+  form :is(.step-nav, .page-actions-top) > button:disabled { cursor: default; color: var(--muted); opacity: .65; }
+  form :is(.step-nav, .page-actions-top) > button[aria-busy=true] { cursor: progress; }
+  @media (pointer: coarse) {
+    :is(.step-nav, .page-actions-top) > button { min-height: 42px; }
+  }
+  @media (min-width: 520px) {
+    form .page-actions-top > button[type=submit]:last-child:not(.nav) { flex-basis: 32%; }
+    form .page-actions-top > button.nav { flex-basis: auto; }
+  }
+  @media (min-width: 760px) {
+    form.landing { grid-template-columns: minmax(0, 1fr) minmax(0, 2.3fr); }
+    form.landing > .title-row { grid-column: 1; margin-bottom: 10px; }
+    form.landing > .page-actions-top { grid-column: 2; grid-row: 1; }
+  }
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -18,6 +19,7 @@ from library import RECORD_LIMIT
 from serve import AI_SYSTEM_MESSAGE, STRUCTURE_EVIDENCE_SYSTEM, GameServer
 from workflow import WorkflowError
 
+from rfproteina.disease.generation_report_controls import ReportForm
 from rfproteina.disease.key_store import (
     KeySlot,
     key_directory,
@@ -28,7 +30,15 @@ from rfproteina.disease.key_store import (
     save_model_choices,
 )
 from rfproteina.disease.lookup import Disease
-from rfproteina.disease.research import MISSING_PROMPT, RANK_PROMPT, _missing_prompt, _rank_prompt, model_choices, panel_model
+from rfproteina.disease.machines import MACHINE_LIMIT
+from rfproteina.disease.research import (
+    MISSING_PROMPT,
+    RANK_PROMPT,
+    _missing_prompt,
+    _rank_prompt,
+    model_choices,
+    panel_model,
+)
 from rfproteina.disease.structures import StructureOption
 
 
@@ -59,6 +69,18 @@ class SettingsTest(unittest.TestCase):
             reply = error
         with reply:
             return reply.status, json.load(reply)
+
+    def test_running_server_identifies_its_workflow_protocol_independently_of_page_files(self) -> None:
+        for path in ("/", "/api/workflow"):
+            with self.subTest(path=path), urlopen(self.server.origin + path, timeout=4) as response:
+                self.assertEqual(response.headers["X-Game-UI-Protocol"], "3")
+
+    def test_bundled_quebec_french_is_a_fixed_local_resource(self) -> None:
+        status, labels = self.request("/api/locale/fr-CA")
+        self.assertEqual(status, 200)
+        self.assertEqual(labels["Home"], "Accueil")
+        self.assertEqual(labels["Choose structures"], "Choisir des structures")
+        self.assertEqual(self.request("/api/locale/unknown")[0], 404)
 
     def test_key_updates_preserve_existing_slots_and_hide_secrets(self) -> None:
         save_api_keys({"grok": "test-legacy-secret", "openai": "test-other-secret"})
@@ -346,6 +368,54 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(len(limited["runs"]), 3)
         self.assertEqual(limited["runs"][:2], catalog["runs"])
 
+    def test_generation_report_defaults_and_stateless_validation(self) -> None:
+        route = "/api/generation-report"
+        status, defaults = self.request(route)
+        self.assertEqual(status, 200)
+        self.assertEqual(defaults, {"enabled": False, "rows": list(ReportForm.initial().row_dicts())})
+        rows = defaults["rows"]
+        self.assertTrue(rows)
+        self.assertEqual(set(rows[0]), {"name", "method", "passed", "total", "source", "targets"})
+        self.assertTrue(all(isinstance(value, str) for value in rows[0].values()))
+        self.assertIn(" | ", rows[0]["targets"])
+        large = [{**rows[0], "name": f"Comparison {i}"} for i in range(100)]
+        with patch.object(self.server.workflow, "open") as start:
+            for comparisons in (rows, [], large):
+                self.assertEqual(self.request(route, {"rows": comparisons}), (200, {"valid": True}))
+            start.assert_not_called()
+        self.assertEqual(self.request(route), (200, defaults))
+
+    def test_generation_report_rejects_untrusted_or_invalid_edits_without_echoing_fields(self) -> None:
+        route = "/api/generation-report"
+        self.assert_only_local_posts(route, get_status=200)
+        row = {
+            "name": "Private example",
+            "method": "Example method",
+            "passed": "2",
+            "total": "3",
+            "source": "Example study",
+            "targets": "First | 1 | 2\nSecond | 1 | 1",
+        }
+        self.assertEqual(self.request(route, {"rows": [row]}), (200, {"valid": True}))
+        for body, reason in (
+            ({"rows": [], "other": True}, "list"),
+            ({"rows": None}, "list"),
+            ({"rows": [None]}, "fields"),
+            ({"rows": [{"name": "Private example"}]}, "fields"),
+            ({"rows": [{**row, "total": 3}]}, "fields"),
+            ({"rows": [{**row, "passed": "4"}]}, "whole numbers"),
+            ({"rows": [{**row, "passed": "1"}]}, "add up"),
+            ({"rows": [{**row, "targets": "Missing counts"}]}, "per line"),
+            ({"rows": [row, row]}, "distinct name"),
+            ({"rows": [{**row, "source": "/private/example.pdf"}]}, "local paths"),
+        ):
+            with self.subTest(reason=reason):
+                status, result = self.request(route, body)
+                self.assertEqual(status, 400)
+                self.assertIn(reason, result["error"])
+                self.assertNotIn("Private example", result["error"])
+                self.assertNotIn("/private/", result["error"])
+
     def test_saved_records_and_pdf_require_indexed_runs(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch("serve.REPOSITORY", root))
@@ -440,12 +510,18 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("process 7", answer["sentence"])
         self.assertEqual(designed.call_args.kwargs["model"], "original")
         self.assertNotIn(str(root), answer["sentence"])
-        self.assertEqual(self.request("/api/start", {"kind": "proteina", "runId": run_id}, origin="http://127.0.0.1:9")[0], 403)
+        self.assertEqual(
+            self.request("/api/start", {"kind": "proteina", "runId": run_id}, origin="http://127.0.0.1:9")[0], 403,
+        )
         self.assertEqual(self.request("/api/start", {"kind": "proteina", "runId": "missing"})[0], 404)
-        self.assertEqual(self.request("/api/start", {"kind": "proteina", "method": "esmfold2", "runId": run_id})[0], 400)
+        self.assertEqual(
+            self.request("/api/start", {"kind": "proteina", "method": "esmfold2", "runId": run_id})[0], 400,
+        )
         self.assertEqual(self.request("/api/start", {"kind": "screen", "method": "esmfold2", "runId": run_id})[0], 400)
         self.assertEqual(
-            self.request("/api/start", {"kind": "screen", "method": "ligand_alerts", "runId": run_id, "checkpoint": "original"})[0],
+            self.request(
+                "/api/start", {"kind": "screen", "method": "ligand_alerts", "runId": run_id, "checkpoint": "original"},
+            )[0],
             400,
         )
         modified = self.request("/api/start", {"kind": "proteina", "runId": run_id, "checkpoint": "modified"})
@@ -459,7 +535,8 @@ class SettingsTest(unittest.TestCase):
             self.server.start_lock.release()
         self.assertEqual(status, 409)
         self.assertEqual(busy["error"], "A start is already running.")
-        with patch("serve.start_proteina", return_value="Proteina started, process 99. Output goes to home-proteina in that run.") as started:
+        message = "Proteina started, process 99. Output goes to home-proteina in that run."
+        with patch("serve.start_proteina", return_value=message) as started:
             status, answer = self.request("/api/start", {"kind": "proteina", "runId": run_id})
         self.assertEqual(status, 200)
         self.assertIn("process 99", answer["sentence"])
@@ -480,7 +557,9 @@ class SettingsTest(unittest.TestCase):
             400,
         )
         self.assertEqual(
-            self.request("/api/start", {"kind": "screen", "method": "ligand_alerts", "runId": run_id, "generations": 2})[0],
+            self.request(
+                "/api/start", {"kind": "screen", "method": "ligand_alerts", "runId": run_id, "generations": 2},
+            )[0],
             400,
         )
         empty = root / "disease_runs/generations/example/other/plain"
@@ -540,6 +619,161 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(started.call_args.kwargs["generations"], 1)
         self.assertEqual(started.call_args.kwargs["modified_ckpt"], ckpt.resolve())
 
+    def assert_only_local_posts(self, route: str, *, get_status: int = 404) -> None:
+        self.assertEqual(self.request(route)[0], get_status)
+        self.assertEqual(self.request(route, {}, origin="http://127.0.0.1:9")[0], 403)
+        missing_header = Request(
+            self.server.origin + route,
+            data=b"{}",
+            headers={"Origin": self.server.origin, "Content-Type": "application/json"},
+        )
+        with self.assertRaises(HTTPError) as rejected:
+            urlopen(missing_header, timeout=4)
+        self.assertEqual(rejected.exception.code, 403)
+        rejected.exception.close()
+
+    def test_directory_paths_only_skips_scanning_and_reuses_the_archive(self) -> None:
+        with (
+            patch("directories.list_output_entries") as listing,
+            patch("rfproteina.disease.screen.screen_reports_for_directory") as history,
+        ):
+            status, defaults = self.request("/api/directories", {"paths_only": True})
+            self.assertEqual(status, 200)
+            self.assertTrue(defaults["out_dir"].endswith("/disease_runs"))
+            self.assertEqual(defaults["download_dir"], defaults["out_dir"])
+            self.assertEqual(defaults["generation_archive"], defaults["out_dir"] + "/generations")
+            self.assertEqual(defaults["entries"], [])
+            self.assertEqual(defaults["hint"], "")
+
+            data = {"paths_only": True, "out_dir": "/mnt/a/Test Folder/generations", "download_dir": " "}
+            status, paths = self.request("/api/directories", data)
+            self.assertEqual(status, 200)
+            for name in ("out_dir", "download_dir", "generation_archive"):
+                self.assertEqual(paths[name], "A:/Test Folder/generations")
+            listing.assert_not_called()
+            history.assert_not_called()
+
+    def test_directory_search_and_picks_keep_the_download_choice(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        nested = root / "Nested Folder"
+        nested.mkdir()
+        document = nested / "Example.cif"
+        document.write_text("private file body", encoding="utf-8")
+        separate = root / "separate"
+        route = "/api/directories"
+        data = {"out_dir": str(root), "query": "EXAMP"}
+        status, found = self.request(route, data)
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            found["entries"],
+            [
+                {"kind": "parent", "path": root.parent.as_posix()},
+                {"kind": "file", "path": document.as_posix()},
+            ],
+        )
+        status, chosen = self.request(
+            route, {**data, "download_dir": str(separate), "pick": found["entries"][1]["path"]}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(chosen["out_dir"], nested.as_posix())
+        self.assertEqual(chosen["download_dir"], separate.as_posix())
+        self.assertEqual(chosen["selected"], document.as_posix())
+        self.assertEqual(chosen["query"], "EXAMP")
+        self.assertNotIn("private file body", json.dumps(chosen))
+
+        for download in ("", str(root / "Nested Folder" / "..")):
+            status, opened = self.request(route, {**data, "download_dir": download, "pick": str(nested)})
+            self.assertEqual(status, 200)
+            self.assertEqual(opened["out_dir"], nested.as_posix())
+            self.assertEqual(opened["download_dir"], opened["out_dir"])
+            self.assertEqual((opened["selected"], opened["query"]), ("", ""))
+        self.assertFalse(separate.exists())
+        self.assertFalse((nested / "generations").exists())
+
+    def test_directory_listing_keeps_parent_and_first_forty_results(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (root / "Folder").mkdir()
+        for i in range(45):
+            (root / f"entry-{i:02}").touch()
+        status, view = self.request("/api/directories", {"out_dir": str(root)})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(view["entries"]), 41)
+        self.assertEqual(view["entries"][0], {"kind": "parent", "path": root.parent.as_posix()})
+        self.assertEqual(view["entries"][1], {"kind": "dir", "path": (root / "Folder").as_posix()})
+        self.assertIn("first 40", view["hint"])
+
+    def test_directory_history_is_explicit_and_separates_listing_notices(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with (
+            patch("directories.list_output_entries") as listing,
+            patch(
+                "rfproteina.disease.screen.screen_reports_for_directory",
+                return_value=[("run", ["Result", "Listing: more"])],
+            ) as history,
+        ):
+            status, response = self.request("/api/directories", {"out_dir": str(root), "history_only": True})
+            self.assertEqual(status, 200)
+            expected = [{"label": "run", "lines": ["Result"]}, {"label": "", "lines": ["Listing: more"]}]
+            self.assertEqual(response, {"reports": expected})
+            history.assert_called_once_with(root)
+            listing.assert_not_called()
+
+    def test_directory_requests_require_local_post_and_hide_error_paths(self) -> None:
+        route = "/api/directories"
+        with patch("serve.directory_view") as view:
+            self.assert_only_local_posts(route)
+            view.assert_not_called()
+
+        for bad in (
+            {"extra": ""},
+            {"out_dir": 3},
+            {"download_dir": None},
+            {"pick": []},
+            {"query": "\x00"},
+            {"paths_only": 1},
+            {"history_only": "true"},
+            {"history_only": True, "paths_only": True},
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.request(route, bad)[0], 400)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        status, missing = self.request(route, {"out_dir": str(root), "pick": str(root / "missing")})
+        self.assertEqual(status, 400)
+        self.assertNotIn(str(root), missing["error"])
+        with patch("directories.list_output_entries", side_effect=PermissionError(str(root))):
+            status, denied = self.request(route, {"out_dir": str(root)})
+        self.assertEqual(status, 500)
+        self.assertNotIn(str(root), denied["error"])
+
+    def test_machine_search_filters_before_limiting_results(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"RFD4_SSH_DIR": str(directory)}))
+        hosts = [f"node-{i:04}" for i in range(MACHINE_LIMIT)]
+        (directory / "config").write_text("Host " + " ".join(hosts), encoding="utf-8")
+        (directory / "known_hosts").write_text("z-last ssh-ed25519 example\n", encoding="utf-8")
+
+        status, machines = self.request("/api/machines")
+        self.assertEqual(status, 200)
+        self.assertEqual(machines["hosts"], hosts)
+        status, filtered = self.request("/api/machines?q=%2DLAS")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            filtered, {"system": machines["system"], "processors": machines["processors"], "hosts": ["z-last"]}
+        )
+
+    def test_machine_browser_requires_a_local_post_and_reports_picker_outcomes(self) -> None:
+        route = "/api/machines/browse"
+        picker = self.enterContext(patch("serve.pick_remote_machine", return_value="example-node"))
+        self.assert_only_local_posts(route)
+        picker.assert_not_called()
+
+        self.assertEqual(self.request(route, {}), (200, {"host": "example-node"}))
+        picker.assert_called_once_with()
+        picker.return_value = ""
+        self.assertEqual(self.request(route, {}), (200, {"host": ""}))
+        picker.side_effect = ValueError("Choose a computer in Network.")
+        self.assertEqual(self.request(route, {}), (400, {"error": "Choose a computer in Network."}))
+
     def test_disease_page_opens_the_panel_workflow(self) -> None:
         with urlopen(self.server.origin + "/", timeout=4) as reply:
             page = reply.read().decode()
@@ -565,7 +799,135 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(refused["error"], "The disease workflow did not open.")
         self.assertNotIn("\\", refused["error"])
 
+    def _panel_fixture(self, handler: type[BaseHTTPRequestHandler]) -> int:
+        panel = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+        thread = threading.Thread(target=panel.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(panel.shutdown)
+        return panel.server_port
+
+    def test_stale_tabs_cannot_submit_to_or_stop_a_replacement_on_the_same_port(self) -> None:
+        received = []
+
+        class Panel(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                received.append(self.path)
+                if self.path.startswith("/?"):
+                    self.send_response(303)
+                    self.send_header("Location", "/step/0")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b'<form action="/"></form>')
+
+            def do_POST(self) -> None:
+                received.append((self.path, self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(303)
+                self.send_header("Location", "/step/1")
+                self.end_headers()
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        port = self._panel_fixture(Panel)
+        # Two inert children announce the same fixture port in succession.
+        self.server.workflow.command = [
+            sys.executable,
+            "-B",
+            "-c",
+            f"import time; print('Option panel: http://127.0.0.1:{port}/', flush=True); time.sleep(30)",
+        ]
+        self.addCleanup(self.server.workflow.stop)
+        api = "/api/workflow"
+        first = self.request(api, {})[1]["session"]
+        self.assertEqual(self.request(api)[1]["session"], first)
+        self.assertEqual(self.request(api, {})[1]["session"], first)
+        self.assertEqual(self.request(api + "/stop", {})[0], 409)
+
+        # An upload can span a restart. Begin it under the first session and
+        # finish sending its body only after the new one is ready.
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        self.addCleanup(connection.close)
+        live = "/workflow/live/"
+        connection.putrequest("POST", live + first + "/")
+        connection.putheader("Origin", self.server.origin)
+        connection.putheader("Content-Length", "7")
+        connection.endheaders(b"draft=")
+        self.assertFalse(self.request(api + "/stop", {"session": first})[1]["running"])
+        second = self.request(api, {})[1]["session"]
+        self.assertNotEqual(first, second)
+        connection.send(b"1")
+        with connection.getresponse() as interrupted:
+            self.assertEqual(interrupted.status, 409)
+        self.assertEqual(self.request(api + "/stop", {"session": first})[0], 409)
+        self.assertEqual(self.request(api)[1]["session"], second)
+
+        def visit(method: str, path: str) -> tuple[int, str | None, bytes]:
+            body = b"draft=1" if method == "POST" else None
+            connection.request(method, path, body=body, headers={"Origin": self.server.origin})
+            with connection.getresponse() as reply:
+                return reply.status, reply.getheader("Location"), reply.read()
+
+        self.assertEqual(visit("POST", live + first + "/")[0], 409)
+        self.assertEqual(visit("POST", live)[0], 409)
+        self.assertEqual(visit("GET", live + first + "/step/0")[0], 409)
+        self.assertEqual(received, [])
+        prefix = live + second
+        self.assertEqual(visit("GET", live + "?open=1&session=" + second)[:2], (303, prefix + "/step/0"))
+        self.assertIn(f'action="{prefix}/"'.encode(), visit("GET", prefix + "/step/0")[2])
+        self.assertEqual(visit("POST", prefix + "/")[:2], (303, prefix + "/step/1"))
+        self.assertEqual(received, ["/?open=1", "/step/0", ("/", b"draft=1")])
+
+    def test_history_gets_cannot_rewind_but_explicit_navigation_still_posts(self) -> None:
+        seen = []
+
+        class Panel(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                seen.append((self.path, self.headers.get("X-Cell-No-Rewind")))
+                if self.path == "/step/1" and "X-Cell-No-Rewind" in self.headers:
+                    self.send_response(303)
+                    self.send_header("Location", "/step/2")
+                else:
+                    self.send_response(200)
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                fields = self.rfile.read(int(self.headers["Content-Length"]))
+                seen.append((fields, self.headers.get("X-Cell-No-Rewind")))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        port = self._panel_fixture(Panel)
+        self.server.workflow.upstream = lambda: ("127.0.0.1", port)
+        root = self.server.origin + "/workflow/live/"
+        with urlopen(root + "step/1", timeout=5) as reply:
+            self.assertEqual(reply.url, root + "step/2")
+        with urlopen(root + "progress", timeout=5) as reply:
+            self.assertEqual(reply.status, 200)
+        for fields in (b"__nav=back", b"__nav=forward"):
+            request = Request(root, data=fields, headers={"Origin": self.server.origin})
+            with urlopen(request, timeout=5) as reply:
+                self.assertEqual(reply.status, 200)
+        self.assertEqual(
+            seen,
+            [
+                ("/step/1", "1"),
+                ("/step/2", "1"),
+                ("/progress", None),
+                (b"__nav=back", None),
+                (b"__nav=forward", None),
+            ],
+        )
+
     def test_disease_workflow_is_shown_through_this_server(self) -> None:
+        pdf = b"%PDF-1.7\n%\xff\xfe\x00\x80\n%%EOF\n"
+
         class Panel(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 path = self.path.split("?", 1)[0]
@@ -575,8 +937,17 @@ class SettingsTest(unittest.TestCase):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                if path == "/structure/report/abc":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.send_header("Content-Disposition", 'attachment; filename="example.pdf"')
+                    self.send_header("Content-Length", str(len(pdf)))
+                    self.end_headers()
+                    self.wfile.write(pdf)
+                    return
                 body = (
                     b'<form method="post" action="/"></form>'
+                    b'<a href="/structure/report/abc" download="example.pdf">Download generation report (PDF)</a>'
                     b'<script>window.location.replace("/step/" + next);'
                     b'readPollJSON("/progress", poll.controller);</script>'
                 )
@@ -591,7 +962,7 @@ class SettingsTest(unittest.TestCase):
                 posted = self.rfile.read(length)
                 self.server.posted = (self.path, posted)
                 self.send_response(303)
-                self.send_header("Location", "http://127.0.0.1:%s/step/1" % self.server.server_address[1])
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_address[1]}/step/1")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
@@ -622,6 +993,15 @@ class SettingsTest(unittest.TestCase):
         self.assertIn(b'replace("/workflow/live/step/" + next)', body)
         self.assertIn(b'"/workflow/live/progress"', body)
         self.assertNotIn(str(panel.server_address[1]).encode(), body)
+        self.assertIn(b'href="/workflow/live/structure/report/abc" download="example.pdf"', body)
+        connection.request("GET", "/workflow/live/structure/report/abc")
+        download = connection.getresponse()
+        self.assertEqual(download.status, 200)
+        self.assertEqual(download.headers.get_content_type(), "application/pdf")
+        self.assertEqual(download.headers.get_content_disposition(), "attachment")
+        self.assertEqual(download.headers.get_filename(), "example.pdf")
+        self.assertEqual(download.getheader("Cache-Control"), "no-store")
+        self.assertEqual(download.read(), pdf)
         self.assertIsNone(page.getheader("Content-Security-Policy"))
         connection.request(
             "POST",

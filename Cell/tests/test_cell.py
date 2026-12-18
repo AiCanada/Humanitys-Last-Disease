@@ -27,7 +27,7 @@ import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO, TypeVar
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 CELL = HERE.parent
@@ -337,6 +337,43 @@ class UnitTest(unittest.TestCase):
         self.assertTrue(cell_relay.panel_shaped({"active": False, "done": 0, "total": 0, "step": 0}))
         self.assertFalse(cell_relay.panel_shaped({"active": False, "done": 0, "total": 0, "cell": "2.1"}))
         self.assertFalse(cell_relay.panel_shaped(["active", "done", "total"]))
+
+
+class PanelDiscoveryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.progress = {"active": False, "done": 0, "total": 0, "step": 0, "closed": False}
+
+    def test_discovery_skips_game_ui_and_continues_to_a_legacy_panel(self) -> None:
+        panel = cell_relay.Panel(Mock(), fixed_port=None, discover=True, own_port=9000)
+        with (
+            patch.object(cell_relay, "_windows_candidates", return_value=[9001]),
+            patch.object(cell_relay, "_wsl_candidates", return_value=[9002]),
+            patch.object(http.client, "HTTPConnection") as connect,
+        ):
+            reply = connect.return_value.getresponse.return_value
+            reply.status = 200
+            reply.read.side_effect = [
+                json.dumps({**self.progress, "embedded": True}).encode(),
+                json.dumps(self.progress).encode(),
+            ]
+            self.assertEqual(panel._search(), 9002)
+            self.assertEqual(connect.call_count, 2)
+
+    def test_only_auto_discovered_ports_are_forgotten_when_reused_by_game_ui(self) -> None:
+        body = json.dumps({**self.progress, "embedded": True}).encode()
+        for fixed, managed, found, expected in (
+            (None, None, 9001, "gone"),
+            (9001, None, None, "open"),
+            (None, 9001, None, "open"),
+        ):
+            with self.subTest(fixed=fixed, managed=managed, found=found):
+                program = Mock()
+                program.panel_port.return_value = managed
+                panel = cell_relay.Panel(program, fixed_port=fixed, discover=False, own_port=9000)
+                panel._found = found
+                with patch.object(panel, "fetch", return_value=cell_relay.Answer(200, {}, body)):
+                    self.assertEqual(panel.look().kind, expected)
+                self.assertIsNone(panel._found)
 
 
 class ProxyTest(unittest.TestCase):

@@ -8,22 +8,20 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import subprocess
 import sys
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 PANEL_URL = re.compile(r"^Option panel: (http://127\.0\.0\.1:\d+/)$")
 LIVE_PREFIX = "/workflow/live"
+_SESSION = re.compile(r"[0-9a-f]{32}")
 _HTML_REWRITES = (
     ('action="/"', 'action="/workflow/live/"'),
     ("action='/'", "action='/workflow/live/'"),
-    ('href="/', 'href="/workflow/live/'),
-    ("href='/", "href='/workflow/live/"),
-    ('src="/', 'src="/workflow/live/'),
-    ("src='/", "src='/workflow/live/"),
     ('"/step/', '"/workflow/live/step/'),
     ("'/step/", "'/workflow/live/step/"),
     ('"/closed"', '"/workflow/live/closed"'),
@@ -58,29 +56,57 @@ def live_target(path: str) -> str | None:
     return suffix + (("?" + query) if query else "")
 
 
-def rewrite_location(location: str, upstream: tuple[str, int] | None = None) -> str:
+def panel_request(target: str) -> tuple[str, str]:
+    """Split the browser session from a validated live target, keeping it out of the panel."""
+    path, _, query = target.partition("?")
+    session, slash, rest = path.removeprefix("/").partition("/")
+    if slash and _SESSION.fullmatch(session):
+        return session, "/" + rest + (("?" + query) if query else "")
+    # The initial GET uses the public launch URL. Links within the document
+    # carry the same ID in the path, including dynamically built fetch URLs.
+    if path == "/" and query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        sessions = [value for name, value in pairs if name == "session"]
+        if len(sessions) == 1 and _SESSION.fullmatch(sessions[0]):
+            query = urlencode([(name, value) for name, value in pairs if name != "session"])
+            return sessions[0], "/" + (("?" + query) if query else "")
+    return "", target
+
+
+def _live_prefix(session: str) -> str:
+    return LIVE_PREFIX + ("/" + session if session else "")
+
+
+def rewrite_location(location: str, upstream: tuple[str, int] | None = None, *, session: str = "") -> str:
     """Keep a panel redirect inside the game UI prefix."""
-    if location == LIVE_PREFIX or location.startswith(LIVE_PREFIX + "/"):
-        return location
-    if location.startswith("/") and not location.startswith("//"):
-        return LIVE_PREFIX + location
     if upstream is not None:
         root = f"http://{upstream[0]}:{upstream[1]}"
-        if location == root or location == root + "/":
-            return LIVE_PREFIX + "/"
-        if location.startswith(root + "/"):
-            return LIVE_PREFIX + location[len(root):]
+        if location == root or location.startswith(root + "/"):
+            location = location[len(root):] or "/"
+    prefix = _live_prefix(session)
+    if location == prefix or location.startswith(prefix + "/"):
+        return location
+    if location.startswith("/") and not location.startswith("//"):
+        if location == LIVE_PREFIX or location.startswith(LIVE_PREFIX + "/"):
+            location = location[len(LIVE_PREFIX):]
+        return prefix + location
     return location
 
 
-def rewrite_panel_html(body: bytes) -> bytes:
+def rewrite_panel_html(body: bytes, *, session: str = "") -> bytes:
     """Point the panel page at the game UI prefix. Other bodies stay as they are."""
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
         return body
+    prefix = _live_prefix(session)
+    text = re.sub(
+        r"""\b(?:href|src)=["']/(?!/|workflow/live(?:/|["'?#]))""",
+        lambda match: match[0][:-1] + prefix + "/",
+        text,
+    )
     for old, new in _HTML_REWRITES:
-        text = text.replace(old, new)
+        text = text.replace(old, new.replace(LIVE_PREFIX, prefix))
     return text.encode("utf-8")
 
 
@@ -94,13 +120,17 @@ class DiseaseWorkflow:
         self.cwd = cwd or REPOSITORY
         self._lock = threading.Lock()
         self._process: subprocess.Popen[bytes] | None = None
+        self._session = ""
         self._url = ""
         self._failed = ""
         self._ready = threading.Event()
 
     def status(self) -> dict[str, object]:
         with self._lock:
-            return self._public()
+            status = self._public()
+            if status["running"]:
+                status["session"] = self._session
+            return status
 
     def open(self, timeout: float = 40) -> dict[str, object]:
         with self._lock:
@@ -110,18 +140,24 @@ class DiseaseWorkflow:
                 self._start()
             ready = self._ready
         if not ready.wait(timeout):
-            self.stop()
+            self.stop(opening=ready)
             raise WorkflowError("The disease workflow did not open.")
         with self._lock:
+            if self._ready is not ready:
+                raise WorkflowError("The disease workflow changed while opening.")
             if self._url and self._alive():
                 return self._public()
             message = self._failed or "The disease workflow did not open."
         raise WorkflowError(message)
 
-    def stop(self) -> dict[str, object]:
+    def stop(self, *, opening: threading.Event | None = None) -> dict[str, object]:
         with self._lock:
+            # A timeout from an earlier launch must never stop its replacement.
+            if opening is not None and (self._ready is not opening or self._url):
+                return self._public()
             process = self._process
             self._process = None
+            self._session = ""
             self._url = ""
             self._failed = ""
             self._ready.set()
@@ -151,6 +187,7 @@ class DiseaseWorkflow:
     def _start(self) -> None:
         """Start the panel. The caller holds the lock."""
         self._url = ""
+        self._session = secrets.token_hex(16)
         self._failed = ""
         self._ready = threading.Event()
         environment = os.environ.copy()

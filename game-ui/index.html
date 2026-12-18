@@ -7,12 +7,20 @@
   <title>Humanity's Last Disease · PROJECT H.U.M.A.N</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="game.css">
+  <script src="locale.js" defer></script>
   <script src="assets/3dmol.js" defer></script>
   <script src="assets/secondary.js" defer></script>
   <script src="assets/instruments.js" defer></script>
   <script src="mp4.js" defer></script>
   <script src="movie.js" defer></script>
   <script src="records.js" defer></script>
+  <script src="directories.js" defer></script>
+  <script src="generation-report.js" defer></script>
+  <script src="binder-settings.js" defer></script>
+  <script src="manual-edits.js" defer></script>
+  <script src="dynamic-viewer.js" defer></script>
+  <script src="workflow-pages.js" defer></script>
+  <script src="workflow.js" defer></script>
   <script src="viewer.js" defer></script>
   <script src="game.js" defer></script>
 </head>
@@ -28,10 +36,15 @@
       <h1 class="workspace-title">Humanity's <span>Last Disease</span></h1>
       <div class="session-tools">
         <div class="local-signal" id="local-signal" data-status="loading"><span aria-hidden="true"></span><span>Connecting</span></div>
+        <div class="language-switch" id="language-switch" role="group" aria-label="Language / Langue" translate="no" hidden>
+          <button type="button" lang="en" data-language="en" title="English" aria-label="English" aria-pressed="true">EN</button>
+          <button type="button" lang="fr-CA" data-language="fr-CA" title="Français (Québec)" aria-label="Français (Québec)" aria-pressed="false">FR</button>
+        </div>
         <button type="button" class="square-button" id="theme-switch" aria-label="Dark theme" aria-pressed="true" title="Switch to original colors"></button>
       </div>
     </header>
     <p id="snapshot-status" role="status" class="feedback"></p>
+    <p id="language-error" role="alert" translate="no" hidden>Français indisponible. Réessayez. / French unavailable. Try again.</p>
 
     <nav class="rail" aria-label="Workspace navigation">
       <div class="rail-head"><span>Workspace</span><button id="rail-toggle" class="square-button" type="button" aria-expanded="true" aria-controls="tabs" aria-label="Collapse navigation" title="Collapse navigation"><canvas class="icon" data-icon="rail" aria-hidden="true"></canvas></button></div>
@@ -157,15 +170,49 @@
         </section>
 
         <section class="panel-content" id="disease" role="tabpanel" aria-labelledby="tab-disease" tabindex="0" hidden>
-          <div id="disease-workflow">
+          <div id="disease-workflow" class="workflow">
             <h2>Disease</h2>
-            <p class="input-help">This is the disease panel workflow. Enter a disease or biological condition, or leave it blank to use the files or identifiers below. Catalog JSON is an optional local file; leave it blank to search the disease name. For aging research, choose Life Extensions/Longevity Search and leave the disease field blank. Upload one or more PDB or CIF structures, or a CSV whose first column is one PDB ID, AlphaFold ID, or UniProt accession per row. The next pages search the disease pathway, choose the mechanism of action, and continue to generation with the same methods.</p>
+            <p class="input-help">Enter a disease or biological condition to review pathways and choose a mechanism of action. You can also use a local catalog JSON file, structure files or IDs.</p>
             <div class="field-head">
               <button type="button" class="action primary" id="workflow-open">Open disease workflow</button>
-              <button type="button" class="action" id="workflow-close" hidden>Close workflow</button>
+              <button type="button" class="text-button" id="workflow-longevity" data-open="longevity" data-jump="longevity-open">Longevity · 10</button>
             </div>
-            <p class="feedback" id="workflow-status" role="status"></p>
-            <iframe id="workflow-frame" title="Disease workflow" hidden></iframe>
+            <div id="workflow-session">
+              <div id="workflow-stage" hidden>
+                <div class="field-head">
+                  <h3 id="workflow-current" tabindex="-1" aria-live="polite"></h3>
+                  <button type="button" id="workflow-owner" class="text-button" hidden></button>
+                </div>
+                <div id="workflow-destinations" role="group" aria-label="Open this workflow in another tab" hidden></div>
+              </div>
+              <div class="workflow-tools">
+                <button type="button" class="action" id="workflow-model" data-open="model" data-jump="binder-kind"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>Model</button>
+                <button type="button" class="action" id="workflow-edits" data-open="edits" data-jump="target-hotspots"><canvas class="icon" data-icon="pin" aria-hidden="true"></canvas>Hotspots</button>
+                <button type="button" class="action" id="workflow-dynamics" data-open="dynamics" data-jump="dynamic-rbase" hidden><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas>Dynamic Viewer</button>
+                <button type="button" class="action" id="workflow-directories" data-open="structures" data-jump="output-directory"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas>Directories</button>
+                <button type="button" class="action" id="workflow-power" data-open="power"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas>API keys</button>
+                <button type="button" class="action" id="workflow-machines" data-open="machines" data-jump="machine-where"><canvas class="icon" data-icon="chip" aria-hidden="true"></canvas>Machines</button>
+                <button type="button" class="action" id="workflow-pdf" data-open="pdf" data-jump="generation-pdf"><canvas class="icon" data-icon="document" aria-hidden="true"></canvas>PDF report</button>
+                <button type="button" class="action" id="workflow-close" hidden>Close workflow</button>
+              </div>
+              <p class="feedback" id="workflow-status" role="status"></p>
+              <button type="button" class="action" id="workflow-recover" hidden>Reload current step</button>
+              <nav id="workflow-outline" aria-label="Current workflow page" hidden>
+                <select id="workflow-jump" aria-label="Jump to a workflow section"></select>
+                <button type="button" class="action" id="workflow-top">Back to top</button>
+              </nav>
+              <details id="workflow-finder" hidden>
+                <summary>Find a control</summary>
+                <input id="workflow-find" type="search" autocomplete="off" placeholder="Search controls"
+                       aria-label="Find a control on this workflow page" aria-controls="workflow-matches">
+                <p id="workflow-match-status" role="status"></p>
+                <div id="workflow-matches"></div>
+              </details>
+              <details id="workflow-steps" open hidden>
+                <summary hidden>More workflow settings</summary>
+                <iframe id="workflow-frame" title="Disease workflow" hidden></iframe>
+              </details>
+            </div>
           </div>
           <div class="field-head"><label class="field" for="disease-search">Saved diseases &amp; targets</label>
             <button type="button" class="square-button" data-refresh aria-label="Refresh archive" title="Refresh archive"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
@@ -177,15 +224,37 @@
         </section>
 
         <section class="panel-content" id="screening" role="tabpanel" aria-labelledby="tab-screening" tabindex="0" hidden>
+          <div class="workflow workflow-host" id="screening-workflow" hidden></div>
           <div data-records="screening"></div>
         </section>
         <section class="panel-content" id="refolding" role="tabpanel" aria-labelledby="tab-refolding" tabindex="0" hidden>
+          <div class="workflow workflow-host" id="refolding-workflow" hidden></div>
           <div data-records="refolding"></div>
         </section>
         <section class="panel-content" id="human" role="tabpanel" aria-labelledby="tab-human" tabindex="0" hidden>
+          <button type="button" class="text-button" data-open="dynamics" data-jump="dynamic-human">HUMAN in Dynamic Viewer · 05</button>
           <div data-records="human"></div>
         </section>
         <section class="panel-content" id="longevity" role="tabpanel" aria-labelledby="tab-longevity" tabindex="0" hidden>
+          <section id="longevity-workflow" class="workflow" aria-labelledby="longevity-heading">
+            <h2 id="longevity-heading">Life Extensions/Longevity Search</h2>
+            <p class="input-help">Search for experimental structures linked to aging research. Review matched studies and recommendations here.</p>
+            <div id="longevity-uploads" hidden>
+              <h3 class="field">Include files in the search <span>(optional)</span></h3>
+              <div class="file-options">
+                <button type="button" class="action" id="longevity-add-structures">Add PDB or CIF</button>
+                <button type="button" class="action" id="longevity-add-csv">Add ID CSV</button>
+              </div>
+              <p class="input-help">Choose one or more structures, or a CSV with one PDB ID, AlphaFold ID or UniProt accession per row in the first column.</p>
+              <div id="longevity-attachments" aria-live="polite"></div>
+            </div>
+            <div class="field-head">
+              <button type="button" class="action primary" id="longevity-open">Open longevity workflow</button>
+              <button type="button" class="action primary" id="longevity-start" hidden><canvas class="icon" data-icon="search" aria-hidden="true"></canvas>Search structures</button>
+              <button type="button" class="text-button" id="longevity-switch-disease" hidden>Switch to Disease</button>
+            </div>
+            <div id="longevity-evidence" hidden></div>
+          </section>
           <details id="longevity-structures" open>
             <summary>Structures <span id="longevity-structure-count" role="status">Loading…</span></summary>
             <div class="structure-tools">
@@ -230,12 +299,70 @@
           </div>
         </section>
         <section class="panel-content" id="pdf" role="tabpanel" aria-labelledby="tab-pdf" tabindex="0" hidden>
+          <section id="generation-report" aria-labelledby="generation-report-title">
+            <h3 class="field" id="generation-report-title" tabindex="-1">Disease &amp; Longevity workflow</h3>
+            <div id="generation-downloads" hidden></div>
+            <form id="generation-report-form" method="post" autocomplete="off" novalidate>
+              <fieldset id="generation-report-controls" disabled>
+                <label class="check-line"><input type="checkbox" id="generation-pdf" name="generation_pdf" value="yes" aria-describedby="generation-pdf-help">Create and export a generation PDF</label>
+                <p class="input-help" id="generation-pdf-help">Include saved screening results. The workflow saves the PDF in the output folder and adds a download to the results page.</p>
+                <details id="comparison-benchmarks">
+                  <summary>Comparison benchmarks <span id="benchmark-count"></span></summary>
+                  <p class="input-help">The default comes from the 11 Dec 2026 comparison report. Edits apply to this report only and never change screening. Remove all benchmarks to report the new run alone.</p>
+                  <div id="benchmark-list"></div>
+                  <div class="benchmark-actions">
+                    <button type="button" class="action" id="add-benchmark">Add benchmark</button>
+                    <button type="submit" class="action primary" id="validate-benchmarks">Check benchmarks</button>
+                    <button type="button" class="text-button" id="undo-benchmark" hidden>Undo removal</button>
+                  </div>
+                  <p class="feedback" id="benchmark-status" role="status"></p>
+                </details>
+              </fieldset>
+              <p class="feedback" id="generation-report-status" role="status"></p>
+              <button type="button" class="text-button" id="reload-report" hidden>Retry loading settings</button>
+            </form>
+            <div class="report-links">
+              <button type="button" class="text-button" id="report-return" data-open="disease" data-jump="workflow-open">Disease workflow</button>
+              <button type="button" class="text-button" id="report-longevity" data-open="longevity" data-jump="longevity-open">Longevity workflow</button>
+            </div>
+          </section>
+          <template id="benchmark-row">
+            <fieldset class="benchmark" data-benchmark>
+              <legend></legend>
+              <label class="field">Benchmark name
+                <input type="text" name="benchmark_name" maxlength="100" required>
+              </label>
+              <label class="field">Method
+                <input type="text" name="benchmark_method" maxlength="120" required>
+              </label>
+              <div class="benchmark-counts">
+                <label class="field">Passes
+                  <input type="text" inputmode="numeric" name="benchmark_passed" maxlength="9" required>
+                </label>
+                <label class="field">Generated
+                  <input type="text" inputmode="numeric" name="benchmark_total" maxlength="9" required>
+                </label>
+              </div>
+              <label class="field">Source
+                <textarea name="benchmark_source" rows="2" maxlength="240" required></textarea>
+              </label>
+              <label class="field">Reference targets (optional)
+                <textarea name="benchmark_targets" rows="5" spellcheck="false"></textarea>
+              </label>
+              <p class="input-help">One target per line using <code>label | passes | generated</code>. Counts must add up to the totals above.</p>
+              <div class="field-head">
+                <output class="benchmark-rate"></output>
+                <button type="button" class="action remove" data-remove-benchmark>Remove benchmark</button>
+              </div>
+            </fieldset>
+          </template>
+          <h3 class="field" id="saved-report-title">PDF from saved runs</h3>
           <form id="pdf-form">
             <label class="field" for="pdf-title">Report title</label>
             <input type="text" id="pdf-title" placeholder="Use the saved study name" maxlength="120">
             <label class="field section-label" for="pdf-layout">Report layout</label>
             <select id="pdf-layout"><option value="review">Review · linked sections</option><option value="classic">Classic · compact</option></select>
-            <label class="check-line"><input type="checkbox" id="pdf-benchmarks" checked>Include comparison benchmarks</label>
+            <label class="check-line"><input type="checkbox" id="pdf-benchmarks" checked>Include default comparison benchmarks</label>
             <label class="check-line"><input type="checkbox" id="pdf-follow-run" checked disabled>Follow the current saved run</label>
             <div class="field-head">
               <h3 id="pdf-runs-label">Saved runs</h3>
@@ -250,8 +377,9 @@
           <details class="shortcuts" id="saved-pdf"><summary>Archived PDFs</summary><div data-records="pdf"></div></details>
         </section>
         <section class="panel-content" id="results" role="tabpanel" aria-labelledby="tab-results" tabindex="0" hidden>
+          <div class="workflow workflow-host" id="results-workflow" hidden></div>
           <div data-records="generation"></div>
-          <button type="button" class="action primary" data-open="pdf">Create PDF report</button>
+          <button type="button" class="action primary" data-open="pdf" data-jump="pdf-title">Create PDF report</button>
           <div class="field-head section-label"><label class="field" for="run-search">Find a saved run</label>
             <button type="button" class="square-button" data-refresh aria-label="Refresh archive" title="Refresh archive"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
           </div>
@@ -272,13 +400,56 @@
         </section>
 
         <section class="panel-content" id="model" role="tabpanel" aria-labelledby="tab-model" tabindex="0" hidden>
-          <div class="specimen checkpoint" id="checkpoint" tabindex="-1" hidden>
-            <div class="overline">Configured molecular checkpoint</div>
-            <h3 id="checkpoint-name"></h3>
-            <p id="checkpoint-revision"></p>
-          </div>
+          <section id="binder-settings" aria-labelledby="binder-title">
+            <div class="field-head">
+              <h3 id="binder-title" tabindex="-1">Binder and model</h3>
+              <span id="binder-stage">Next workflow</span>
+            </div>
+            <p class="input-help" id="binder-context">These settings apply to the next Disease or Longevity workflow.</p>
+            <p id="binder-status" class="feedback" role="status"></p>
+            <form id="binder-form" method="post" autocomplete="off">
+              <div id="model-review" hidden>
+                <label class="field" for="review-model">Generation model</label>
+                <select id="review-model" name="generate_with" aria-describedby="review-model-help" disabled>
+                  <option value="original">Original RFD4</option>
+                  <option value="modified" disabled>Modified Low Toxic</option>
+                </select>
+                <p class="input-help" id="review-model-help"></p>
+              </div>
+              <fieldset id="binder-setup" aria-label="Workflow setup" disabled>
+                <div class="binder-fields">
+                  <label class="field" for="binder-kind">Binder kind</label>
+                  <select id="binder-kind" name="binder_kind">
+                    <option value="protein">protein</option>
+                    <option value="ligand">ligand</option>
+                    <option value="peptide">peptide</option>
+                    <option value="nucleic">nucleic</option>
+                  </select>
+                </div>
+                <div class="binder-checkpoints">
+                  <div class="field-head">
+                    <label class="field" for="modified-checkpoint">Modified checkpoint</label>
+                    <button type="button" id="clear-checkpoint" class="text-button" hidden>Clear</button>
+                  </div>
+                  <textarea id="modified-checkpoint" name="modified_ckpt" rows="2" placeholder="Optional checkpoint path" spellcheck="false" autocapitalize="off" aria-describedby="checkpoint-help"></textarea>
+                  <p class="input-help" id="checkpoint-help">Leave blank for the original release model. Each run uses one checkpoint.</p>
+                  <div class="specimen checkpoint" id="checkpoint" tabindex="-1" hidden>
+                    <div class="overline">Original release checkpoint</div>
+                    <h3 id="checkpoint-name"></h3>
+                    <p id="checkpoint-revision"></p>
+                  </div>
+                </div>
+              </fieldset>
+            </form>
+            <div class="model-links">
+              <button type="button" class="text-button" id="binder-edits" data-open="edits" data-jump="target-hotspots">Hotspots · Manual Edits 06</button>
+              <button type="button" class="text-button" id="model-return" data-open="disease" data-jump="workflow-open">Disease workflow</button>
+              <button type="button" class="text-button" id="model-longevity" data-open="longevity" data-jump="longevity-open">Longevity workflow</button>
+            </div>
+          </section>
           <form id="model-form" autocomplete="off">
-            <h3>Research model defaults</h3>
+            <h3 id="research-model-title" tabindex="-1">Research model defaults</h3>
+            <p class="input-help">Save defaults for research providers here or in Power-Ups. Workflow settings above stay separate.</p>
             <div class="model-fields" id="model-fields"></div>
             <button type="submit" class="action primary" id="save-models" disabled>Save defaults</button>
             <p class="feedback" id="model-status" role="status">Loading model settings…</p>
@@ -287,21 +458,101 @@
         </section>
 
         <section class="panel-content" id="power" role="tabpanel" aria-labelledby="tab-power" tabindex="0" hidden>
-          <p>Manage provider keys in the project’s encrypted local store.</p>
+          <div class="field-head">
+            <h3>API keys</h3>
+            <button type="button" class="text-button" id="power-return" data-open="disease" data-jump="workflow-frame" hidden>Disease workflow</button>
+          </div>
+          <p class="input-help">Keys are optional and stored encrypted on this computer. Commands, job files and research reports omit them. Add a key for each model that needs its own.</p>
           <p class="feedback" id="keys-status" role="status">Loading provider settings…</p>
           <div class="providers" id="providers"></div>
-          <button type="button" class="text-button" data-open="model">Change research models</button>
+          <template id="provider-card">
+            <article class="provider">
+              <div class="provider-header">
+                <canvas class="icon" aria-hidden="true"></canvas>
+                <h3></h3>
+                <span></span>
+                <button type="button" class="action">Add API key</button>
+              </div>
+              <label class="field provider-model">Default model <select></select></label>
+            </article>
+          </template>
+          <div class="form-actions">
+            <button type="submit" class="action primary" id="save-power-models" form="model-form" disabled>Save model defaults</button>
+          </div>
+          <p class="feedback" id="power-model-status" role="status"></p>
+          <p class="input-help">Defaults are shared with Model. Choose Edit / remove to change a key’s model or remove the key.</p>
         </section>
 
         <section class="panel-content" id="machines" role="tabpanel" aria-labelledby="tab-machines" tabindex="0" hidden>
-          <div class="field-head"><h3>Local machine</h3>
+          <div class="field-head machine-system">
+            <div>
+              <h3 class="overline">Local machine</h3>
+              <p id="local-machine">Reading system information…</p>
+            </div>
             <button type="button" class="square-button" id="refresh-machines" aria-label="Refresh machines" title="Refresh machines"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
           </div>
-          <p id="local-machine">Reading system information…</p>
-          <label class="field section-label" for="machine-search">Known SSH hosts</label>
-          <input type="search" id="machine-search" placeholder="Filter by host name" autocomplete="off">
-          <p class="feedback" id="machines-status" role="status"></p>
-          <ul class="host-list" id="host-list"></ul>
+          <form id="machine-settings" autocomplete="off" novalidate>
+            <div>
+              <label class="field" for="machine-where">Where generation runs</label>
+              <select id="machine-where" name="where" aria-describedby="machine-context">
+                <option value="local">This machine only</option>
+                <option value="local-and-remote">Local and remote</option>
+                <option value="remote">Remote machines only</option>
+              </select>
+              <p class="input-help" id="machine-context">Select Continue on the first Disease page to apply these settings.</p>
+              <button type="button" class="text-button" id="machine-return" data-open="disease" data-jump="workflow-open">Disease workflow</button>
+              <h3 class="overline">Worker limits</h3>
+              <div class="machine-workers">
+                <label class="field" for="machine-local-workers">Local workers</label>
+                <select id="machine-local-workers" name="local_workers" aria-describedby="local-workers-help">
+                  <option value="every">All requests at once</option>
+                  <option value="1">1 process</option>
+                  <option value="2">2 processes</option>
+                  <option value="4">4 processes</option>
+                  <option value="8">8 processes</option>
+                  <option value="custom">Custom</option>
+                </select>
+                <label class="field machine-custom" hidden>Custom local workers
+                  <input type="number" id="machine-local-custom" name="local_workers_custom" min="1" step="1" inputmode="numeric" disabled required>
+                </label>
+                <p class="input-help" id="local-workers-help">Structures to bind at once on this machine.</p>
+              </div>
+              <div class="machine-workers">
+                <label class="field" for="machine-remote-workers">Remote workers</label>
+                <select id="machine-remote-workers" name="remote_workers" aria-describedby="remote-workers-help">
+                  <option value="every">All requests at once</option>
+                  <option value="1">1 request total</option>
+                  <option value="2">2 requests total</option>
+                  <option value="4">4 requests total</option>
+                  <option value="8">8 requests total</option>
+                  <option value="custom">Custom</option>
+                </select>
+                <label class="field machine-custom" hidden>Custom remote workers
+                  <input type="number" id="machine-remote-custom" name="remote_workers_custom" min="1" step="1" inputmode="numeric" disabled required>
+                </label>
+                <p class="input-help" id="remote-workers-help">One limit for all remote machines combined.</p>
+              </div>
+            </div>
+            <fieldset id="machine-remotes" aria-label="Remote machine settings">
+              <label class="field" for="machine-hosts">Remote machines</label>
+              <textarea id="machine-hosts" name="hosts" rows="2" placeholder="gpu-1, gpu-2" spellcheck="false" aria-describedby="machine-host-help"></textarea>
+              <p class="input-help" id="machine-host-help">Separate names with commas. Repeat a name for another worker. There’s no limit on names. The dropdown adds <code>local</code> for you.</p>
+              <label class="field section-label" for="machine-remote-dir">Remote directory</label>
+              <input id="machine-remote-dir" name="remote_dir" type="text" value="disease_runs" spellcheck="false" required aria-describedby="machine-dir-help">
+              <p class="input-help" id="machine-dir-help">Directory on each remote machine for inputs and designs.</p>
+              <label class="field section-label" for="machine-search">Search for remote machines</label>
+              <input type="search" id="machine-search" placeholder="Filter by host name" aria-controls="host-list" aria-describedby="machine-search-help">
+              <p class="input-help" id="machine-search-help">Search SSH config and known_hosts by part of a name. Nothing is probed over the network.</p>
+              <div class="form-actions">
+                <button type="button" class="action" id="machine-search-button">Search machines</button>
+                <button type="button" class="action" id="machine-browse" aria-describedby="machine-browse-help">Windows File Explorer</button>
+              </div>
+              <p class="input-help" id="machine-browse-help">Select a computer in Network to add its name above.</p>
+              <p class="feedback" id="machine-browse-status" role="status"></p>
+              <p class="feedback" id="machines-status" role="status"></p>
+              <ul class="host-list" id="host-list" aria-label="Known SSH hosts"></ul>
+            </fieldset>
+          </form>
           <section id="machine-explorer" aria-labelledby="machine-explorer-title">
             <div class="field-head">
               <h3 id="machine-explorer-title" tabindex="-1">File explorer</h3>
@@ -332,6 +583,44 @@
         </section>
 
         <section class="panel-content" id="structures" role="tabpanel" aria-labelledby="tab-structures" tabindex="0" hidden>
+          <div class="workflow workflow-host" id="structures-workflow" hidden></div>
+          <details id="structure-directories" open>
+            <summary>Structures Directory</summary>
+            <form id="directory-form" method="post" autocomplete="off" novalidate>
+              <div class="directory-paths">
+                <label class="field" for="output-directory">Output directory</label>
+                <textarea id="output-directory" name="out_dir" rows="2" spellcheck="false" autocapitalize="off" enterkeyhint="go" required aria-describedby="output-directory-help">disease_runs</textarea>
+                <p class="input-help" id="output-directory-help">Where job files and designs are written.</p>
+                <div class="field-head section-label">
+                  <label class="field" for="download-directory">Download directory</label>
+                  <label class="check-line"><input id="follow-output" type="checkbox" checked>Same as output</label>
+                </div>
+                <textarea id="download-directory" name="download_dir" rows="2" spellcheck="false" autocapitalize="off" enterkeyhint="go" aria-describedby="download-directory-help">disease_runs</textarea>
+                <p class="input-help" id="download-directory-help">Where structure files are downloaded.</p>
+                <label class="field section-label" for="generation-archive">Generation archive</label>
+                <textarea id="generation-archive" rows="2" readonly aria-describedby="generation-archive-help"></textarea>
+                <p class="input-help" id="generation-archive-help">Finished generations are grouped by disease, then target, for search or training.</p>
+                <p class="feedback" id="directory-context" role="status"></p>
+                <button type="button" class="text-button" id="directory-return" data-open="disease" data-jump="workflow-open">Disease workflow</button>
+              </div>
+              <div class="directory-browser">
+                <label class="field" for="output-search">Search output files</label>
+                <div class="directory-search">
+                  <input id="output-search" type="search" name="out_file_search" placeholder="File or folder name" aria-controls="output-entries" aria-describedby="output-search-help">
+                  <button class="action primary" id="search-output" type="submit">Search files</button>
+                </div>
+                <p class="input-help" id="output-search-help">Search by part of a name. Choose a folder to use it or a file to use its containing folder.</p>
+                <p class="feedback" id="output-status" role="status"></p>
+                <ul id="output-entries" aria-label="Output files and folders"></ul>
+              </div>
+            </form>
+            <details id="directory-history" class="shortcuts">
+              <summary>Saved results from previous runs</summary>
+              <p id="directory-history-status" class="feedback" role="status"></p>
+              <div id="directory-reports"></div>
+            </details>
+          </details>
+          <h3 class="field">View structures</h3>
           <div class="file-options">
             <label class="action file-action"><canvas class="icon" data-icon="import" aria-hidden="true"></canvas>Open files<input id="structure-file" type="file" accept=".pdb,.cif,.mmcif" multiple></label>
             <label class="action file-action"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas>Open folder<input id="structure-folder" type="file" webkitdirectory multiple></label>
@@ -365,24 +654,123 @@
         </section>
 
         <section class="panel-content" id="edits" role="tabpanel" aria-labelledby="tab-edits" tabindex="0" hidden>
-          <div class="active-file"></div>
-          <p>Click atoms to highlight them. These visual marks clear when you change structures or frames.</p>
-          <div class="viewer-switches">
-            <label>Pick atoms<input type="checkbox" id="pick-enable" role="switch"></label>
+          <div class="edit-views" role="group" aria-label="Manual edits">
+            <button type="button" id="hotspot-mode" aria-pressed="false" aria-controls="edit-hotspots">Hotspots</button>
+            <button type="button" id="highlight-mode" aria-pressed="true" aria-controls="edit-highlights">Viewer highlights</button>
           </div>
-          <label class="field" for="mark-color">Highlight color</label>
-          <select id="mark-color"><option value="#ffc144">Gold</option><option value="#48e2cb">Mint</option><option value="#df86fa">Orchid</option></select>
+          <section id="edit-hotspots" aria-labelledby="hotspot-title" data-tool-view hidden>
+            <div class="field-head">
+              <h3 id="hotspot-title" tabindex="-1">Target hotspots</h3>
+              <span id="hotspot-stage">Next workflow</span>
+            </div>
+            <p class="input-help" id="hotspot-context">These settings apply to the next Disease or Longevity workflow.</p>
+            <p id="hotspot-status" class="feedback" role="status"></p>
+            <div id="hotspot-draft">
+              <label class="field" for="target-hotspots">Manual entry <span>(optional)</span></label>
+              <input id="target-hotspots" name="hotspots" form="binder-form" type="text" placeholder="residue, residue:atom" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="hotspots-help hotspot-status">
+              <p class="input-help" id="hotspots-help">Leave blank for no site guidance. The workflow checks your entries against the selected structure.</p>
+            </div>
+            <div class="model-links">
+              <button type="button" class="text-button" id="edits-return" data-open="disease" data-jump="workflow-open">Disease workflow</button>
+              <button type="button" class="text-button" id="edits-longevity" data-open="longevity" data-jump="longevity-open">Longevity workflow</button>
+              <button type="button" class="text-button" id="edits-model" data-open="model" data-jump="binder-kind">Model · 13</button>
+            </div>
+            <div id="hotspot-review"></div>
+          </section>
+          <div id="edit-highlights" data-tool-view>
+          <div class="active-file"></div>
+          <div class="mark-toolbar">
+            <label class="field">Click in viewer
+              <select id="mark-pick"><option value="atom">Toggle atom</option><option value="segment">Select segment</option></select>
+            </label>
+            <label class="field">Highlight color
+              <select id="mark-color"><option value="#ffc144">Gold</option><option value="#48e2cb">Mint</option><option value="#df86fa">Orchid</option></select>
+            </label>
+          </div>
+          <div class="viewer-switches"><label>Pick atoms<input type="checkbox" id="pick-enable" role="switch"></label></div>
+          <fieldset id="mark-batch" disabled>
+            <legend>Batch highlights</legend>
+            <div class="field-head">
+              <label class="mark-check"><input id="mark-model" type="checkbox">Whole model</label>
+              <button type="button" class="text-button" id="mark-reset">Reset selection</button>
+            </div>
+            <div class="mark-kinds" id="mark-kinds">
+              <label><input type="checkbox" value="H">Helices<span></span></label>
+              <label><input type="checkbox" value="E">Sheets<span></span></label>
+              <label><input type="checkbox" value="C">Coils<span></span></label>
+            </div>
+            <details id="mark-segments">
+              <summary>Choose individual segments <span id="mark-chosen"></span></summary>
+              <div id="mark-options"></div>
+            </details>
+            <p id="mark-unassigned" hidden>No segment labels in this model. Filter the atoms directly.</p>
+            <div class="mark-fields">
+              <label class="field"><span id="mark-limit-label">Atoms per segment</span>
+                <input type="number" id="mark-limit" min="1" step="1" placeholder="All" aria-describedby="mark-limit-help">
+              </label>
+              <label class="field">Element
+                <select id="mark-element"><option value="">All elements</option></select>
+              </label>
+            </div>
+            <p id="mark-limit-help" hidden>Take the first matching atoms in file order. Smaller groups are skipped.</p>
+            <details id="mark-custom">
+              <summary>Customize by type <span id="mark-custom-count"></span></summary>
+              <p>Choose the maximum number of groups and the atom count per segment. Auto uses the common settings above.</p>
+              <div class="mark-rules" id="mark-rules">
+                <span>Type</span><span>Groups</span><span>Atoms</span><span>Element</span>
+              </div>
+              <button type="button" class="text-button" id="mark-defaults">Clear custom settings</button>
+            </details>
+            <details id="mark-advanced">
+              <summary>Chain, residues and atom names</summary>
+              <div class="mark-fields">
+                <label class="field">Chain<select id="mark-chain"><option value="">All chains</option></select></label>
+                <label class="field">Atom names<input type="text" id="mark-names" maxlength="240" placeholder="CA, O, N" autocomplete="off" spellcheck="false"></label>
+                <label class="field">First residue<input type="number" id="mark-first" step="1" placeholder="Any"></label>
+                <label class="field">Last residue<input type="number" id="mark-last" step="1" placeholder="Any"></label>
+              </div>
+            </details>
+            <p id="mark-preview" class="feedback" role="status"></p>
+            <dl class="mark-metrics" aria-label="Selection preview">
+              <div><dt>Segments</dt><dd id="mark-segment-count">0</dd></div>
+              <div><dt>Residues</dt><dd id="mark-residue-count">0</dd></div>
+              <div><dt>Chains</dt><dd id="mark-chain-count">0</dd></div>
+              <div><dt>Elements</dt><dd id="mark-element-count">0</dd></div>
+            </dl>
+            <div class="field-head mark-draft">
+              <button type="button" class="action" id="mark-3d" aria-pressed="false" disabled>Preview in 3D</button>
+              <span id="mark-overlap"></span>
+            </div>
+            <div class="form-actions">
+              <button type="button" class="action primary" id="mark-add" disabled>Add highlights</button>
+              <button type="button" class="action" id="mark-remove" disabled>Remove selected</button>
+            </div>
+          </fieldset>
           <div class="form-actions">
             <button type="button" class="action" id="undo-mark" disabled>Undo</button>
+            <button type="button" class="action" id="redo-mark" disabled>Redo</button>
             <button type="button" class="action" id="clear-marks" disabled>Clear marks</button>
           </div>
           <p class="feedback" id="mark-status" role="status">No atoms marked.</p>
           <div class="results" id="marks"></div>
+          <div class="field-head" id="mark-pages" hidden>
+            <button class="text-button" type="button" id="mark-prev">Previous</button>
+            <span id="mark-page"></span>
+            <button class="text-button" type="button" id="mark-next">Next</button>
+          </div>
+          <p>Highlights are visual only. Changing structures or frames clears them.</p>
           <button type="button" class="text-button" data-open="structures">Change structure</button>
+          </div>
         </section>
         <section class="panel-content" id="dynamics" role="tabpanel" aria-labelledby="tab-dynamics" tabindex="0" hidden>
+          <div class="edit-views" role="group" aria-label="Dynamic Viewer">
+            <button type="button" id="dynamic-playback" aria-pressed="true" aria-controls="dynamic-motion">Playback</button>
+            <button type="button" id="dynamic-human" aria-pressed="false" aria-controls="dynamic-results">HUMAN</button>
+            <button type="button" id="dynamic-rbase" aria-pressed="false" aria-controls="dynamic-results">RBase</button>
+          </div>
+          <div id="dynamic-motion" data-tool-view>
           <div class="active-file"></div>
-          <h3>Dynamic viewer</h3>
+          <h3>Camera</h3>
           <div class="viewer-switches">
             <label>Rotate structure<input type="checkbox" id="dynamic-spin" role="switch" disabled></label>
           </div>
@@ -391,6 +779,28 @@
             <button type="button" class="action" id="dynamic-reset" disabled>Reset view</button>
           </div>
           <input type="range" id="turn-angle" min="0" max="360" value="0" disabled>
+          <div class="field-head" id="playback-heading">
+            <h3>Forward playback</h3>
+            <button type="button" class="text-button" id="frame-range-reset" disabled>All frames</button>
+          </div>
+          <details id="frame-pair" class="shortcuts">
+            <summary>Open start and end structures</summary>
+            <p class="input-help">Choose two single-model PDB or mmCIF files. Playback shows their saved coordinates in order. It adds no intermediate motion.</p>
+            <div class="pair-files">
+              <label class="action file-action">Start structure<input type="file" id="pair-start" accept=".pdb,.cif,.mmcif"></label>
+              <span id="pair-start-name">No file selected</span>
+              <label class="action file-action">End structure<input type="file" id="pair-end" accept=".pdb,.cif,.mmcif"></label>
+              <span id="pair-end-name">No file selected</span>
+            </div>
+            <button type="button" id="pair-show" class="action" disabled>View two frames</button>
+            <p class="feedback" id="pair-status" role="status"></p>
+          </details>
+          <div class="frame-range">
+            <label class="field">Start frame<input id="frame-start" type="number" min="1" step="1" inputmode="numeric" aria-describedby="frame-range-status" disabled></label>
+            <span aria-hidden="true">→</span>
+            <label class="field">End frame<input id="frame-end" type="number" min="1" step="1" inputmode="numeric" aria-describedby="frame-range-status" disabled></label>
+          </div>
+          <p id="frame-range-status" class="feedback" role="status"></p>
           <p id="frame-status" class="feedback" role="status">Open a multi-model file for frame playback.</p>
           <input type="range" id="frame-index" min="0" max="0" value="0" aria-label="Coordinate frame" disabled>
           <div class="browse-row" id="frame-browser" hidden>
@@ -425,6 +835,18 @@
           </div>
           <p id="movie-status" class="feedback" role="status"></p>
           <video id="movie-preview" aria-label="MP4 preview" hidden controls playsinline preload="metadata"></video>
+          </div>
+          <div id="dynamic-results" data-tool-view hidden>
+            <div class="field-head"><h3 id="dynamic-title"></h3><span id="dynamic-mode" hidden></span></div>
+            <p id="dynamic-context" class="input-help" role="status"></p>
+            <dl id="rbase-modes" hidden>
+              <dt>iid</dt><dd>Independent snapshots. Two snapshots show endpoints without a time sequence.</dd>
+              <dt>forward</dt><dd>A trajectory that starts at one structure and follows it over time.</dd>
+              <dt>interp</dt><dd>A path between two supplied states.</dd>
+            </dl>
+            <button type="button" id="dynamic-return" class="text-button" data-open="disease" data-jump="workflow-frame" hidden>Disease workflow</button>
+            <div id="dynamic-live"></div>
+          </div>
           <details class="shortcuts" id="saved-dynamics"><summary>Saved dynamics records</summary><div data-records="dynamics"></div></details>
         </section>
         <section class="panel-content" id="viewer" role="tabpanel" aria-labelledby="tab-viewer" tabindex="0" hidden>
@@ -617,10 +1039,10 @@
         <button type="button" id="close-key-dialog" class="square-button" aria-label="Close key editor"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
       </header>
       <div class="panel-content">
-        <label class="field" for="key-value">API key</label>
-        <input type="password" id="key-value" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="8192">
+        <label class="field" for="key-value" id="key-value-label">API key</label>
+        <input type="password" id="key-value" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="8192" aria-describedby="key-help">
         <p id="key-help" class="input-help"></p>
-        <label class="field section-label" for="key-model">Use with model</label>
+        <label class="field section-label" for="key-model" id="key-model-label">Use with model</label>
         <select id="key-model"></select>
         <div class="form-actions">
           <button type="submit" id="save-key" class="action primary">Save key</button>

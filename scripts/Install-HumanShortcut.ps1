@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Put a "Human" icon on your desktop that starts the program.
+  Put a "Human" icon on your desktop that opens the Game UI.
 
 .DESCRIPTION
   One shortcut, pointing at Start-Human.ps1 in this folder. Nothing else is
@@ -73,9 +73,8 @@ foreach ($path in $targets) {
     # The checkout, so a relative path the program is given means what the
     # person typing it in that folder would mean.
     $shortcut.WorkingDirectory = $repoRoot
-    $shortcut.Description = "Start the Human disease design program and open its panel"
-    # Shown normally, not hidden: this window is the program's own output and
-    # closing it is how the program is stopped.
+    $shortcut.Description = "Open the Human Game UI"
+    # Keep launcher messages visible if startup fails.
     $shortcut.WindowStyle = 1
     if (Test-Path $icon) { $shortcut.IconLocation = "$icon,0" }
     $shortcut.Save()

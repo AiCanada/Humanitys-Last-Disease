@@ -358,7 +358,9 @@
     }
     const tab = section.closest("[role=tabpanel]").id;
     const tools = category === "screening" || category === "refolding" ? printTools(category, documents) : null;
-    sections.set(tab, { select, category, documents, note, tools });
+    sections.set(tab, { select, documents, note, tools, get category() {
+      return section.dataset.recordCategory || category;
+    } });
   }
   document.querySelectorAll("[data-records]").forEach(populate);
 
@@ -391,7 +393,7 @@
     currentTab = tab;
     const section = sections.get(tab);
     if (!section) return;
-    const { select, category, documents, note } = section;
+    const { select, documents, note, category } = section;
     documents.replaceChildren();
     select.value = activeId;
     if (!activeId) {
@@ -407,7 +409,7 @@
     });
     try {
       const data = await request;
-      if (currentTab !== tab || index !== request) return;
+      if (currentTab !== tab || index !== request || section.category !== category) return;
       const selected = category === "generation" ? reportCategory.value : category;
       const query = category === "generation" ? reportSearch.value.trim().toLowerCase() : "";
       const files = data.reports.filter(item => (selected === "all" || item.category === selected) &&
@@ -432,7 +434,7 @@
       });
       documents.replaceChildren(...rows);
     } catch {
-      if (activeId !== runId || index !== request) return;
+      if (activeId !== runId || index !== request || section.category !== category) return;
       index = undefined;
       note.textContent = "Records unavailable. Refresh the archive and try again.";
     }

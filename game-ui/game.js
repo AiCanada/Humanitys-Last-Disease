@@ -1,6 +1,8 @@
 (() => {
   const element = (id) => document.getElementById(id);
   const workspace = element("workspace");
+  const locale = window.gameLocale;
+  const tabLabel = tab => locale?.original(tab, "aria-label") ?? tab.getAttribute("aria-label");
   const panel = element("workspace-panel");
   const tabList = element("tabs");
   const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
@@ -18,6 +20,7 @@
   const scrollPositions = new Map();
   let activeTab = tabs[0];
   let inlineSection = null;
+  let workflow;
   let menuScroll = 0;
   let menuOrigin = null;
   const panelBack = element("panel-back");
@@ -98,10 +101,15 @@
 
   function activate(content, focus, jump) {
     const id = content.id;
+    const hotspots = workflow?.activate(id, jump);
     void window.gameRecords.show(id);
-    if (["edits", "dynamics", "viewer"].includes(id)) setExpanded(false);
-    window.gameViewer.editing(id === "edits");
+    const resultView = id === "dynamics" && !element("dynamic-results").hidden;
+    if ((hotspots || resultView) && !desktop.matches) setExpanded(true);
+    else if (["edits", "dynamics", "viewer"].includes(id)) setExpanded(false);
+    window.gameViewer.editing(id === "edits" && !hotspots);
     if (id === "machines") void loadMachines();
+    if (id === "structures") directories?.activate(jump);
+    if (id === "pdf") generationReport?.activate(jump);
     if (focus) content.focus({ preventScroll: true });
     const destination = jump ? element(jump) : null;
     const sharedControls = destination?.closest("#home-start");
@@ -111,9 +119,12 @@
       summary.scrollIntoView({ block: "nearest" });
       return;
     }
-    if (destination && content.contains(destination)) {
-      const details = destination.closest("details");
-      if (details) details.open = true;
+    const stationarySession = element("workflow-session");
+    if (destination && (content.contains(destination) || (stationarySession.parentElement === panelScroll &&
+        !stationarySession.hidden && stationarySession.contains(destination)))) {
+      for (let details = destination.closest("details"); details; details = details.parentElement?.closest("details")) {
+        details.open = true;
+      }
       const target = destination.querySelector("summary") || destination;
       target.focus({ preventScroll: true });
       target.scrollIntoView({ block: "nearest" });
@@ -255,6 +266,7 @@
 
   function closePanel() {
     restoreSection();
+    workflow?.activate("home");
     scrollPositions.set(activeTab, panelScroll.scrollTop);
     void window.gameRecords.show("home");
     window.gameViewer.editing(false);
@@ -278,7 +290,7 @@
 
     function makeWindow(tab) {
       const id = tab.getAttribute("aria-controls");
-      const title = tab.getAttribute("aria-label");
+      const title = tabLabel(tab);
       const layer = node("div", "", "window-layer");
       const pick = button("", () => openPanel(tab, {focus: true}), "window-pick");
       const preview = node("div", "", "window-preview");
@@ -318,7 +330,7 @@
       const order = [...openTabs];
       for (const tab of tabs) {
         const open = openTabs.has(tab);
-        const title = tab.getAttribute("aria-label");
+        const title = tabLabel(tab);
         if (desktop.matches) tab.setAttribute("aria-expanded", String(open));
         else tab.removeAttribute("aria-expanded");
         tab.title = open ? "Close " + title + " window" : title;
@@ -519,24 +531,41 @@
   const shortcuts = [
     ["Viewer", "Atomic view", "viewer", "", "alternate display rotation zoom controls"],
     ["Viewer", "Dynamic viewer & MP4 maker", "dynamics", "", "movie clip playback animation frames video"],
-    ["Viewer", "Manual edits", "edits", "", "highlight mark pick atoms hotspot selection annotations"],
+    ["Viewer", "Manual edits", "edits", "", "highlight mark pick atoms hotspot selection annotations helices sheets coils"],
     ["Saved results", "Screening", "screening", "", "screen review"],
     ["Saved results", "Refolding & confidence", "refolding", "", "refold records"],
     ["Saved results", "HUMAN Protocol", "human", "", "H.U.M.A.N. records"],
     ["Saved results", "Longevity / Anti-aging", "longevity", "", "aging antiaging citations studies bibliography library structures"],
     ["Saved results", "Generation results", "results", "", "binder filter saved runs history kind", "runs"],
     ["Saved results", "PDF report", "pdf", "", "create export print maker benchmarks review classic layout"],
-    ["Library", "Disease workflow", "disease", "workflow-open", "condition catalog longevity pathway mechanism generation PDB CIF structure IDs"],
+    ["Library", "Disease workflow", "disease", "workflow-open", "condition catalog pathway mechanism generation PDB CIF structure IDs"],
     ["Library", "Disease archive", "disease", "disease-search", "search target condition", "diseases"],
     ["Library", "Saved structures", "structures", "structure-search", "search library directory PDB CIF mmCIF", "structures"],
     ["Library", "Open local files", "structures", "structure-file", "multiple import PDB CIF mmCIF", "", "import"],
     ["Library", "Open local folder", "structures", "structure-folder", "directory files PDB CIF mmCIF", "", "folder"],
-    ["Settings", "Model defaults", "model", "", "research provider"],
+    ["Settings", "Binder and model", "model", "", "workflow defaults research provider checkpoint"],
     ["Settings", "Power-Ups · API keys", "power", "", "powerups add edit remove encrypted providers"],
-    ["Settings", "Machines & SSH", "machines", "machine-search", "host local remote CPU search"],
+    ["Settings", "Machines & SSH", "machines", "machine-where", "host local remote CPU generation workers"],
   ];
 
   const searchTargets = [
+    ["Settings", "Binder kind", "model", "binder-kind", "disease longevity workflow"],
+    ["Settings", "Modified checkpoint", "model", "modified-checkpoint", "original release model path"],
+    ["Settings", "Target hotspots", "edits", "target-hotspots", "manual edits disease longevity workflow review"],
+    ["Settings", "Generation model at review", "model", "review-model", "original modified checkpoint"],
+    ["Settings", "Research model defaults", "model", "research-model-title", "provider preferences power-ups"],
+    ["Settings", "Create and Export PDF report of generation", "pdf", "generation-pdf", "disease longevity workflow saved screening results"],
+    ["Settings", "Comparison benchmarks", "pdf", "comparison-benchmarks", "generation PDF reference targets passes method source counts"],
+    ["Settings", "Add benchmark", "pdf", "add-benchmark", "generation PDF comparison reference results"],
+    ["Settings", "Check benchmarks", "pdf", "validate-benchmarks", "validate comparison targets counts"],
+    ["Library", "Life Extensions/Longevity Search", "longevity", "longevity-open", "aging longevity workflow experimental structures search studies"],
+    ["Library", "Search longevity structures", "longevity", "longevity-start", "life extensions anti-aging workflow"],
+    ["Library", "Structures Directory", "structures", "structure-directories", "disease workflow output downloads paths"],
+    ["Library", "Output directory", "structures", "output-directory", "job files designs disease_runs"],
+    ["Library", "Download directory", "structures", "download-directory", "structure files"],
+    ["Library", "Generation archive", "structures", "generation-archive", "saved generations folder"],
+    ["Library", "Search output files", "structures", "output-search", "find folders select directory"],
+    ["Saved results", "Saved results from previous runs", "structures", "directory-history", "output directory"],
     ["Library", "Longevity structures", "longevity", "longevity-structure-search", "find browse PDB CIF shortlist"],
     ["Library", "Open files in Longevity", "longevity", "longevity-files", "local structures PDB mmCIF"],
     ["Library", "Selected structures only", "longevity", "longevity-structure-only", "shortlist filter"],
@@ -550,6 +579,13 @@
     ["Saved results", "Export citations", "longevity", "longevity-export", "reading list download"],
     ["Saved results", "Print screening records", "screening", "screening-print-options", "select saved previews PDF"],
     ["Saved results", "Print refolding records", "refolding", "refolding-print-options", "select saved previews PDF"],
+    ["Settings", "Where generation runs", "machines", "machine-where", "disease workflow local remote"],
+    ["Settings", "Local workers", "machines", "machine-local-workers", "custom limit structures to bind locally"],
+    ["Settings", "Remote workers", "machines", "machine-remote-workers", "custom limit structures to bind remotely"],
+    ["Settings", "Remote machines", "machines", "machine-hosts", "SSH host names"],
+    ["Settings", "Remote directory", "machines", "machine-remote-dir", "inputs designs disease_runs"],
+    ["Settings", "Search for remote machines", "machines", "machine-search", "SSH known_hosts search machines"],
+    ["Settings", "Windows File Explorer", "machines", "machine-browse", "network remote computer"],
     ["Settings", "File explorer", "machines", "machine-explorer-title", "browse local directory folder"],
     ["Settings", "Choose local directory", "machines", "machine-folder", "file explorer open folder"],
     ["Settings", "Find local files", "machines", "machine-file-search", "search filename explorer"],
@@ -608,6 +644,11 @@
     ["Viewer", "Save PNG", "viewer", "viewer-png", "download snapshot image export"],
     ["Viewer", "Camera angle", "dynamics", "turn-angle", "rotate degrees"],
     ["Viewer", "Frame playback", "dynamics", "frame-play", "play pause frames trajectory"],
+    ["Viewer", "Start frame", "dynamics", "frame-start", "forward playback start structure range"],
+    ["Viewer", "Start and end structures", "dynamics", "frame-pair", "two saved files endpoints playback frames"],
+    ["Viewer", "End frame", "dynamics", "frame-end", "forward playback end structure range"],
+    ["Viewer", "HUMAN in Dynamic Viewer", "dynamics", "dynamic-human", "H.U.M.A.N. protocol results"],
+    ["Viewer", "RBase in Dynamic Viewer", "dynamics", "dynamic-rbase", "ConfRover dynamics results iid forward"],
     ["Viewer", "Frame number", "dynamics", "frame-index", "scrub coordinates"],
     ["Viewer", "Playback speed", "dynamics", "frame-rate", "fps frames"],
     ["Viewer", "MP4 motion", "dynamics", "movie-mode", "turn frame playback movie"],
@@ -615,12 +656,21 @@
     ["Viewer", "Cancel recording", "dynamics", "movie-cancel", "stop MP4"],
     ["Viewer", "Download MP4", "dynamics", "movie-download", "video clip"],
     ["Viewer", "Pick atoms", "edits", "pick-enable", "mark visual highlights"],
+    ["Viewer", "Select a segment in the viewer", "edits", "mark-pick", "helix sheet coil strand"],
+    ["Viewer", "Batch highlights", "edits", "mark-model", "whole model multiple atoms helix helices sheets coils"],
+    ["Viewer", "Choose individual segments", "edits", "mark-segments", "helix helices sheet strands coils"],
+    ["Viewer", "Atoms per segment", "edits", "mark-limit", "count number quantity"],
+    ["Viewer", "Customize by type", "edits", "mark-custom", "helix sheet coil group count element"],
+    ["Viewer", "Element", "edits", "mark-element", "atom type filter"],
+    ["Viewer", "Filter highlights", "edits", "mark-advanced", "chain residue range atom names"],
+    ["Viewer", "Preview in 3D", "edits", "mark-3d", "selection highlights"],
     ["Viewer", "Highlight color", "edits", "mark-color", "gold mint orchid"],
     ["Viewer", "Undo highlight", "edits", "undo-mark", "mark"],
+    ["Viewer", "Redo highlight", "edits", "redo-mark", "mark"],
     ["Viewer", "Clear highlights", "edits", "clear-marks", "remove marks"],
     ["Saved results", "Report title", "pdf", "pdf-title", "rename PDF"],
     ["Saved results", "Report layout", "pdf", "pdf-layout", "PDF classic review"],
-    ["Saved results", "Comparison benchmarks", "pdf", "pdf-benchmarks", "PDF"],
+    ["Saved results", "Include default comparison benchmarks", "pdf", "pdf-benchmarks", "saved runs PDF"],
     ["Saved results", "Follow current run", "pdf", "pdf-follow-run", "automatic selection"],
     ["Saved results", "Select report runs", "pdf", "pdf-all", "PDF all clear"],
     ["Saved results", "Create PDF report", "pdf", "pdf-create", "generate print"],
@@ -653,7 +703,7 @@
   }
   for (const section of document.querySelectorAll("[data-records]")) {
     const id = section.closest("[role=tabpanel]").id;
-    const title = element("tab-" + id).getAttribute("aria-label");
+    const title = tabLabel(element("tab-" + id));
     searchTargets.push(["Saved results", "Saved run · " + title, id, section.querySelector("select").id, "open report"]);
     const local = section.querySelector('input[type="file"]');
     if (local) {
@@ -668,13 +718,17 @@
     const list = [...shortcuts];
     if (query || page) {
       element("option-status").after(optionList);
+      if (workflow) list.push(...workflow.options());
       for (const entry of searchTargets) {
         const target = element(entry[3]);
-        if (target && !target.closest("[hidden]:not(.panel-content)")) list.push(entry);
+        // A jump activates its parent view. Still omit individually unavailable controls.
+        if (target && !target.closest("[hidden]:not(.panel-content, [data-tool-view])")) list.push(entry);
       }
       for (const provider of providers) {
         list.push(["Providers", provider.label + " model", "model", "model-" + provider.id, "research default"]);
         list.push(["Providers", provider.label + " keys", "power", "add-" + provider.id, "api power-ups add edit remove"]);
+        list.push(["Providers", provider.label + " default model", "power", "power-model-" + provider.id,
+          provider.choices.map(choice => choice.label).join(" ")]);
       }
     } else {
       element("show-cage").before(optionList);
@@ -684,7 +738,9 @@
     for (const [category, label, id, jump, keywords, counter, icon] of list) {
       if (page && page !== "all" && page !== id) continue;
       const title = element("tab-" + id).dataset.title;
-      if (!matches(query, category, label, keywords, title)) continue;
+      const terms = [category, label, keywords, title];
+      if (locale && query) terms.push(...terms.map(locale.translate));
+      if (!matches(query, ...terms)) continue;
       const group = page ? title : category;
       if (!groups.has(group)) groups.set(group, [node("h3", group, "overline")]);
       const row = node("div", "", "option-pair");
@@ -728,6 +784,9 @@
   }
 
   optionSearch.addEventListener("input", renderOptions);
+  window.addEventListener("game-language-change", () => {
+    if (optionSearch.value && !inlineSection) renderOptions();
+  });
   optionPage.addEventListener("change", () => {
     optionSearch.value = "";
     renderOptions();
@@ -751,16 +810,6 @@
   });
 
   let providers = [];
-  let keys = null;
-  let keyEdit = null;
-  let savingKey = false;
-  const keyDialog = element("key-dialog");
-  const keyValue = element("key-value");
-  const keyModel = element("key-model");
-  const saveKey = element("save-key");
-  const removeKey = element("remove-key");
-  const modelForm = element("model-form");
-
   document.addEventListener("keydown", (event) => {
     if (document.querySelector("dialog[open]") || event.defaultPrevented) return;
     if (event.target.closest("#ai-search")) return;
@@ -780,58 +829,93 @@
     }
   });
 
-  function renderModels() {
-    element("model-fields").replaceChildren(...providers.map((provider) => {
-      const row = node("label", provider.label, "field");
-      const select = document.createElement("select");
-      select.name = provider.id;
-      select.id = "model-" + provider.id;
-      select.replaceChildren(...provider.choices.map((choice) => option(choice.id, choice.label)));
-      select.value = provider.selected;
-      row.append(select);
-      return row;
-    }));
-    element("save-models").disabled = providers.length === 0;
+  const modelForm = element("model-form");
+  const keyDialog = element("key-dialog");
+  const keyValue = element("key-value");
+  const keyModel = element("key-model");
+  const saveKey = element("save-key");
+  const removeKey = element("remove-key");
+  let keys = null;
+  let keyEdit = null;
+  let savingKey = false;
+
+  function modelFeedback(message, error = false) {
+    feedback("model-status", message, error);
+    feedback("power-model-status", message, error);
   }
 
-  function renderPower() {
-    const cards = providers.map((provider) => {
-      const saved = keys?.[provider.id]?.slots ?? [];
-      const card = node("article", "", "provider");
-      const head = node("div", "", "provider-header");
-      const icon = node("canvas", "", "icon");
-      icon.setAttribute("aria-hidden", "true");
-      window.previewArt.drawIcon(icon, provider.id);
-      const count = keys ? `${saved.length} saved` : "Unavailable";
-      const add = button("Add key", () => editKey(provider));
-      add.disabled = !keys;
-      add.dataset.provider = provider.id;
+  // Both tabs edit one model draft. Saving a key only refreshes the masked rows.
+  function renderProviders() {
+    const models = element("model-fields");
+    const cards = element("providers");
+    models.replaceChildren();
+    cards.replaceChildren();
+    for (const provider of providers) {
+      const card = element("provider-card").content.firstElementChild.cloneNode(true);
+      card.id = "provider-" + provider.id;
+      card.querySelector("h3").textContent = provider.label;
+      window.previewArt.drawIcon(card.querySelector("canvas"), provider.id);
+      const add = card.querySelector("button");
       add.id = "add-" + provider.id;
-      add.setAttribute("aria-label", `Add ${provider.label} key`);
-      head.append(icon, node("h3", provider.label), node("span", count), add);
-      card.append(head);
+      add.setAttribute("aria-label", `Add ${provider.label} API key`);
+      add.onclick = () => editKey(provider);
+      const row = node("label", provider.label, "field");
+      const select = node("select");
+      select.name = provider.id;
+      select.id = "model-" + provider.id;
+      const power = card.querySelector("select");
+      power.id = "power-" + select.id;
+      power.setAttribute("aria-label", provider.label + " default model");
+      for (const control of [select, power]) {
+        control.replaceChildren(...provider.choices.map(choice => option(choice.id, choice.label)));
+        control.value = provider.selected;
+        control.onchange = () => {
+          select.value = power.value = control.value;
+          const changed = providers.some(item => modelForm.elements[item.id].value !== item.selected);
+          modelFeedback(changed ? "Save model defaults to apply your changes." : "");
+        };
+      }
+      row.append(select);
+      models.append(row);
+      cards.append(card);
+    }
+    setModelsBusy(false);
+    renderKeys();
+  }
+
+  function renderKeys() {
+    for (const provider of providers) {
+      const saved = keys?.[provider.id]?.slots ?? [];
+      const card = element("provider-" + provider.id);
+      element("add-" + provider.id).disabled = !keys;
+      card.querySelector(".provider-header span").textContent = keys ? `${saved.length} saved` : "Unavailable";
+      for (const row of card.querySelectorAll(".key-row")) row.remove();
       for (const [index, slot] of saved.entries()) {
         const row = node("div", "", "key-row");
         const label = provider.choices.find((choice) => choice.id === slot.model)?.label || slot.model || "Any model";
-        const edit = button("Edit", () => editKey(provider, index));
-        edit.setAttribute("aria-label", `Edit ${provider.label} key ${index + 1}`);
-        row.append(node("span", `Key ${index + 1} · ${label}`), edit);
+        const edit = button("Edit / remove", () => editKey(provider, index));
+        edit.setAttribute("aria-label", `Edit or remove ${provider.label} key ${index + 1} for ${label}`);
+        const mask = node("span", "*****", "key-mask");
+        mask.setAttribute("aria-label", "Saved key " + (index + 1));
+        row.append(mask, node("span", label), edit);
         card.append(row);
       }
-      return card;
-    });
-    element("providers").replaceChildren(...cards);
+    }
   }
 
   function editKey(provider, index = null) {
     keyEdit = { provider: provider.id, index, revision: keys[provider.id].revision };
     const existing = index !== null;
-    const current = existing ? keys[provider.id].slots[index].model : provider.selected;
-    element("key-title").textContent = `${existing ? "Edit" : "Add"} ${provider.label} key`;
+    const current = existing ? keys[provider.id].slots[index].model : modelForm.elements[provider.id].value;
+    element("key-title").textContent = `${existing ? "Edit" : "Add"} ${provider.label} API key`;
+    element("key-value-label").textContent = provider.label + " API key";
+    element("key-model-label").textContent = provider.label + " model";
     keyValue.value = "";
     keyValue.required = !existing;
-    keyValue.placeholder = existing ? "•••• •••• ••••" : "Paste API key";
-    element("key-help").textContent = existing ? "Leave blank to keep the saved key." : "Saved in the local encrypted store.";
+    keyValue.placeholder = existing ? "*****" : "Paste API key";
+    element("key-help").textContent = existing
+      ? "Saved encrypted on this computer. Leave blank to keep this key."
+      : "This key will be encrypted on this computer.";
     keyModel.replaceChildren(option("", "Any model"), ...provider.choices.map((choice) => option(choice.id, choice.label)));
     if (current && !provider.choices.some((choice) => choice.id === current)) keyModel.append(option(current, current));
     keyModel.value = current;
@@ -851,9 +935,10 @@
       const result = await request("/api/keys", { body: payload });
       keys = result.keys;
       keyDialog.close();
-      renderPower();
-      element("providers").querySelector(`[data-provider="${payload.provider}"]`).focus();
+      renderKeys();
+      element("add-" + payload.provider).focus();
       feedback("keys-status", mode === "remove" ? "Key removed." : "Key saved.");
+      window.dispatchEvent(new Event("game-providers-changed"));
     } catch (error) {
       if (error.status === 409) {
         keyDialog.close();
@@ -869,11 +954,10 @@
     try {
       const settings = await request("/api/settings");
       keys = settings.keys;
-      renderPower();
     } catch {
       keys = null;
-      renderPower();
     }
+    renderKeys();
   }
 
   element("key-form").addEventListener("submit", (event) => {
@@ -885,6 +969,11 @@
   keyDialog.addEventListener("cancel", (event) => { if (savingKey) event.preventDefault(); });
   keyDialog.addEventListener("close", () => { keyValue.value = ""; keyEdit = null; });
 
+  function setModelsBusy(busy) {
+    for (const field of document.querySelectorAll("#model-fields select, .provider-model select")) field.disabled = busy;
+    element("save-models").disabled = element("save-power-models").disabled = busy || !providers.length;
+  }
+
   modelForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(modelForm);
@@ -892,24 +981,20 @@
       .filter(({ id, selected }) => form.get(id) !== selected)
       .map(({ id }) => [id, form.get(id)]));
     if (Object.keys(changes).length === 0) {
-      feedback("model-status", "These models are already selected.");
+      modelFeedback("These models are already selected.");
       return;
     }
-    const button = element("save-models");
-    const selects = modelForm.querySelectorAll("select");
-    button.disabled = true;
-    for (const select of selects) select.disabled = true;
+    setModelsBusy(true);
     try {
       const saved = await request("/api/models", { body: changes });
       providers = saved.providers;
-      renderModels();
-      renderPower();
-      feedback("model-status", "Research model defaults saved.");
+      renderProviders();
+      modelFeedback("Research model defaults saved.");
+      window.dispatchEvent(new Event("game-providers-changed"));
     } catch (error) {
-      feedback("model-status", error.message, true);
+      modelFeedback(error.message, true);
     } finally {
-      button.disabled = false;
-      for (const select of selects) select.disabled = false;
+      setModelsBusy(false);
     }
   });
 
@@ -921,27 +1006,32 @@
       element("checkpoint-name").textContent = settings.checkpoint.checkpoint;
       element("checkpoint-revision").textContent = settings.checkpoint.revision ? `Revision ${settings.checkpoint.revision}` : "";
       element("checkpoint").hidden = false;
-      renderModels();
-      renderPower();
+      renderProviders();
       if ((optionSearch.value || optionPage.value) && !optionList.contains(document.activeElement)) renderOptions();
-      feedback("model-status", "");
+      modelFeedback("");
       feedback("keys-status", settings.keyError, Boolean(settings.keyError));
       element("local-signal").dataset.status = "ready";
       element("local-signal").lastElementChild.textContent = "Local session";
     } catch (error) {
-      feedback("model-status", error.message, true);
+      modelFeedback(error.message, true);
       feedback("keys-status", error.message, true);
       element("local-signal").dataset.status = "error";
       element("local-signal").lastElementChild.textContent = "Settings unavailable";
     }
   }
 
+  const directories = window.createStructureDirectories?.({ element, request, feedback, node, button });
+  if (!directories) {
+    element("directory-form").onsubmit = event => event.preventDefault();
+    for (const control of element("directory-form").elements) control.disabled = true;
+    element("directory-history").hidden = true;
+    feedback("directory-context", "Restart the Game UI launcher to enable directory browsing.", true);
+  }
   const structureSearch = element("structure-search");
   const diseaseSearch = element("disease-search");
   const runSearch = element("run-search");
   const binderFilter = element("binder-filter");
   const runOrder = element("run-order");
-  const machineSearch = element("machine-search");
   const filePicker = element("structure-file");
   const folderPicker = element("structure-folder");
   const localPicker = element("local-file");
@@ -951,76 +1041,42 @@
   let library = null;
   let archiveScope = null;
   let selection = 0;
-  let hosts = null;
   let localFiles = [];
   let localIndex = -1;
   let pendingLocalRead;
   const refreshButtons = document.querySelectorAll("[data-refresh]");
 
   function matches(query, ...fields) {
-    const source = fields.join(" ").toLowerCase();
-    return query.trim().toLowerCase().split(/\s+/).every((term) => source.includes(term));
+    const fold = locale?.fold || (text => text.toLowerCase());
+    const source = fold(fields.join(" "));
+    return fold(query.trim()).split(/\s+/).every(term => source.includes(term));
   }
 
-  const workflowFrame = element("workflow-frame");
-  const workflowClose = element("workflow-close");
-  let workflowWatch = 0;
-
-  function showWorkflow(status) {
-    const page = typeof status.url === "string" && status.url.startsWith("/workflow/live/") ? status.url : "";
-    if (!page) {
-      feedback("workflow-status", "The disease workflow could not be shown in this page. Restart the game UI from its desktop icon, then open it again.", true);
-      return;
-    }
-    workflowFrame.src = page + (page.includes("?") ? "&" : "?") + "open=" + Date.now();
-    workflowFrame.hidden = false;
-    workflowClose.hidden = false;
-    feedback("workflow-status", "The disease workflow is open. Continue through pathway search, mechanism of action, and generation.");
-    clearInterval(workflowWatch);
-    workflowWatch = setInterval(async () => {
-      try {
-        const current = await request("/api/workflow");
-        if (!current.running) {
-          workflowFrame.hidden = true;
-          workflowFrame.removeAttribute("src");
-          workflowClose.hidden = true;
-          feedback("workflow-status", "The disease workflow has closed.");
-          clearInterval(workflowWatch);
-        }
-      } catch {
-        // Leave the open panel in place when a status check fails.
-      }
-    }, 3000);
+  const generationReport = window.createGenerationReport?.({ element, node, request, feedback });
+  if (!generationReport) {
+    feedback("generation-report-status", "Restart the Game UI launcher to load generation report settings.", true);
   }
-
-  element("workflow-open").addEventListener("click", async () => {
-    const button = element("workflow-open");
-    button.disabled = true;
-    feedback("workflow-status", "Opening the disease workflow…");
-    try {
-      showWorkflow(await request("/api/workflow", { body: {} }));
-    } catch (error) {
-      feedback("workflow-status", error.message, true);
-    } finally {
-      button.disabled = false;
+  if (window.createGameWorkflow) {
+    workflow = window.createGameWorkflow({
+      element, node, button, request, feedback, moveSection, connectWorkflowSettings,
+      refreshOptions() {
+        if (activeTab === tabs[0] && !inlineSection && (optionSearch.value || optionPage.value)) renderOptions();
+      },
+      switchView(id, jump) {
+        panelScroll.scrollTop = 0;
+        activate(element(id), false, jump);
+      },
+      navigate(id, jump) {
+        if (inlineSection) useTool(id, jump);
+        else openPanel(element("tab-" + id), { focus: true, jump });
+      },
+    });
+  } else {
+    for (const id of ["workflow-open", "longevity-open"]) {
+      element(id).disabled = true;
+      element(id).after(node("p", "Restart the Game UI launcher to load the updated workflow.", "feedback"));
     }
-  });
-
-  workflowClose.addEventListener("click", async () => {
-    workflowClose.disabled = true;
-    try {
-      await request("/api/workflow/stop", { body: {} });
-      clearInterval(workflowWatch);
-      workflowFrame.hidden = true;
-      workflowFrame.removeAttribute("src");
-      workflowClose.hidden = true;
-      feedback("workflow-status", "The disease workflow is closed.");
-    } catch (error) {
-      feedback("workflow-status", error.message, true);
-    } finally {
-      workflowClose.disabled = false;
-    }
-  });
+  }
 
   function renderDiseases() {
     if (!library) return;
@@ -1079,8 +1135,8 @@
     if (scope?.id) window.gameRecords.selectRun(scope.id);
     structureSearch.value = "";
     renderStructures();
-    if (inlineSection) useTool("structures");
-    else openPanel(element("tab-structures"), { focus: true, top: true });
+    if (inlineSection) useTool("structures", "structure-search");
+    else openPanel(element("tab-structures"), { focus: true, jump: "structure-search" });
   }
 
   function renderStructures() {
@@ -1198,7 +1254,7 @@
     if (!canSwitchFile(status)) return;
     const { name } = entry;
     const local = entry instanceof File;
-    const format = local ? (/\.pdb$/i.test(name) ? "pdb" : "cif") : entry.format;
+    const format = local ? localFormat(entry) : entry.format;
     const current = ++selection;
     if (local) pendingLocalRead = current;
     window.gameViewer.setLoading(true);
@@ -1254,10 +1310,57 @@
     void showStructure(localFiles[localIndex]);
   }
 
+  const localFormat = file => /\.pdb$/i.test(file.name) ? "pdb" : "cif";
+  const validStructureFile = file => /\.(?:mmcif|cif|pdb)$/i.test(file.name) &&
+    file.size > 0 && file.size <= structureLimit;
+  const pairInputs = [element("pair-start"), element("pair-end")];
+  const pairShow = element("pair-show");
+  const pairStatus = "pair-status";
+  function updatePair() {
+    const files = pairInputs.map(input => input.files[0]);
+    const invalid = files.some(file => file && !validStructureFile(file));
+    pairInputs.forEach((input, index) => {
+      const caption = element(input.id + "-name");
+      caption.translate = !files[index];
+      caption.textContent = files[index]?.name || "No file selected";
+    });
+    pairShow.disabled = invalid || !files.every(Boolean);
+    feedback(pairStatus, invalid ? "Choose nonempty PDB or mmCIF files up to 12 MiB each." : "", invalid);
+  }
+  for (const input of pairInputs) input.onchange = updatePair;
+  pairShow.onclick = async () => {
+    if (!canSwitchFile(pairStatus)) return;
+    const current = ++selection;
+    pairShow.disabled = true;
+    for (const input of pairInputs) input.disabled = true;
+    window.gameViewer.setLoading(true);
+    feedback(pairStatus, "Opening both files…");
+    try {
+      const files = await Promise.all(pairInputs.map(async input => {
+        const file = input.files[0];
+        return { name: file.name, format: localFormat(file), text: await file.text() };
+      }));
+      if (selection !== current) return;
+      await window.gameViewer.loadPair(...files);
+      if (selection !== current) return;
+      markViewed(undefined);
+      cageButton.hidden = false;
+      feedback(pairStatus, "Two frames loaded in file order.");
+      element("frame-pair").open = false;
+      element("frame-play").focus();
+    } catch (error) {
+      if (selection === current) feedback(pairStatus, error.message, true);
+    } finally {
+      if (selection === current) window.gameViewer.setLoading(false);
+      else feedback(pairStatus, "");
+      for (const input of pairInputs) input.disabled = false;
+      pairShow.disabled = false;
+    }
+  };
+
   function addLocal(entries, fromLongevity = false) {
     if (!entries.length || !canSwitchFile(fromLongevity ? longevityStatus : "structure-status")) return;
-    const files = entries.filter(file => /\.(?:mmcif|cif|pdb)$/i.test(file.name) &&
-      file.size > 0 && file.size <= structureLimit);
+    const files = entries.filter(validStructureFile);
     const skipped = entries.length - files.length;
     feedback(fromLongevity ? "longevity-file-status" : "file-status",
       skipped ? `Skipped ${skipped}. Choose nonempty PDB or mmCIF files up to 12 MiB each.` : "", Boolean(skipped));
@@ -1380,30 +1483,210 @@
     }
   }
 
-  function renderMachines() {
-    if (!hosts) return;
-    const filtered = hosts.filter((host) => matches(machineSearch.value, host));
-    element("host-list").replaceChildren(...filtered.map((host) => node("li", host)));
-    feedback("machines-status", hosts.length ? `${filtered.length} of ${hosts.length} hosts` : "No saved SSH hosts.");
+  const machineForm = element("machine-settings");
+  const machineFields = machineForm.elements;
+  const machineSearch = element("machine-search");
+  const machineContext = element("machine-context");
+  const setupHelp = machineContext.textContent;
+  const hostList = element("host-list");
+  let machineSection = null;
+  let machineEdited = false;
+  let machineQuery = null;
+  let machineRequest = 0;
+  let machineBrowseRequest = 0;
+  let searchTimer;
+
+  function remoteNames() {
+    return machineFields.hosts.value.split(/[,\n]/).map(name => name.trim()).filter(Boolean);
+  }
+
+  function syncHostChecks() {
+    const selected = new Set(remoteNames());
+    for (const box of hostList.querySelectorAll("input")) box.checked = selected.has(box.value);
+  }
+
+  function selectHost(host, checked) {
+    const names = remoteNames();
+    if (checked && !names.includes(host)) names.push(host);
+    machineFields.hosts.value = (checked ? names : names.filter(name => name !== host)).join(", ");
+    machineFields.hosts.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  // Only the first page accepts destinations. The review form carries worker limits alone.
+  function syncMachineSettings() {
+    machineFields.hosts.required = machineFields.where.value === "remote";
+    for (const name of ["local_workers", "remote_workers"]) {
+      const custom = machineFields[name + "_custom"];
+      custom.disabled = machineFields[name].value !== "custom";
+      custom.parentElement.hidden = custom.disabled;
+    }
+    if (!machineSection) return;
+    for (const field of machineSection.querySelectorAll('input[type="hidden"]')) {
+      const control = machineFields[field.name];
+      field.value = control.disabled ? "" : control.value;
+    }
+    const summary = [];
+    const setup = machineSection.dataset.machineSettings === "setup";
+    if (setup) {
+      const where = machineFields.where.selectedOptions[0];
+      summary.push(locale?.original(where) ?? where.text);
+      if (machineFields.where.value !== "local") {
+        summary.push(machineFields.hosts.value || "No remote machines selected", machineFields.remote_dir.value);
+      }
+    }
+    for (const scope of ["local", "remote"]) {
+      if (setup && !machineFields.where.value.includes(scope)) continue;
+      const limit = machineFields[scope + "_workers"].value;
+      const value = limit === "custom" ? machineFields[scope + "_workers_custom"].value : limit;
+      summary.push(value === "every" ? "No " + scope + " limit" :
+        (scope === "local" ? "Local" : "Remote") + " limit " + (value || "unset"));
+    }
+    machineSection.querySelector("[data-machine-summary]").textContent = summary.join(" · ");
+  }
+
+  function checkMachineSettings(event) {
+    const submitter = event.submitter;
+    if (submitter?.name === "__nav" && event.currentTarget.ownerDocument.activeElement === submitter) return;
+    if (!machineSection) return;
+    syncMachineSettings();
+    const invalid = machineForm.querySelector("input:invalid, textarea:invalid");
+    if (!invalid) return;
+    // Run before the panel's submit handler disables its buttons and starts polling.
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    element("workflow-machines").click();
+    invalid.reportValidity();
+  }
+
+  function freshMachineSettings() {
+    machineEdited = false;
+    // A file picker opened for the previous draft may still be waiting.
+    ++machineBrowseRequest;
+    element("machine-browse").disabled = false;
+    feedback("machine-browse-status", "");
+  }
+
+  // Each embedded step is a fresh document. Its shortcuts open the same tools
+  // used from Home and the tab rail, without submitting or reloading the form.
+  function connectWorkflowSettings(form, open, fresh = false) {
+    if (fresh) {
+      directories?.resetDraft();
+      generationReport?.resetDraft();
+      freshMachineSettings();
+    }
+    element("power-return").hidden = !open;
+    const manageKeys = form?.querySelector("[data-open-power]");
+    if (manageKeys) manageKeys.onclick = () => element("workflow-power").click();
+    directories?.connect(form, open);
+    generationReport?.connect(form, open);
+    connectMachineSettings(form, open);
+  }
+
+  function connectMachineSettings(form, open) {
+    machineSection = form?.querySelector("[data-machine-settings]");
+    const locked = Boolean(form && machineSection?.dataset.machineSettings !== "setup");
+    machineFields.where.disabled = locked;
+    element("machine-remotes").disabled = locked;
+    machineContext.textContent = locked
+      ? "The first workflow page sets the machines and directory. You can adjust worker limits through review."
+      : setupHelp;
+    element("workflow-machines").dataset.jump = locked ? "machine-local-workers" : "machine-where";
+    element("machine-return").dataset.jump = open ? "workflow-frame" : "workflow-open";
+    form?.addEventListener("submit", checkMachineSettings, true);
+    if (!machineSection) return;
+    // Respect an existing workflow on first opening. Subsequent redraws keep the tab's draft.
+    if (!machineEdited) {
+      for (const field of machineSection.querySelectorAll('input[type="hidden"]')) {
+        machineFields[field.name].value = field.value;
+      }
+      syncHostChecks();
+    }
+    syncMachineSettings();
+    machineSection.querySelector("button").onclick = () => element("workflow-machines").click();
+  }
+  for (const field of machineForm.querySelectorAll("[name]")) {
+    const update = () => {
+      machineEdited = true;
+      if (field === machineFields.hosts) syncHostChecks();
+      syncMachineSettings();
+    };
+    field.addEventListener("input", update);
+    field.addEventListener("change", update);
   }
 
   async function loadMachines(refresh = false) {
+    clearTimeout(searchTimer);
+    const query = machineSearch.value.trim();
+    if (!refresh && query === machineQuery) return;
+    const current = ++machineRequest;
     const control = element("refresh-machines");
-    if ((!refresh && hosts) || control.disabled) return;
     control.disabled = true;
     try {
-      const machines = await request("/api/machines");
+      const machines = await request("/api/machines" + (query ? "?q=" + encodeURIComponent(query) : ""));
+      if (current !== machineRequest || query !== machineSearch.value.trim()) return;
+      machineQuery = query;
       const processors = machines.processors ? ` · ${machines.processors} logical CPUs` : "";
       element("local-machine").textContent = `${machines.system}${processors}`;
-      hosts = machines.hosts;
-      renderMachines();
+      hostList.replaceChildren(...machines.hosts.map(host => {
+        const item = node("li");
+        const label = node("label");
+        const box = node("input");
+        box.type = "checkbox";
+        box.value = host;
+        box.onchange = () => selectHost(host, box.checked);
+        label.append(box, host);
+        item.append(label);
+        return item;
+      }));
+      syncHostChecks();
+      feedback("machines-status", machines.hosts.length
+        ? `${machines.hosts.length} SSH host${machines.hosts.length === 1 ? "" : "s"} · Check a name to add it above.`
+        : query ? "No known machine matches. Clear the search to see all machines."
+          : "No machines found in your ssh config or known_hosts. Type names in the box above.");
     } catch (error) {
-      if (!hosts) element("local-machine").textContent = "System information unavailable";
+      if (current !== machineRequest) return;
+      if (machineQuery === null) element("local-machine").textContent = "System information unavailable";
       feedback("machines-status", error.message, true);
     } finally {
-      control.disabled = false;
+      if (current === machineRequest) control.disabled = false;
     }
   }
+
+  element("refresh-machines").addEventListener("click", () => void loadMachines(true));
+  machineForm.addEventListener("submit", event => event.preventDefault());
+  element("machine-search-button").addEventListener("click", () => void loadMachines(true));
+  machineSearch.addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void loadMachines(true);
+    }
+  });
+  machineSearch.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => void loadMachines(true), 160);
+  });
+  element("machine-browse").addEventListener("click", async event => {
+    const browse = event.currentTarget;
+    const current = ++machineBrowseRequest;
+    browse.disabled = true;
+    feedback("machine-browse-status", "Waiting for Windows File Explorer…");
+    try {
+      const { host } = await request("/api/machines/browse", { body: {} });
+      if (current !== machineBrowseRequest) return;
+      if (element("machine-remotes").disabled) {
+        feedback("machine-browse-status", "The workflow has already accepted its machines.");
+      } else if (host) {
+        selectHost(host, true);
+        feedback("machine-browse-status", host + " is in the remote machines list.");
+      } else {
+        feedback("machine-browse-status", "No remote machine was selected.");
+      }
+    } catch (error) {
+      if (current === machineBrowseRequest) feedback("machine-browse-status", error.message, true);
+    } finally {
+      if (current === machineBrowseRequest) browse.disabled = false;
+    }
+  });
 
   function showSelectedRun() {
     const id = window.gameRecords.selectedId();
@@ -1547,8 +1830,6 @@
   }
 
   for (const control of refreshButtons) control.addEventListener("click", loadLibrary);
-  element("refresh-machines").addEventListener("click", () => void loadMachines(true));
-  machineSearch.addEventListener("input", renderMachines);
   element("run-selected").addEventListener("click", () => void runSelected());
   element("screens-all").addEventListener("click", () => setChecks("screen", "all"));
   element("screens-recommended").addEventListener("click", () => setChecks("screen", "recommended"));
@@ -1808,6 +2089,9 @@ function setupAI(request, feedback) {
     }
   }
 
+  window.addEventListener("game-providers-changed", () => {
+    if (!panel.hidden) void loadProviders();
+  });
   provider.addEventListener("change", syncSend);
   message.addEventListener("input", syncSend);
   ui("form").addEventListener("submit", async event => {

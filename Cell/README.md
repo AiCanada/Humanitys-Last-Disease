@@ -1,9 +1,11 @@
 # Cell
 
-Run the `human` program from a phone. Cell gives an Android phone or an iPhone the same
-option panel the desktop window shows, plus the things only the computer could do before:
-start the program, read what it prints, and stop it. The connection is private, over
-Tailscale, which is a WireGuard tunnel.
+Cell lets you start the program, read its output and stop it from an Android phone
+or an iPhone. It uses the shared form service through a compatibility client.
+The desktop now uses the Game UI. Automatic discovery skips its embedded forms
+because some controls live in separate desktop tabs. Start a session from Cell
+or use the desktop compatibility switch `-LegacyUi` for a discoverable panel.
+Existing explicit port settings still work.
 
 ## How it works
 
@@ -16,8 +18,8 @@ phone browser ──Tailscale (WireGuard)──> this computer :8765    tailscal
 
 The panel listens on `127.0.0.1` at a port that changes on every start, and it was written
 for one browser on the same computer. `cell_relay.py` holds a fixed port and stands between
-the phone and the panel. The program itself is not changed, and its panel is still bound
-to localhost.
+the phone and the panel. The relay sets `HUMAN_PANEL_CLIENT=cell` for its own
+launches. The panel stays bound to localhost.
 
 ## On this computer
 
@@ -65,14 +67,15 @@ cannot both be connected on the same phone.
 **The Cell page** (`/cell/`) is where the phone lands when the program is not running.
 
 - **Start program** starts `human` on the computer. The panel opens on the phone by itself
-  a few seconds later. The panel window also opens on the computer's desktop, as always.
+  a few seconds later. A matching compatibility window opens on the computer.
 - **Program output** shows what the terminal would show. **Run log** shows the end of the
   program's own log (`~/.config/Humanitys-Last-Disease/Humanitys-Last-Disease.log` inside WSL).
 - **Stop program** interrupts it the way Ctrl+C does.
 - **Answer a question from the program** types one line into the program, should it ever
   ask something outside the panel. The panel itself does not need it.
 
-**The panel pages** work as on the desktop. Three things are different on purpose:
+**The panel pages** share the controls of the compatibility window. Cell handles
+long requests, browser history and navigation on the phone.
 
 - **Long steps show a Working page.** A phone gives up on a page that takes too long to
   arrive (an iPhone after 60 seconds), and a download or a generation run takes far longer.
@@ -80,7 +83,7 @@ cannot both be connected on the same phone.
   the progress bar and the output, and moves on to the next panel page by itself when it
   is ready. Locking the phone or losing signal meanwhile does not disturb the run. Open
   the address again and you are taken to wherever the program is now.
-- **The browser's Back does not rewind the run.** On the desktop, going back in the
+- **The browser's Back does not rewind the run.** In the compatibility window, going back in the
   browser sends the program back a step. A phone reloads old tabs on its own and a swipe
   from the screen edge is Back, so through Cell an old address shows the current page.
   An iPhone can also bring an old page back from memory without asking for it again; the
@@ -89,7 +92,7 @@ cannot both be connected on the same phone.
 - **The file picker shows every file.** Phones grey out file types they do not know, such
   as `.cif` and `.pdb`. The program still checks the file after the upload.
 
-The desktop window and the phone show the same session. When one of them moves the panel
+The compatibility window and the phone show the same session. When one of them moves the panel
 on, the other follows within a second. If both send the same page at once, the program
 uses the first and both get its next page.
 

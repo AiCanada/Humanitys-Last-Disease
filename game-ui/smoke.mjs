@@ -1,4 +1,4 @@
-// Node 22+ and a running local game UI. Allows local GETs and stubs AI requests.
+// Node 22+ and a running local game UI. Only local GETs reach the server.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {EventEmitter, once} from 'node:events';
@@ -11,11 +11,147 @@ import {setTimeout as delay} from 'node:timers/promises';
 const chrome = process.argv[2] ?? process.env.CHROME_BINARY;
 const port = Number(process.argv[3] ?? 4174);
 if (!chrome || chrome === '--help') {
-  console.log('Usage: node game-ui/smoke.mjs <chromium executable> [port] [--movie]');
+  console.log('Usage: node game-ui/smoke.mjs <chromium executable> [port] [--movie] [--edits]');
   if (!chrome) process.exitCode = 2;
 } else {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Expected a local port number');
   await smoke(resolve(chrome), new URL(`http://127.0.0.1:${port}/`));
+}
+
+// Match the shared setup and review pages without starting a workflow or submitting a job.
+function workflowPage(path, report) {
+  if (path.endsWith('/step/unavailable')) return '<!doctype html><p>Temporarily unavailable</p>';
+  if (/\/step\/(choose|review|checks|options)$/.test(path)) {
+    const step = path.split('/').pop();
+    const list = `<ul class="campaign"><li>Options</li></ul>
+      <div class="structure-view"><label>Filter<input name="filter"></label></div>
+      <div class="structure-rows"><label><input type="checkbox" name="pick" value="1">Example</label></div>`;
+    const bodies = {
+      choose: '<div class="llm-ask"><label>Question<textarea name="draft">Private entry</textarea></label></div>' +
+        '<button type="button" disabled>Disabled option</button><div hidden><button>Hidden option</button></div>' +
+        '<ol class="llm-results"><li>Reply</li></ol>' + list,
+      review: list,
+      checks: '<div class="results-save">Downloads</div><section class="screen-board-page"><h2>Panel closed</h2></section>' +
+        '<section data-retired-screen-history>History</section><section data-screening-methods><input type="checkbox" name="sample"></section>' +
+        '<section data-validation-checks><select data-validation-scope><option>Example</option></select></section>',
+      options: '<section class="panel-focus"><input name="example"></section>',
+    };
+    return `<!doctype html><main><form class="landing" method="post" action="/workflow/live/step/restart">
+      <div class="title-row"><h1>Standalone</h1><nav class="step-nav">
+        <button type="submit" name="__nav" value="back" formnovalidate>Back</button>
+      </nav></div><p class="step-title">Options</p>
+      ${bodies[step]}
+      <div class="page-actions-top"><button type="submit" name="__nav" value="fresh" formnovalidate>Restart</button>
+      <button type="submit">Continue</button></div></form></main>`;
+  }
+  if (path.endsWith('/step/original')) return `<!doctype html><form class="landing">
+    <div data-binder-settings="review" data-modified-available="false">
+      <input type="hidden" name="generate_with" value="original">
+      <p data-binder-summary></p><button type="button" data-open-model>Review in Model</button>
+    </div></form>`;
+  if (path.endsWith('/step/finished')) return `<!doctype html><form class="landing">
+    <a href="/workflow/live/structure/report/${'a'.repeat(32)}" download="sample.pdf">Download generation report (PDF)</a>
+    <style>
+      .results-panel,[hidden] {display:none}
+      #results-tab-human:checked ~ .results-panel-human, #results-tab-dynamics:checked ~ .results-panel-dynamics {display:block}
+    </style>
+    <section class="results-tabbed" id="original-structure-folding">
+      <input type="radio" name="results-tab" id="results-tab-binder" value="binder" checked>
+      <input type="radio" name="results-tab" id="results-tab-human" value="human">
+      <label for="results-tab-human">HUMAN</label>
+      <input type="radio" name="results-tab" id="results-tab-dynamics" value="dynamics">
+      <label for="results-tab-dynamics">Dynamics</label>
+      <div class="results-panel results-panel-human"><input name="human_names"></div>
+      <div class="results-panel results-panel-dynamics">
+        <input type="radio" name="dynamics_task" value="forward" checked>
+        <input type="radio" name="dynamics_task" value="iid">
+      </div>
+    </section>
+    <a href="/other" download="other.txt">Another file</a></form>`;
+  const review = path.endsWith('/step/1') || path.endsWith('/step/2');
+  const retry = path.endsWith('/step/retry');
+  const setup = review ? '' : `<div data-disease-only>
+    <input name="disease" required><input name="catalog"></div>
+    <p data-disease-only><button type="button" class="nav" data-open-longevity
+      data-longevity-action="longevity-search" ${retry ? 'data-longevity-retry' : ''}>Open in Longevity</button></p>
+    ${retry ? '<p class="notice">Check your files.</p><input type="hidden" name="longevity_search" value="yes">' : ''}
+    <input type="file" name="target_structure" multiple>
+    <input type="file" name="structures_csv">
+    <button type="button" class="nav" data-open-power>Manage API keys in Power-Ups</button>`;
+  const evidence = path.endsWith('/step/2') ? `<template data-longevity-evidence>
+    <details class="longevity-studies" open><summary>Reviews</summary>
+      <select data-longevity-question><option value="first">First</option><option value="second">Second</option></select>
+      <div data-longevity-reviews="first">First review</div>
+      <div data-longevity-reviews="second" hidden><a href="#longevity-study-1">Second review</a></div>
+    </details>
+    <details class="longevity-studies" id="longevity-papers"><summary>Papers</summary>
+      <p id="longevity-study-1">Sample paper</p></details>
+  </template>` : '';
+  const fields = review
+    ? {local_workers: 'custom', local_workers_custom: '3', remote_workers: '4', remote_workers_custom: ''}
+    : {where: 'local', hosts: '', remote_dir: 'disease_runs',
+       local_workers: 'every', local_workers_custom: '', remote_workers: 'every', remote_workers_custom: ''};
+  const hidden = Object.entries(fields).map(([name, value]) =>
+    `<input type="hidden" name="${name}" value="${value}">`).join('');
+  const binderFields = review
+    ? '<input type="hidden" name="generate_with" value="modified">'
+    : `<input type="hidden" name="binder_kind" value="protein">
+      <input type="hidden" name="modified_ckpt" value="">
+      <input type="hidden" name="hotspots" value="">`;
+  const binderSettings = `<section data-binder-settings="${review ? 'review' : 'setup'}"
+    ${review ? 'data-modified-available="true"' : ''}>
+    ${binderFields}<p data-binder-summary></p>
+    <button type="button" class="nav" data-open-model>Edit in Model</button></section>`;
+  const edits = `<div ${review ? 'data-edit-summary data-manual-entry=""' : ''}>
+    <button type="button" data-open-edits>Hotspots in Manual Edits</button></div>
+    ${review ? '<section data-hotspot-preview="example"><details><summary>Review</summary>Sample</details></section>' : ''}`;
+  const directories = review ? '' : `<section data-structure-directories>
+    <input type="hidden" name="out_dir" value="D:/disease_runs">
+    <input type="hidden" name="download_dir" value="D:/disease_runs">
+    <p class="hint" data-directory-summary></p>
+    <button type="button" class="nav" data-open-directories>Edit in Structures</button></section>`;
+  const benchmarks = report.rows.flatMap(row => Object.entries(row).map(([name, value]) =>
+    `<input type="hidden" name="benchmark_${name}" value="${value}">`)).join('');
+  const reportSettings = `<section data-report-settings>
+    <div data-report-fields hidden><input type="hidden" name="report_editor" value="yes">
+    ${report.enabled ? '<input type="hidden" name="generation_pdf" value="yes">' : ''}${benchmarks}</div>
+    <p data-report-summary></p>
+    <button type="button" class="nav" data-open-pdf>Edit in PDF Report</button></section>`;
+  return `<!doctype html><form class="landing" method="post" action="/workflow/live/">
+    ${setup}${binderSettings}${edits}${reportSettings}
+    <section data-machine-settings="${review ? 'workers' : 'setup'}">${hidden}
+    <p data-machine-summary></p><button type="button" class="nav">Edit in Machines</button></section>
+    ${directories}${evidence}<div class="page-actions-top"><button type="submit">Continue</button></div></form>`;
+}
+
+// A folder and a nested file. No directory request reaches the filesystem.
+function testDirectories(data) {
+  if (data.history_only) return {reports: [{label: 'Saved sample', lines: ['Example <report>']}]};
+  const root = 'D:/disease_runs', folder = root + '/Batch 1', file = folder + '/summary.txt';
+  const start = !data.out_dir || data.out_dir === 'disease_runs' ? root : data.out_dir;
+  const selected = data.pick === file ? file : '';
+  const output = selected ? folder : data.pick || start;
+  const follows = !data.download_dir || data.download_dir === data.out_dir;
+  const query = data.pick && !selected ? '' : (data.query || '').trim();
+  const entries = [];
+  if (!data.paths_only) {
+    if (output === folder) entries.push({kind: 'parent', path: root});
+    if (output === root && !query) entries.push({kind: 'dir', path: folder});
+    if ((output === folder || query) && 'summary.txt'.includes(query)) entries.push({kind: 'file', path: file});
+  }
+  return {out_dir: output, download_dir: follows ? output : data.download_dir,
+    generation_archive: output + '/generations', query, selected, entries, hint: selected || 'Sample entries'};
+}
+
+function testSettings() {
+  const providers = ['Grok', 'Claude', 'OpenAI', 'NVIDIA', 'OpenRouter'].map(label => {
+    const id = label.toLowerCase();
+    const choices = [1, 2].map(n => ({id: id + '-' + n, label: label + ' ' + n}));
+    return {id, label, selected: choices[0].id, choices};
+  });
+  const keys = Object.fromEntries(providers.map(({id}) => [id, {slots: [], revision: 'r0'}]));
+  keys.openrouter.slots.push({model: 'openrouter-1'});
+  return {providers, keys, keyError: '', checkpoint: {checkpoint: 'Test checkpoint', revision: ''}};
 }
 
 async function smoke(binary, url) {
@@ -49,6 +185,21 @@ async function smoke(binary, url) {
     let id = 0, errors = 0;
     const aiRequests = [];
     const saveRequests = [];
+    const keyRequests = [];
+    const modelRequests = [];
+    const historyRequests = [];
+    const workflowRequests = [];
+    let attached = false;
+    let failLocale = false;
+    const validationRequests = [];
+    const benchmarks = {
+      initial: {name: 'Sample comparison', method: 'Original method', passed: '2', total: '7',
+        source: 'Sample report', targets: 'One | 1 | 3\nTwo | 1 | 4'},
+      edited: {name: 'Draft comparison', method: 'New method', passed: '3', total: '10',
+        source: 'Draft report', targets: 'North | 1 | 4\nSouth | 2 | 6'},
+    };
+    const initialReport = {enabled: false, rows: [benchmarks.initial]};
+    let settings;
     function send(method, params = {}) {
       socket.send(JSON.stringify({id: ++id, method, params}));
     }
@@ -65,13 +216,73 @@ async function smoke(binary, url) {
       if (message.method === 'Fetch.requestPaused') {
         const {request, requestId} = message.params;
         const target = new URL(request.url);
-        const stub = (value, responseCode = 200) => send('Fetch.fulfillRequest', {
-          requestId, responseCode, responseHeaders: [{name: 'Content-Type', value: 'application/json'}],
-          body: Buffer.from(JSON.stringify(value)).toString('base64'),
+        const stub = (value, responseCode = 200, type = 'application/json') => send('Fetch.fulfillRequest', {
+          requestId, responseCode, responseHeaders: [{name: 'Content-Type', value: type}],
+          body: Buffer.from(type === 'text/html' ? value : JSON.stringify(value)).toString('base64'),
         });
-        if (target.origin === url.origin && request.method === 'GET' &&
+        if (failLocale && target.origin === url.origin && target.pathname === '/api/locale/fr-CA') {
+          failLocale = false;
+          stub({}, 503);
+        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/' && attached) {
+          const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+          stub(page.replace('<html lang="en">', '<html lang="en" data-attached-workflow>'), 200, 'text/html');
+        } else if (target.origin === url.origin && request.method === 'GET' &&
             ['/api/starts', '/api/plan'].includes(target.pathname)) {
           stub({}, 404);
+        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/settings') {
+          stub(settings);
+        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/models') {
+          const changes = JSON.parse(request.postData);
+          modelRequests.push(changes);
+          for (const item of settings.providers) if (changes[item.id]) item.selected = changes[item.id];
+          stub({providers: settings.providers});
+        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/keys') {
+          const payload = JSON.parse(request.postData);
+          keyRequests.push(payload);
+          const {mode, provider, index, model} = payload;
+          const store = settings.keys[provider];
+          if (mode === 'add') store.slots.push({model});
+          if (mode === 'edit') store.slots[index] = {model};
+          if (mode === 'remove') store.slots.splice(index, 1);
+          store.revision = 'r' + keyRequests.length;
+          stub({keys: settings.keys});
+        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/machines') {
+          const query = target.searchParams.get('q') || '';
+          const hosts = query ? ['gpu-east', 'gpu-west'].filter(host => host.includes(query)) : ['gpu-east'];
+          stub({system: 'Test', processors: 4, hosts});
+        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/machines/browse') {
+          stub({host: 'picker-node'});
+        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/directories') {
+          if (!Object.entries(request.headers).some(([key, value]) => key.toLowerCase() === 'x-game-ui' && value === '1')) {
+            errors++;
+            stub({error: 'Missing Game UI header'}, 403);
+          } else {
+            const data = JSON.parse(request.postData);
+            if (data.history_only) historyRequests.push(data.out_dir);
+            stub(testDirectories(data));
+          }
+        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/generation-report') {
+          stub(initialReport);
+        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/generation-report') {
+          const data = JSON.parse(request.postData);
+          validationRequests.push(data);
+          if (data.rows?.[0]?.total === '11') stub({error: 'Target counts do not match the total.'}, 400);
+          else stub({valid: true});
+        } else if (target.origin === url.origin && ['GET', 'POST'].includes(request.method) && target.pathname === '/api/workflow') {
+          if (request.method === 'POST') workflowRequests.push('open');
+          stub({running: true, ready: true, url: '/workflow/live/', session: 'a'.repeat(32), attached});
+        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/workflow/stop') {
+          assert.equal(JSON.parse(request.postData).session, 'a'.repeat(32), 'Only close the opened workflow');
+          workflowRequests.push('close');
+          stub({running: false, ready: false, url: ''});
+        } else if (target.origin === url.origin && request.method === 'POST' &&
+                   ['/workflow/live/step/restart', '/workflow/live/step/conflict'].includes(target.pathname)) {
+          assert.equal(new URLSearchParams(request.postData).get('__nav'), 'fresh');
+          if (target.pathname.endsWith('/conflict')) stub('<p data-workflow-conflict>Changed</p>', 409, 'text/html');
+          else stub(workflowPage('/step/0', initialReport), 200, 'text/html');
+        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname.startsWith('/workflow/live/')) {
+          const report = target.pathname.endsWith('/step/1') ? {enabled: true, rows: [benchmarks.edited]} : initialReport;
+          stub(workflowPage(attached ? '/step/retry' : target.pathname, report), 200, 'text/html');
         } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/ai/providers') {
           stub({providers: [{id: 'openai', label: 'OpenAI', model: 'test-openai'},
             {id: 'claude', label: 'Claude', model: 'test-claude'}]});
@@ -106,12 +317,19 @@ async function smoke(binary, url) {
     for (const [width, height] of [[1366, 820], [390, 844]]) {
       aiRequests.length = 0;
       saveRequests.length = 0;
+      keyRequests.length = 0;
+      modelRequests.length = 0;
+      historyRequests.length = 0;
+      workflowRequests.length = 0;
+      validationRequests.length = 0;
+      settings = testSettings();
       await call('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: width < 600});
       await call('Emulation.setTouchEmulationEnabled', {enabled: width < 600});
       for (const reload of [false, true]) {
         await load(reload ? null : url.href);
         const {result} = await call('Runtime.evaluate', {
-          expression: `(${checkPage})(${reload}, ${width}, ${selectWindow})`, returnByValue: true, awaitPromise: true,
+          expression: `(${checkPage})(${reload}, ${width}, ${selectWindow}, ${JSON.stringify(benchmarks)})`,
+          returnByValue: true, awaitPromise: true,
         });
         assert.equal(result.value, 'ok', `${width}px ${reload ? 'reload' : 'navigation'}: ${result.value}`);
       }
@@ -123,12 +341,74 @@ async function smoke(binary, url) {
       assert.equal(aiRequests[3].preset, 'rank-structure-evidence');
       assert.ok(aiRequests[3].message.includes('Example record: experimental structure; validation report attached.'));
       assert.deepEqual(saveRequests, [{label: 'Maple summary', message: prepared.message}]);
+      assert.deepEqual(modelRequests, [{openrouter: 'openrouter-2'}]);
+      assert.deepEqual(historyRequests, ['D:/disease_runs/Batch 1'], 'Read saved reports only on demand');
+      assert.deepEqual(workflowRequests, ['open', 'close', 'open', 'close'], 'Switching tabs must reuse the open session');
+      assert.deepEqual(validationRequests, [
+        {rows: [{...benchmarks.edited, total: '11'}]}, {rows: [benchmarks.edited]},
+      ], 'Validate only the requested comparison rows');
+      assert.deepEqual(keyRequests.map(({mode, provider, index, model, secret, revision}) =>
+        [mode, provider, index, model, secret, revision]), [
+        ['add', 'openrouter', null, 'openrouter-2', 'smoke-test-value', 'r0'],
+        ['edit', 'openrouter', 1, '', '', 'r1'],
+        ['remove', 'openrouter', 1, '', '', 'r2'],
+      ]);
+      await load('about:blank');
+      await load(url.href + '#longevity');
+      const dynamicCheck = await call('Runtime.evaluate', {
+        expression: `(${checkDynamicViews})(${selectWindow})`, returnByValue: true, awaitPromise: true,
+      });
+      assert.equal(dynamicCheck.result.value, 'ok', dynamicCheck.result.value);
+      assert.deepEqual(workflowRequests.slice(4), ['open', 'close'], 'Reuse the single Dynamic Viewer document');
+      console.log(width + 'px HUMAN and RBase view switching passed');
+      await load('about:blank');
+      await load(url.href + '#disease');
+      const workflowCheck = await call('Runtime.evaluate', {
+        expression: `(${checkWorkflowPages})(${selectWindow})`, returnByValue: true, awaitPromise: true,
+      });
+      assert.equal(workflowCheck.result.value, 'ok', workflowCheck.result.value);
+      assert.deepEqual(workflowRequests.slice(6), ['open', 'close'], 'Routing and recovery reuse the active workflow');
+      console.log(width + 'px workflow navigation, review, recommendations and recovery passed');
+      await load('about:blank');
+      attached = true;
+      await load(url.href + '#disease');
+      const attachedCheck = await call('Runtime.evaluate', {
+        expression: `(${checkAttachedWindow})()`, returnByValue: true, awaitPromise: true,
+      });
+      assert.equal(attachedCheck.result.value, 'ok', attachedCheck.result.value);
+      assert.deepEqual(workflowRequests.slice(8), ['open', 'close'], 'Attach to the waiting form exactly once');
+      attached = false;
+      console.log(width + 'px automatic attachment to a prefilled window passed');
+      await load('about:blank');
+      await load(url.href + '#disease');
+      failLocale = true;
+      for (const reload of [false, true]) {
+        if (reload) await load(null);
+        const {result} = await call('Runtime.evaluate', {
+          expression: `(${checkLanguage})(${selectWindow}, ${reload})`, returnByValue: true, awaitPromise: true,
+        });
+        assert.equal(result.value, 'ok', result.value);
+      }
+      assert.deepEqual(workflowRequests.slice(10), ['open', 'close'], 'Language changes must reuse the same session');
+      assert.equal(aiRequests.length, 5, 'Language selection must stay local');
+      console.log(width + 'px Québec French switching, retry, draft preservation, search and reload passed');
+      if (width === 1366 && process.argv.includes('--edits')) {
+        await load('about:blank');
+        await load(url.href);
+        const {result} = await call('Runtime.evaluate', {
+          expression: `(${checkEdits})(${selectWindow})`, returnByValue: true, awaitPromise: true,
+        }, 60000);
+        assert.equal(result.value, 'ok', result.value);
+        console.log('Manual Edits segment selection, preview, highlights, undo and reset passed');
+      }
       if (width === 1366 && process.argv.includes('--movie')) {
+        await load('about:blank');
+        await load(url.href);
         const {result} = await call('Runtime.evaluate', {
           expression: `(${checkMovie})(${selectWindow})`, returnByValue: true, awaitPromise: true,
         }, 120000);
         assert.equal(result.value, 'ok', result.value);
-        console.log('Viewer layers, multiple files, frame controls, PNG and MP4 exports passed');
+        console.log('Viewer layers, multiple files, forward frame ranges, PNG and MP4 exports passed');
         const picker = await call('Runtime.evaluate', {
           expression: `(${checkLongevityStructures})()`, returnByValue: true, awaitPromise: true,
         });
@@ -167,6 +447,468 @@ function selectWindow(tab) {
   if (tab.ariaSelected === 'true') return;
   const id = tab.getAttribute('aria-controls');
   document.querySelector(`.window-pick[aria-controls="${id}"]`).click();
+}
+
+async function checkLanguage(selectWindow, reload) {
+  const el = id => document.getElementById(id);
+  const choose = lang => document.querySelector('[data-language="' + lang + '"]').click();
+  const active = lang => document.documentElement.lang === lang &&
+    document.querySelector('[data-language="' + lang + '"]').ariaPressed === 'true';
+  const waitFor = async test => {
+    for (let count = 0; count < 200; count++) {
+      if (test()) return true;
+      await new Promise(done => setTimeout(done, 25));
+    }
+    return false;
+  };
+  if (reload) {
+    if (!await waitFor(() => active('fr-CA') && el('tab-home').ariaLabel === 'Accueil')) return 'remember French';
+    choose('en');
+    return active('en') && el('tab-home').ariaLabel === 'Home' && el('tab-home').title === 'Home' &&
+      localStorage.getItem('human-ui-language') === 'en' ? 'ok' : 'restore English';
+  }
+  if (!active('en')) return 'default language';
+  const frame = el('workflow-frame');
+  const inside = selector => frame.contentDocument?.querySelector(selector);
+  el('workflow-open').click();
+  if (!await waitFor(() => inside('[data-open-longevity]') && !el('workflow-stage').hidden)) return 'open draft';
+  const page = frame.contentDocument;
+  const form = inside('form');
+  const field = inside('[name=disease]');
+  field.value = 'Home <Québec>';
+  const transfer = new DataTransfer();
+  transfer.items.add(new File(['example'], 'Model 1.pdb'));
+  const upload = inside('[name=target_structure]');
+  upload.files = transfer.files;
+  const option = page.createElement('option');
+  const select = page.createElement('select');
+  select.name = 'example';
+  option.textContent = 'Home';
+  select.append(option);
+  form.append(select);
+  const saved = new Option('Home', 'saved:example');
+  el('ai-message-choice').append(saved);
+  el('ai-reply').textContent = 'Home';
+  const payload = () => JSON.stringify([...new FormData(form)].map(([k, v]) => [k, v.name ?? v]));
+  const original = payload();
+  choose('fr-CA');
+  if (!await waitFor(() => !el('language-error').hidden) || !active('en')) return 'failed French request fallback';
+  choose('fr-CA');
+  if (!await waitFor(() => active('fr-CA') && page.documentElement.lang === 'fr-CA')) return 'retry French';
+  if (!el('language-error').hidden || el('tab-home').ariaLabel !== 'Accueil' ||
+      el('workflow-open').textContent !== 'Ouvrir le flux de travail Maladie' ||
+      inside('[data-open-model]').textContent !== 'Modifier dans Modèle' ||
+      option.textContent !== 'Accueil' || select.value !== 'Home') return 'French controls and values';
+  if (saved.text !== 'Home' || el('ai-reply').textContent !== 'Home') return 'user text was translated';
+  const header = document.querySelector('.masthead');
+  if (header.scrollWidth > header.clientWidth + 1 || !el('language-switch').checkVisibility()) return 'language layout';
+  choose('en');
+  if (inside('[data-open-model]').textContent !== 'Edit in Model' || option.textContent !== 'Home') return 'restore form';
+  choose('fr-CA');
+  selectWindow(el('tab-home'));
+  const search = el('option-search');
+  search.value = 'modele';
+  search.dispatchEvent(new Event('input'));
+  if (!await waitFor(() => [...document.querySelectorAll('[data-tool=model]')].some(button =>
+      button.textContent.includes('Liant et modèle')))) return 'accent-insensitive French search';
+  search.value = '';
+  search.dispatchEvent(new Event('input'));
+  selectWindow(el('tab-disease'));
+  if (frame.contentDocument !== page || original !== payload() || upload.files[0]?.name !== 'Model 1.pdb' ||
+      field.value !== 'Home <Québec>') return 'language switch changed the draft';
+  frame.contentWindow.location.replace('/workflow/live/step/choose');
+  if (!await waitFor(() => frame.contentDocument !== page && frame.contentDocument?.documentElement?.lang === 'fr-CA' &&
+      el('workflow-current').textContent === 'Choisir des structures')) return 'French next page';
+  el('workflow-finder').open = true;
+  el('workflow-find').value = 'continuer';
+  el('workflow-find').dispatchEvent(new Event('input'));
+  if (!await waitFor(() => el('workflow-matches').textContent.includes('Continuer'))) return 'French form search';
+  if (inside('textarea[name=draft]').value !== 'Private entry') return 'translated draft';
+  el('workflow-close').click();
+  return await waitFor(() => frame.hidden) ? 'ok' : 'close translated workflow';
+}
+
+async function checkAttachedWindow() {
+  const frame = document.getElementById('workflow-frame');
+  const start = document.getElementById('longevity-start');
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (location.hash === '#longevity' && start.checkVisibility() && !start.disabled &&
+        frame.contentDocument?.querySelector('[data-longevity-retry]')) {
+      document.getElementById('workflow-close').click();
+      for (let count = 0; count < 100; count++) {
+        if (frame.hidden) return 'ok';
+        await new Promise(done => setTimeout(done, 25));
+      }
+      return 'attached window did not detach';
+    }
+    await new Promise(done => setTimeout(done, 25));
+  }
+  return 'attached window did not open the waiting form';
+}
+
+async function checkWorkflowPages(selectWindow) {
+  const el = id => document.getElementById(id);
+  const frame = el('workflow-frame');
+  const current = () => frame.contentDocument;
+  const inside = selector => current()?.querySelector(selector);
+  const route = id => document.querySelector('[data-workflow-tab="' + id + '"]');
+  const visible = node => node?.checkVisibility() && node.offsetWidth > 0;
+  const waitFor = async test => {
+    for (let i = 0; i < 240; i++) {
+      if (test()) return true;
+      await new Promise(done => setTimeout(done, 25));
+    }
+    return false;
+  };
+  async function step(name) {
+    const previous = current();
+    frame.contentWindow.location.replace('/workflow/live/step/' + name);
+    return waitFor(() => previous !== current() && current()?.documentElement?.classList.contains('game-workflow') &&
+      !visible(inside('.title-row h1')) && visible(inside('.page-actions-top button:last-child')));
+  }
+  el('workflow-open').click();
+  if (!await waitFor(() => inside('[data-open-longevity]') && !el('workflow-stage').hidden) ||
+      new URL(frame.src).searchParams.get('session') !== 'a'.repeat(32)) return 'session-bound workflow setup';
+  const drafts = ['output-directory', 'modified-checkpoint', 'machine-remote-dir'].map(el);
+  const pdf = el('generation-pdf');
+  const initial = drafts.map(field => field.value);
+  function editDrafts() {
+    for (const field of drafts) {
+      field.value = 'draft';
+      field.dispatchEvent(new Event('input', {bubbles: true}));
+    }
+    pdf.click();
+  }
+  const retained = () => drafts.every(field => field.value === 'draft') && pdf.checked;
+  editDrafts();
+  if (!retained()) return 'edit workflow drafts';
+  if (!await step('choose') || !visible(route('structures'))) return 'structure chooser missing';
+  // Exercise the fallback against detached controls. Never replace a method
+  // on the page or the live workflow frame.
+  const copy = el('workflow-session').cloneNode(true);
+  const parked = document.createElement('div');
+  const owner = document.createElement('div');
+  owner.append(copy);
+  Object.defineProperty(copy, 'moveBefore', {value: undefined});
+  const detached = id => {
+    if (id === 'panel-scroll') return parked;
+    if (id === 'disease-workflow') return owner;
+    if (id === 'workflow-session') return copy;
+    return copy.querySelector('#' + id) || document.createElement('div');
+  };
+  const fallback = window.createWorkflowPages({element: detached});
+  detached('workflow-frame').hidden = true;
+  fallback.activate('disease');
+  fallback.prepare();
+  detached('workflow-frame').hidden = false;
+  fallback.connect(inside('form'), {open: true, owner: 'disease'});
+  if (copy.hidden || !parked.contains(copy) || !detached('workflow-destinations').hidden ||
+      fallback.options()[0][2] !== 'disease') return 'fallback lost the owner';
+  fallback.activate('structures');
+  if (!copy.hidden || !parked.contains(copy)) return 'fallback moved a live frame';
+  fallback.activate('disease');
+  if (copy.hidden || !parked.contains(copy)) return 'fallback failed to restore a live frame';
+  const chooser = current();
+  const draft = inside('[name=draft]');
+  draft.value = 'Saved text';
+  inside('[name=pick]').click();
+  route('structures').click();
+  if (!el('structures').contains(frame) || location.hash !== '#structures' || chooser !== current() ||
+      el('workflow-current').textContent !== 'Choose structures') return 'host the actual chooser in Structures';
+  const finder = el('workflow-finder');
+  const find = el('workflow-find');
+  const match = value => {
+    find.value = value;
+    find.dispatchEvent(new Event('input'));
+    return el('workflow-matches').querySelector('.workflow-match');
+  };
+  finder.open = true;
+  if (match('Private entry') || match('Saved text') || match('hidden option') || match('disabled option'))
+    return 'finder exposed a field value or unavailable control';
+  const example = match('example');
+  if (!visible(example) || example.type !== 'button' || el('workflow-match-status').textContent !== '1 match')
+    return 'missing matching control';
+  example.click();
+  if (current().activeElement !== inside('[name=pick]') || !inside('[name=pick]').checked)
+    return 'finding a checkbox must focus without toggling';
+  const restartMatch = match('restart');
+  if (!restartMatch) return 'finder omitted a navigation button';
+  restartMatch.click();
+  if (current().activeElement !== inside('[value=fresh]') || chooser !== current()) return 'finder submitted a form';
+  finder.open = false;
+  const jump = el('workflow-jump');
+  const label = text => [...jump.options].find(option => option.text === text);
+  if (!label('Research replies') || !label('Structures')) return 'chooser sections missing';
+  jump.value = label('Structures').value;
+  jump.dispatchEvent(new Event('change'));
+  if (current().activeElement !== inside('.structure-rows')) return 'section keyboard focus';
+  el('workflow-owner').click();
+  if (chooser !== current() || !el('disease').contains(frame) || draft.value !== 'Saved text' ||
+      !inside('[name=pick]').checked) return 'lost chooser state';
+  selectWindow(el('tab-home'));
+  const search = el('option-search');
+  search.value = 'Choose structures';
+  search.dispatchEvent(new Event('input'));
+  const live = () => document.querySelector('#option-list [data-open="structures"][data-jump="workflow-current"]');
+  if (!visible(live())) return 'Home did not find the current live chooser';
+  live().click();
+  if (!el('structures').contains(frame) || chooser !== current() || !inside('[name=pick]').checked)
+    return 'Home did not return to the live chooser';
+  if (!await step('review') || label('Research replies') || !label('Structures') ||
+      el('workflow-current').textContent !== 'Review structures') return 'review shows stale research controls';
+  if (find.value || el('workflow-matches').childElementCount || finder.open) return 'old controls retained';
+  selectWindow(el('tab-home'));
+  if (live()) return 'Home retained a stale workflow search result';
+  selectWindow(el('tab-disease'));
+  route('structures').click();
+  if (!await step('checks') || !el('disease').contains(frame) || !route('screening') || !route('refolding') ||
+      route('structures')) return 'move to recommendations after selection review';
+  const checks = current();
+  if (inside('.screen-board-page > h2').textContent !== 'Results board') return 'misleading closed panel heading';
+  selectWindow(el('tab-home'));
+  for (const [term, id] of [['Downloads', 'results'], ['Previous screens', 'screening'], ['Validation', 'refolding']]) {
+    search.value = term;
+    search.dispatchEvent(new Event('input'));
+    if (!document.querySelector('#option-list [data-open="' + id + '"][data-jump="workflow-current"]'))
+      return 'Home omitted ' + term;
+  }
+  selectWindow(el('tab-disease'));
+  route('screening').click();
+  if (!el('screening').contains(frame)) return 'screening recommendation host';
+  inside('[name=sample]').click();
+  route('refolding').click();
+  if (checks !== current() || !el('refolding').contains(frame) || !inside('[name=sample]').checked)
+    return 'check states lost between recommendation panels';
+  if (!await step('options') || !el('disease').contains(frame) || visible(el('workflow-destinations')))
+    return 'optional page route cleanup';
+  const form = inside('form');
+  const fresh = inside('[value=fresh]');
+  fresh.focus();
+  form.addEventListener('submit', event => event.preventDefault(), {once: true});
+  form.requestSubmit(fresh);
+  if (!await step('review') || !retained()) return 'cancelled restart cleared drafts';
+  function restart() {
+    const button = inside('[value=fresh]');
+    button.focus();
+    inside('form').requestSubmit(button);
+  }
+  restart();
+  if (!await waitFor(() => inside('[data-open-longevity]') && !el('binder-setup').disabled) ||
+      !drafts.every((field, index) => field.value === initial[index]) || pdf.checked)
+    return 'accepted restart did not restore setup defaults';
+  editDrafts();
+  if (!await step('review')) return 'review before conflicting restart';
+  route('structures').click();
+  inside('form').action = '/workflow/live/step/conflict';
+  restart();
+  if (!await waitFor(() => visible(el('workflow-recover')) && el('disease').contains(frame)) || !retained() ||
+      !el('workflow-status').textContent.includes('not applied')) return 'rejected restart lost drafts or its warning';
+  el('workflow-recover').click();
+  if (!await waitFor(() => inside('[data-open-longevity]') && el('workflow-recover').hidden &&
+      !el('binder-setup').disabled) || !retained())
+    return 'current page recovery after conflict';
+  if (!await step('review')) return 'reopen review';
+  route('structures').click();
+  frame.contentWindow.location.replace('/workflow/live/step/unavailable');
+  if (!await waitFor(() => visible(el('workflow-recover')) && el('disease').contains(frame))) return 'missing recovery control';
+  el('workflow-recover').click();
+  if (!await waitFor(() => inside('[data-open-longevity]') && el('workflow-recover').hidden))
+    return 'GET current page recovery failed';
+  frame.contentWindow.location.replace('/workflow/live/step/retry');
+  if (!await waitFor(() => visible(el('longevity-start')) && el('longevity').contains(frame) &&
+      location.hash === '#longevity')) return 'prefilled retry opened in a hidden tab';
+  el('workflow-close').click();
+  if (!await waitFor(() => frame.hidden && el('workflow-outline').hidden && el('workflow-stage').hidden))
+    return 'workflow state retained after close';
+  return 'ok';
+}
+
+// Run on a fresh document so the combined navigation suite stays below the
+// browser's per-document history rate limit. All workflow responses are fixtures.
+async function checkDynamicViews(selectWindow) {
+  const find = selector => document.querySelector(selector);
+  const tabs = [...find('#tabs').querySelectorAll('[role="tab"]')];
+  const frame = find('#workflow-frame');
+  const embedded = selector => frame.contentDocument?.querySelector(selector);
+  const visible = el => el?.checkVisibility({visibilityProperty: true}) && el.offsetWidth > 0;
+  const active = tab => tab.ariaSelected === 'true' && location.hash === '#' + tab.getAttribute('aria-controls');
+  const waitFor = async check => {
+    for (let i = 0; i < 200; i++) {
+      if (check()) return true;
+      await new Promise(done => setTimeout(done, 25));
+    }
+    return false;
+  };
+  find('#longevity-open').click();
+  if (!await waitFor(() => embedded('[data-open-longevity]') && visible(find('#longevity-start'))))
+    return 'open workflow for Dynamic Viewer';
+  frame.contentWindow.location.replace('/workflow/live/step/finished');
+  if (!await waitFor(() => find('#generation-downloads a'))) return 'load Dynamic Viewer fixture';
+  const dynamics = find('#tab-dynamics');
+  const finished = frame.contentDocument;
+  const resultsRoute = find('[data-workflow-tab="results"]');
+  if (!visible(resultsRoute)) return 'missing live Results link';
+  resultsRoute.click();
+  if (!find('#results').contains(frame) || frame.contentDocument !== finished || !visible(embedded('a[download]')))
+    return 'Results tab did not preserve the live document';
+  find('#workflow-owner').click();
+  const resultsArchive = find('#saved-dynamics [data-records]');
+  if (tabs[4] !== dynamics || !visible(find('#workflow-dynamics')) ||
+      !embedded('[data-dynamic-view="human"]')) return 'Dynamic Viewer result shortcuts';
+  embedded('[data-dynamic-view="human"]').click();
+  const textDraft = embedded('[name="human_names"]');
+  if (!active(dynamics) || !visible(textDraft) || resultsArchive.dataset.recordCategory !== 'human' ||
+      !find('#dynamic-live').contains(frame) || !await waitFor(() => !visible(embedded('a[download]'))))
+    return 'HUMAN in tab 05';
+  textDraft.value = 'Sample draft';
+  textDraft.dispatchEvent(new Event('input', {bubbles: true}));
+  find('#dynamic-rbase').click();
+  const iid = embedded('[name="dynamics_task"][value="iid"]');
+  const forward = embedded('[name="dynamics_task"][value="forward"]');
+  if (!visible(iid) || !visible(forward) || !forward.checked || visible(textDraft) ||
+      resultsArchive.dataset.recordCategory !== 'dynamics') return 'separate RBase options in tab 05';
+  iid.click();
+  if (!iid.checked || forward.checked || find('#dynamic-mode').textContent !== 'iid' ||
+      embedded('form').dispatchEvent(new Event('submit', {cancelable: true})))
+    return 'RBase choice or implicit submit';
+  find('#dynamic-playback').click();
+  if (!visible(find('#frame-start')) || !find('#workflow-steps').contains(frame) ||
+      !embedded('#results-tab-binder').checked) return 'return to independent playback';
+  find('#dynamic-rbase').click();
+  if (frame.contentDocument !== finished || !iid.checked || !visible(iid)) return 'retain RBase draft';
+  find('#dynamic-human').click();
+  if (textDraft.value !== 'Sample draft' || !visible(textDraft)) return 'retain HUMAN draft';
+  find('#dynamic-return').click();
+  if (!active(find('#tab-longevity')) || !find('#longevity').contains(frame) || frame.contentDocument !== finished || !visible(embedded('a[download]')))
+    return 'Dynamic Viewer restores original result document';
+  find('#workflow-dynamics').click();
+  if (!find('#dynamic-live').contains(frame)) return 'reopen the borrowed view';
+  frame.contentWindow.location.replace('/workflow/live/step/unavailable');
+  if (!await waitFor(() => active(find('#tab-longevity')) && visible(find('#workflow-recover')) &&
+      find('#workflow-steps').contains(frame))) return 'missing recovery from borrowed view';
+  find('#workflow-close').click();
+  if (!await waitFor(() => frame.hidden && find('#workflow-dynamics').hidden && !find('#dynamic-live iframe')))
+    return 'release closed result panels';
+  selectWindow(dynamics);
+  find('#dynamic-rbase').click();
+  if (!active(dynamics) || !find('#dynamic-mode').hidden || !find('#dynamic-return').hidden ||
+      !visible(find('#rbase-modes')) ||
+      !find('#saved-dynamics').open) return 'closed workflow must leave only the archive and mode guide';
+  return 'ok';
+}
+
+async function checkEdits(selectWindow) {
+  const el = id => document.getElementById(id);
+  const set = (id, value) => {
+    el(id).value = value;
+    el(id).dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  selectWindow(el('tab-edits'));
+  for (let i = 0; i < 300 && el('mark-batch').disabled; i++) await new Promise(done => setTimeout(done, 100));
+  if (el('mark-batch').disabled) return 'Manual Edits requires the live viewer';
+  const kinds = [...el('mark-kinds').querySelectorAll('input:not(:disabled)')];
+  if (kinds.length < 2) return 'missing segments for the default example';
+  const marked = () => parseInt(el('mark-status').textContent, 10) || 0;
+  const count = id => parseInt(el('mark-' + id + '-count').textContent.replaceAll(',', ''), 10);
+  kinds[0].click();
+  kinds[1].click();
+  const checks = [...el('mark-options').querySelectorAll('input:checked')];
+  if (checks.length < 2 || count('segment') !== checks.length || marked()) return 'combined preview';
+  checks[0].click();
+  if (count('segment') !== checks.length - 1) return 'individual segment selection';
+  checks[0].click();
+  set('mark-element', 'C');
+  set('mark-limit', '1');
+  if (count('element') !== 1 || count('segment') !== checks.length ||
+      count('residue') !== checks.length || !count('chain')) return 'preview metrics';
+  el('mark-add').click();
+  if (marked() !== checks.length || !el('mark-add').disabled || el('mark-remove').disabled) return 'add once';
+  el('mark-remove').click();
+  if (marked()) return 'batch removal';
+  el('undo-mark').click();
+  if (marked() !== checks.length) return 'undo batch removal';
+  el('undo-mark').click();
+  if (marked() || !el('undo-mark').disabled) return 'single undo per batch';
+  el('redo-mark').click();
+  if (marked() !== checks.length) return 'redo all marks in one step';
+  el('undo-mark').click();
+  el('mark-reset').click();
+  el('mark-custom').open = true;
+  const a = kinds[0].value, b = kinds[1].value;
+  set('mark-' + a + '-groups', '1');
+  set('mark-' + a + '-limit', '2');
+  set('mark-' + a + '-element', 'C');
+  set('mark-' + b + '-groups', '1');
+  set('mark-' + b + '-limit', '1');
+  set('mark-' + b + '-element', 'O');
+  if (count('segment') !== 2 || count('element') !== 2 || !el('mark-preview').textContent.startsWith('3 atoms'))
+    return 'independent group rules';
+  if (!kinds.slice(0, 2).every(kind => kind.nextElementSibling.textContent.startsWith('1 / ')) ||
+      (checks.length > 2 && !el('mark-chosen').textContent.includes('2 of ' + checks.length)))
+    return 'matching segment totals';
+  if (el('mark-rules').scrollWidth > el('mark-rules').clientWidth + 1) return 'rule controls horizontal overflow';
+  el('mark-3d').click();
+  if (marked() || el('mark-3d').ariaPressed !== 'true') return '3D preview must not commit marks';
+  el('mark-add').click();
+  if (marked() !== 3 || !el('redo-mark').disabled || el('mark-3d').ariaPressed !== 'false')
+    return 'new mixed batch closes preview and replaces redo history';
+  set('mark-' + a + '-limit', '3');
+  if (!el('mark-overlap').textContent.includes('1 new · 3 marked')) return 'overlapping batch count';
+  el('mark-add').click();
+  if (marked() !== 4) return 'deduplicate overlapping highlights';
+  el('undo-mark').click();
+  if (marked() !== 3) return 'undo keeps earlier highlights';
+  el('undo-mark').click();
+  set('mark-' + a + '-groups', '-1');
+  if (!el('mark-add').disabled || !el('mark-3d').disabled) return 'invalid custom group count';
+  el('mark-defaults').click();
+  if (el('mark-custom-count').textContent || count('segment') !== checks.length) return 'clear overrides';
+  el('mark-custom').open = false;
+  set('mark-limit', '0');
+  if (!el('mark-add').disabled || el('mark-preview').dataset.error !== 'true') return 'reject invalid count';
+  set('mark-limit', '1000000');
+  if (!el('mark-add').disabled || !el('mark-preview').textContent.includes('too small')) return 'undersized segments';
+  el('mark-reset').click();
+  el('mark-model').click();
+  set('mark-first', '5');
+  set('mark-last', '1');
+  if (!el('mark-add').disabled || el('mark-preview').dataset.error !== 'true') return 'reject reversed range';
+  set('mark-first', '');
+  set('mark-last', '');
+  set('mark-limit', '45');
+  el('mark-add').click();
+  if (marked() !== 45 || el('mark-pages').hidden) return 'whole model batch';
+  el('mark-next').click();
+  if (el('marks').children.length !== 5) return 'mark pagination';
+  el('marks').firstElementChild.click();
+  if (marked() !== 44) return 'remove an individual atom';
+  el('mark-reset').click();
+  if (marked() !== 44 || el('mark-limit').value) return 'reset selection only';
+  el('clear-marks').click();
+  if (marked()) return 'clear all marks';
+  el('undo-mark').click();
+  if (marked() !== 44) return 'undo clear marks';
+  if (el('edits').scrollWidth > el('edits').clientWidth + 1) return 'editor horizontal overflow';
+  selectWindow(el('tab-home'));
+  el('home-tool').value = 'edits';
+  el('home-tool').dispatchEvent(new Event('change'));
+  if (!el('home-controls').contains(el('mark-batch')) || el('mark-batch').disabled || marked() !== 44)
+    return 'edit state shared with Home';
+  await window.gameViewer.showCage();
+  if (marked() || !el('undo-mark').disabled || !el('redo-mark').disabled || !el('mark-model').checked ||
+      !el('mark-segments').hidden || el('mark-unassigned').hidden) return 'reset for unannotated model';
+  const frames = [1, 2].map(n => [
+    'MODEL        ' + n,
+    'HETATM    1  C   LIG A   1       ' + n + '.000   0.000   0.000  1.00  0.00           C  ',
+    'ENDMDL',
+  ].join('\n')).join('\n') + '\nEND';
+  await window.gameViewer.load(frames, 'pdb', 'Two frames');
+  el('mark-add').click();
+  if (marked() !== 1) return 'whole model with no segment labels';
+  el('frame-next').click();
+  if (el('frame-index').value !== '1' || marked() || !el('undo-mark').disabled || el('mark-add').disabled)
+    return 'mark reset on frame change';
+  return 'ok';
 }
 
 async function checkMovie(selectWindow) {
@@ -239,11 +981,12 @@ async function checkMovie(selectWindow) {
   if (!el('snapshot-status').textContent.startsWith('PNG ready')) return 'PNG export';
 
   // Use a synthetic, one-point trajectory. Local files never leave this page.
-  const frames = [1, 2, 3].map(i => [
+  const trajectory = numbers => numbers.map(i => [
     'MODEL        ' + i,
     'HETATM    1  C   LIG A   1       ' + i + '.000   0.000   0.000  1.00  0.00           C  ',
     'ENDMDL',
   ].join('\n')).join('\n') + '\nEND';
+  const frames = trajectory([1, 2, 3]);
   const files = new DataTransfer();
   for (const name of ['first.pdb', 'second.pdb', 'skip.txt']) files.items.add(new File([frames], name));
   selectWindow(el('tab-structures'));
@@ -293,6 +1036,78 @@ async function checkMovie(selectWindow) {
   for (let i = 0; preview.duration !== 1 && i < 80; i++) await pause();
   if (el('movie-download').hidden || !preview.loop || preview.duration !== 1 || el('frame-index').value !== '2')
     return 'repeated frame clip or frame restoration';
+
+  // Both inclusive endpoints are inside the file, so a full-file wrap or a
+  // zero-based offset cannot pass as a successful forward playback.
+  await window.gameViewer.load(trajectory([1, 2, 3, 4, 5]), 'pdb', 'Five saved frames');
+  const start = el('frame-start'), end = el('frame-end');
+  const frame = () => Number(el('frame-index').value) + 1;
+  const range = (a, b) => start.valueAsNumber === a && end.valueAsNumber === b;
+  if (start.disabled || end.disabled || !range(1, 5)) return 'initial full playback range';
+  change('frame-start', '2');
+  change('frame-end', '4');
+  if (!range(2, 4) || frame() !== 2) return 'move into selected range';
+  el('frame-prev').click();
+  if (frame() !== 4) return 'step backwards wraps to the selected end';
+  el('frame-next').click();
+  if (frame() !== 2) return 'step forwards wraps to the selected start';
+  el('frame-prev').click();
+  if (el('frame-loop').checked) el('frame-loop').click();
+  el('frame-play').click();
+  if (frame() !== 2) return 'replay from the selected end';
+  for (let i = 0; i < 20 && el('frame-play').textContent !== 'Play frames'; i++) await pause();
+  if (frame() !== 4 || el('frame-play').textContent !== 'Play frames') return 'stop at the selected end';
+
+  change('movie-mode', 'frames');
+  for (const value of ['2', '1', '', '6']) {
+    change('frame-end', value);
+    if (!el('frame-play').disabled || !el('movie-start').disabled ||
+        el('frame-range-status').dataset.error !== 'true') return 'reject invalid playback range';
+  }
+  change('frame-end', '4');
+  if (el('frame-play').disabled || el('movie-start').disabled ||
+      el('frame-range-status').dataset.error === 'true') return 'recover after fixing playback range';
+  // Start outside the interval so simply leaving the last recorded frame
+  // on screen cannot pass the check for restoring the original view.
+  change('frame-select', '4');
+  if (frame() !== 5 || !range(2, 4)) return 'inspect outside the playback range';
+  const sampled = [];
+  const observer = new MutationObserver(() => {
+    if (window.gameMovie.recording && sampled.at(-1) !== frame()) sampled.push(frame());
+  });
+  observer.observe(el('frame-status'), {childList: true});
+  const previousClip = preview.src;
+  el('movie-start').click();
+  while (window.gameMovie.recording) await pause();
+  observer.disconnect();
+  if (sampled.join() !== '2,3,4,2,3,4' || preview.src === previousClip || frame() !== 5)
+    return 'MP4 follows only the selected frames and restores the view';
+  el('frame-range-reset').click();
+  if (!range(1, 5)) return 'reset to the entire file';
+  change('frame-start', '2');
+  change('frame-end', '4');
+  await window.gameViewer.load(frames, 'pdb', 'Three saved frames');
+  if (!range(1, 3) || frame() !== 1 || el('frame-play').disabled) return 'new file resets playback range';
+  const pairFile = (id, numbers) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([trajectory(numbers)], id + '.pdb'));
+    el(id).files = transfer.files;
+    el(id).dispatchEvent(new Event('change'));
+  };
+  el('frame-pair').open = true;
+  pairFile('pair-start', [1]);
+  if (!el('pair-show').disabled) return 'pair requires both saved files';
+  pairFile('pair-end', [2, 3]);
+  el('pair-show').click();
+  for (let i = 0; i < 30 && el('pair-show').disabled; i++) await pause();
+  if (el('pair-status').dataset.error !== 'true' || !range(1, 3) || el('specimen-title').textContent !== 'Three saved frames')
+    return 'invalid pair must retain the previous file';
+  pairFile('pair-end', [2]);
+  el('pair-show').click();
+  if (!await loaded('pair-start.pdb → pair-end.pdb') || !range(1, 2) || frame() !== 1 ||
+      el('frame-pair').open || el('frame-select').length !== 2) return 'load two independent saved files';
+  el('frame-play').click();
+  if (frame() !== 2 || el('frame-play').textContent !== 'Play frames') return 'one pass from start to end';
   return 'ok';
 }
 
@@ -449,7 +1264,7 @@ async function checkDesktopWindows() {
   return 'ok';
 }
 
-async function checkPage(reload, width, selectWindow) {
+async function checkPage(reload, width, selectWindow, benchmarks) {
   await document.fonts.ready;
   const find = selector => document.querySelector(selector);
   const tabs = [...document.querySelectorAll('#tabs [role="tab"]')];
@@ -670,6 +1485,525 @@ async function checkPage(reload, width, selectWindow) {
   if (find('#disease-search').value !== 'saved filter') return 'tab keeps its own filter';
   input(find('#disease-search'), '');
   runSummary.click();
+
+  // Model's session draft must be independent of provider defaults.
+  find('#workflow-model').click();
+  const binderKind = find('#binder-kind');
+  const checkpointDraft = find('#modified-checkpoint');
+  const sitesDraft = find('#target-hotspots');
+  const reviewModel = find('#review-model');
+  const modelReturn = find('#model-return');
+  const edits = find('#tab-edits');
+  const editsReturn = find('#edits-return');
+  const modelFields = [binderKind, checkpointDraft];
+  const setupFields = [...modelFields, sitesDraft];
+  const editable = field => !field.matches(':disabled') && !field.readOnly;
+  if (tabs[12] !== model || !active(model) || !modelFields.every(visible) || find('#model').contains(sitesDraft) ||
+      !setupFields.every(editable) || binderKind.value !== 'protein' || !visible(modelReturn))
+    return 'Model tab 13 setup controls';
+  if (setupFields.some(field => field.form === find('#model-form'))) return 'Model draft in provider settings form';
+  const alternative = [...binderKind.options].find(option => option.value && option.value !== binderKind.value);
+  if (!alternative) return 'missing alternative in Model kind selection';
+  const pickModelOption = (control, value) => {
+    input(control, value);
+    control.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  pickModelOption(binderKind, alternative.value);
+  input(checkpointDraft, 'Before opening');
+  find('#binder-edits').click();
+  if (tabs[5] !== edits || !active(edits) || !visible(sitesDraft) || document.activeElement !== sitesDraft ||
+      find('#pick-enable').checked || !visible(find('#edits-longevity'))) return 'tab 06 edits from Model';
+  input(sitesDraft, 'Before opening');
+  find('#edits-model').click();
+  if (!active(model) || !visible(binderKind)) return 'Manual Edits back to Model';
+  modelReturn.click();
+  if (!active(disease)) return 'return from Model before starting a workflow';
+
+  find('#workflow-directories').click();
+  const structures = find('#tab-structures');
+  const output = find('#output-directory'), download = find('#download-directory');
+  const followOutput = find('#follow-output'), archive = find('#generation-archive');
+  const searchOutput = find('#search-output');
+  const entry = kind => find(`#output-entries button[data-kind="${kind}"]`);
+  const root = 'D:/disease_runs', batch = root + '/Batch 1';
+  const pathsMatch = (out, downloads = out) =>
+    output.value === out && download.value === downloads && archive.value === out + '/generations';
+  if (tabs[2] !== structures || !active(structures) || !visible(output) || !archive.readOnly ||
+      !followOutput.checked || !await waitFor(() => pathsMatch(root) && !searchOutput.disabled))
+    return 'Structures directory defaults';
+  if (!entry('dir')) searchOutput.click();
+  if (!await waitFor(() => entry('dir'))) return 'output folder listing';
+  entry('dir').click();
+  if (!await waitFor(() => pathsMatch(batch) && entry('parent'))) return 'download and archive follow output folder';
+  find('#directory-return').click();
+  if (!active(disease)) return 'return from Structures to Disease';
+
+  // The next generation's report draft is separate from the saved-run PDF exporter.
+  const pdf = find('#tab-pdf');
+  const generationPDF = find('#generation-pdf');
+  const savedBenchmarks = find('#pdf-benchmarks');
+  const comparisons = find('#comparison-benchmarks');
+  const expandComparisons = () => {
+    if (!comparisons.open) comparisons.querySelector('summary').click();
+  };
+  const benchmarkField = name => find(`#benchmark-list [name="benchmark_${name}"]`);
+  const benchmarkMatches = row => Object.entries(row).every(([name, value]) => benchmarkField(name)?.value === value);
+  const reportMatches = (fields, enabled, ...rows) =>
+    fields.get('report_editor') === 'yes' && fields.get('generation_pdf') === (enabled ? 'yes' : null) &&
+    Object.keys(benchmarks.initial).every(name => {
+      const values = fields.getAll('benchmark_' + name);
+      return values.length === rows.length && rows.every((row, i) => values[i] === row[name]);
+    });
+  find('#workflow-pdf').click();
+  if (tabs[11] !== pdf || !active(pdf) || !visible(generationPDF) ||
+      !await waitFor(() => !generationPDF.matches(':disabled') && benchmarkMatches(benchmarks.initial)) ||
+      generationPDF.checked || !savedBenchmarks.checked) return 'generation PDF defaults in tab 12';
+  generationPDF.click();
+  savedBenchmarks.click();
+  if (!generationPDF.checked || savedBenchmarks.checked) return 'saved PDF comparison settings are independent';
+  expandComparisons();
+  const removeBenchmark = () => find('#benchmark-list [data-remove-benchmark]').click();
+  removeBenchmark();
+  if (benchmarkField('name')) return 'remove the last generation benchmark';
+  find('#undo-benchmark').click();
+  if (!benchmarkMatches(benchmarks.initial)) return 'undo benchmark removal';
+  removeBenchmark();
+  find('#add-benchmark').click();
+  if (!visible(benchmarkField('name')) || benchmarkField('name').value) return 'add a blank generation benchmark';
+  for (const [name, value] of Object.entries(benchmarks.edited)) input(benchmarkField(name), value);
+  const validate = find('#validate-benchmarks');
+  const validation = find('#benchmark-status');
+  input(benchmarkField('total'), '11');
+  validate.click();
+  if (!await waitFor(() => !validate.disabled && validation.textContent.includes('Target counts do not match')) ||
+      benchmarkField('total').value !== '11') return 'keep invalid benchmark totals for correction';
+  input(benchmarkField('total'), benchmarks.edited.total);
+  validate.click();
+  if (!await waitFor(() => !validate.disabled && validation.textContent.trim() && validation.dataset.error === 'false') ||
+      !benchmarkMatches(benchmarks.edited)) return 'validate corrected generation benchmarks';
+  find('#report-return').click();
+  if (!active(disease)) return 'return from PDF settings before starting a workflow';
+
+  find('#workflow-machines').click();
+  const machines = find('#tab-machines');
+  const settings = find('#machine-settings').elements;
+  const setMachine = (control, value) => {
+    input(control, value);
+    control.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  if (tabs[14] !== machines || !active(machines) || settings.where.value !== 'local' ||
+      settings.remote_dir.value !== 'disease_runs' || settings.hosts.value) return 'Machines defaults';
+  find('#theme-switch').click();
+  if (getComputedStyle(settings.hosts).backgroundColor !== getComputedStyle(settings.remote_dir).backgroundColor)
+    return 'remote machine field must follow the active theme';
+  find('#theme-switch').click();
+  setMachine(settings.where, 'remote');
+  if (settings.hosts.validity.valid) return 'remote-only needs a machine name';
+  setMachine(settings.where, 'local-and-remote');
+  for (const [kind, count] of [['local', '3'], ['remote', '5']]) {
+    const workers = settings[kind + '_workers'];
+    const custom = settings[kind + '_workers_custom'];
+    if (workers.value !== 'every' || visible(custom)) return 'default ' + kind + ' workers';
+    setMachine(workers, 'custom');
+    if (!visible(custom) || custom.disabled) return 'custom ' + kind + ' workers';
+    input(custom, count);
+  }
+  input(settings.remote_dir, 'test runs');
+  input(settings.hosts, 'node, node');
+  if (!await waitFor(() => find('#host-list input[type="checkbox"]'))) return 'SSH list';
+  find('#host-list input').click();
+  const names = text => text.split(',').map(name => name.trim()).join(',');
+  const selected = 'node,node,gpu-east';
+  if (names(settings.hosts.value) !== selected) return 'SSH selection preserves typed repeats';
+  input(find('#machine-search'), 'west');
+  find('#machine-search-button').click();
+  if (!await waitFor(() => find('#host-list').textContent.includes('gpu-west'))) return 'search beyond initial SSH list';
+  find('#refresh-machines').click();
+  if (!await waitFor(() => !find('#refresh-machines').disabled) || names(settings.hosts.value) !== selected)
+    return 'machine search and refresh preserve selection';
+  find('#machine-browse').click();
+  if (!await waitFor(() => names(settings.hosts.value) === selected + ',picker-node')) return 'remote machine picker';
+
+  find('#machine-return').click();
+  if (!active(disease)) return 'return from Machines to Disease';
+  const frame = find('#workflow-frame');
+  const embedded = selector => frame.contentDocument?.querySelector(selector);
+  const posted = () => new FormData(embedded('form'));
+  const longevity = find('#tab-longevity');
+  const longevityOpen = find('#longevity-open');
+  const longevityStart = find('#longevity-start');
+  const workflowIn = tab => active(tab) && ['frame', 'close', 'machines', 'directories', 'power', 'pdf', 'model', 'edits'].every(name => {
+    const control = find('#workflow-' + name);
+    return document.getElementById(id(tab)).contains(control) && visible(control);
+  });
+  const submissions = [];
+  const interceptSearch = event => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const button = event.submitter;
+    submissions.push({name: button?.name, value: button?.value, bypass: button?.formNoValidate,
+      fields: new FormData(event.currentTarget, button)});
+  };
+  find('#workflow-open').click();
+  if (!await waitFor(() => embedded('[data-machine-settings="setup"]') && posted().get('where') === 'local-and-remote'))
+    return 'disease workflow opens with Machines settings';
+  const setup = posted();
+  if (setup.get('binder_kind') !== alternative.value || setup.get('modified_ckpt') !== 'Before opening' ||
+      setup.get('hotspots') !== 'Before opening' || setup.has('generate_with') ||
+      !embedded('[data-binder-summary]')?.textContent.trim())
+    return 'workflow receives Model draft without review fields';
+  embedded('[data-open-model]').click();
+  if (!active(model) || !visible(binderKind) || binderKind.value !== alternative.value ||
+      checkpointDraft.value !== 'Before opening') return 'edit existing draft from Disease';
+  pickModelOption(binderKind, 'protein');
+  modelReturn.click();
+  if (!workflowIn(disease)) return 'Model return to Disease setup';
+  embedded('[data-open-edits]').click();
+  if (!active(edits) || !visible(sitesDraft) || !editable(sitesDraft) || sitesDraft.value !== 'Before opening')
+    return 'edit the original draft in Manual Edits';
+  input(sitesDraft, 'Draft text');
+  if (posted().get('binder_kind') !== 'protein' || posted().get('hotspots') !== 'Draft text')
+    return 'Model and Manual Edits update the open setup';
+  editsReturn.click();
+  if (!workflowIn(disease)) return 'Manual Edits return to Disease setup';
+  if (!reportMatches(setup, true, benchmarks.edited) || !embedded('[data-report-summary]').textContent.trim())
+    return 'workflow receives the generation PDF draft from tab 12';
+  embedded('[data-open-pdf]').click();
+  if (!active(pdf) || document.activeElement !== generationPDF || !visible(find('#report-return')) ||
+      !generationPDF.checked || savedBenchmarks.checked) return 'edit generation PDF from setup';
+  expandComparisons();
+  generationPDF.click();
+  if (posted().has('generation_pdf') || savedBenchmarks.checked) return 'turn off only the generation PDF';
+  generationPDF.click();
+  if (savedBenchmarks.checked) return 'turning on generation PDF must not change saved runs';
+  find('#add-benchmark').click();
+  const removeButtons = () => document.querySelectorAll('#benchmark-list [data-remove-benchmark]');
+  if (removeButtons().length !== 2) return 'add another comparison in the open workflow';
+  for (const [name, value] of Object.entries(benchmarks.initial)) {
+    input(document.querySelectorAll(`#benchmark-list [name="benchmark_${name}"]`)[1], value);
+  }
+  if (!reportMatches(posted(), true, benchmarks.edited, benchmarks.initial))
+    return 'mirror repeated benchmark fields and multiline targets in order';
+  removeButtons()[1].click();
+  find('#report-return').click();
+  if (!active(disease) || !reportMatches(posted(), true, benchmarks.edited)) return 'return PDF draft to Disease';
+  if (names(setup.get('hosts')) !== selected + ',picker-node' || setup.get('remote_dir') !== 'test runs' ||
+      setup.get('local_workers') !== 'custom' || setup.get('local_workers_custom') !== '3' ||
+      setup.get('remote_workers') !== 'custom' || setup.get('remote_workers_custom') !== '5')
+    return 'embedded machine fields before edits';
+
+  if (setup.get('out_dir') !== batch || setup.get('download_dir') !== batch ||
+      !embedded('[data-directory-summary]').textContent.includes(batch)) return 'workflow uses the Structures draft';
+  embedded('[data-open-directories]').click();
+  if (!active(structures) || !visible(output) || !pathsMatch(batch)) return 'edit in Structures';
+  if (!entry('parent')) searchOutput.click();
+  if (!await waitFor(() => entry('parent'))) return 'parent folder listing';
+  entry('parent').click();
+  if (!await waitFor(() => pathsMatch(root) && entry('dir'))) return 'open parent folder';
+  followOutput.click();
+  if (download.disabled || download.readOnly) return 'enable separate downloads';
+  const separate = 'D:/Downloads';
+  input(download, separate);
+  input(find('#output-search'), 'summary');
+  searchOutput.click();
+  if (!await waitFor(() => entry('file')?.textContent.includes('summary.txt'))) return 'search nested output files';
+  entry('file').click();
+  if (!await waitFor(() => entry('file')?.getAttribute('aria-pressed') === 'true') ||
+      !pathsMatch(batch, separate) || followOutput.checked) return 'select file and preserve separate downloads';
+  const reports = find('#directory-reports');
+  if (reports.textContent.trim() || find('#directory-history').open) return 'directory history starts closed';
+  find('#directory-history summary').click();
+  if (!await waitFor(() => reports.textContent.includes('Example <report>')) ||
+      !reports.textContent.includes('Saved sample') || reports.querySelector('report')) return 'saved directory reports';
+  // A pending listing must never overwrite a newer, manually typed destination.
+  entry('parent').click();
+  const typedPath = root + '/An example folder with a long name for a narrow panel';
+  input(output, typedPath);
+  if (!await waitFor(() => pathsMatch(typedPath, separate)) || reports.textContent.trim() ||
+      find('#directory-history').open || entry('file') || posted().get('out_dir') !== typedPath)
+    return 'typed directory preview supersedes the old listing';
+  input(output, '  ');
+  find('#directory-return').click();
+  if (embedded('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})) ||
+      !active(structures) || document.activeElement !== output) return 'blank output must return to Structures';
+  input(output, batch + '\n');
+  const enterPath = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
+  if (output.value !== batch || output.dispatchEvent(enterPath)) return 'wrap paths without accepting line breaks';
+  if (!await waitFor(() => pathsMatch(batch, separate) && entry('parent'))) return 'restore typed output directory';
+  followOutput.click();
+  if (!pathsMatch(batch) || posted().get('download_dir') !== batch) return 'relink output downloads';
+  input(download, separate);
+  if (followOutput.checked) return 'typing a separate directory unlinks downloads';
+  find('#directory-return').click();
+  const changed = posted();
+  if (!active(disease) || changed.get('out_dir') !== batch || changed.get('download_dir') !== separate ||
+      changed.has('generation_archive') || changed.has('out_file_search')) return 'live directory fields';
+
+  embedded('[data-open-power]').click();
+  const power = find('#tab-power');
+  if (tabs[13] !== power || !active(power) || !visible(find('#power-return'))) return 'Power-Ups from Disease';
+  for (const id of ['grok', 'claude', 'openai', 'nvidia', 'openrouter']) {
+    const dropdown = find('#power-model-' + id);
+    if (!visible(find('#add-' + id)) || !visible(dropdown) || dropdown.value !== id + '-1' ||
+        dropdown.options.length !== 2) return 'Power-Ups controls for ' + id;
+  }
+  const slots = () => [...document.querySelectorAll('#provider-openrouter .key-row')];
+  if (slots().length !== 1 || !slots()[0].textContent.includes('*****')) return 'masked saved key';
+  const defaultModel = find('#power-model-openrouter');
+  defaultModel.value = 'openrouter-2';
+  defaultModel.dispatchEvent(new Event('change', {bubbles: true}));
+  if (find('#model-openrouter').value !== defaultModel.value) return 'shared model default';
+  find('#save-power-models').click();
+  if (!await waitFor(() => !find('#save-power-models').disabled && find('#power-model-status').textContent))
+    return 'save defaults from Power-Ups';
+  const editor = find('#key-dialog');
+  const password = find('#key-value');
+  const keyModel = find('#key-model');
+  find('#add-openrouter').click();
+  if (!editor.open || password.type !== 'password' || password.value || keyModel.value !== 'openrouter-2')
+    return 'new key follows the selected default';
+  input(password, 'smoke-test-value');
+  find('#save-key').click();
+  if (!await waitFor(() => !editor.open && slots().length === 2) || password.value ||
+      !slots()[1].textContent.includes('*****') || document.body.innerHTML.includes('smoke-test-value'))
+    return 'add a second key and clear its secret';
+  slots()[1].querySelector('button').click();
+  if (!editor.open || password.value || password.required || keyModel.value !== 'openrouter-2')
+    return 'edit saved key without exposing it';
+  choose(keyModel, '');
+  find('#save-key').click();
+  if (!await waitFor(() => !editor.open && slots()[1]?.textContent.includes('Any model')) ||
+      find('#power-model-openrouter').value !== 'openrouter-2') return 'key assignment preserves the default';
+  slots()[1].querySelector('button').click();
+  find('#remove-key').click();
+  if (!await waitFor(() => !editor.open && slots().length === 1) || !slots()[0].textContent.includes('OpenRouter 1'))
+    return 'remove only the edited key';
+  find('#power-return').click();
+  if (!active(disease) || !visible(frame) || [...posted()].some(([name, value]) =>
+      name.endsWith('_key') || value === '*****' || value === 'smoke-test-value')) return 'keys stay out of the workflow form';
+
+  embedded('[data-machine-settings] button').click();
+  if (!active(machines) || settings.where.disabled) return 'edit in Machines';
+  setMachine(settings.remote_workers, '4');
+  if (visible(settings.remote_workers_custom) || posted().get('remote_workers') !== '4') return 'live worker limit';
+  input(settings.local_workers_custom, '0');
+  find('#machine-return').click();
+  const submit = new Event('submit', {bubbles: true, cancelable: true});
+  if (embedded('form').dispatchEvent(submit) || !active(machines) || document.activeElement !== settings.local_workers_custom)
+    return 'invalid custom worker limit must return to Machines before submitting';
+  input(settings.local_workers_custom, '3');
+  find('#machine-return').click();
+
+  // Move the live setup both ways. Reloading the iframe would discard the form and its draft.
+  const draft = embedded('form');
+  draft.addEventListener('submit', interceptSearch, true);
+  input(draft.elements.disease, 'Example draft');
+  input(draft.elements.catalog, 'catalog.json');
+  embedded('[data-open-model]').click();
+  if (!active(model) || sitesDraft.value !== 'Draft text' || checkpointDraft.value !== 'Before opening' ||
+      find('#model-openrouter').value !== 'openrouter-2') return 'Model draft survives provider changes';
+  input(checkpointDraft, 'Draft checkpoint');
+  modelReturn.click();
+  find('#workflow-edits').click();
+  if (!visible(sitesDraft) || sitesDraft.value !== 'Draft text') return 'Manual Edits survives provider changes';
+  input(sitesDraft, '');
+  editsReturn.click();
+  if (!workflowIn(disease) || embedded('form') !== draft || posted().get('hotspots') !== '')
+    return 'Model returns to the same Disease form with the cleared draft';
+  embedded('[data-open-longevity]').click();
+  if (!await waitFor(() => workflowIn(longevity) && visible(longevityStart) && !longevityStart.disabled) ||
+      embedded('form') !== draft || visible(draft.elements.disease) || visible(draft.elements.catalog) ||
+      posted().get('modified_ckpt') !== 'Draft checkpoint' || submissions.length)
+    return 'switch to Longevity without submitting or replacing the Disease draft';
+  for (const [control, tab, back] of [
+    ['workflow-machines', machines, 'machine-return'],
+    ['workflow-directories', structures, 'directory-return'],
+    ['workflow-power', power, 'power-return'],
+    ['workflow-pdf', pdf, 'report-return'],
+    ['workflow-model', model, 'model-return'],
+    ['workflow-edits', edits, 'edits-return'],
+  ]) {
+    find('#' + control).click();
+    if (!active(tab) || !visible(find('#' + back))) return 'open ' + control + ' from Longevity';
+    if (tab === model && (checkpointDraft.value !== 'Draft checkpoint' || !setupFields.every(editable)))
+      return 'preserve Model draft across workflow tabs';
+    if (tab === pdf) {
+      if (!generationPDF.checked || !benchmarkMatches(benchmarks.edited) ||
+          !reportMatches(posted(), true, benchmarks.edited)) return 'preserve PDF settings in Longevity';
+      generationPDF.click();
+      if (posted().has('generation_pdf')) return 'edit generation PDF from Longevity';
+      generationPDF.click();
+    }
+    find('#' + back).click();
+    if (!workflowIn(longevity) || embedded('form') !== draft) return 'return to Longevity from ' + control;
+  }
+  find('#longevity-switch-disease').click();
+  if (!await waitFor(() => workflowIn(disease)) || embedded('form') !== draft || !visible(draft.elements.disease) ||
+      posted().get('disease') !== 'Example draft' || posted().get('catalog') !== 'catalog.json' ||
+      posted().get('modified_ckpt') !== 'Draft checkpoint' || submissions.length)
+    return 'return from Longevity restores the same Disease draft';
+  draft.removeEventListener('submit', interceptSearch, true);
+  frame.contentWindow.location.replace('/workflow/live/step/1');
+  if (!await waitFor(() => embedded('[data-machine-settings="workers"]') && settings.where.disabled))
+    return 'review locks generation machines';
+  if (!output.matches(':disabled') || !download.matches(':disabled') || !followOutput.matches(':disabled') ||
+      posted().has('out_dir') || posted().has('download_dir')) return 'review locks setup directories';
+  embedded('[data-open-model]').click();
+  if (!active(model) || setupFields.some(editable) || !visible(reviewModel) || !editable(reviewModel) ||
+      reviewModel.value !== 'modified') return 'review locks setup fields and enables only the Model choice';
+  pickModelOption(reviewModel, 'original');
+  const reviewFields = posted();
+  if (reviewFields.get('generate_with') !== 'original' || ['binder_kind', 'modified_ckpt', 'hotspots'].some(name =>
+      reviewFields.has(name))) return 'review shares only the Model choice';
+  modelReturn.click();
+  if (!workflowIn(disease) || posted().get('generate_with') !== 'original') return 'Model return to review';
+  const reviewEdits = async owner => {
+    const page = frame.contentDocument;
+    const review = embedded('[data-hotspot-preview]');
+    const editor = review?.querySelector('details');
+    if (!review?.hidden || !editor || !visible(embedded('[data-open-edits]'))) return 'review handoff missing';
+    embedded('[data-open-edits]').click();
+    if (!active(edits) || !find('#hotspot-review').contains(frame) || !visible(frame) ||
+        !await waitFor(() => visible(review) && !visible(embedded('.page-actions-top'))) ||
+        find('#pick-enable').checked || editable(sitesDraft)) return 'show just the live review in tab 06';
+    const submit = new Event('submit', {bubbles: true, cancelable: true});
+    if (embedded('form').dispatchEvent(submit)) return 'Manual Edits allows accidental submission';
+    editor.open = true;
+    find('#highlight-mode').click();
+    if (!visible(find('#mark-pick')) || !review.hidden || !find('#workflow-steps').contains(frame))
+      return 'separate local highlight controls';
+    find('#hotspot-mode').click();
+    if (!visible(review) || !editor.open || frame.contentDocument !== page || find('#pick-enable').checked)
+      return 'review state lost switching views';
+    editsReturn.click();
+    if (!workflowIn(owner) || frame.contentDocument !== page || !editor.open || !review.hidden ||
+        !visible(embedded('.page-actions-top'))) return 'restore the same review to its workflow';
+    return '';
+  };
+  const diseaseEditIssue = await reviewEdits(disease);
+  if (diseaseEditIssue) return diseaseEditIssue;
+  embedded('[data-open-pdf]').click();
+  if (!active(pdf) || !generationPDF.checked || !benchmarkMatches(benchmarks.edited)) return 'edit PDF at review';
+  expandComparisons();
+  removeBenchmark();
+  if (!reportMatches(posted(), true)) return 'review can request a PDF without comparisons';
+  find('#report-return').click();
+  if (!active(disease) || !visible(frame)) return 'return to review after editing PDF';
+  embedded('[data-machine-settings] button').click();
+  if (!active(machines) || !settings.hosts.matches(':disabled') || !settings.remote_dir.matches(':disabled') ||
+      settings.local_workers_custom.disabled) return 'review allows only worker changes';
+  input(settings.local_workers_custom, '7');
+  const review = posted();
+  if (review.get('local_workers_custom') !== '7' || review.get('remote_workers') !== '4' ||
+      ['where', 'hosts', 'remote_dir'].some(name => review.has(name))) return 'worker-only review fields';
+  find('#machine-return').click();
+  find('#workflow-close').click();
+  if (!await waitFor(() => frame.hidden && !settings.where.disabled && !settings.hosts.matches(':disabled')))
+    return 'closing the workflow unlocks Machines';
+  if (output.matches(':disabled') || download.matches(':disabled') || followOutput.matches(':disabled'))
+    return 'closing the workflow unlocks directories';
+  if (!setupFields.every(editable) || sitesDraft.value || checkpointDraft.value || binderKind.value !== 'protein')
+    return 'closing the workflow resets and unlocks Model and Manual Edits';
+  if (!await waitFor(() => !generationPDF.checked && benchmarkMatches(benchmarks.initial)) || savedBenchmarks.checked)
+    return 'closing a workflow resets only the generation PDF draft';
+  savedBenchmarks.click();
+
+  // Opening tab 10 alone is navigation. Search must be a separate, explicit action.
+  find('#workflow-longevity').click();
+  if (tabs[9] !== longevity || !active(longevity) || !visible(longevityOpen) || !frame.hidden ||
+      (visible(longevityStart) && !longevityStart.disabled)) return 'Longevity shortcut must not start a session';
+  longevityOpen.click();
+  if (!await waitFor(() => workflowIn(longevity) && embedded('[data-open-longevity]') &&
+      visible(longevityStart) && !longevityStart.disabled) || visible(embedded('[name="disease"]')))
+    return 'open setup directly in Longevity';
+  const direct = embedded('form');
+  if (!reportMatches(posted(), false, benchmarks.initial)) return 'new Longevity session starts with a fresh report';
+  direct.addEventListener('submit', interceptSearch, true);
+  const attach = (name, picker, filename) => {
+    const field = direct.querySelector('input[type="file"][name="' + name + '"]');
+    field.addEventListener('click', event => {
+      event.preventDefault();
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['sample'], filename));
+      field.files = transfer.files;
+      field.dispatchEvent(new Event('change', {bubbles: true}));
+    }, {once: true});
+    find(picker).click();
+    return find('#longevity-attachments').textContent.includes(filename);
+  };
+  if (!attach('target_structure', '#longevity-add-structures', 'example.cif')) return 'Longevity structure upload';
+  find('#longevity-attachments button').click();
+  if (find('#longevity-attachments').textContent || direct.elements.target_structure.files.length)
+    return 'clear Longevity upload';
+  if (!attach('structures_csv', '#longevity-add-csv', 'list.csv')) return 'Longevity ID CSV';
+  find('#workflow-model').click();
+  if (!active(model) || !editable(checkpointDraft)) return 'edit Model from a direct Longevity session';
+  input(checkpointDraft, 'Direct draft');
+  modelReturn.click();
+  if (!workflowIn(longevity) || embedded('form') !== direct) return 'Model preserves Longevity form and upload';
+  find('#workflow-edits').click();
+  if (!active(edits) || !visible(sitesDraft) || !editable(sitesDraft)) return 'Manual Edits from direct Longevity';
+  input(sitesDraft, 'Second draft');
+  editsReturn.click();
+  longevityStart.click();
+  if (!await waitFor(() => submissions.length) || submissions.length !== 1) return 'one Longevity Search submission';
+  const submission = submissions[0];
+  if (submission.name !== '__action' || submission.value !== 'longevity-search' || !submission.bypass ||
+      submission.fields.get('__action') !== 'longevity-search' || submission.fields.get('modified_ckpt') !== 'Direct draft' ||
+      submission.fields.get('hotspots') !== 'Second draft' ||
+      submission.fields.has('disease') || submission.fields.has('catalog') || submission.fields.get('structures_csv')?.name !== 'list.csv' ||
+      submission.fields.get('out_dir') !== batch || submission.fields.get('download_dir') !== separate ||
+      submission.fields.get('local_workers_custom') !== '7' || submission.fields.get('remote_workers') !== '4')
+    return 'Longevity Search preserves the shared setup and bypasses the required disease field';
+
+  frame.contentWindow.location.replace('/workflow/live/step/2');
+  const reviews = key => find(`#longevity-evidence [data-longevity-reviews="${key}"]`);
+  if (!await waitFor(() => find('#longevity-evidence [data-longevity-question]')) ||
+      !workflowIn(longevity) || !find('#longevity-evidence #longevity-papers')?.textContent.includes('Sample paper') ||
+      !visible(reviews('first')) || visible(reviews('second'))) return 'import Longevity reviews and papers from the frame';
+  const longevityEditIssue = await reviewEdits(longevity);
+  if (longevityEditIssue) return longevityEditIssue;
+  choose(find('#longevity-evidence [data-longevity-question]'), 'second');
+  if (visible(reviews('first')) || !visible(reviews('second'))) return 'change Longevity review question';
+  reviews('second').querySelector('a').click();
+  if (!find('#longevity-papers').open || location.hash !== '#longevity' ||
+      document.activeElement !== find('#longevity-study-1')) return 'open study without changing the active tab';
+  frame.contentWindow.location.replace('/workflow/live/step/retry');
+  if (!await waitFor(() => embedded('[data-longevity-retry]') && !longevityStart.hidden) ||
+      !find('#workflow-status').textContent.includes('Check your files.') || !posted().has('longevity_search') ||
+      !find('#longevity-evidence').hidden) return 'Longevity retry shows its notice and clears old reviews';
+  find('#longevity-switch-disease').click();
+  if (!workflowIn(disease) || posted().has('longevity_search') || !visible(embedded('[name="disease"]')))
+    return 'Disease must not submit a previous Longevity retry';
+  embedded('[data-open-longevity]').click();
+  if (!workflowIn(longevity)) return 'return to Longevity after a retry';
+  frame.contentWindow.location.replace('/workflow/live/step/original');
+  if (!await waitFor(() => embedded('[data-binder-settings="review"]') && !find('#model-review').hidden &&
+      reviewModel.matches(':disabled')))
+    return 'lock model choice when only the original is available';
+  embedded('[data-open-model]').click();
+  if (!active(model) || !visible(reviewModel) || reviewModel.value !== 'original' ||
+      !reviewModel.querySelector('[value="modified"]').disabled || posted().get('generate_with') !== 'original')
+    return 'show the original model and clear the previous choice';
+  modelReturn.click();
+  if (!workflowIn(longevity)) return 'return from Model to Longevity review';
+  frame.contentWindow.location.replace('/workflow/live/step/finished');
+  if (!await waitFor(() => find('#generation-downloads a'))) return 'completed generation download';
+  find('#workflow-pdf').click();
+  const reportsForRun = document.querySelectorAll('#generation-downloads a');
+  if (!active(pdf) || reportsForRun.length !== 1 || reportsForRun[0].download !== 'sample.pdf' ||
+      !visible(reportsForRun[0]) || !generationPDF.matches(':disabled')) return 'offer only the completed PDF in tab 12';
+  find('#report-return').click();
+  if (!workflowIn(longevity)) return 'return to completed workflow';
+  find('#workflow-close').click();
+  if (!await waitFor(() => frame.hidden && !settings.where.disabled && visible(longevityOpen)))
+    return 'close the shared workflow from Longevity';
+  if (sitesDraft.value || !editable(sitesDraft)) return 'discard the closed session’s Manual Edits draft';
+  if (!find('#longevity-evidence').hidden || find('#longevity-evidence').childElementCount)
+    return 'clear previous Longevity results on close';
+  if (find('#generation-downloads a')) return 'drop expired workflow downloads on close';
+  if (!find('#workflow-dynamics').hidden || find('#dynamic-live iframe')) return 'drop closed Dynamic Viewer panels';
+
   selectWindow(home);
   filterPage('all');
   input(search, 'Run selected');
@@ -691,7 +2025,13 @@ async function checkPage(reload, width, selectWindow) {
     if (shortcut.dataset.jump && !document.getElementById(shortcut.dataset.tool)
         .contains(document.getElementById(shortcut.dataset.jump))) return 'missing jump destination';
   }
+  find('#option-list [data-tool="edits"][data-jump="target-hotspots"]').click();
+  if (!active(home) || !visible(sitesDraft) || document.activeElement !== sitesDraft ||
+      find('#pick-enable').checked) return 'open Manual Edits from Home without changing the viewer';
+  find('#home-back').click();
   find('#option-list [data-tool="machines"][data-jump="machine-explorer-title"]').click();
+  if (find('#machine-settings').elements !== settings || settings.local_workers_custom.value !== '7' ||
+      names(settings.hosts.value) !== selected + ',picker-node') return 'Home shares the Machines draft';
   const folder = find('#machine-folder');
   if (!active(home) || !visible(find('#machine-explorer-title')) || !folder.webkitdirectory) return 'local explorer';
   const files = ['Folder/sub/first.txt', 'Folder/second.txt', 'Folder/memo.md'].map(path => {

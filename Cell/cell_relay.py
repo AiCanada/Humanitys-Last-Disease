@@ -503,7 +503,7 @@ def panel_shaped(data: object) -> bool:
 
 
 def is_panel(port: int) -> bool:
-    """True when ``127.0.0.1:port`` answers ``/progress`` as an open panel does."""
+    """True for an open, standalone panel suitable for automatic discovery."""
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1.5)
     try:
         connection.request("GET", "/progress")
@@ -518,6 +518,10 @@ def is_panel(port: int) -> bool:
     # ``stand_in`` marks the test suite's own panel, which a relay in service must
     # never adopt when the tests happen to run on the same computer.
     if not panel_shaped(data) or data.get("closed") is not False or data.get("stand_in"):
+        return False
+    # The Game UI supplies some controls outside the panel. A phone that
+    # finds only the embedded service would be missing those controls.
+    if data.get("embedded"):
         return False
     step = data.get("step")
     return isinstance(step, int) and not isinstance(step, bool)
@@ -662,6 +666,11 @@ class Panel:
             if found:
                 # Something else is listening there now. Look for the panel again.
                 self._forget(port)
+            return Look("gone")
+        if data.get("embedded") and self._fixed is None and self._program.panel_port() != port:
+            # An earlier discovery may have remembered a port since reused
+            # by the Game UI. Keep explicitly chosen and managed ports.
+            self._forget(port)
             return Look("gone")
         with self._lock:
             self._silent.pop(port, None)

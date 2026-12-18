@@ -47,7 +47,8 @@
     start.hidden = Boolean(active);
     cancel.hidden = !active;
     const locked = loading || !available || !viewer || Boolean(active);
-    start.disabled = duration.disabled = cycles.disabled = locked;
+    start.disabled = locked || !viewer.canRecord;
+    duration.disabled = cycles.disabled = locked;
     custom.hidden = duration.value !== "custom";
     customSeconds.disabled = locked || custom.hidden;
     loop.disabled = locked && !clipURL;
@@ -71,7 +72,7 @@
   }
 
   async function record() {
-    if (loading || !available || !viewer || active) return;
+    if (loading || !available || !viewer?.canRecord || active) return;
     const seconds = clipSeconds();
     if (seconds === null) {
       message("Enter a whole number of seconds from 1 to 30.", true);
@@ -118,6 +119,9 @@
       });
       encoder.configure(config);
       const count = Math.round(seconds * fps);
+      // At 24 fps every allowed cycle count divides a whole second evenly.
+      const perCycle = count / repeats;
+      const frames = viewer.frameCount;
       // Give every rendered pose a frame, even when rendering is slower than playback.
       // Fixed presentation times keep the chosen duration independent of GPU throughput.
       for (let i = 0; i < count; i++) {
@@ -125,10 +129,13 @@
           await new Promise(requestAnimationFrame);
           if (active !== job) return;
         } while (encoder.encodeQueueSize > 5);
-        // Keep the total duration fixed. Each cycle starts at zero and
-        // excludes its endpoint so a looping preview has no duplicate frame.
-        const phase = ((i * repeats) % count) / count;
-        viewer.turn(i ? 360 * repeats / count : 0, phase);
+        // Downsampling still shows both selected endpoints. Longer clips hold
+        // saved frames for equal intervals without inventing intermediate poses.
+        const sample = i % perCycle;
+        const offset = frames > perCycle
+          ? Math.round(sample * (frames - 1) / (perCycle - 1))
+          : Math.floor(sample * frames / perCycle);
+        viewer.turn(i ? 360 * repeats / count : 0, offset);
         const source = viewer.canvas;
         if (!source.width || !source.height) throw new Error("Viewer canvas unavailable");
         const scale = size / Math.max(source.width, source.height);
@@ -163,7 +170,7 @@
   cancel.addEventListener("click", stop);
   duration.addEventListener("change", controls);
   cycles.addEventListener("change", showSampling);
-  control("mode").addEventListener("change", showSampling);
+  control("mode").addEventListener("change", controls);
   customSeconds.addEventListener("input", showSampling);
   loop.addEventListener("change", () => { preview.loop = loop.checked; });
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
@@ -181,6 +188,7 @@
   }
   void checkSupport();
   window.gameMovie = {
+    refresh: controls,
     setLoading(value) {
       loading = value;
       controls();

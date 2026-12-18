@@ -24,8 +24,8 @@ that chain. It then prints ``rfd4-generate`` commands. ``--run`` starts those
 commands in parallel on this machine and on every named remote machine. Without
 ``--run``, generation is not started.
 
-Starting ``human`` with no arguments, or passing ``--ui``, opens a browser
-panel. Dropdowns and tick boxes set every option. Flags without ``--ui`` skip it.
+Starting ``human`` with no arguments or passing ``--ui`` opens the Game UI.
+Direct validation opens its results page. Other commands keep their terminal behavior.
 """
 
 from __future__ import annotations
@@ -182,6 +182,7 @@ from rfproteina.disease.ui import (
     BINDER_KINDS,
     MAX_PANEL_PASSES,
     RECORDS_ACTION,
+    DesktopClosedError,
     Exchange,
     OptionPanel,
     RestartFreshError,
@@ -907,7 +908,14 @@ def main(
         )
         print(f"Run log: {written}", file=sys.stderr if machine_readable else sys.stdout)
     log().info("human started")
-    panel = OptionPanel(exchange, opener=_keep_panel_in_place if embed else None)
+    # Console entry points own their Game UI window. Explicit library calls,
+    # injected transports and the Game UI's own panel child keep their client.
+    desktop = None
+    if argv is None and exchange is None and not embed:
+        from rfproteina.disease.game_desktop import desktop_for_command
+
+        desktop = desktop_for_command(supplied)
+    panel = OptionPanel(exchange, opener=_keep_panel_in_place if embed else None, embedded=embed, desktop=desktop)
     # Going back restarts the run, and the structure lookup is nearly all of what a
     # restart costs. The records it read outlive the restart, so Back no longer pays
     # for them twice. It is held here and not in a module global, so one run cannot
@@ -952,7 +960,12 @@ def main(
                 panel.prepare_fresh_start()
                 continue
             if panel.browser_open():
-                choice = panel.finish_choice()
+                try:
+                    choice = panel.finish_choice()
+                except DesktopClosedError:
+                    # The enclosing window's Close has the same outcome as
+                    # the results form's Close, including a failed exit code.
+                    choice = "close"
                 if choice == "start":
                     log().info("panel returned to the start page")
                     panel.prepare_saved_start()
@@ -966,6 +979,9 @@ def main(
             return code
         _fail(f"The panel went back {MAX_PANEL_PASSES} times without finishing.")
         return 2
+    except DesktopClosedError:
+        log().info("Game UI closed the waiting form")
+        return 0
     except KeyboardInterrupt:
         log().warning("human was interrupted")
         print("Stopped.", file=sys.stderr)
@@ -980,6 +996,8 @@ def main(
         return 2
     finally:
         panel.close()
+        if desktop is not None:
+            desktop.close()
         stop_log()
 
 
