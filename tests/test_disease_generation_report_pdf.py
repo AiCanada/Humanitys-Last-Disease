@@ -67,6 +67,60 @@ def _content_destinations(pdf, page):
     return [pdf.get_page_number(link["/Dest"][0].get_object()) for link in _content_links(page)]
 
 
+@pytest.mark.parametrize("review_layout", [True, False])
+def test_quebec_french_keeps_saved_text_and_navigation_and_does_not_leak(review_layout):
+    reader = pytest.importorskip("pypdf").PdfReader
+    original = sample_report()
+    records = (
+        ScreenReading("Sample 1", "Method A", "recorded", ("value = 35",)),
+        ScreenReading("Sample 2", "Method B", "untested", ("ID = Example",)),
+    )
+    first = replace(original.runs[0], readings=records, hotspot_conditioned=False)
+    report = replace(original, disease="Étude du Québec", runs=(first, original.runs[1]))
+    reference = replace(DEFAULT_BENCHMARKS[0], name="Custom reference", method="Method B")
+    references = (*DEFAULT_BENCHMARKS, reference)
+    contents = render_generation_report_pdf(report, references, review_layout=review_layout, language="fr-CA")
+    pdf = reader(BytesIO(contents))
+    assert pdf.trailer["/Root"]["/Lang"] == "fr-CA"
+    assert pdf.metadata.title == "Étude du Québec - Rapport de génération de liants"
+    assert pdf.outline[0].title == "Génération et résultats par cible"
+    assert pdf.get_destination_page_number(pdf.outline[-1]) == len(pdf.pages) - 1
+    if review_layout:
+        assert len(pdf.pages) - 1 in _content_destinations(pdf, pdf.pages[0])
+    text = " ".join(" ".join(page.extract_text().split()) for page in pdf.pages)
+    for expected in (
+        "Échantillon 1",
+        "Enregistré",
+        "Non testé",
+        "Valeur = 35",
+        "17,6 %",
+        "Method A",
+        "Custom reference",
+        "Method B",
+        "The run ended before screening.",
+        "Réussites selon deux prédicteurs sur trois",
+    ):
+        assert expected in text
+    assert "Two-of-three predictor passes" not in text
+    assert "Recorded" not in text
+    assert first.readings == records
+    english = " ".join(_pages(report, references, review_layout=review_layout))
+    assert "Recorded" in english and "17.6%" in english and "Échantillon" not in english
+
+
+def test_pdf_locale_is_scoped_even_after_an_invalid_request():
+    from rfproteina.disease.generation_report_locale import french, report_language
+
+    with report_language("fr-CA"):
+        with pytest.raises(ValueError, match="Unsupported report language"):
+            render_generation_report_pdf(sample_report(), (), language="invalid")
+        assert french()
+        with report_language("en"):
+            assert not french()
+        assert french()
+    assert not french()
+
+
 def test_report_paragraph_reuses_only_a_valid_layout_at_the_same_width():
     from rfproteina.disease.generation_report_pdf import _text
 
@@ -113,6 +167,34 @@ def test_cached_report_layout_matches_fresh_line_breaks_byte_for_byte(monkeypatc
     actual = render_generation_report_pdf(report, (), review_layout=review_layout)
     monkeypatch.setattr(renderer, "_ReportParagraph", Paragraph)
     assert actual == render_generation_report_pdf(report, (), review_layout=review_layout)
+
+
+@pytest.mark.parametrize(("language", "review"), [("fr-CA", True), ("en", False)])
+def test_repeated_cells_and_fixed_width_rows_match_automatic_layout(monkeypatch, language, review):
+    from reportlab import rl_config
+
+    from rfproteina.disease import generation_report_pdf as renderer
+
+    monkeypatch.setattr(rl_config, "invariant", 1)
+    original = sample_report()
+    short = ("note = Repeated & <literal> Québec", "value = 3.1400")
+    long = ("note = " + "A long line " * 120,)
+    readings = tuple(ScreenReading(f"Sample {i}", "Example", "recorded", long if i == 31 else short) for i in range(65))
+    run = replace(original.runs[0], readings=readings)
+    report = replace(original, runs=(run, run))
+    options = {"review_layout": review, "language": language}
+    actual = render_generation_report_pdf(report, (), **options)
+
+    # Force ordinary ReportLab sizing and fresh cells, keeping pagination, links and text identical.
+    table = renderer._RecordTable
+
+    def automatic_table(*args, **kwargs):
+        kwargs.pop("rowHeights")
+        return table(*args, **kwargs)
+
+    monkeypatch.setattr(renderer, "_RecordTable", automatic_table)
+    monkeypatch.setattr(renderer, "lru_cache", lambda **kwargs: lambda function: function)
+    assert actual == render_generation_report_pdf(report, (), **options)
 
 
 @pytest.mark.parametrize("review_layout", [False, True])

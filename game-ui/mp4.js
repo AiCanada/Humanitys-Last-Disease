@@ -7,10 +7,14 @@
     return data.buffer;
   }
 
+  // Keep the header as byte ranges until its size is known. All text in
+  // these boxes is fixed ASCII, so each character occupies one byte.
+  const sizeOf = parts => parts.reduce((size, part) => size + (part.byteLength ?? part.length), 0);
   function box(type, ...parts) {
-    const payload = new Blob(parts);
-    if (payload.size + 8 > 0xffffffff) throw new Error("Video exceeds the MP4 size limit.");
-    return new Blob([words(payload.size + 8), type, payload]);
+    const payload = parts.flat();
+    const size = sizeOf(payload) + 8;
+    if (size > 0xffffffff) throw new Error("Video exceeds the MP4 size limit.");
+    return [words(size), type, ...payload];
   }
 
   // All full boxes below use version zero. Flags occupy the lower 24 bits.
@@ -46,22 +50,20 @@
       new Uint8Array([0, 1]), new Uint8Array(32), words(0x0018ffff), box("avcC", description));
 
     const fileType = box("ftyp", "isom", words(512), "isomiso2avc1mp41");
-    const tables = [
+    const offset = new DataView(words(0));
+    const samples = box("stbl",
       full("stsd", 0, words(1), avc),
       full("stts", 0, words(1, count, 1)),
       full("stss", 0, words(keys.length, ...keys)),
       full("stsc", 0, words(1, 1, count, 1)),
       full("stsz", 0, words(0, count), sizes),
-    ];
-    function metadata(offset) {
-      const samples = box("stbl", ...tables, full("stco", 0, words(1, offset)));
-      const info = box("minf", full("vmhd", 1, words(0, 0)), data, samples);
-      return box("moov", movie, box("trak", track, box("mdia", media, handler, info)));
-    }
+      full("stco", 0, words(1), offset));
+    const info = box("minf", full("vmhd", 1, words(0, 0)), data, samples);
+    const header = [...fileType, ...box("moov", movie, box("trak", track, box("mdia", media, handler, info)))];
 
     // Put metadata first for streaming playback. The single media chunk
     // starts after both header boxes and the eight-byte mdat header.
-    const offset = fileType.size + metadata(0).size + 8;
-    return new Blob([fileType, metadata(offset), box("mdat", ...frames)], { type: "video/mp4" });
+    offset.setUint32(0, sizeOf(header) + 8);
+    return new Blob([...header, ...box("mdat", frames)], { type: "video/mp4" });
   };
 })();

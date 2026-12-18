@@ -47,17 +47,7 @@ if (-not $NoUi -and -not $LegacyUi -and [string]::IsNullOrWhiteSpace($Arguments)
 
 $repoRoot = Split-Path -Parent $here
 
-function Get-WslPath([string]$WindowsPath) {
-    # The same conversion Cell\cell_relay.py's default_repo does, so both agree
-    # about how this checkout is named inside WSL.
-    $full = [System.IO.Path]::GetFullPath($WindowsPath)
-    $drive = [System.IO.Path]::GetPathRoot($full)
-    if ($drive -match '^([A-Za-z]):\\$') {
-        $rest = $full.Substring(3) -replace '\\', '/'
-        return "/mnt/" + $Matches[1].ToLower() + "/" + $rest
-    }
-    return $full -replace '\\', '/'
-}
+. (Join-Path $here "HumanDesktop.ps1")
 
 $wsl = Join-Path $env:SystemRoot "System32\wsl.exe"
 if (-not (Test-Path $wsl)) {
@@ -67,7 +57,7 @@ if (-not (Test-Path $wsl)) {
 $distroArgs = @()
 if ($Distro) { $distroArgs = @("-d", $Distro) }
 
-$repoInWsl = Get-WslPath $repoRoot
+$repoInWsl = Get-HumanWslPath $repoRoot
 $program = ".venv/bin/human"
 
 # Checked before launching, because a missing environment otherwise shows up as

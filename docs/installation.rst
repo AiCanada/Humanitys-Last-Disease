@@ -1,7 +1,7 @@
 Installation
 ============
 
-**Recommended: clone the repository and run ``make setup``**, as shown below.
+**For a full Linux installation, clone the repository and run ``make setup``**, as shown below.
 This installs the environment, downloads the configured released model weights, and configures
 ``DATA_PATH``. See the :doc:`quickstart` to generate your first design.
 
@@ -10,14 +10,24 @@ This installs the environment, downloads the configured released model weights, 
 Quick install on Windows
 ------------------------
 
-For the ``human`` panel on a Windows computer, one command does the whole thing:
-WSL, an Ubuntu distribution, the system packages, the environment, and a desktop
-icon. From a PowerShell window in the checkout::
+Extract the complete project into the folder where you plan to keep it.
+Double-click **Install of Humanity's Last Disease.cmd** in that folder.
+The launcher uses the existing ``scripts\Install-Human.ps1`` installer to check
+WSL and Ubuntu, install the system packages and program environment, and add
+**Human** shortcuts to the desktop and Start menu. Allow several GB for downloads.
 
-    powershell -ExecutionPolicy Bypass -File .\scripts\Install-Human.ps1
+If Windows needs administrator approval or a restart, follow the instructions
+in the setup window, finish Ubuntu's first-time setup and run the file again.
+Keep the project in that folder so the shortcuts can find the Game UI.
 
-It is safe to run again, and each step checks before acting, so a second run
-after a restart carries on where the first stopped. Useful options:
+To preview the installation without making changes, open PowerShell in the
+project folder and run the following command.
+
+.. code-block:: powershell
+
+    & ".\Install of Humanity's Last Disease.cmd" -WhatIf
+
+The launcher accepts the same options as ``scripts\Install-Human.ps1``.
 
 ``-SkipWeights``
     Install the environment without the model weights. The panel runs and the
@@ -26,27 +36,177 @@ after a restart carries on where the first stopped. Useful options:
     Skip the optional AlphaFold 2 / AlphaFold 3 search environments.
 ``-Distro <name>``
     Use a distribution other than ``Ubuntu``.
+``-SkipShortcut``
+    Leave the desktop and Start menu unchanged.
 ``-Repository <url>``
     Clone the program first, for a computer with no checkout yet.
 ``-WhatIf``
     Print what each step would do and change nothing.
 
-Installing WSL itself needs administrator rights and usually a restart. The
-script detects that case and tells you the one command to run rather than
-half-finishing; after the restart, run it again.
+After setup, **Human** opens the Game UI in your browser. You can also add or
+remove the shortcut separately.
 
-Afterwards, **Human** on your desktop starts the program and the panel opens in
-your browser. The shortcut alone can be added or removed at any time::
+.. code-block:: powershell
 
     powershell -ExecutionPolicy Bypass -File .\scripts\Install-HumanShortcut.ps1
     powershell -ExecutionPolicy Bypass -File .\scripts\Install-HumanShortcut.ps1 -Remove
 
-On Linux, the same install is ``bash scripts/install_human.sh``, which adds the
-system packages and then hands over to ``setup.sh``. To reach the panel from a
-phone instead, see ``Cell/README.md``.
+.. _linux-quick-install:
 
-Prerequisites
--------------
+Quick install on Linux
+----------------------
+
+Open a terminal in the extracted project folder. To preview the package
+checks and setup without changing the system, run the following command.
+
+.. code-block:: bash
+
+    bash "Install of Humanity's Last Disease.sh" --dry-run
+
+To install, run the launcher without the preview flag.
+
+.. code-block:: bash
+
+    bash "Install of Humanity's Last Disease.sh"
+
+The launcher calls ``scripts/install_human.sh``, which checks system packages
+and hands off to ``setup.sh``. On Debian and Ubuntu it uses ``apt-get`` for
+missing packages and may ask for your password. On other distributions,
+install equivalent prerequisites with your package manager first.
+Use ``--help`` to see the available options. The installer prints the launch
+command when it finishes.
+
+To reach the panel from a phone, see ``Cell/README.md``.
+
+Updating Windows and Linux installations
+----------------------------------------
+
+Use the installer in an existing checkout. Close any running Game UI or
+terminal sessions before switching environments. Run one command at a time.
+
+On Windows, open PowerShell in the project folder. The same switches work
+with ``scripts\Install-Human.ps1``. Use ``-Distro`` if you installed the app in
+a WSL distribution other than Ubuntu.
+
+.. code-block:: powershell
+
+    & ".\Install of Humanity's Last Disease.cmd" -Check
+    & ".\Install of Humanity's Last Disease.cmd" -Upgrade -WhatIf
+    & ".\Install of Humanity's Last Disease.cmd" -Upgrade
+
+On Linux, use the matching commands in a terminal.
+
+.. code-block:: bash
+
+    bash "Install of Humanity's Last Disease.sh" --check
+    bash "Install of Humanity's Last Disease.sh" --upgrade --dry-run
+    bash "Install of Humanity's Last Disease.sh" --upgrade
+
+The check verifies the Python environment, package compatibility, interface
+files, translations and local server startup offline. The preview shows
+which folder the installer would use. To select another existing checkout,
+pass its Linux path with ``-Target`` on Windows or ``--target`` on Linux.
+
+An upgrade copies the existing environment, including optional packages,
+and updates the project's packages in that copy. The installer switches
+only after the new copy passes its checks. Your existing shortcuts keep
+using ``.venv``. On the first successful switch, this becomes a local link
+and the original environment moves to ``.human-linux/original/venv``.
+Keep ``.human-linux`` with the project. The installer keeps the original
+and rotates up to three additional environment folders, each potentially
+several GB. It needs a filesystem that supports Linux symbolic links and
+file locking.
+
+To return to the previous environment on Windows, run
+``& ".\Install of Humanity's Last Disease.cmd" -Rollback``. On Linux, run
+``bash "Install of Humanity's Last Disease.sh" --rollback``. Rollback
+checks the previous environment offline before switching. Reopen the Game
+UI after the switch. If the first switch was interrupted, rerun the upgrade
+to recover the original environment before retrying.
+
+These actions manage Python packages only. They leave the project source,
+saved work, model files, separate optional environments, system packages
+and shortcuts unchanged. Use the normal installation command for initial setup.
+
+.. _macos-quick-install:
+
+Game UI on macOS
+----------------
+
+On an Apple silicon or Intel Mac, extract the complete project into a
+writable folder where you plan to keep it. In Terminal, open that folder
+and run the following command.
+
+.. code-block:: bash
+
+    bash "Install of Humanity's Last Disease.command"
+
+The installer verifies uv before each use and prepares Python 3.12 and the
+Game UI packages in ``.human-macos``. It checks the interface files, the
+Québec French translations and the local server before marking setup complete.
+The first installation needs an internet connection. You can add
+``--dry-run`` to preview setup or ``--skip-shortcut`` to leave your desktop
+unchanged. An existing ``Human.command`` is preserved. If setup stops early,
+run the install command again in the same folder to finish it.
+
+Double-click **Human.command** on the desktop to open the Game UI in your
+browser. If the browser does not open, use the local address printed in
+Terminal. Keep that window open while using the UI. Press Control-C to
+stop the server. If you skipped the shortcut or macOS declined desktop
+access, you can launch from the project folder instead.
+
+.. code-block:: bash
+
+    bash "Install of Humanity's Last Disease.command" --launch
+
+This installation includes the Game UI, local file viewer and PDF tools.
+The required version of the optional RDKit package has a prebuilt macOS
+package for Apple silicon only. Intel Macs skip it, so features that depend
+on RDKit are unavailable there.
+The local CUDA runtime, model weights and optional compute environments
+are excluded. Features that need them, including local generation, require
+the full Linux or Windows/WSL setup.
+
+Upgrading and checking a Mac installation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To update the installed Python packages, close the Game UI and run the
+following command in the project folder. Add ``--dry-run`` to preview it.
+
+.. code-block:: bash
+
+    bash "Install of Humanity's Last Disease.command" --upgrade
+
+The installer checks the new environment before switching the desktop
+shortcut to it. The current environment and the previous working copy stay
+available if an upgrade fails. The installer reuses up to three environment
+folders per architecture. A regular install without ``--upgrade`` installs or
+repairs packages in the active folder.
+
+To check the current environment, interface files, translations and local
+server without downloading packages, run the following command.
+
+.. code-block:: bash
+
+    bash "Install of Humanity's Last Disease.command" --check
+
+To return to the previous environment after a successful upgrade, run the
+following command and reopen **Human.command**.
+
+.. code-block:: bash
+
+    bash "Install of Humanity's Last Disease.command" --rollback
+
+Rollback verifies the previous packages before switching. It leaves project
+source files, settings and saved work unchanged. Both offline operations
+require the verified copy of uv kept in the project.
+
+Only one installer can make changes at a time. After a power loss, if the
+installer reports a leftover lock, confirm that no setup is running. Rename
+the ``.setup-lock`` folder shown in that message and retry.
+
+Prerequisites for the full runtime
+----------------------------------
 
 * Linux x86_64, ``git``, and ``curl``.
 * Python 3.12 

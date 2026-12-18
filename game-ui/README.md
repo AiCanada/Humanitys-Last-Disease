@@ -39,20 +39,45 @@ leaves the server running. `-Remove` deletes the Game UI icon.
 
 ## Language / Langue
 
-Use **EN** or **FR** in the top bar to switch between English and Québec
-French while a window is open. The same form, files and selections stay in
-place. Your browser remembers the choice for this local address. In French,
-Home and the workflow control finder accept searches with or without accents.
+Choose **English** or **Français (Québec)** in the top bar. On small screens
+and inside the key editor and report preview, use **EN** or **FR**. You can
+switch with a form open. Your browser keeps your draft, files and selections
+and remembers the language for this local address. You can search for controls,
+local files and reports with or without accents.
 
-Choisissez **FR** pour afficher l’interface en français québécois ou **EN**
-pour revenir à l’anglais. Vous conservez vos saisies, vos fichiers et vos
+Dans la barre du haut, choisissez **Français (Québec)** ou **English**.
+Sur un petit écran, dans l’éditeur de clés ou dans l’aperçu d’un rapport,
+utilisez **FR** ou **EN**. Vous conservez vos saisies, vos fichiers et vos
 sélections. Le navigateur mémorise votre choix pour cette adresse locale.
-Vous pouvez chercher une commande avec ou sans accents.
+Vous pouvez chercher une commande, un fichier local ou un rapport avec ou
+sans accents.
 
-The translations are bundled with Game UI. No text goes to a translation
-service. Saved records, user messages, file contents and generated reports
-keep their original language. Some service notices, technical descriptions
-and browser controls may still appear in English.
+Screening tools use the same switch. Names, workload labels, availability
+notices, evidence summaries and validation captions update without changing
+the selected tools. The translations are local to Game UI.
+
+New PDFs use the language selected when you submit the report settings or
+export saved runs in tab 12. To read an existing report in the other language,
+switch languages and export the saved runs again. The command-line option
+`--report-language fr-CA` also selects Québec French for a new PDF.
+Existing files, notes, identifiers and citations retain their original text.
+Some technical diagnostics, provider replies and browser controls can appear
+in their original language.
+
+Le même sélecteur de langue s’applique aux outils de criblage. Les noms,
+les indications de charge de calcul, les avis de disponibilité, les résumés
+des données probantes et les textes de validation changent de langue sans
+modifier votre sélection. Les traductions sont intégrées à l’application.
+
+Le nouveau PDF est rédigé dans la langue choisie au moment de confirmer
+les paramètres du rapport ou d’exporter les exécutions enregistrées à
+l’onglet 12. Pour obtenir un rapport dans l’autre langue, changez de langue
+et exportez de nouveau les exécutions. En ligne de commande, l’option
+`--report-language fr-CA` permet aussi de créer un PDF en français québécois.
+Les fichiers existants, les notes, les identifiants et les références
+conservent leur texte d’origine. Certains diagnostics techniques, les
+réponses des fournisseurs et les commandes du navigateur peuvent s’afficher
+dans leur langue d’origine.
 
 ## Landing page
 
@@ -71,7 +96,7 @@ The four quick actions sit above **Find an option** on Home at all screen sizes.
 - **Record MP4** starts a clip with the selected motion and duration. The default is a six-second turn.
 - **Create PDF** uses the existing report maker with the selected runs and layout. The number shows how many runs are selected. The newest saved run is selected initially.
 
-While an export is running, its shortcut shows progress when pressed. When the file is ready, the shortcut downloads it and returns to its original action. To adjust settings or download the last export again, open Dynamic Viewer or PDF Report on Home.
+While an export is running, its shortcut shows progress when pressed. When the file is ready, the shortcut downloads it and returns to its original action. To adjust settings or download the last export again, open Dynamic Viewer or Wet Lab Handoff / PDF reports on Home.
 
 Press `/` to find an option or provider. Use Shift+Enter for the first result on Home or Enter for its tab. With a tab focused, use Up, Down, Home or End. Each tab has a bookmarkable address and works with browser Back and Forward. On phones, use the double chevron to expand or shrink the panel.
 
@@ -97,7 +122,7 @@ Use the Workspace tabs on the left to open multiple windows. A yellow mark on th
 | [HUMAN Protocol](http://127.0.0.1:4174/#human) | Review a saved protocol record, open a local report or switch to HUMAN in Dynamic Viewer. |
 | [Longevity / Anti-aging](http://127.0.0.1:4174/#longevity) | Open Life Extensions/Longevity Search and review matched studies. Search saved and local files, preview structures and keep a viewing shortlist. Collapse **Structures** to browse the 100 references and export selected citations. |
 | [Generation Results](http://127.0.0.1:4174/#results) | Browse a run’s saved reports by type or filename. Find runs by name, disease or target. Filter by binder kind, sort by date, name or disease, and use the filtered list for a PDF. |
-| [PDF Report](http://127.0.0.1:4174/#pdf) | Set up a generation PDF for Disease or Longevity, edit comparison benchmarks and download the finished report. For an export from saved runs, select the runs, layout and optional default benchmarks. |
+| [Wet Lab Handoff / PDF reports](http://127.0.0.1:4174/#pdf) | Set up a generation PDF for Disease or Longevity, download reports from saved runs, and review a shortlist for laboratory delivery as a ZIP with an editable Excel submission. |
 | [Model](http://127.0.0.1:4174/#model) | Edit binder settings for Disease or Longevity, review the generation model and save research model defaults separately. |
 | [Power-Ups](http://127.0.0.1:4174/#power) | Manage encrypted API keys, assign keys to models and save the same model defaults shown in Model. |
 | [Machines](http://127.0.0.1:4174/#machines) | Set where the Disease workflow runs, choose worker limits, search known SSH hosts and view local system information. The separate local file explorer lists names, sizes and relative paths for a folder you choose. Close the folder to clear the list. |
@@ -232,7 +257,7 @@ The viewer shows regular CSV and TSV files as tables with 50 rows per page. The 
 
 ### Generation PDF for Disease and Longevity
 
-Open **PDF Report** (tab 12) before starting a workflow, or choose **Edit in PDF** during setup or final review. Check **Create and export a generation PDF** to include saved screening results. The workflow saves the PDF under `generation-reports` in the output directory. The results page and tab 12 both offer a download while the workflow stays open.
+Open **Wet Lab Handoff / PDF reports** (tab 12) before starting a workflow, or choose **Edit in PDF** during setup or final review. Check **Create and export a generation PDF** to include saved screening results. The workflow saves the PDF under `generation-reports` in the output directory. The results page and tab 12 both offer a download while the workflow stays open.
 
 Expand **Comparison benchmarks** to edit the default reference or add your own. Each benchmark has a name, method, number of passes, total generated and source. Optional target rows use `label | passes | generated`, one per line. Their counts must match the benchmark totals. **Check benchmarks** validates the draft without creating a report. Remove all benchmarks to include only the current run. **Undo removal** restores the last row you removed.
 
@@ -240,13 +265,28 @@ These comparisons apply to the current workflow report only. They leave screenin
 
 ### PDF selection for saved runs
 
-For a list of saved previews, check individual files in Screening and Refolding for the same saved run. **Print selected / Save PDF** opens the browser print dialog. The document contains just those redacted previews, with the reader’s 96 KiB text and 50-row CSV limits. Refreshing the archive or changing the saved run clears these checkboxes. Use the separate **PDF Report** tab for the original report builder.
+For a list of saved previews, check individual files in Screening and Refolding for the same saved run. **Print selected / Save PDF** opens the browser print dialog. The document contains just those redacted previews, with the reader’s 96 KiB text and 50-row CSV limits. Refreshing the archive or changing the saved run clears these checkboxes. Use the **Wet Lab Handoff / PDF reports** tab for the original report builder.
 
 **Use matches for PDF** in Generation Results replaces the PDF selection with all matching saved runs and opens the PDF form for review. It does not create a document automatically.
 
 **Follow the current saved run** starts on. Choosing runs manually turns it off, so changing tabs, browsing a different run or refreshing the archive preserves your selection. Turn it on again to use the current run.
 
-In PDF Report, **Select matching** and **Deselect matching** apply to the filtered list. Selections outside the filter are counted and retained. **Select all** and **Clear all** apply to the whole archive. Choose **Create PDF report**, then **Download PDF**. The server renders in memory and leaves the run directory unchanged. Check the PDF before sharing, as the original renderer can include sequences and detailed results.
+In **Wet Lab Handoff / PDF reports**, **Select matching** and **Deselect matching** apply to the filtered list. Selections outside the filter are counted and retained. **Select all** and **Clear all** apply to the whole archive. Choose **Create PDF report**, then **Download PDF**. The server renders in memory and leaves the run directory unchanged. Check the PDF before sharing, as the original renderer can include sequences and detailed results.
+
+### Wet Lab Handoff
+
+Use the saved-run selector and PDF settings in tab 12. Expand the handoff candidate review to inspect the actual generated structures and their recorded evidence, including candidates beyond the viewer's structure index.
+
+1. Choose **Review handoff candidates** and inspect the identity, individual refold metrics, screening observations, experimental status and available files.
+2. Choose **Select verified passers** to add the verified suggestions to your selection. The protein-complex criterion needs at least two of ESMFold2, Boltz2 MSA and OpenDDE with minimum ipSAE ≥ 0.5, ipTM ≥ 0.5 and target-aligned binder Cα RMSD < 2.2 Å, with verified structure checksums and chain assignments.
+3. Check or clear individual candidates. Failed and unresolved candidates with usable molecular identities remain available. Designs whose material cannot be identified or read are blocked. The review counts selected candidates, suggestions, incomplete records and blocked designs.
+4. Choose **Create Wet Lab Handoff package**, then **Download Wet Lab Handoff ZIP**. A changed run selection or saved archive requires a refreshed review. The PDF download remains a separate action.
+
+The ZIP includes `Lab-Submission.xlsx`, `Full-Run-Generation-Report.pdf`, candidate and component indexes, an artifact checksum index, method-specific CSV evidence, and decoded CIFs, designed-chain FASTA sequences, available molecular chemistry, refolds and recorded provenance. The PDF uses the selected layout, benchmarks and interface language and covers every selected run, including designs outside the handoff shortlist. Candidate-specific files follow the shortlist. Run-level evidence and provenance retain their recorded scope. Refolds retain their saved orientation and recorded chain mapping.
+
+Open the workbook's **Start Here**, **Candidates**, **Constructs**, **Assay Requests**, **Assay Results** and **Review** worksheets. Blue cells are provided for laboratory production, request, measurement and review fields. Existing experimental records include their candidate or run scope. Evidence gaps and missing files are listed in the workbook and CSV indexes. Modified residue chemistry remains in the CIF when a faithful FASTA is unavailable.
+
+New saved archives carry a versioned redaction receipt that relates the verified source and archived checksums for scientific files. Previously missing or mismatched digests remain unverified. Each screening method retains its reported values, thresholds, scale and corpus provenance. A synthesis-review receipt is reported as an available attachment. Export builds and validates the ZIP in temporary storage and leaves the saved run files unchanged.
 
 ### Archive and file limits
 
@@ -264,7 +304,7 @@ Run the server tests from the repository root. They use a temporary key store.
 .venv/bin/python -B -m unittest discover -s game-ui -p 'test_*.py' -v
 ```
 
-With the launcher running, test desktop and phone navigation using Node 22 or later and an existing Chromium browser. The test uses a temporary profile and simulated settings, API keys, AI requests, directory browsing, machine discovery, the Windows picker and the embedded workflow. Only local GET requests can reach the launcher.
+With the launcher running, test desktop and phone navigation using Node 22 or later and an existing Chromium browser. The test uses a temporary profile and simulated settings, API keys, AI requests, directory browsing, machine discovery, the Windows picker, the embedded workflow and wet lab handoff requests. Only local GET requests can reach the launcher.
 
 ```bash
 node game-ui/smoke.mjs "$CHROME_BINARY" 4174

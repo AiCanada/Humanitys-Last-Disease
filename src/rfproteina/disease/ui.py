@@ -3687,23 +3687,12 @@ class BrowserSession:
                         self._refuse(413 if size.isascii() and size.isdecimal() else 400)
                         return
                     path, _, query = self.path.partition("?")
-                    if path.startswith("/structure/edit/"):
-                        if query not in ("", "scope=binder"):
+                    if path.startswith(("/structure/edit/", "/structure/sequence/", "/structure/refine/")):
+                        _, _, action, token = path.split("/", 3)
+                        if query and (action != "edit" or query != "scope=binder"):
                             self._refuse(400)
                             return
-                        self._edit_structure(path.removeprefix("/structure/edit/"), length, binder_only=bool(query))
-                        return
-                    if path.startswith("/structure/sequence/"):
-                        if query:
-                            self._refuse(400)
-                            return
-                        self._sequence_structure(path.removeprefix("/structure/sequence/"), length)
-                        return
-                    if path.startswith("/structure/refine/"):
-                        if query:
-                            self._refuse(400)
-                            return
-                        self._refine_structure(path.removeprefix("/structure/refine/"), length)
+                        self._structure_request(action, token, length, binder_only=bool(query))
                         return
                     fields = _read_submission(
                         self.rfile,
@@ -3737,7 +3726,8 @@ class BrowserSession:
                     if submitted:
                         session.mark_sent()
 
-            def _edit_structure(self, token: str, length: int, *, binder_only: bool) -> None:
+            def _structure_request(self, action: str, token: str, length: int, *, binder_only: bool) -> None:
+                """All three routes accept the same bounded JSON request."""
                 if length > MAX_EDIT_BYTES:
                     self._refuse(413)
                     return
@@ -3754,69 +3744,29 @@ class BrowserSession:
                     self._refuse(400)
                     return
                 try:
-                    attachment = session.edited_structure(token, payload, binder_only=binder_only)
+                    if action == "edit":
+                        result = session.edited_structure(token, payload, binder_only=binder_only)
+                    else:
+                        prepare = (
+                            session.prepare_edited_sequence if action == "sequence" else session.prepare_refinement
+                        )
+                        try:
+                            result = prepare(token, payload)
+                        except LookupError:
+                            result = None
                 except ValueError as error:
                     self._send(str(error).encode("utf-8"), "text/plain; charset=utf-8", status=422)
                     return
-                if attachment is None:
+                if result is None:
                     self._missing()
                     return
-                extension, data = attachment
+                if isinstance(result, str):
+                    self._send(result.encode("utf-8"), "text/plain; charset=utf-8")
+                    return
+                extension, data = result
                 content_type = "chemical/x-pdb" if extension == "pdb" else "chemical/x-mmcif"
                 filename = "edited-binder" if binder_only else "edited-structure"
                 self._send(data, content_type, attachment=f"{filename}.{extension}")
-
-            def _sequence_structure(self, token: str, length: int) -> None:
-                if length > MAX_EDIT_BYTES:
-                    self._refuse(413)
-                    return
-                if self.headers.get_content_type() != "application/json":
-                    self._refuse(415)
-                    return
-                raw = self.rfile.read(length)
-                if len(raw) != length:
-                    self._refuse(400)
-                    return
-                try:
-                    payload = json.loads(raw)
-                except (ValueError, RecursionError):
-                    self._refuse(400)
-                    return
-                try:
-                    sentence = session.prepare_edited_sequence(token, payload)
-                except LookupError:
-                    self._missing()
-                    return
-                except ValueError as error:
-                    self._send(str(error).encode("utf-8"), "text/plain; charset=utf-8", status=422)
-                    return
-                self._send(sentence.encode("utf-8"), "text/plain; charset=utf-8")
-
-            def _refine_structure(self, token: str, length: int) -> None:
-                if length > MAX_EDIT_BYTES:
-                    self._refuse(413)
-                    return
-                if self.headers.get_content_type() != "application/json":
-                    self._refuse(415)
-                    return
-                raw = self.rfile.read(length)
-                if len(raw) != length:
-                    self._refuse(400)
-                    return
-                try:
-                    payload = json.loads(raw)
-                except (ValueError, RecursionError):
-                    self._refuse(400)
-                    return
-                try:
-                    sentence = session.prepare_refinement(token, payload)
-                except LookupError:
-                    self._missing()
-                    return
-                except ValueError as error:
-                    self._send(str(error).encode("utf-8"), "text/plain; charset=utf-8", status=422)
-                    return
-                self._send(sentence.encode("utf-8"), "text/plain; charset=utf-8")
 
             def log_message(self, format: str, *args: object) -> None:
                 return
@@ -3839,40 +3789,18 @@ class BrowserSession:
                 keep-alive server would have to read and discard the body here,
                 which is the whole cost the bound exists to avoid.
                 """
-                try:
-                    self.send_response(status)
-                    self.send_header("Content-Length", "0")
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                    return
+                self._send(b"", "", status=status)
 
             def _redirect(self, location: str) -> None:
-                try:
-                    self.send_response(303)
-                    self.send_header("Location", location)
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                    return
+                self._send(b"", "", status=303, location=location)
 
             def _missing(self) -> None:
                 """A short refusal. The body does not repeat the address or a path."""
-                body = b"Not found."
-                try:
-                    self.send_response(404)
-                    self.send_header("Content-Type", "text/plain; charset=utf-8")
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                    return
+                self._send(b"Not found.", "text/plain; charset=utf-8", status=404)
 
             def _send(
                 self, body: bytes, content_type: str = "text/html; charset=utf-8", *, attachment: str = "",
-                status: int = 200, etag: str = "",
+                status: int = 200, etag: str = "", location: str = "",
             ) -> None:
                 # The browser often closes the POST while the terminal is still
                 # writing commands. That disconnect is not a failed run.
@@ -3894,13 +3822,17 @@ class BrowserSession:
                     if status == 304:
                         self.end_headers()
                         return
-                    self.send_header("Content-Type", content_type)
+                    if content_type:
+                        self.send_header("Content-Type", content_type)
+                    if location:
+                        self.send_header("Location", location)
                     if attachment:
                         self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
                         self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
-                    self.wfile.write(body)
+                    if body:
+                        self.wfile.write(body)
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     return
 
@@ -4061,8 +3993,6 @@ Confirm inference without another prompt (useful for uploaded targets)</label>
     else:
         body += _standalone_binder_editor(form)
         body += _standalone_key_editor(saved, slots)
-        worker, custom = _worker_choice(form.local_workers)
-        remote_worker, remote_custom = _worker_choice(form.remote_workers)
         body += f"""
 <section class="panel-machines">
 <h2>Machines</h2>
@@ -4097,36 +4027,7 @@ Confirm inference without another prompt (useful for uploaded targets)</label>
 <div class="ticks">
 {_machine_ticks(machines)}
 </div>
-<div class="row workers">
-<label class="field">
-<span class="caption">Local workers (structures to bind, locally)</span>
-<select name="local_workers">
-{_select_options(_WORKERS, worker)}
-</select>
-<span>The limit applies only to this machine.</span>
-</label>
-<label class="field counter">
-<span class="caption">Custom local workers</span>
-<input type="number" name="local_workers_custom" min="1" step="1" value="{_esc(custom)}">
-<span>Used when the dropdown says Custom.</span>
-</label>
-</div>
-<div class="row workers">
-<label class="field">
-<span class="caption">Remote workers (structures to bind, remotely)</span>
-<select name="remote_workers">
-{_select_options(_REMOTE_WORKERS, remote_worker)}
-</select>
-<span>Used when generation runs on remote machines. A name repeated in the box
-above is a second worker on that machine, which is how to say how many run on
-one of them.</span>
-</label>
-<label class="field counter">
-<span class="caption">Custom remote workers</span>
-<input type="number" name="remote_workers_custom" min="1" step="1" value="{_esc(remote_custom)}">
-<span>Used when the dropdown says Custom.</span>
-</label>
-</div>
+{_worker_rows(form.local_workers, form.remote_workers, setup=True)}
 </section>
 """
         editor = _standalone_directory_editor(
@@ -4220,6 +4121,37 @@ def _standalone_directory_editor(
 {history}{_output_file_browser(directory, query, selected)}
 </section>
 """
+
+
+def _worker_rows(local: int | None, remote: int | None, *, setup: bool = False) -> str:
+    """Setup and review show the same controls, with a longer hint at setup."""
+    remote_hint = "Used when generation runs on remote machines."
+    if setup:
+        remote_hint += (
+            " A name repeated in the box\nabove is a second worker on that machine, which is how to say how many run on"
+            "\none of them."
+        )
+    rows = []
+    for scope, limit, choices, hint in (
+        ("local", local, _WORKERS, "The limit applies only to this machine."),
+        ("remote", remote, _REMOTE_WORKERS, remote_hint),
+    ):
+        selected, custom = _worker_choice(limit)
+        rows.append(f"""<div class="row workers">
+<label class="field">
+<span class="caption">{scope.capitalize()} workers (structures to bind, {scope}ly)</span>
+<select name="{scope}_workers">
+{_select_options(choices, selected)}
+</select>
+<span>{hint}</span>
+</label>
+<label class="field counter">
+<span class="caption">Custom {scope} workers</span>
+<input type="number" name="{scope}_workers_custom" min="1" step="1" value="{_esc(custom)}">
+<span>Used when the dropdown says Custom.</span>
+</label>
+</div>""")
+    return "\n".join(rows)
 
 
 def _embedded_machines(
@@ -4892,40 +4824,11 @@ def render_inference(
     if embedded:
         body += _embedded_machines(local_workers, remote_workers, hosts=hosts)
     else:
-        local_choice, local_custom = _worker_choice(local_workers)
-        remote_choice, remote_custom = _worker_choice(remote_workers)
         body += f"""
 <section class="panel-machines">
 <h2>Machines</h2>
 <p class="hint">{_esc(_where_summary(hosts))} This is the last page where you can change worker limits.</p>
-<div class="row workers">
-<label class="field">
-<span class="caption">Local workers (structures to bind, locally)</span>
-<select name="local_workers">
-{_select_options(_WORKERS, local_choice)}
-</select>
-<span>The limit applies only to this machine.</span>
-</label>
-<label class="field counter">
-<span class="caption">Custom local workers</span>
-<input type="number" name="local_workers_custom" min="1" step="1" value="{_esc(local_custom)}">
-<span>Used when the dropdown says Custom.</span>
-</label>
-</div>
-<div class="row workers">
-<label class="field">
-<span class="caption">Remote workers (structures to bind, remotely)</span>
-<select name="remote_workers">
-{_select_options(_REMOTE_WORKERS, remote_choice)}
-</select>
-<span>Used when generation runs on remote machines.</span>
-</label>
-<label class="field counter">
-<span class="caption">Custom remote workers</span>
-<input type="number" name="remote_workers_custom" min="1" step="1" value="{_esc(remote_custom)}">
-<span>Used when the dropdown says Custom.</span>
-</label>
-</div>
+{_worker_rows(local_workers, remote_workers)}
 <p class="hint">Which machines run, and the directory on each, are set on the first
 page: the jobs are written against those names before this page is reached, so
 changing them here would not change where the designs go.</p>
@@ -6452,6 +6355,8 @@ def to_argv(form: OptionForm) -> list[str]:
     argv = ["--ui"]
     if form.generation_report.enabled:
         argv.append("--generation-pdf")
+    if form.generation_report.language == "fr-CA":
+        argv.extend(["--report-language", "fr-CA"])
     try:
         references = form.generation_report.benchmarks()
     except ValueError:
@@ -6525,7 +6430,7 @@ def to_argv(form: OptionForm) -> list[str]:
 def _form_from_namespace(args: argparse.Namespace) -> OptionForm:
     paths = tuple(str(path) for path in args.target_structure or ())
     return OptionForm(
-        generation_report=ReportForm.initial(args.generation_pdf, args.report_benchmarks),
+        generation_report=ReportForm.initial(args.generation_pdf, args.report_benchmarks, args.report_language),
         disease=args.disease,
         catalog=None if args.catalog is None else str(args.catalog),
         longevity_search=args.longevity_search,
@@ -6966,12 +6871,17 @@ def _step_buttons(
     return "\n".join(buttons)
 
 
+_DEFAULT_NAV = NAV_SLOT + _step_buttons()
+
+
 def with_nav(html: str, *, back: bool, forward: bool, review_back: bool = False) -> str:
     """Update the panel's disabled defaults. Bare slots accept available actions only."""
-    defaults = NAV_SLOT + _step_buttons()
-    full = defaults in html
-    buttons = _step_buttons(back=back, forward=forward, show_disabled=full, review_back=review_back)
-    return html.replace(defaults if full else NAV_SLOT, buttons, 1)
+    buttons = _step_buttons(back=back, forward=forward, review_back=review_back)
+    shown = html.replace(_DEFAULT_NAV, buttons, 1)
+    if shown != html:
+        return shown
+    bare = _step_buttons(back=back, forward=forward, show_disabled=False, review_back=review_back)
+    return html.replace(NAV_SLOT, bare, 1)
 
 
 def back_target(fields: dict[str, list[str]], index: int) -> int:
@@ -6993,19 +6903,11 @@ def _with_step(html: str, step: int, *, closed: bool = False) -> str:
     if opening == -1:
         return html
     closing = html.find(">", opening)
-    if closing != -1 and "data-step=" in html[opening:closing]:
-        # Already stamped. Tested on the form's own opening tag, not on the
-        # whole document: `_esc` escapes the angle brackets and quotes but not
-        # `=`, so the literal text `data-step=` typed into any field the page
-        # echoes back -- the disease box, the file search -- satisfied a
-        # document-wide test and the page then went out carrying no stamp at
-        # all. `follow()` reads a null `data-step` and returns, so that tab
-        # quietly stopped following the panel with nothing to say it had.
+    if closing != -1 and html.find("data-step=", opening, closing) != -1:
+        # Only a stamp in the opening tag counts. Fields can echo literal data-step= text.
         return html
-    marker = f'<form data-step="{step}" '
-    if closed:
-        marker = f'<form data-step="{step}" data-closed="true" '
-    return html.replace("<form ", marker, 1)
+    closed_tag = ' data-closed="true"' if closed else ""
+    return html.replace("<form ", f'<form data-step="{step}"{closed_tag} ', 1)
 
 
 def _results_payload(payload: str, name: str, token: str) -> str:
@@ -7914,6 +7816,18 @@ def _retrieve_row(which: str, label: str, action: str, *, accession: bool, label
 """
 
 
+@lru_cache(maxsize=1)
+def _page_titles() -> tuple[str, str]:
+    """Reuse only the fixed document title and title row across forms."""
+    return _esc(" ".join(PANEL_TITLE.splitlines())), (
+        '<div class="title-row">'
+        f"{_heading(PANEL_TITLE)}"
+        f'<p class="project-name">{_esc(PROJECT_NAME)}</p>'
+        f'<nav class="step-nav" aria-label="Panel steps">{_DEFAULT_NAV}</nav>'
+        "</div>\n"
+    )
+
+
 def _page(
     title: str, body: str, submit: str, *, restart: bool = True, extra_actions: str = "",
     extra_style: str = "", extra_script: str = "",
@@ -7923,26 +7837,15 @@ def _page(
     Back and Forward sit in the title row. The primary action remains the
     last submit control in the form. A step name appears below the title.
     """
-    actions = (
-        '<div class="page-actions page-actions-top">'
-        f"{_session_buttons() if restart else ''}"
-        f"{extra_actions}"
-        f'<button type="submit">{_esc(submit)}</button></div>'
-    )
-    heading = (
-        '<div class="title-row">'
-        f"{_heading(PANEL_TITLE)}"
-        f'<p class="project-name">{_esc(PROJECT_NAME)}</p>'
-        f'<nav class="step-nav" aria-label="Panel steps">{NAV_SLOT}{_step_buttons()}</nav>'
-        "</div>\n"
-    )
+    session = _session_buttons() if restart else ""
+    page_title, heading = _page_titles()
     step = "" if title == PANEL_TITLE else f'<p class="step-title">{_esc(title)}</p>\n'
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{_esc(" ".join(PANEL_TITLE.splitlines()))}</title>
+<title>{page_title}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Russo+One&amp;display=swap" rel="stylesheet">
@@ -7952,7 +7855,7 @@ def _page(
 <main>
 <form class="landing" method="post" action="/" enctype="multipart/form-data">
 {heading}{step}{body}
-{actions}
+<div class="page-actions page-actions-top">{session}{extra_actions}<button type="submit">{_esc(submit)}</button></div>
 <div id="run-status" hidden>
 <p id="run-status-label"></p>
 <progress id="run-progress" value="0" max="1"></progress>

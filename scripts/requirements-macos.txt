@@ -1,0 +1,18 @@
+# Game UI, local file viewer, PDF reports and wet lab handoff. Keep separate from the Linux CUDA environment.
+environs>=11,<12
+rootutils>=1.0.7,<1.1
+python-dotenv>=1,<2
+pyyaml>=6,<7
+zstandard>=0.23,<1
+cryptography>=43
+filelock>=3.12
+toolz>=0.12
+numpy>=1.25,<3
+scipy>=1.13.1,<2
+pillow>=11,<14
+reportlab>=4.4,<5
+openpyxl>=3.1,<4
+# The optional RDKit wheel at this version is only published for Apple silicon on macOS.
+rdkit==2025.9.6 ; platform_machine == "arm64"
+gemmi>=0.6.5,<1
+biotite>=1.6.0,<2

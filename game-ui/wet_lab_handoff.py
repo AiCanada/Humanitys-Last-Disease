@@ -1,0 +1,1683 @@
+"""Review saved generations and deliver a checked, selection-scoped laboratory ZIP."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import math
+import re
+import stat
+from collections import Counter, defaultdict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import gemmi
+
+from rfproteina.disease import screen
+from rfproteina.disease.archive_redaction import CIF_SUFFIXES, FILENAME, archived_entry, redact_cif_author
+from rfproteina.disease.binder_refold_summary import CAMPAIGN_CRITERIA, METHODS
+from rfproteina.disease.campaign_receipts import parse_campaign_json
+from rfproteina.disease.generation_report_data import RunInput, _identity, _saved_study
+from rfproteina.disease.handoff_evidence import (
+    MetricTable,
+    Observation,
+    experimental,
+    experimental_snapshot,
+    metric_interest,
+    metric_tables,
+    observations,
+    read_saved_screen,
+    refold_identity,
+    refold_rows,
+    refold_verdicts,
+    screen_identity,
+)
+from rfproteina.disease.handoff_molecules import (
+    Component,
+    MolecularIdentity,
+    chain_signatures,
+    identify,
+    whole_fixed_chains,
+)
+from rfproteina.disease.publish import scrub_for_upload, scrubbed_json
+from rfproteina.disease.structure_view import _fixed_labels, _spec_path
+from rfproteina.disease.trace import VALIDATION_FILE
+from rfproteina.disease.validation_checks import SYNTHESIS_REVIEW_RECEIPT, _candidates, _inventory
+from rfproteina.utils.metrics_files import RECEIPT, file_sha256, file_version
+
+if __package__:
+    from .report_export import _check_run, render_saved_pdf
+else:
+    from report_export import _check_run, render_saved_pdf
+
+
+class ArchiveChangedError(ValueError):
+    pass
+
+
+class InvalidSelectionError(ValueError):
+    pass
+
+
+_PRIVATE_KEY = re.compile(
+    r"(?:^|[_-])(?:api[_-]?key|password|secret|credential|authorization|access[_-]?token|"
+    r"private[_-]?key|username|hostname|account)(?:$|[_-])",
+    re.I,
+)
+_STRUCTURE_SUFFIXES = (*CIF_SUFFIXES, ".pdb", ".pdb.gz", ".pdb.zst")
+_RUN_PROVENANCE = {
+    "generation.json",
+    "generation_plan.json",
+    FILENAME,
+    "config.yaml",
+    "effective_config.yaml",
+    "resolved_config.yaml",
+    SYNTHESIS_REVIEW_RECEIPT,
+}
+_STATUS_COLUMNS = ("run_id", "candidate_id", "scope", "evidence", "method", "status", "blocker", "source")
+_OBS_COLUMNS = (
+    "run_id",
+    "candidate_id",
+    "scope",
+    "method",
+    "source",
+    "record_location",
+    "verification",
+    "recorded_verdict",
+    "blocker",
+    "field",
+    "value",
+    "value_type",
+    "unit",
+    "scale",
+    "operator",
+    "threshold",
+    "corpus_provenance",
+    "context_json",
+)
+_ARTIFACT_COLUMNS = (
+    "path",
+    "run_id",
+    "candidate_id",
+    "kind",
+    "status",
+    "blocker",
+    "source",
+    "original_sha256",
+    "original_digest_basis",
+    "archived_sha256",
+    "exported_sha256",
+    "size",
+)
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _clean(value: object) -> object:
+    """Keep recorded numbers and scientific names while scrubbing private text."""
+    if isinstance(value, dict):
+        return {
+            scrub_for_upload(str(key)): "[redacted]" if _PRIVATE_KEY.search(str(key)) else _clean(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [_clean(item) for item in value]
+    if isinstance(value, str):
+        return scrub_for_upload(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    return value
+
+
+def _json(value: object) -> str:
+    return json.dumps(_clean(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        value = parse_campaign_json(path.read_text(encoding="utf-8-sig"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def _local_file(root: Path, raw: object) -> Path | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    name = PurePosixPath(raw.replace("\\", "/"))
+    if name.is_absolute() or any(part in {"..", "."} or ":" in part for part in name.parts):
+        return None
+    path = root.joinpath(*name.parts)
+    try:
+        if path.is_file() and path.resolve(strict=True) == path and path.is_relative_to(root):
+            return path
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def _stored_file(root: Path, raw: object) -> Path | None:
+    """Resolve only an explicit saved run-relative path or its relocated sample path."""
+    if not isinstance(raw, str):
+        return None
+    relative = screen._samples_location(raw)
+    name = relative or raw
+    found = _local_file(root, name)
+    if found is not None:
+        return found
+    plain = name.removesuffix(".zst").removesuffix(".gzip").removesuffix(".gz")
+    if plain.endswith(".cif"):
+        candidates = [path for suffix in ("", ".zst", ".gz", ".gzip") if (path := _local_file(root, plain + suffix))]
+        if candidates and len({screen._design_text(path) for path in candidates}) == 1:
+            return candidates[0]
+    return None
+
+
+@dataclass(frozen=True)
+class FileState:
+    sha: str
+    size: int
+    version: tuple[int, ...]
+
+
+def _snapshot(folder: Path) -> dict[Path, FileState]:
+    """Hash every saved file, including evidence outside the viewer's index."""
+    files = {}
+    try:
+        if folder.resolve(strict=True) != folder or not folder.is_dir():
+            raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
+    except OSError as exc:
+        raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.") from exc
+
+    def changed(error: OSError) -> None:
+        raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.") from error
+
+    for parent, dirs, names in folder.walk(on_error=changed):
+        for name in [*dirs, *names]:
+            path = parent / name
+            try:
+                before = path.lstat()
+                if path.is_junction() or path.resolve(strict=True) != path:
+                    raise InvalidSelectionError("An archived run contains a link or a special file.")
+                if stat.S_ISDIR(before.st_mode):
+                    continue
+                if not stat.S_ISREG(before.st_mode):
+                    raise InvalidSelectionError("An archived run contains a link or a special file.")
+                digest = file_sha256(path)
+                if file_version(before) != file_version(path.stat()):
+                    raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
+                files[path] = FileState(digest, before.st_size, file_version(before))
+            except OSError as exc:
+                raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.") from exc
+    return files
+
+
+def _revision(runs: list[tuple[str, Path, dict[Path, FileState]]]) -> str:
+    value = [
+        (key, [(p.relative_to(folder).as_posix(), state.sha, state.version) for p, state in sorted(files.items())])
+        for key, folder, files in runs
+    ]
+    return _digest(json.dumps(value, separators=(",", ":")).encode())
+
+
+def _safe_name(value: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", value).strip(". ")[:66] or "file"
+    if re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", name, re.I):
+        name = "file_" + name
+    return name
+
+
+def _source_name(folder: Path, path: Path, suffix: str | None = None) -> str:
+    relative = path.relative_to(folder).as_posix()
+    name = path.name.removesuffix(".zst").removesuffix(".gzip").removesuffix(".gz")
+    stem = Path(name).stem
+    extension = suffix if suffix is not None else Path(name).suffix.lower()
+    return f"{_safe_name(stem)}-{_digest(relative.encode())[:10]}{extension}"
+
+
+def _candidate_id(run_id: str, folder: Path, path: Path) -> str:
+    key = (path.parent.relative_to(folder) / screen._design_stem(path.name)).as_posix()
+    return f"{run_id}-{_digest(key.encode())[:20]}"
+
+
+@dataclass
+class RefoldArtifact:
+    method: str
+    record: dict
+    source: Path
+    files: dict[str, Path]
+    blocker: str = ""
+
+
+@dataclass
+class Candidate:
+    id: str
+    example: str
+    path: Path
+    identity: MolecularIdentity
+    raw_sha: str
+    decoded_sha: str
+    screen_status: str
+    screen_blocker: str
+    refold_status: str
+    refolds: list[dict]
+    experimental: dict
+    metrics: list[dict]
+    artifacts: list[RefoldArtifact] = field(default_factory=list)
+    gaps: list[str] = field(default_factory=list)
+
+    @property
+    def selectable(self) -> bool:
+        return bool(self.identity.designed and self.decoded_sha and not self.identity.blocker)
+
+    @property
+    def suggested(self) -> bool:
+        return self.selectable and self.identity.verified_roles and self.refold_status == "pass"
+
+    @property
+    def identity_status(self) -> str:
+        if not self.selectable:
+            return "blocked"
+        return "verified" if self.identity.verified_roles else "usable_unverified"
+
+
+@dataclass
+class ReviewedRun:
+    id: str
+    folder: Path
+    files: dict[Path, FileState]
+    record: dict
+    disease: str
+    target: str
+    entry: str
+    chain: str
+    modality: str
+    inputs: list[Path]
+    provenance: list[Path]
+    tables: list[MetricTable]
+    observations: list[Observation]
+    candidates: list[Candidate] = field(default_factory=list)
+    conditioning_input: Path | None = None
+    prediction_claims: dict[Path, set[Path]] = field(default_factory=dict)
+    traces: dict[str, list[tuple[Path, dict]]] = field(default_factory=dict)
+    bench: tuple[dict | None, str, bool] = (None, "No attachment found.", False)
+
+
+@dataclass
+class Review:
+    runs: list[ReviewedRun]
+    revision: str
+
+    def unchanged(self) -> None:
+        try:
+            current = _revision([(run.id, run.folder, _snapshot(run.folder)) for run in self.runs])
+        except InvalidSelectionError as exc:
+            raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.") from exc
+        if current != self.revision:
+            raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
+
+
+def _source_files(folder: Path, files: dict[Path, FileState]) -> tuple[list[Path], list[Path]]:
+    inputs, provenance = [], []
+    for path in files:
+        relative = path.relative_to(folder)
+        if (len(relative.parts) == 1 or relative.parts[0] in {"inputs", "input", "targets"}) and (
+            path.name.lower().endswith(_STRUCTURE_SUFFIXES)
+            and "_generated." not in path.name
+            and "_refolded." not in path.name
+        ):
+            inputs.append(path)
+        elif (
+            (
+                len(relative.parts) == 1
+                and (path.name in _RUN_PROVENANCE or path.name.endswith((".job.json", ".source.json", ".yaml", ".yml")))
+            )
+            or (relative.parts[0] == ".hydra" and path.suffix in {".yaml", ".yml"})
+            or (path.name == RECEIPT and relative.parts[0] in {"inference_metrics", "evaluation_metrics"})
+        ):
+            provenance.append(path)
+    return sorted(inputs), sorted(provenance)
+
+
+def _decoded(path: Path) -> bytes:
+    text = screen._design_text(path)
+    if not text or not text.strip():
+        raise ValueError("A selected molecular structure could not be read.")
+    if path.name.lower().endswith((".pdb", ".pdb.gz", ".pdb.zst")):
+        if not len(gemmi.read_pdb_string(text)):
+            raise ValueError("A selected molecular structure could not be read.")
+        return text.encode("utf-8")
+    block = gemmi.cif.read_string(text).sole_block()
+    if not block.find_values("_atom_site.label_asym_id"):
+        raise ValueError("A selected molecular structure could not be read.")
+    return redact_cif_author(text).encode("utf-8")
+
+
+def _input_available(path: Path) -> bool:
+    try:
+        return bool(_decoded(path))
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _structure_suffix(path: Path) -> str:
+    return ".pdb" if path.name.lower().endswith((".pdb", ".pdb.gz", ".pdb.zst")) else ".cif"
+
+
+def _prediction_mapping(candidate: Candidate, prediction: Path, record: dict) -> tuple[dict, str]:
+    from rfproteina.disease.binder_refold_metrics import chain_sequences
+
+    try:
+        try:
+            reference, folded = chain_sequences(candidate.path), chain_sequences(prediction)
+        except (ValueError, OSError, RuntimeError, KeyError, ImportError):
+            ligand_smiles = tuple(item.smiles for item in candidate.identity.components if item.smiles)
+            reference = chain_signatures(screen._design_text(candidate.path) or "", ligand_smiles)
+            folded = chain_signatures(screen._design_text(prediction) or "", ligand_smiles)
+        mapping = record.get("chain_mapping")
+        if not mapping and reference == folded:
+            mapping = {chain: chain for chain in reference}
+        if not mapping:
+            possibilities = {
+                chain: [name for name, identity in folded.items() if identity == value]
+                for chain, value in reference.items()
+            }
+            if all(len(names) == 1 for names in possibilities.values()):
+                mapping = {chain: names[0] for chain, names in possibilities.items()}
+        if (
+            not isinstance(mapping, dict)
+            or set(mapping) != set(reference)
+            or set(mapping.values()) != set(folded)
+            or len(set(mapping.values())) != len(mapping)
+        ):
+            return {}, "prediction_chain_mapping_unverified"
+        if any(folded[mapping[chain]] != seq for chain, seq in reference.items()):
+            return {}, "prediction_chain_identity_mismatch"
+        return mapping, ""
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError, ImportError):
+        return {}, "prediction_chain_identity_unverified"
+
+
+def _binder_artifacts(run: ReviewedRun, candidate: Candidate, saved: dict) -> list[RefoldArtifact]:
+    """Read only recorded predictions for this sample, including earlier attempts."""
+    results = []
+    current = refold_rows(saved, candidate.example)
+    for method in METHODS:
+        root = run.folder / "binder_refolds" / method / _digest(candidate.example.encode())
+        records = {path: _read_json(path) for path in sorted(root.glob("*/screen_result.json"))}
+        for row in current.get(method, []):
+            raw = row.get("artifacts_directory")
+            if isinstance(raw, str):
+                receipt = _local_file(run.folder, raw + "/screen_result.json")
+                if receipt and receipt not in records:
+                    records[receipt] = _read_json(receipt)
+                elif receipt is None:
+                    # A row itself can name the artifacts when the attempt receipt was omitted.
+                    parent = PurePosixPath(raw)
+                    if not parent.is_absolute() and ".." not in parent.parts:
+                        records.setdefault(run.folder.joinpath(*parent.parts) / "screen_result.json", dict(row))
+        for source, record in records.items():
+            if record.get("method") != method or record.get("example_id") != candidate.example:
+                continue
+            source_root = source.parent
+            reason = refold_identity(
+                run.folder,
+                candidate.path,
+                candidate.raw_sha,
+                candidate.identity,
+                record,
+                record_path=source if source.is_file() else None,
+            )
+            if reason:
+                results.append(RefoldArtifact(method, record, source, {}, reason))
+                continue
+            raw_files = record.get("artifacts")
+            files = (
+                {
+                    key: path
+                    for key, raw in raw_files.items()
+                    if key in {"prediction", "confidence", "summary", "pae"}
+                    and (path := _local_file(source_root, raw)) in run.files
+                }
+                if isinstance(raw_files, dict)
+                else {}
+            )
+            prediction = files.get("prediction")
+            if prediction is None or not _input_available(prediction):
+                results.append(RefoldArtifact(method, record, source, {}, "prediction_missing_or_unreadable"))
+                continue
+            mapping, reason = _prediction_mapping(candidate, prediction, record)
+            if reason:
+                results.append(RefoldArtifact(method, record, source, {}, reason))
+                continue
+            if mapping and "chain_mapping" not in record:
+                record = {**record, "verified_prediction_chain_mapping": mapping}
+            results.append(RefoldArtifact(method, record, source, files))
+    return results
+
+
+def _evaluation_artifacts(run: ReviewedRun, candidate: Candidate) -> list[RefoldArtifact]:
+    results = []
+    seen = set()
+    for table in run.tables:
+        row, blocker = table.rows.get(candidate.path, ({}, None))
+        if blocker or table.status == "unverified":
+            continue
+        linked = []
+        for key, value in row.items():
+            if not key.endswith("refolded_structure_path") or not value:
+                continue
+            method = key.removesuffix("refolded_structure_path").rstrip(".") or "evaluation_oracle"
+            prediction = _stored_file(run.folder, value)
+            prefix = key.removesuffix("refolded_structure_path")
+            confidence = _stored_file(run.folder, row.get(prefix + "confidence_json_path"))
+            linked.append((method, prediction, confidence, value))
+        if row:
+            # Older evaluator rows can omit artifact columns. Their canonical
+            # sample-directory and oracle filename still provide a scoped link.
+            sample = row.get("example_id", "")
+            locations = {candidate.path.parent: screen._design_stem(candidate.path.name)}
+            same_sample = sum(other.get("example_id") == sample for other, reason in table.rows.values() if not reason)
+            if same_sample == 1 and re.fullmatch(r"[A-Za-z0-9_.-]+", sample) and sample not in {".", ".."}:
+                stage = "evaluation_samples" if table.path.parent.name == "evaluation_metrics" else "inference_samples"
+                locations[run.folder / stage / sample] = sample
+            for path in run.files:
+                stem = locations.get(path.parent)
+                plain = path.name.removesuffix(".zst").removesuffix(".gzip").removesuffix(".gz")
+                if not stem or not plain.startswith(stem + "_") or not plain.endswith("_refolded.cif"):
+                    continue
+                if any(
+                    other != candidate.path
+                    and other.parent == path.parent
+                    and len(other_stem := screen._design_stem(other.name)) > len(stem)
+                    and plain.startswith(other_stem + "_")
+                    for other in table.rows
+                ):
+                    continue
+                oracle = plain[len(stem) + 1 : -len("_refolded.cif")]
+                if not oracle or any(item[1] == path for item in linked):
+                    continue
+                confidence = path.with_name(plain.removesuffix("_refolded.cif") + "_confidences.json")
+                linked.append(
+                    (
+                        oracle,
+                        path,
+                        confidence if confidence in run.files else None,
+                        path.relative_to(run.folder).as_posix(),
+                    )
+                )
+        for method, prediction, confidence, value in linked:
+            if prediction is not None and prediction in seen:
+                continue
+            if prediction is not None:
+                seen.add(prediction)
+            record = {
+                "method": method,
+                "example_id": candidate.example,
+                "source_table": table.path.relative_to(run.folder).as_posix(),
+                "metric_table_status": table.status,
+                "recorded_prediction": value,
+            }
+            if prediction is None or not _input_available(prediction):
+                results.append(RefoldArtifact(method, record, table.path, {}, "prediction_missing_or_unreadable"))
+                continue
+            if run.prediction_claims.get(prediction, {candidate.path}) != {candidate.path}:
+                results.append(RefoldArtifact(method, record, table.path, {}, "refold_artifact_shared_or_mismatched"))
+                continue
+            mapping, reason = _prediction_mapping(candidate, prediction, record)
+            if reason:
+                results.append(RefoldArtifact(method, record, table.path, {}, reason))
+                continue
+            files = {"prediction": prediction}
+            if confidence:
+                files["confidence"] = confidence
+            record["verified_prediction_chain_mapping"] = mapping
+            results.append(RefoldArtifact(method, record, table.path, files))
+    return results
+
+
+def _designs(folder: Path) -> list[tuple[str, Path, tuple[Path, ...]]]:
+    inventory = _inventory(folder)
+    measured = screen.sample_cifs(folder)
+    names = {path: name for name, path in measured.items()}
+    result = []
+    occupied = set()
+    for item in _candidates(inventory):
+        path = next(
+            (p for p in item.files if p in names),
+            max(item.files, key=lambda p: screen._DESIGN_SUFFIXES.index(screen._design_suffix(p))),
+        )
+        name = names.get(path) or item.example_id or screen._design_stem(path.name)
+        result.append((name, path, item.files))
+        occupied.update(item.files)
+    for path in screen._refused_designs(folder, list(measured.values())):
+        if path not in occupied:
+            result.append((screen._sample_id(path) or path.stem, path, (path,)))
+    return result
+
+
+def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> ReviewedRun:
+    _check_run(folder)
+    record = _read_json(folder / "generation.json")
+    target, entry, chain = _identity(RunInput(folder))
+    modality = record.get("binder_kind", "")
+    if modality not in {"protein", "peptide", "nucleic", "ligand"}:
+        modality = ""
+    inventory = _designs(folder)
+    tables = metric_tables(folder, [path for _, path, _ in inventory])
+    saved, screen_error = read_saved_screen(folder)
+    duplicates = Counter(name for name, _, _ in inventory)
+    known = {name for name, count in duplicates.items() if count == 1}
+    inputs, provenance = _source_files(folder, files)
+    run = ReviewedRun(
+        run_id,
+        folder,
+        files,
+        record,
+        _saved_study(folder) or "",
+        target,
+        entry,
+        chain,
+        modality,
+        inputs,
+        provenance,
+        tables,
+        observations(folder, saved, known),
+    )
+    run.bench = experimental_snapshot(folder)
+    traces = defaultdict(list)
+    for path in sorted((folder / "research_traces").glob("*.json")):
+        trace = _read_json(path)
+        if isinstance(name := trace.get("example_id"), str) and name in known:
+            traces[name].append((path, trace))
+    run.traces = dict(traces)
+    claims = defaultdict(set)
+    for table in tables:
+        for path, (row, blocker) in table.rows.items():
+            if not blocker:
+                for key, value in row.items():
+                    if key.endswith("refolded_structure_path") and (prediction := _stored_file(folder, value)):
+                        claims[prediction].add(path)
+    run.prediction_claims = dict(claims)
+    spec = _spec_path(folder)
+    fixed = whole_fixed_chains(spec)
+    _, source = _fixed_labels(spec) if spec else ([], None)
+    readable_inputs = [path for path in inputs if _input_available(path)]
+    if source in readable_inputs:
+        run.conditioning_input = source
+    for name, path, copies in inventory:
+        digest = files[path].sha
+        text = screen._design_text(path)
+        decoded_sha = _digest(text.encode("utf-8")) if text else ""
+        interest, interest_verified, chain_reason = metric_interest(tables, path)
+        if not text:
+            identity = MolecularIdentity([], blocker="structure_unreadable_or_invalid")
+        elif len(copies) > 1 and any(screen._design_text(copy) != text for copy in copies if copy != path):
+            identity = MolecularIdentity([], blocker="conflicting_structure_copies")
+        else:
+            identity = identify(
+                text, folder, name, modality, fixed=fixed, interest=interest, verified_interest=interest_verified
+            )
+        if chain_reason:
+            identity.verified_roles = False
+        status, reason = screen_identity(folder, saved, name, path, decoded_sha)
+        if screen_error or name not in known:
+            status = "missing" if screen_error == "screen_not_recorded" else "unverified"
+            reason = screen_error or "candidate_example_id_ambiguous"
+        refold_status, refolds = refold_verdicts(folder, path, digest, identity, saved, name, status)
+        metric_records = []
+        for table in tables:
+            row, blocker = table.rows.get(path, ({}, None))
+            metric_records.append(
+                {
+                    "source": table.path.relative_to(folder).as_posix(),
+                    "stage": table.stage,
+                    "status": table.status if row or table.status == "unverified" else "missing",
+                    "blocker": blocker or table.blocker or ("metrics_row_absent" if not row else ""),
+                    "values": row,
+                }
+            )
+        candidate = Candidate(
+            _candidate_id(run_id, folder, path),
+            name,
+            path,
+            identity,
+            digest,
+            decoded_sha,
+            status,
+            reason,
+            refold_status,
+            refolds,
+            experimental(folder, name if name in known else "", known, snapshot=run.bench),
+            metric_records,
+        )
+        if name in known and candidate.selectable:
+            candidate.artifacts = _binder_artifacts(run, candidate, saved) + _evaluation_artifacts(run, candidate)
+        gaps = []
+        if identity.blocker:
+            gaps.append(identity.blocker)
+        elif not identity.verified_roles:
+            gaps.append(chain_reason or "chain_assignment_unverified")
+        if not readable_inputs or len(readable_inputs) != len(inputs):
+            gaps.append("conditioning_input_missing_or_unreadable")
+        elif not run.conditioning_input:
+            gaps.append("conditioning_input_assignment_unresolved")
+        if not run.target or not run.entry or not run.chain:
+            gaps.append("target_identity_not_fully_recorded")
+        if not provenance:
+            gaps.append("run_provenance_missing")
+        matched_traces = _trace_records(run, candidate)
+        if not matched_traces:
+            gaps.append("candidate_research_trace_missing")
+        elif not candidate.experimental["record"]:
+            trace_path, trace = matched_traces[0]
+            bench = trace.get("experimental_validation")
+            if isinstance(bench, dict) and isinstance(bench.get("status"), str):
+                candidate.experimental.update(
+                    scope="research_trace",
+                    status=bench["status"],
+                    record=bench,
+                    source=trace_path.relative_to(run.folder).as_posix(),
+                    blocker="bench_record_scope_unverified",
+                )
+        for reading in metric_records:
+            if reading["status"] != "verified":
+                gaps.append(f"{reading['source']}: {reading['blocker'] or reading['status']}")
+        if status != "verified":
+            gaps.append(reason)
+        if refold_status == "unresolved":
+            gaps.append("refold_criterion_unresolved")
+        for reading in refolds:
+            if reading["recorded_status"] and reading["blocker"]:
+                gaps.append(f"{reading['method']}: {reading['blocker']}")
+        for artifact in candidate.artifacts:
+            if artifact.blocker:
+                gaps.append(f"{artifact.method}: {artifact.blocker}")
+            elif not {"confidence", "summary", "pae"} & artifact.files.keys():
+                gaps.append(f"{artifact.method}: confidence_file_missing")
+        for reading in refolds:
+            if (refold_status != "not_applicable" or reading["recorded_status"]) and not any(
+                a.method == reading["method"] and a.files for a in candidate.artifacts
+            ):
+                gaps.append(f"{reading['method']}: {reading['blocker'] or 'attributable_prediction_unavailable'}")
+        for item in identity.components:
+            if item.role != "designed" and item.blocker:
+                gaps.append(f"{item.chain}: {item.blocker}")
+            if item.sequence_status == "cif_only_modified_chemistry":
+                gaps.append(f"{item.chain}: {item.sequence_status}")
+            if item.role == "designed" and item.mol and not item.nominations:
+                gaps.append("separate_saved_nomination_absent")
+        if candidate.experimental["status"] in {"not_recorded", "not_performed"}:
+            gaps.append("experimental_evidence_not_recorded")
+        if candidate.experimental["blocker"] == "bench_record_scope_unverified":
+            gaps.append("bench_record_scope_unverified")
+        if not candidate.experimental["synthesis_receipt"]:
+            gaps.append("synthesis_review_receipt_absent")
+        candidate.gaps = list(dict.fromkeys(gap for gap in gaps if gap))
+        run.candidates.append(candidate)
+    return run
+
+
+def review_runs(folders: dict[str, Path], *, revision: str | None = None) -> Review:
+    snapshots = [(key, folder, _snapshot(folder)) for key, folder in folders.items()]
+    current = _revision(snapshots)
+    if revision is not None and revision != current:
+        raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
+    reviewed = Review([_review_run(*item) for item in snapshots], current)
+    reviewed.unchanged()
+    return reviewed
+
+
+def _reading_status(record: object) -> str:
+    if isinstance(record, dict):
+        return next(
+            (
+                str(record[key])
+                for key in ("verdict", "decision", "status", "state", "call", "result")
+                if isinstance(record.get(key), str | bool | int | float)
+            ),
+            "recorded",
+        )
+    return "recorded"
+
+
+def _metric_summary(candidate: Candidate) -> str:
+    readings = []
+    for table in candidate.metrics:
+        values = [
+            f"{key} = {value}"
+            for key, value in table["values"].items()
+            if value
+            and (
+                key.endswith((".pass", "_rmsd", ".rmsd", "iptm", "ipsae_min", "sequence_identity"))
+                or key == "pre_oracle_pass"
+            )
+        ]
+        readings.append(f"{table['source']} ({table['status']})" + ("\n" + "\n".join(values) if values else ""))
+    return "\n".join(readings)
+
+
+def _component_row(run: ReviewedRun, candidate: Candidate, item: Component) -> dict:
+    prefix = f"runs/{run.id}/candidates/{candidate.id}"
+    identifier = f"{_safe_name(item.chain)}-{_digest(item.chain.encode())[:8]}"
+    return {
+        "run_id": run.id,
+        "candidate_id": candidate.id,
+        "component_id": identifier,
+        "chain": item.chain,
+        "entity": item.entity,
+        "author_chains": item.author_chains,
+        "modality": item.modality,
+        "role": item.role,
+        "polymer_type": item.polymer_type,
+        "monomers": " ".join(item.monomers),
+        "declared_sequence": item.declared_sequence,
+        "sequence": item.sequence,
+        "sequence_status": item.sequence_status,
+        "identity_blocker": item.blocker,
+        "identity_status": "unverified" if item.blocker else "verified" if item.role == "designed" else "recorded_cif",
+        "smiles": item.smiles,
+        "charge": item.charge,
+        "stereochemistry": item.stereochemistry,
+        "chemistry_source": item.chemistry_source,
+        "design_file": prefix + "/design.cif",
+        "sequence_file": f"{prefix}/sequences/{identifier}.fasta" if item.sequence and item.role == "designed" else "",
+        "chemistry_file": f"{prefix}/chemistry/{identifier}.mol" if item.mol and item.role == "designed" else "",
+    }
+
+
+def _candidate_row(run: ReviewedRun, candidate: Candidate) -> dict:
+    prefix = f"runs/{run.id}/candidates/{candidate.id}"
+    own = [reading for reading in run.observations if reading.example == candidate.example]
+    input_file = ""
+    if run.conditioning_input:
+        name = _source_name(run.folder, run.conditioning_input, _structure_suffix(run.conditioning_input))
+        input_file = f"runs/{run.id}/inputs/{name}"
+    return {
+        "candidate_id": candidate.id,
+        "run_id": run.id,
+        "original_run_id": run.record.get("run_id", ""),
+        "original_run_name": run.folder.name,
+        "example_id": candidate.example,
+        "original_structure": candidate.path.relative_to(run.folder).as_posix(),
+        "disease": run.disease,
+        "target": run.target,
+        "entry_id": run.entry,
+        "target_chain": run.chain,
+        "modality": run.modality or ", ".join(dict.fromkeys(item.modality for item in candidate.identity.designed)),
+        "identity_status": candidate.identity_status,
+        "identity_basis": candidate.identity.basis,
+        "identity_blocker": candidate.identity.blocker,
+        "designed_chains": ", ".join(item.chain for item in candidate.identity.designed),
+        "target_chains": ", ".join(item.chain for item in candidate.identity.targets),
+        "selectable": candidate.selectable,
+        "suggested": candidate.suggested,
+        "selection_basis": "User-selected verified passer"
+        if candidate.suggested
+        else "User-selected for manual review",
+        "refold_status": candidate.refold_status,
+        "refold_summary": "\n".join(
+            f"{row['method']} {row['verdict']} "
+            f"{_json(row['metrics']) if row['metrics'] else ''} {row['blocker']}".rstrip()
+            for row in candidate.refolds
+        ),
+        "metric_summary": _metric_summary(candidate),
+        "screen_status": candidate.screen_status,
+        "screen_summary": "\n".join(
+            [
+                f"Screen identity: {candidate.screen_status}",
+                *dict.fromkeys(f"{row.method}: {_reading_status(row.record)}" for row in own),
+            ]
+        ),
+        "experimental_status": f"{candidate.experimental['scope']} / {candidate.experimental['status']}",
+        "experimental_reference": "evidence/experimental_records.csv" if candidate.experimental["record"] else "",
+        "recorded_experiment": _json(candidate.experimental["record"]) if candidate.experimental["record"] else "",
+        "synthesis_receipt": "available" if candidate.experimental["synthesis_receipt"] else "missing",
+        "completeness": "incomplete" if candidate.gaps else "complete",
+        "gaps": "\n".join(candidate.gaps),
+        "design_file": prefix + "/design.cif",
+        "inputs_directory": f"runs/{run.id}/inputs/",
+        "conditioning_input": input_file,
+        "refolds_directory": prefix + "/refolds/",
+        "evidence_reference": "evidence/evidence_status.csv",
+        "archive_design_sha256": candidate.raw_sha,
+        "decoded_design_sha256": candidate.decoded_sha,
+    }
+
+
+def preview(review: Review) -> dict:
+    candidates = []
+    run_evidence = {}
+    for run in review.runs:
+        run_evidence[run.id] = [
+            {
+                "method": item.method,
+                "source": item.source,
+                "record": item.record,
+                "scope": "run",
+                "verification": "recorded_run_scope",
+                "context": item.context,
+            }
+            for item in run.observations
+            if not item.example
+        ]
+        for candidate in run.candidates:
+            row = _candidate_row(run, candidate)
+            row.update(
+                components=[_component_row(run, candidate, item) for item in candidate.identity.components],
+                metrics=candidate.metrics,
+                refolds=candidate.refolds,
+                experimental=candidate.experimental,
+                evidence=[
+                    {
+                        "method": reading.method,
+                        "source": reading.source,
+                        "record": reading.record,
+                        "scope": "candidate",
+                        "verification": candidate.screen_status
+                        if reading.source == "screen.json"
+                        else "recorded_unverified",
+                        "context": reading.context,
+                    }
+                    for reading in run.observations
+                    if reading.example == candidate.example
+                ],
+                artifacts=[
+                    {"method": item.method, "available": list(item.files), "blocker": item.blocker}
+                    for item in candidate.artifacts
+                ],
+                available_inputs=[p.relative_to(run.folder).as_posix() for p in run.inputs],
+                gaps=candidate.gaps,
+            )
+            candidates.append(row)
+    return _clean(
+        {
+            "archive_revision": review.revision,
+            "runs": [run.id for run in review.runs],
+            "candidates": candidates,
+            "run_evidence": run_evidence,
+            "counts": {
+                "total": len(candidates),
+                "suggested": sum(row["suggested"] for row in candidates),
+                "incomplete": sum(bool(row["gaps"]) for row in candidates),
+                "blocked": sum(not row["selectable"] for row in candidates),
+            },
+        }
+    )
+
+
+def _csv(rows: list[dict], columns: Sequence[str] = ()) -> bytes:
+    keys = list(dict.fromkeys([*columns, *(key for row in rows for key in row)]))
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=keys, lineterminator="\n")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(
+            {
+                key: _json(value) if isinstance(value, dict | tuple | list) else _clean(value)
+                for key, value in row.items()
+            }
+        )
+    return buffer.getvalue().encode("utf-8")
+
+
+def _safe_member(name: str) -> bool:
+    path = PurePosixPath(name)
+    return (
+        not path.is_absolute()
+        and path.as_posix() == name
+        and not any(part in {"", ".", ".."} for part in path.parts)
+        and not re.search(r'[\\:<>"|?*\x00-\x1f]', name)
+        and all(
+            not part.endswith((" ", "."))
+            and not re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part, re.I)
+            for part in path.parts
+        )
+    )
+
+
+class Package:
+    """Write the ZIP once, and keep its artifact index as an inventory of what was delivered."""
+
+    def __init__(self, archive: ZipFile):
+        self.archive = archive
+        self.artifacts: list[dict] = []
+        self.names: set[str] = set()
+
+    def _claim(self, name: str) -> None:
+        if not _safe_member(name) or name.casefold() in self.names:
+            raise ValueError("An unsafe or duplicate package filename was generated.")
+        self.names.add(name.casefold())
+
+    def _source(self, run: ReviewedRun | None, source: Path | None) -> dict:
+        if run is None or source is None or source not in run.files:
+            return {}
+        saved = run.files[source]
+        if file_sha256(source) != saved.sha:
+            raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
+        kind = (
+            "cif"
+            if source.name.lower().endswith(CIF_SUFFIXES)
+            else "metrics"
+            if source.parent.name.endswith("_metrics")
+            else ""
+        )
+        if source.name == RECEIPT:
+            kind = "aggregation_receipt"
+        elif source.name in {"screen.json", "screen_result.json"}:
+            kind = "screen_record"
+        receipt = archived_entry(run.folder, source, saved.sha, kind) if kind else None
+        return {
+            "source": source.relative_to(run.folder).as_posix(),
+            "archived_sha256": saved.sha,
+            "original_sha256": receipt["original_sha256"] if receipt else saved.sha,
+            "original_digest_basis": "pre_redaction_receipt" if receipt else "saved_archive_bytes",
+        }
+
+    def add(
+        self,
+        name: str,
+        data: bytes,
+        kind: str,
+        *,
+        run: ReviewedRun | None = None,
+        candidate: Candidate | None = None,
+        source: Path | None = None,
+    ) -> str:
+        self._claim(name)
+        info = self._source(run, source)
+        self.archive.writestr(name, data)
+        self.artifacts.append(
+            {
+                "path": name,
+                "kind": kind,
+                "status": "available",
+                "run_id": run.id if run else "",
+                "candidate_id": candidate.id if candidate else "",
+                **info,
+                "exported_sha256": _digest(data),
+                "size": len(data),
+            }
+        )
+        return name
+
+    def copy(self, name: str, source: Path, kind: str, *, run: ReviewedRun, candidate: Candidate | None = None) -> str:
+        """Stream an unchanged binary artifact rather than buffering a potentially large confidence array."""
+        self._claim(name)
+        info = self._source(run, source)
+        digest = hashlib.sha256()
+        size = 0
+        with source.open("rb") as stream, self.archive.open(name, "w", force_zip64=True) as output:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+                size += len(chunk)
+                output.write(chunk)
+        if digest.hexdigest() != info.get("archived_sha256"):
+            raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
+        self.artifacts.append(
+            {
+                "path": name,
+                "kind": kind,
+                "status": "available",
+                "run_id": run.id,
+                "candidate_id": candidate.id if candidate else "",
+                **info,
+                "exported_sha256": digest.hexdigest(),
+                "size": size,
+            }
+        )
+        return name
+
+    def gap(
+        self,
+        kind: str,
+        blocker: str,
+        run: ReviewedRun,
+        candidate: Candidate | None = None,
+        *,
+        source: Path | None = None,
+        status: str = "missing",
+    ) -> None:
+        self.artifacts.append(
+            {
+                "path": "",
+                "kind": kind,
+                "status": status,
+                "blocker": blocker,
+                "run_id": run.id,
+                "candidate_id": candidate.id if candidate else "",
+                **self._source(run, source),
+            }
+        )
+        if candidate is not None and blocker not in candidate.gaps:
+            candidate.gaps.append(blocker)
+
+
+def _provenance_bytes(path: Path) -> bytes:
+    if path.suffix == ".json":
+        raw = path.read_bytes()
+        record = json.loads(raw)
+        clean = _clean(record)
+        # Preserve the exact receipt/record when its saved content is already safe.
+        return (
+            raw
+            if clean == record and scrub_for_upload(raw.decode("utf-8-sig")) == raw.decode("utf-8-sig")
+            else scrubbed_json(clean).encode("utf-8")
+        )
+    if path.suffix in {".yaml", ".yml"}:
+        import yaml
+
+        text = path.read_text(encoding="utf-8-sig")
+        try:
+            record = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise ValueError("A provenance file could not be read.") from exc
+        clean = _clean(record)
+        return (
+            scrub_for_upload(text).encode("utf-8")
+            if clean == record
+            else yaml.safe_dump(clean, sort_keys=False, allow_unicode=True).encode("utf-8")
+        )
+    raw = path.read_bytes()
+    text = raw.decode("utf-8-sig")
+    cleaned = scrub_for_upload(text)
+    return raw if cleaned == text else cleaned.encode("utf-8")
+
+
+def _trace_records(run: ReviewedRun, candidate: Candidate) -> list[tuple[Path, dict]]:
+    return [
+        (path, trace)
+        for path, trace in run.traces.get(candidate.example, [])
+        if trace.get("structure_file") in (None, "", "not_recorded", candidate.path.relative_to(run.folder).as_posix())
+    ]
+
+
+def _export_run_files(package: Package, run: ReviewedRun, selected: list[Candidate]) -> None:
+    root = f"runs/{run.id}"
+    if not run.inputs:
+        package.gap("conditioning_input", "conditioning_input_missing", run)
+    for path in run.inputs:
+        try:
+            data = _decoded(path)
+        except (OSError, ValueError, RuntimeError):
+            package.gap("conditioning_input", "conditioning_input_unreadable", run, source=path)
+            continue
+        suffix = _structure_suffix(path)
+        package.add(
+            f"{root}/inputs/{_source_name(run.folder, path, suffix)}", data, "conditioning_input", run=run, source=path
+        )
+    for path in run.provenance:
+        try:
+            data = _provenance_bytes(path)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            package.gap("run_provenance", "provenance_file_unreadable", run, source=path)
+            continue
+        package.add(f"{root}/provenance/{_source_name(run.folder, path)}", data, "run_provenance", run=run, source=path)
+    if not run.provenance:
+        package.gap("run_provenance", "run_provenance_missing", run)
+    # A trace belongs to the exact recorded sample and structure path.
+    for candidate in selected:
+        traces = _trace_records(run, candidate)
+        if not traces:
+            package.gap("research_trace", "candidate_research_trace_missing", run, candidate)
+        for path, _ in traces:
+            package.add(
+                f"{root}/candidates/{candidate.id}/provenance/{_source_name(run.folder, path)}",
+                _provenance_bytes(path),
+                "research_trace",
+                run=run,
+                candidate=candidate,
+                source=path,
+            )
+
+
+def _export_candidate(package: Package, run: ReviewedRun, candidate: Candidate) -> list[dict]:
+    prefix = f"runs/{run.id}/candidates/{candidate.id}"
+    try:
+        text = screen._design_text(candidate.path)
+        if not text or _digest(text.encode("utf-8")) != candidate.decoded_sha:
+            raise ArchiveChangedError(
+                "A selected molecular structure could not be read. Review handoff candidates again."
+            )
+        data = _decoded(candidate.path)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ArchiveChangedError(
+            "A selected molecular structure could not be read. Review handoff candidates again."
+        ) from exc
+    package.add(prefix + "/design.cif", data, "generated_design", run=run, candidate=candidate, source=candidate.path)
+    components = []
+    for item in candidate.identity.components:
+        row = _component_row(run, candidate, item)
+        components.append(row)
+        if item.role != "designed":
+            continue
+        if item.sequence:
+            fasta = (
+                f">{candidate.id}|chain={_safe_name(item.chain)}|component={row['component_id']}\n"
+                + "\n".join(item.sequence[i : i + 80] for i in range(0, len(item.sequence), 80))
+                + "\n"
+            )
+            package.add(
+                row["sequence_file"],
+                fasta.encode("ascii"),
+                "designed_sequence",
+                run=run,
+                candidate=candidate,
+                source=candidate.path,
+            )
+        elif item.sequence_status != "not_applicable":
+            package.gap("designed_sequence", item.sequence_status, run, candidate, source=candidate.path)
+        if item.mol:
+            chemistry = f"{prefix}/chemistry/{row['component_id']}"
+            package.add(
+                row["chemistry_file"],
+                item.mol.encode("utf-8"),
+                "cif_derived_molecular_graph",
+                run=run,
+                candidate=candidate,
+                source=candidate.path,
+            )
+            package.add(
+                chemistry + ".smi",
+                (item.smiles + "\n").encode("utf-8"),
+                "isomeric_smiles",
+                run=run,
+                candidate=candidate,
+                source=candidate.path,
+            )
+            if item.nominations:
+                for source, nomination in item.nominations:
+                    suffix = source.suffix if source.suffix in {".sdf", ".mol"} else ".smi"
+                    name = (
+                        chemistry + "-saved-" + _digest(source.relative_to(run.folder).as_posix().encode())[:8] + suffix
+                    )
+                    package.add(
+                        name,
+                        (scrub_for_upload(nomination).rstrip() + "\n").encode("utf-8"),
+                        "matched_saved_molecular_graph",
+                        run=run,
+                        candidate=candidate,
+                        source=source,
+                    )
+            else:
+                package.gap("saved_ligand_nomination", "separate_saved_nomination_absent", run, candidate)
+    for artifact in candidate.artifacts:
+        if artifact.blocker:
+            package.gap(
+                "refold_prediction",
+                f"{artifact.method}: {artifact.blocker}",
+                run,
+                candidate,
+                source=artifact.source,
+                status="unverified",
+            )
+            continue
+        prediction = artifact.files["prediction"]
+        prediction_id = _digest(prediction.relative_to(run.folder).as_posix().encode())[:12]
+        refold = f"{prefix}/refolds/{_safe_name(artifact.method)}-{prediction_id}"
+        package.add(
+            refold + "/record.json",
+            (_json(artifact.record) + "\n").encode("utf-8"),
+            "refold_record",
+            run=run,
+            candidate=candidate,
+            source=artifact.source,
+        )
+        for role, path in artifact.files.items():
+            if role == "prediction":
+                package.add(
+                    refold + "/prediction" + _structure_suffix(path),
+                    _decoded(path),
+                    "refold_prediction",
+                    run=run,
+                    candidate=candidate,
+                    source=path,
+                )
+            elif path.suffix == ".json":
+                try:
+                    confidence = _provenance_bytes(path)
+                except (OSError, ValueError, TypeError, RuntimeError):
+                    package.gap(
+                        "refold_confidence", f"{artifact.method}: confidence_unreadable", run, candidate, source=path
+                    )
+                    continue
+                package.add(
+                    refold + f"/{role}.json", confidence, "refold_confidence", run=run, candidate=candidate, source=path
+                )
+            elif path.suffix == ".npz":
+                package.copy(refold + f"/{role}.npz", path, "refold_confidence", run=run, candidate=candidate)
+            else:
+                package.gap(
+                    "refold_confidence",
+                    f"{artifact.method}: unsupported_confidence_format",
+                    run,
+                    candidate,
+                    source=path,
+                )
+        if not {"confidence", "summary", "pae"} & artifact.files.keys():
+            package.gap("refold_confidence", f"{artifact.method}: confidence_file_missing", run, candidate)
+    for reading in candidate.refolds:
+        if (candidate.refold_status != "not_applicable" or reading["recorded_status"]) and not any(
+            item.method == reading["method"] and item.files for item in candidate.artifacts
+        ):
+            package.gap(
+                "refold_prediction",
+                f"{reading['method']}: {reading['blocker'] or 'attributable_prediction_unavailable'}",
+                run,
+                candidate,
+            )
+    return components
+
+
+def _status(
+    run: ReviewedRun,
+    candidate: Candidate | None,
+    evidence: str,
+    status: str,
+    blocker: str = "",
+    *,
+    method: str = "",
+    source: str = "",
+    scope: str = "",
+) -> dict:
+    return {
+        "run_id": run.id,
+        "candidate_id": candidate.id if candidate else "",
+        "scope": scope or ("candidate" if candidate else "run"),
+        "evidence": evidence,
+        "method": method,
+        "status": status,
+        "blocker": blocker,
+        "source": source,
+    }
+
+
+def _metric_fields(metrics: dict) -> list[dict]:
+    result = []
+    for key, value in metrics["values"].items():
+        unit = metrics["values"].get(f"{key}_unit", "")
+        threshold = metrics["values"].get(f"{key}_threshold", "")
+        result.append({"metric": key, "value": value, "unit": unit, "threshold": threshold})
+    return result
+
+
+def _leaf_rows(value: object, pointer: str = "", metadata: dict | None = None) -> Iterator[tuple[str, object, dict]]:
+    """Keep exact saved scalar values and the metadata of their own enclosing record."""
+    metadata = dict(metadata or {})
+    if isinstance(value, dict) and value:
+        for key in ("unit", "units", "scale", "threshold", "direction", "operator", "corpus_provenance", "blocker"):
+            if key in value:
+                metadata[key] = value[key]
+        for key, item in value.items():
+            escape = str(key).replace("~", "~0").replace("/", "~1")
+            yield from _leaf_rows(item, f"{pointer}/{escape}", metadata)
+    elif isinstance(value, list) and value:
+        for index, item in enumerate(value):
+            yield from _leaf_rows(item, f"{pointer}/{index}", metadata)
+    else:
+        yield pointer or "/", value, metadata
+
+
+def _observation_rows(run: ReviewedRun, reading: Observation, candidate: Candidate | None) -> list[dict]:
+    verification = (
+        "recorded_run_scope"
+        if candidate is None
+        else (candidate.screen_status if reading.source == "screen.json" else "recorded_unverified")
+    )
+    if (
+        candidate is not None
+        and reading.method in METHODS
+        and reading.locator.startswith("/method_selection/structure_measurements")
+    ):
+        vote = next(row for row in candidate.refolds if row["method"] == reading.method)
+        verification = "verified" if vote["verdict"] in {"pass", "fail"} else "unverified"
+        blocker = vote["blocker"]
+    else:
+        blocker = candidate.screen_blocker if candidate and verification == "unverified" else ""
+    rows = []
+    source = run.folder / reading.source
+    for pointer, value, metadata in _leaf_rows(reading.record, metadata=reading.context):
+        criterion = (
+            CAMPAIGN_CRITERIA.get(pointer.rsplit("/", 1)[-1])
+            if (
+                reading.method in METHODS
+                and "/metrics/" in pointer
+                and reading.locator.startswith("/method_selection/structure_measurements")
+            )
+            else None
+        )
+        rows.append(
+            {
+                "run_id": run.id,
+                "candidate_id": candidate.id if candidate else "",
+                "scope": "candidate" if candidate else "run",
+                "method": reading.method,
+                "source": reading.source,
+                "source_sha256": run.files[source].sha if source in run.files else "",
+                "record_location": reading.locator,
+                "verification": verification,
+                "recorded_verdict": _reading_status(reading.record),
+                "blocker": blocker or metadata.get("blocker", ""),
+                "field": pointer,
+                "value": value,
+                "value_type": type(value).__name__,
+                "unit": criterion[2] if criterion else metadata.get("unit", metadata.get("units", "")),
+                "scale": metadata.get("scale", ""),
+                "operator": criterion[0] if criterion else metadata.get("operator", metadata.get("direction", "")),
+                "threshold": criterion[1] if criterion else metadata.get("threshold", ""),
+                "corpus_provenance": metadata.get("corpus_provenance", ""),
+                "context_json": reading.context,
+            }
+        )
+    return rows
+
+
+def _experiment_rows(run: ReviewedRun, selected: list[Candidate]) -> list[dict]:
+    rows = []
+    bench = experimental(run.folder, "", {item.example for item in run.candidates}, snapshot=run.bench)
+    records = []
+    if bench["run_record"]:
+        records.append((None, bench))
+    records.extend(
+        (candidate, candidate.experimental) for candidate in selected if candidate.experimental["scope"] != "run"
+    )
+    for candidate, bench in records:
+        scope = bench["scope"]
+        source = bench.get("source", VALIDATION_FILE) if bench["record"] else ""
+        values = list(_leaf_rows(bench["record"])) if bench["record"] else [("", "", {})]
+        for pointer, value, _ in values:
+            rows.append(
+                {
+                    "run_id": run.id,
+                    "candidate_id": candidate.id if candidate else "",
+                    "scope": scope,
+                    "source": source,
+                    "source_sha256": run.files[run.folder / source].sha
+                    if source and run.folder / source in run.files
+                    else "",
+                    "status": bench["status"],
+                    "blocker": bench["blocker"],
+                    "field": pointer,
+                    "value": value,
+                    "value_type": type(value).__name__,
+                    "synthesis_receipt_available": bench["synthesis_receipt"],
+                }
+            )
+    return rows
+
+
+def _readme(review: Review, candidates: list[dict]) -> bytes:
+    lines = [
+        "# PROJECT H.U.M.A.N. Wet Lab Handoff",
+        "",
+        f"The shortlist contains {len(candidates)} candidates from {len(review.runs)} saved runs.",
+        f"The shortlist includes {sum(row['suggested'] for row in candidates)} verified structural passers.",
+        f"Archive revision `{review.revision}`.",
+        "",
+        "Open `Lab-Submission.xlsx` and review the candidate identities and evidence gaps. "
+        "Complete the blue laboratory fields, "
+        "then record experimental measurements and supporting raw data in the Assay Results sheet.",
+        "",
+        "## Selected molecules",
+        "",
+        *[
+            f"- `{row['candidate_id']}` | {row['example_id']} | {row['target'] or 'Target unavailable'} | "
+            f"{row['modality']} | {row['identity_status']} | two-of-three {row['refold_status']}"
+            for row in candidates
+        ],
+        "",
+        "## Files",
+        "",
+        "- `Full-Run-Generation-Report.pdf` covers every selected saved run "
+        "and includes designs outside the shortlist.",
+        "- `candidates.csv` and `molecular_components.csv` identify the selected designs and each component, "
+        "with relative file references.",
+        "- `evidence/` contains literal recorded generation and evaluation metrics, individual screening methods, "
+        "experimental records and blockers.",
+        "- `runs/` contains available conditioning inputs and run provenance, "
+        "with molecular files for the selected candidates. "
+        "Refolds retain their saved orientation.",
+        "- `artifacts.csv` lists the delivered files and the available original, archived "
+        "and exported SHA-256 digests. The original digest identifies the pre-redaction source "
+        "when a matching receipt is present, or the saved archive "
+        "bytes otherwise. Its own checksum is omitted.",
+        "",
+        "## Evidence interpretation",
+        "",
+        "The structural suggestion uses at least two qualifying ESMFold2, Boltz2 MSA and OpenDDE measurements. "
+        "Each qualifying method requires minimum ipSAE ≥ 0.5, ipTM ≥ 0.5 and target-aligned binder Cα RMSD < 2.2 Å, "  # noqa: RUF001
+        "with verified identity and chain roles.",
+        "Method-specific values, verdicts and corpus provenance retain their own recorded scope and scale. "
+        "Run-level records are identified as such. Legacy, missing and mismatched observations are labelled with "
+        "their evidence status. A manual selection remains a user decision.",
+        "The original molecular representation is available in the CIF where a faithful FASTA cannot be established. "
+        "An available synthesis-review receipt records attachment availability. "
+        "Experimental records preserve their original scope.",
+        "",
+        "## Recorded gaps",
+        "",
+    ]
+    lines.extend(
+        f"- `{row['candidate_id']}` — " + (row["gaps"].replace("\n", " | ") or "No recorded gaps.")
+        for row in candidates
+    )
+    return (scrub_for_upload("\n".join(lines)) + "\n").encode("utf-8")
+
+
+def _validate_zip(path: Path, artifacts: list[dict]) -> None:
+    expected = {row["path"]: row["exported_sha256"] for row in artifacts if row.get("path")}
+    required = {
+        "README.md",
+        "Lab-Submission.xlsx",
+        "Full-Run-Generation-Report.pdf",
+        "candidates.csv",
+        "molecular_components.csv",
+        "artifacts.csv",
+        "evidence/evidence_status.csv",
+        "evidence/generation_metrics.csv",
+        "evidence/evaluation_metrics.csv",
+        "evidence/experimental_records.csv",
+    }
+    with ZipFile(path) as archive:
+        names = archive.namelist()
+        if (
+            len({name.casefold() for name in names}) != len(names)
+            or not all(_safe_member(name) for name in names)
+            or not required <= set(names)
+            or set(names) != expected.keys() | {"artifacts.csv"}
+            or archive.testzip() is not None
+        ):
+            raise ValueError("The wet lab handoff archive could not be verified.")
+        for name, checksum in expected.items():
+            with archive.open(name) as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
+                    raise ValueError("The wet lab handoff archive could not be verified.")
+
+
+def create_package(
+    review: Review, ids: list[str], output: Path, *, title: str, review_layout: bool, benchmarks: bool, language: str
+) -> None:
+    """Build, validate and recheck the full run snapshot before the ZIP is returned."""
+    if __package__:
+        from .handoff_workbook import build_workbook
+    else:
+        from handoff_workbook import build_workbook
+
+    choices = {item.id: (run, item) for run in review.runs for item in run.candidates}
+    if not ids or len(set(ids)) != len(ids) or any(key not in choices or not choices[key][1].selectable for key in ids):
+        raise InvalidSelectionError("Choose one or more available handoff candidates.")
+    review.unchanged()
+    selected = set(ids)
+    candidates, components, statuses, experiments = [], [], [], []
+    metrics = {"generation": [], "evaluation": []}
+    methods = defaultdict(list)
+    with ZipFile(output, "w", compression=ZIP_DEFLATED, allowZip64=True) as archive:
+        package = Package(archive)
+        pdf = render_saved_pdf(
+            [run.folder for run in review.runs],
+            title=title,
+            review_layout=review_layout,
+            benchmarks=benchmarks,
+            language=language,
+        )
+        package.add("Full-Run-Generation-Report.pdf", pdf, "full_run_generation_report")
+        for run in review.runs:
+            shortlist = [item for item in run.candidates if item.id in selected]
+            _export_run_files(package, run, shortlist)
+            by_example = {item.example: item for item in shortlist}
+            for reading in run.observations:
+                if reading.example and reading.example not in by_example:
+                    continue
+                methods[reading.method].extend(_observation_rows(run, reading, by_example.get(reading.example)))
+            experiments.extend(_experiment_rows(run, shortlist))
+            bench = experimental(run.folder, "", {item.example for item in run.candidates}, snapshot=run.bench)
+            if bench["run_record"]:
+                statuses.append(
+                    _status(run, None, "experimental_record", bench["status"], source=VALIDATION_FILE, scope="run")
+                )
+            for candidate in shortlist:
+                components.extend(_export_candidate(package, run, candidate))
+                candidates.append(_candidate_row(run, candidate))
+                statuses.append(
+                    _status(run, candidate, "molecular_identity", candidate.identity_status, candidate.identity.blocker)
+                )
+                statuses.append(
+                    _status(
+                        run,
+                        candidate,
+                        "screen_identity",
+                        candidate.screen_status,
+                        candidate.screen_blocker,
+                        source="screen.json",
+                    )
+                )
+                for table in candidate.metrics:
+                    statuses.append(
+                        _status(
+                            run,
+                            candidate,
+                            table["stage"] + "_metrics",
+                            table["status"],
+                            table["blocker"],
+                            source=table["source"],
+                        )
+                    )
+                    for reading in _metric_fields(table):
+                        metrics[table["stage"]].append(
+                            {
+                                "run_id": run.id,
+                                "candidate_id": candidate.id,
+                                "source": table["source"],
+                                "source_sha256": run.files[run.folder / table["source"]].sha,
+                                "status": table["status"],
+                                "blocker": table["blocker"],
+                                **reading,
+                            }
+                        )
+                for reading in candidate.refolds:
+                    statuses.append(
+                        _status(
+                            run,
+                            candidate,
+                            "structural_refold",
+                            reading["verdict"],
+                            reading["blocker"],
+                            method=reading["method"],
+                            source="screen.json",
+                        )
+                    )
+                    for key, criterion in reading["criteria"].items():
+                        methods[reading["method"]].append(
+                            {
+                                "run_id": run.id,
+                                "candidate_id": candidate.id,
+                                "scope": "candidate",
+                                "method": reading["method"],
+                                "source": "screen.json",
+                                "record_location": "verified_refold_summary",
+                                "verification": reading["verdict"],
+                                "recorded_verdict": reading["recorded_status"],
+                                "blocker": reading["blocker"],
+                                "field": key,
+                                "value": reading["metrics"].get(key),
+                                "value_type": "measurement",
+                                **criterion,
+                                "corpus_provenance": reading["corpus_provenance"],
+                                "context_json": {
+                                    "binder_chain": reading["binder_chain"],
+                                    "target_chains": reading["target_chains"],
+                                    "chain_mapping": reading["chain_mapping"],
+                                },
+                            }
+                        )
+                bench = candidate.experimental
+                if bench["scope"] != "run":
+                    statuses.append(
+                        _status(
+                            run,
+                            candidate,
+                            "experimental_record",
+                            bench["status"],
+                            bench["blocker"],
+                            source=bench.get("source", VALIDATION_FILE),
+                            scope=bench["scope"],
+                        )
+                    )
+                statuses.append(
+                    _status(
+                        run,
+                        candidate,
+                        "synthesis_review_receipt",
+                        "available" if bench["synthesis_receipt"] else "missing",
+                        "" if bench["synthesis_receipt"] else "synthesis_review_receipt_absent",
+                        source=SYNTHESIS_REVIEW_RECEIPT,
+                    )
+                )
+                for gap in candidate.gaps:
+                    statuses.append(_status(run, candidate, "completeness", "incomplete", gap))
+                    package.gap("evidence_availability", gap, run, candidate)
+        candidate_rows = [_clean(row) for row in candidates]
+        component_rows = [_clean(row) for row in components]
+        package.add(
+            "candidates.csv",
+            _csv(candidate_rows, ("candidate_id", "run_id", "original_run_id", "example_id")),
+            "candidate_index",
+        )
+        package.add(
+            "molecular_components.csv",
+            _csv(component_rows, ("candidate_id", "component_id", "chain", "role")),
+            "component_index",
+        )
+        package.add("evidence/evidence_status.csv", _csv(statuses, _STATUS_COLUMNS), "evidence_status")
+        for stage, rows in metrics.items():
+            package.add(
+                f"evidence/{stage}_metrics.csv",
+                _csv(
+                    rows,
+                    ("run_id", "candidate_id", "source", "status", "blocker", "metric", "value", "unit", "threshold"),
+                ),
+                "recorded_metrics",
+            )
+        package.add(
+            "evidence/experimental_records.csv",
+            _csv(experiments, ("run_id", "candidate_id", "scope", "status", "source", "field", "value")),
+            "experimental_records",
+        )
+        for method, rows in sorted(methods.items()):
+            name = f"{_safe_name(method)}-{_digest(method.encode())[:10]}.csv"
+            package.add(f"evidence/methods/{name}", _csv(rows, _OBS_COLUMNS), "method_evidence")
+        package.add(
+            "Lab-Submission.xlsx",
+            build_workbook(candidate_rows, component_rows, run_count=len(review.runs), revision=review.revision),
+            "laboratory_workbook",
+        )
+        package.add("README.md", _readme(review, candidate_rows), "package_guide")
+        archive.writestr("artifacts.csv", _csv(package.artifacts, _ARTIFACT_COLUMNS))
+    _validate_zip(output, package.artifacts)
+    review.unchanged()

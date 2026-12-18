@@ -19,6 +19,8 @@ from reportlab.pdfbase.ttfonts import TTFError, TTFont
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import BaseDocTemplate, Flowable, Paragraph
 
+from rfproteina.disease.generation_report_locale import french, tr
+
 if TYPE_CHECKING:
     from reportlab.lib.utils import ImageReader
 
@@ -37,7 +39,24 @@ BLUE = HexColor("#346795")
 WHITE = HexColor("#ffffff")
 LIGHT = HexColor("#e2eae8")
 _MASTHEAD = "Humanity's Last Disease  /  Binder generation report"
+_SECTIONS_FR = {
+    "GENERATION AND PER-TARGET RESULTS": "GÉNÉRATION ET RÉSULTATS PAR CIBLE",
+    "BENCHMARK COMPARISON": "COMPARAISON AVEC LES DONNÉES DE RÉFÉRENCE",
+    "ILLUSTRATED DESIGNS": "CONCEPTIONS ILLUSTRÉES",
+    "HOTSPOT CONTACT AND SCREENING SUCCESS": "CONTACT AVEC LES POINTS CHAUDS ET RÉUSSITE DU CRIBLAGE",
+    "SCREENING BY RUN": "CRIBLAGE PAR EXÉCUTION",
+    "ADDITIONAL SCREENING METRICS": "MESURES DE CRIBLAGE SUPPLÉMENTAIRES",
+}
+_MONTHS_FR = ("JANV.", "FÉVR.", "MARS", "AVR.", "MAI", "JUIN", "JUILL.", "AOÛT", "SEPT.", "OCT.", "NOV.", "DÉC.")
 _FONT_LOCK = RLock()
+
+
+def _masthead() -> str:
+    return tr(_MASTHEAD, "Humanity's Last Disease  /  Rapport de génération de liants")
+
+
+def _section(name: str) -> str:
+    return tr(name, _SECTIONS_FR.get(name, name))
 
 
 @lru_cache(maxsize=16)
@@ -127,27 +146,24 @@ def text_markup(text: str) -> str:
     return "".join(parts)
 
 
-def _study_heading(canvas: Canvas, text: str, right: float) -> None:
+def _study_heading(text: str) -> tuple[float, list[tuple[str, str]]]:
     """Fit the running title using the same character widths and fallbacks as the title page."""
     original = "Helvetica-Bold"
+    limit = 180 if french() else 208
     width = 0.0
     runs = []
     for char in pdf_safe_text(text):
         face = _font_for(char)
         glyph = f"[U+{ord(char):04X}]" if face == "" else char
-        advance = canvas.stringWidth(glyph, face or original, 8)
-        if width + advance > 208:
+        advance = pdfmetrics.stringWidth(glyph, face or original, 8)
+        if width + advance > limit:
             runs.append((original, "..."))
-            width += canvas.stringWidth("...", original, 8)
+            width += pdfmetrics.stringWidth("...", original, 8)
             break
         runs.append((face or original, glyph))
         width += advance
-    line = canvas.beginText(right - width, 754)
-    line.setFillColor(GREEN)
-    for face, group in groupby(runs, key=lambda item: item[0]):
-        line.setFont(face, 8)
-        line.textOut("".join(glyph for _, glyph in group))
-    canvas.drawText(line)
+    groups = groupby(runs, key=lambda item: item[0])
+    return width, [(face, "".join(glyph for _, glyph in group)) for face, group in groups]
 
 
 class ReportCanvas(Canvas):
@@ -156,11 +172,17 @@ class ReportCanvas(Canvas):
     last_target: tuple[tuple[Backbone, ...], int, int, ImageReader] | None = None
 
     def __init__(self, *args, review_layout: bool = True, **kwargs):
+        if french():
+            kwargs["lang"] = "fr-CA"
         super().__init__(*args, **kwargs)
         self.review_layout = review_layout
+        self.study_heading = lru_cache(maxsize=1)(_study_heading)
         self.section_pages: dict[str, int] = {}
         self.anchored_runs: set[int] = set()
-        self.report_date = date.today().strftime("%d %b %Y").upper()
+        today = date.today()
+        self.report_date = tr(
+            today.strftime("%d %b %Y").upper(), f"{today.day:02} {_MONTHS_FR[today.month - 1]} {today.year}"
+        )
 
     def save(self) -> None:
         pages = self.getPageNumber() - 1
@@ -187,7 +209,7 @@ def draw_page(canvas: ReportCanvas, document: BaseDocTemplate) -> None:
     section = document.pageTemplate.id
     if section not in canvas.section_pages:
         canvas.bookmarkPage(section)
-        canvas.addOutlineEntry(section.capitalize(), section)
+        canvas.addOutlineEntry(_section(section).capitalize(), section)
         canvas.section_pages[section] = document.page
     canvas.saveState()
     canvas.setFillColor(PAPER)
@@ -197,18 +219,22 @@ def draw_page(canvas: ReportCanvas, document: BaseDocTemplate) -> None:
     canvas.line(MARGIN, 48, right, 48)
     canvas.setFillColor(INK)
     canvas.setFont("Helvetica-Bold", 8)
-    canvas.drawString(MARGIN, 754, _MASTHEAD)
+    canvas.drawString(MARGIN, 754, _masthead())
     if canvas.review_layout and document.page > 1 and document.subject:
-        _study_heading(canvas, document.subject, right - 76)
+        width, runs = canvas.study_heading(document.subject)
+        line = canvas.beginText(right - 76 - width, 754)
+        line.setFillColor(GREEN)
+        for face, text in runs:
+            line.setFont(face, 8)
+            line.textOut(text)
+        canvas.drawText(line)
         canvas.setFillColor(INK)
     canvas.drawRightString(right, 754, canvas.report_date)
-    canvas.drawString(MARGIN, 34, section)
-    if canvas.review_layout:
-        canvas.drawRightString(right - 26, 34, f"Page {document.page:02} of")
-        canvas.translate(right - 23, 32)
-    else:
-        canvas.drawRightString(right - 30, 34, f"Page {document.page:02} of")
-        canvas.translate(right - 60, 32)
+    canvas.drawString(MARGIN, 34, _section(section))
+    page_label = f"Page {document.page:02} " + tr("of", "sur")
+    label_offset, count_offset = (26, 23) if canvas.review_layout else (30, 60)
+    canvas.drawRightString(right - label_offset, 34, page_label)
+    canvas.translate(right - count_offset, 32)
     canvas.doForm("PageCount")
     canvas.restoreState()
 
@@ -222,12 +248,14 @@ def link_page_navigation(canvas: ReportCanvas, document: BaseDocTemplate) -> Non
             canvas.setFillColor(GREEN if template.id == document.pageTemplate.id else LINE)
             canvas.rect(x, 36, 13, 3, stroke=0, fill=1)
             # Enlarge the click area vertically and leave a gap between adjacent links.
-            canvas.linkAbsolute(template.id.capitalize(), template.id, (x - 1, 28, x + 14, 47), thickness=0)
+            canvas.linkAbsolute(_section(template.id).capitalize(), template.id, (x - 1, 28, x + 14, 47), thickness=0)
         canvas.restoreState()
     elif document.pageTemplate.id == "ADDITIONAL SCREENING METRICS":
         # The classic layout has a return link on the masthead instead of section markers.
-        right = MARGIN + canvas.stringWidth(_MASTHEAD, "Helvetica-Bold", 8)
-        canvas.linkAbsolute("Overview", document.pageTemplates[0].id, (MARGIN, 751, right, 763), thickness=0)
+        right = MARGIN + canvas.stringWidth(_masthead(), "Helvetica-Bold", 8)
+        canvas.linkAbsolute(
+            tr("Overview", "Aperçu"), document.pageTemplates[0].id, (MARGIN, 751, right, 763), thickness=0
+        )
 
 
 class ReportGuide(Flowable):
@@ -265,12 +293,13 @@ class PercentScale(Flowable):
 
     def draw(self) -> None:
         canvas = self.canv
-        canvas.setFont("Helvetica-Bold", 8)
+        canvas.setFont("Helvetica-Bold", 7 if french() and self.width < 140 else 8)
         canvas.setFillColor(MUTED)
-        canvas.drawString(0, 3, "0%")
-        for tick in (25, 50, 75):
-            canvas.drawCentredString(self.width * tick / 100, 3, f"{tick}%")
-        canvas.drawRightString(self.width, 3, "100%")
+        suffix = tr("%", "\u00a0%")
+        canvas.drawString(0, 3, "0" + suffix)
+        for tick in (50,) if french() and self.width < 120 else (25, 50, 75):
+            canvas.drawCentredString(self.width * tick / 100, 3, f"{tick}{suffix}")
+        canvas.drawRightString(self.width, 3, "100" + suffix)
 
 
 class RatePlot(Flowable):

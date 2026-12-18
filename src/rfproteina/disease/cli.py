@@ -1252,7 +1252,7 @@ def _run(
     if chosen_instead:
         disease = chosen_instead[-1]
     args = selected
-    panel.generation_report = ReportForm.initial(args.generation_pdf, args.report_benchmarks)
+    panel.generation_report = ReportForm.initial(args.generation_pdf, args.report_benchmarks, args.report_language)
 
     search_context = ""
     longevity_targets = {}
@@ -1957,7 +1957,10 @@ def _run(
                 planned = panel.generations_per_structure if args.ui else None
                 issue = "skipped" if status in (None, 0) and directory not in current_screens else None
                 runs.append(RunInput(directory, option, status, planned, screen_status=issue))
-            path, pdf = export_report(disease.name, runs, args.out_dir, panel.generation_report.benchmarks())
+            path, pdf = export_report(
+                disease.name, runs, args.out_dir, panel.generation_report.benchmarks(),
+                language=panel.generation_report.language,
+            )
             panel.note_generation_report(path.name, pdf)
             _print_listing(f"Saved generation report to {path}")
             lines.append(f"Saved generation report in generation-reports/{path.name}")
@@ -2953,7 +2956,9 @@ def _screen_only(
             # A skipped or failed screen may have left a previous verdict on disk.
             inputs = [RunInput(run, screen_status=screen_issues.get(run)) for run in runs]
             title = "Partial directory scan - discovered runs only" if cut_short else None
-            path, _ = export_report(title, inputs, root, args.report_benchmarks)
+            if cut_short and args.report_language == "fr-CA":
+                title = "Analyse partielle du répertoire - exécutions trouvées seulement"
+            path, _ = export_report(title, inputs, root, args.report_benchmarks, language=args.report_language)
             _print_listing(f"Saved generation report to {path}")
         except (OSError, ValueError, ImportError, RuntimeError) as exc:
             _fail(f"Could not export the generation PDF. {exc}")

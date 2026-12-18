@@ -130,6 +130,31 @@ def test_search_preserves_directory_priority_case_folding_and_traversal_limits(t
     assert [Path(p).name for _, p in ui.list_output_entries(directory, "match")[1:]] == expected
 
 
+def test_panel_json_routes_reject_invalid_requests_before_dispatch():
+    session = ui.BrowserSession(opener=lambda _: None)
+    session._ensure()
+    try:
+        for route in ("edit", "sequence", "refine"):
+            for query, body, headers, expected in (
+                ("?unknown", b"{}", {}, 400),
+                ("", b"", {"Content-Length": str(ui.MAX_EDIT_BYTES + 1)}, 413),
+                ("", b"{}", {"Content-Type": "text/plain"}, 415),
+                ("", b"{", {}, 400),
+            ):
+                client = HTTPConnection(*session._server.server_address, timeout=5)
+                try:
+                    path = f"/structure/{route}/absent{query}"
+                    client.request("POST", path, body, {"Content-Type": "application/json", **headers})
+                    reply = client.getresponse()
+                    assert reply.status == expected and reply.read() == b""
+                    assert reply.headers["Cache-Control"] == "no-store"
+                finally:
+                    client.close()
+    finally:
+        session.mark_sent()
+        session.close()
+
+
 def test_only_bundled_javascript_can_be_revalidated(monkeypatch):
     script = b"first bundle"
     monkeypatch.setattr(ui, "viewer_javascript", lambda: script)

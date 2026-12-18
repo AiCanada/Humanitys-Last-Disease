@@ -12,6 +12,7 @@ from heapq import nsmallest
 from pathlib import Path
 
 from rfproteina.disease import screen
+from rfproteina.disease.archive_redaction import digest_matches
 from rfproteina.disease.campaign_receipts import parse_campaign_json
 from rfproteina.inference_utils.generation_plan import PLAN_FILENAME, read_generation_plan
 
@@ -211,7 +212,7 @@ def generation_run_status(
             if not has_digest:
                 screening["matched_by_id"] += 1
                 planned_state = "screened"
-            elif current == digest.lower():
+            elif digest_matches(directory, path, digest, current, decoded=True):
                 screening["verified_digest"] += 1
                 planned_state = "screened"
             else:

@@ -53,6 +53,59 @@ def test_both_pages_offer_the_report_and_keep_an_editable_reference(monkeypatch)
     assert ui.draft_from_fields(_form("bad")).generation_report.rows[0][2] == "bad"
 
 
+@pytest.mark.parametrize(("language", "enabled"), [("en", True), ("fr-CA", True), ("fr-CA", False)])
+def test_report_language_round_trips_through_form_and_argv(language, enabled):
+    fields = _form()
+    if language == "fr-CA":
+        fields["report_language"] = [language]
+    if not enabled:
+        del fields["generation_pdf"]
+
+    form = ui.form_from_fields(fields)
+    report = form.generation_report
+    assert report.language == language
+    assert report.enabled is enabled
+    assert report.rows == ReportForm.initial().posted(_form()).rows
+    for embedded in (False, True):
+        markup = report.html(embedded=embedded)
+        assert markup.count('name="report_language" value="fr-CA"') == (1 if language == "fr-CA" else 0)
+
+    argv = ui.to_argv(form)
+    assert argv.count("--report-language") == (1 if language == "fr-CA" else 0)
+    args = cli.build_parser().parse_args(argv)
+    assert args.report_language == language
+    assert ui._form_from_namespace(args).generation_report == report
+
+
+def test_report_language_retains_selection_until_explicitly_changed():
+    default = ReportForm.initial()
+    assert default.language == "en"
+    french = default.posted({**_form(), "report_language": ["fr-CA"]})
+    assert french.language == "fr-CA"
+    assert french.posted(_form()) == french
+    for invalid in (["fr"], ["fr-CA", "en"]):
+        assert french.posted({**_form(), "report_language": invalid}) == french
+    assert french.posted({**_form(), "report_language": ["en"]}) == default.posted(_form())
+
+
+def test_saved_report_language_is_local_to_each_cli_export(tmp_path):
+    run = tmp_path / "empty-run"
+    run.mkdir()
+    manifest = run / "generation.json"
+    manifest.write_text("{}", encoding="utf-8")
+    args = ["generation-report", str(run), "--report-benchmarks-json", "[]"]
+    french = tmp_path / "fr.pdf"
+    english = tmp_path / "en.pdf"
+
+    assert cli.main([*args, "--output", str(french), "--report-language", "fr-CA"]) == 0
+    assert cli.main([*args, "--output", str(english)]) == 0
+    assert PdfReader(french).metadata.subject == "Exécutions de génération enregistrées"
+    assert "Criblage par exécution" in _text(french.read_bytes())
+    assert PdfReader(english).metadata.subject == "Saved generation runs"
+    assert "Screening by run" in _text(english.read_bytes())
+    assert manifest.read_text(encoding="utf-8") == "{}"
+
+
 def test_confirmation_can_enable_disable_and_fix_a_report(tmp_path, monkeypatch):
     monkeypatch.setenv("RFD4_KEY_DIR", str(tmp_path / "keys"))
     pages = []

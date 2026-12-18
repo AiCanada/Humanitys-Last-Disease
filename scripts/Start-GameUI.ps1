@@ -33,16 +33,7 @@ $ProgressPreference = "SilentlyContinue"
 $here = $PSScriptRoot
 $repoRoot = Split-Path -Parent $here
 
-function Get-WslPath([string]$WindowsPath) {
-    # The same conversion Start-Human.ps1 uses, so both name this checkout the same way inside WSL.
-    $full = [System.IO.Path]::GetFullPath($WindowsPath)
-    $drive = [System.IO.Path]::GetPathRoot($full)
-    if ($drive -match '^([A-Za-z]):\\$') {
-        $rest = $full.Substring(3) -replace '\\', '/'
-        return "/mnt/" + $Matches[1].ToLower() + "/" + $rest
-    }
-    return $full -replace '\\', '/'
-}
+. (Join-Path $here "HumanDesktop.ps1")
 
 function Wait-Quiet {
     if ($Host.Name -eq "ConsoleHost" -and -not $env:HUMAN_NO_PAUSE) {
@@ -58,8 +49,9 @@ function Get-GameUIPageState([string]$Address) {
         if ($response.StatusCode -eq 200 -and
             $response.Content.Contains('id="workspace"') -and
             $response.Content.Contains('id="molecule"') -and
-            $response.Content.Contains('src="game.js"')) {
-            if ($response.Headers['X-Game-UI-Protocol'] -eq '3') { return 'Ready' }
+            ($response.Content.Contains('src="game.js"') -or $response.Content.Contains('src="bundles/workspace.js"'))) {
+            if ($response.Headers['X-Game-UI-Protocol'] -eq '6' -and
+                $response.Content.Contains('src="bundles/workspace.js"')) { return 'Ready' }
             return 'Incompatible'
         }
     } catch {
@@ -99,7 +91,7 @@ try {
 
     $distroArgs = @()
     if ($Distro) { $distroArgs = @("-d", $Distro) }
-    $repoPath = Get-WslPath $repoRoot
+    $repoPath = Get-HumanWslPath $repoRoot
     $repoInWsl = $repoPath -replace "'", "'\''"
     $script = "$repoInWsl/scripts/restart_game_ui.sh"
 

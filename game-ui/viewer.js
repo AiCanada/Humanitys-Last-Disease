@@ -145,31 +145,21 @@
     return;
   }
 
-  const stage = document.getElementById("stage");
+  const el = id => document.getElementById(id);
+  const stage = el("stage");
   const scene = stage.closest(".scene");
   const workspace = scene.parentElement;
-  const host = document.getElementById("molecule");
-  const axes = document.getElementById("axes");
-  const spin = document.getElementById("spin");
-  const zoomIn = document.getElementById("zoom-in");
-  const zoomOut = document.getElementById("zoom-out");
-  const reset = document.getElementById("reset");
-  const hint = document.getElementById("viewer-hint");
-  const status = document.getElementById("viewer-status");
-  const style = document.getElementById("display-style");
-  const speed = document.getElementById("speed");
-  const autoSpin = document.getElementById("auto-spin");
-  const resetButton = document.getElementById("reset-view");
-  const fullscreen = document.getElementById("fullscreen");
-  const sceneFullscreen = document.getElementById("scene-fullscreen");
-  const pageView = document.getElementById("page-view");
-  const scenePage = document.getElementById("scene-page");
-  const displayStatus = document.getElementById("display-status");
-  const reticle = document.getElementById("reticle");
-  const reticleToggle = document.getElementById("reticle-toggle");
-  const el = id => document.getElementById(id);
-  const home = el("home");
-  const homeMenu = el("home-menu");
+  const host = el("molecule"), axes = el("axes");
+  const spin = el("spin"), autoSpin = el("auto-spin");
+  const zoomIn = el("zoom-in"), zoomOut = el("zoom-out");
+  const resetButtons = [el("reset"), el("reset-view"), el("dynamic-reset")];
+  const hint = el("viewer-hint"), status = el("viewer-status");
+  const style = el("display-style"), speed = el("speed");
+  const fullscreen = el("fullscreen"), sceneFullscreen = el("scene-fullscreen");
+  const pageView = el("page-view"), scenePage = el("scene-page");
+  const displayStatus = el("display-status");
+  const reticle = el("reticle"), reticleToggle = el("reticle-toggle");
+  const home = el("home"), homeMenu = el("home-menu");
   const secondary = window.rfSecondaryStructure;
   const movie = window.gameMovie;
   const picking = el("pick-enable");
@@ -214,6 +204,7 @@
 
   let viewer;
   let activeModel;
+  let activeAtoms;
   let initialView;
   let initialSlab;
   let viewScale = 1;
@@ -306,8 +297,8 @@
     const locked = !live || movie.recording;
     updateSnapshots();
     updateMarkControls();
-    for (const button of [spin, zoomIn, zoomOut, reset, style, speed, autoSpin, resetButton, picking,
-      angle, el("dynamic-spin"), movieMode, el("mark-color"), el("dynamic-reset"), layers, ribbonColors]) button.disabled = locked;
+    for (const button of [spin, zoomIn, zoomOut, ...resetButtons, style, speed, autoSpin, picking,
+      angle, el("dynamic-spin"), movieMode, el("mark-color"), layers, ribbonColors]) button.disabled = locked;
     autoSpin.checked = el("dynamic-spin").checked = live && spinning;
     updateFrameControls();
     host.inert = movie.recording;
@@ -391,12 +382,12 @@
     }
     const option = style.querySelector(`[value="${mode}"]`);
     const display = window.gameLocale?.original(option) ?? option.textContent;
-    document.getElementById("specimen-detail").textContent = `${atoms.length.toLocaleString()} atoms · ${display}`;
+    el("specimen-detail").textContent = `${atoms.length.toLocaleString()} atoms · ${display}`;
   }
 
   function validAtoms(model) {
     const atoms = model.selectedAtoms({});
-    if (atoms.length === 0 || !atoms.every(({ x, y, z }) => [x, y, z].every(Number.isFinite))) {
+    if (!atoms.length || !atoms.every(({ x, y, z }) => Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) {
       throw new Error("The file does not contain readable atomic coordinates.");
     }
     return atoms;
@@ -418,13 +409,19 @@
   }
 
   function measureFitPoints() {
-    const points = [];
-    const include = ({x, y, z}) => points.push(x + initialView[0], y + initialView[1], z + initialView[2]);
-    for (const atom of activeModel.selectedAtoms({})) {
+    const count = activeAtoms.reduce((n, atom) => n + (atom.symmetries?.length || 0), activeAtoms.length);
+    const points = new Float64Array(3 * count);
+    let i = 0;
+    const include = ({x, y, z}) => {
+      points[i++] = x + initialView[0];
+      points[i++] = y + initialView[1];
+      points[i++] = z + initialView[2];
+    };
+    for (const atom of activeAtoms) {
       include(atom);
       atom.symmetries?.forEach(include);
     }
-    return new Float64Array(points);
+    return i === points.length ? points : points.subarray(0, i);
   }
 
   function viewportFitDistance(view) {
@@ -513,6 +510,7 @@
     fitPoints = undefined;
     if (activeModel) viewer.removeModel(activeModel);
     activeModel = model;
+    activeAtoms = atoms;
     viewer.setZoomLimits(0, Number.MAX_VALUE);
     viewer.zoomTo();
     initialSlab = viewer.getSlab();
@@ -536,7 +534,7 @@
 
   function repaint() {
     clearTimeout(previewTimer);
-    styleModel(activeModel, activeModel.selectedAtoms({}));
+    styleModel(activeModel, activeAtoms);
     viewer.render();
   }
 
@@ -615,7 +613,7 @@
   }
 
   function prepareSegments() {
-    const atoms = activeModel.selectedAtoms({});
+    const atoms = activeAtoms;
     markIndex = buildMarkGroups(atoms, payload, secondary);
     const {segments, byAtom} = markIndex;
     const populate = (id, values) => {
@@ -922,13 +920,13 @@
     const pose = viewer.getView();
     if (payload) {
       const next = secondary.addModel(viewer, payload, frameIds[index], {});
-      try { validAtoms(next); } catch (error) { viewer.removeModel(next); throw error; }
+      try { activeAtoms = validAtoms(next); } catch (error) { viewer.removeModel(next); throw error; }
       viewer.removeModel(activeModel);
       activeModel = next;
     } else {
       // 3Dmol changes in-memory frames synchronously. No trajectory URL is supplied.
       activeModel.setFrame(index);
-      try { validAtoms(activeModel); } catch (error) { activeModel.setFrame(currentFrame); throw error; }
+      try { activeAtoms = validAtoms(activeModel); } catch (error) { activeModel.setFrame(currentFrame); throw error; }
     }
     resetMarks();
     currentFrame = index;
@@ -961,8 +959,7 @@
     return next >= first && next <= last ? next : step > 0 ? first : last;
   }
   frameIndex.oninput = () => seek(Number(frameIndex.value));
-  frameSelect.onchange = () => seek(frameSelect.selectedIndex);
-  modelSelect.onchange = () => seek(modelSelect.selectedIndex);
+  for (const control of [frameSelect, modelSelect]) control.onchange = () => seek(control.selectedIndex);
   el("frame-prev").onclick = () => seek(nextFrame(-1));
   el("frame-next").onclick = () => seek(nextFrame(1));
   const fps = () => Math.max(1, Math.min(60, Math.round(frameRate.valueAsNumber || 4)));
@@ -1026,12 +1023,14 @@
   async function initialize() {
     window.previewArt.drawAxes(axes, pose);
     try {
-      const probe = new OffscreenCanvas(1, 1);
-      const gl = probe.getContext("webgl2");
-      if (!window.$3Dmol || !gl) return false;
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      if (!window.$3Dmol || !window.OffscreenCanvas) return false;
+      // Let the rest of the UI start while the initial viewer asset loads.
       const reply = await fetch("assets/cage.json");
       if (!reply.ok) return false;
+      const probe = new OffscreenCanvas(1, 1);
+      const gl = probe.getContext("webgl2");
+      if (!gl) return false;
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
       cage = await reply.json();
       viewer = window.$3Dmol.createViewer(host, { backgroundAlpha: 0, antialias: true, disableFog: true });
       new ResizeObserver(() => {
@@ -1055,7 +1054,7 @@
       connectRecorder();
       return true;
     } catch {
-      activeModel = undefined;
+      activeModel = activeAtoms = undefined;
       return false;
     } finally {
       updateControls();
@@ -1126,19 +1125,15 @@
   spin.addEventListener("click", () => setRotation(!spinning));
   zoomIn.addEventListener("click", () => viewer.zoom(1.17));
   zoomOut.addEventListener("click", () => viewer.zoom(1 / 1.17));
-  reset.addEventListener("click", resetView);
-  resetButton.addEventListener("click", resetView);
-  el("dynamic-reset").addEventListener("click", resetView);
+  for (const button of resetButtons) button.addEventListener("click", resetView);
   autoSpin.addEventListener("change", () => setRotation(autoSpin.checked));
   speed.addEventListener("change", updateControls);
-  style.addEventListener("change", repaint);
-  layers.addEventListener("change", repaint);
-  ribbonColors.addEventListener("change", repaint);
+  for (const control of [style, layers, ribbonColors]) control.addEventListener("change", repaint);
   function updateReticle() {
     reticle.hidden = expandedView || wideView || !reticleToggle.checked;
   }
   reticleToggle.addEventListener("change", updateReticle);
-  document.getElementById("axis-toggle").addEventListener("change", (event) => {
+  el("axis-toggle").addEventListener("change", (event) => {
     axes.parentElement.hidden = !event.target.checked;
     if (event.target.checked && activeModel) window.previewArt.drawAxes(axes, viewer.getView().slice(4));
   });
@@ -1215,15 +1210,13 @@
     syncFullscreen();
   }
 
-  fullscreen.addEventListener("click", toggleFullscreen);
-  sceneFullscreen.addEventListener("click", toggleFullscreen);
+  for (const button of [fullscreen, sceneFullscreen]) button.addEventListener("click", toggleFullscreen);
   document.addEventListener("fullscreenchange", syncFullscreen);
   const homeVisibility = new MutationObserver(() => {
     if (wideView && !expandedView) setWideView(false);
     else syncZoom();
   });
-  homeVisibility.observe(home, {attributeFilter: ["hidden"]});
-  homeVisibility.observe(homeMenu, {attributeFilter: ["hidden"]});
+  for (const panel of [home, homeMenu]) homeVisibility.observe(panel, {attributeFilter: ["hidden"]});
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape" || (!expandedView && !wideView) || document.querySelector("dialog[open]")) return;
     if (!expandedView && event.target.closest("#ai-search, input, textarea, select")) return;

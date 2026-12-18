@@ -19,22 +19,6 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 PANEL_URL = re.compile(r"^Option panel: (http://127\.0\.0\.1:\d+/)$")
 LIVE_PREFIX = "/workflow/live"
 _SESSION = re.compile(r"[0-9a-f]{32}")
-_HTML_REWRITES = (
-    ('action="/"', 'action="/workflow/live/"'),
-    ("action='/'", "action='/workflow/live/'"),
-    ('"/step/', '"/workflow/live/step/'),
-    ("'/step/", "'/workflow/live/step/"),
-    ('"/closed"', '"/workflow/live/closed"'),
-    ("'/closed'", "'/workflow/live/closed'"),
-    ('"/progress"', '"/workflow/live/progress"'),
-    ("'/progress'", "'/workflow/live/progress'"),
-    ('"/structure/', '"/workflow/live/structure/'),
-    ("'/structure/", "'/workflow/live/structure/"),
-    ('"/viewer/', '"/workflow/live/viewer/'),
-    ("'/viewer/", "'/workflow/live/viewer/"),
-    ('replace("/")', 'replace("/workflow/live/")'),
-    ("replace('/')", "replace('/workflow/live/')"),
-)
 
 
 class WorkflowError(Exception):
@@ -43,17 +27,14 @@ class WorkflowError(Exception):
 
 def live_target(path: str) -> str | None:
     """The panel path for one game UI request, or None when this is not the panel."""
-    target, _, query = path.partition("?")
-    if target != LIVE_PREFIX and not target.startswith(LIVE_PREFIX + "/"):
+    if not path.startswith(LIVE_PREFIX):
         return None
-    suffix = target[len(LIVE_PREFIX):] or "/"
-    if not suffix.startswith("/"):
-        suffix = "/" + suffix
-    parts = suffix.split("/")
-    # A blank part in the middle is a double slash. The trailing slash is the root.
-    if any(part == ".." for part in parts) or any(part == "" for part in parts[1:-1]):
+    suffix, _, query = path[len(LIVE_PREFIX):].partition("?")
+    if suffix and not suffix.startswith("/"):
         return None
-    return suffix + (("?" + query) if query else "")
+    if "//" in suffix or "/../" in suffix or suffix.endswith("/.."):
+        return None
+    return (suffix or "/") + ("?" + query if query else "")
 
 
 def panel_request(target: str) -> tuple[str, str]:
@@ -93,21 +74,32 @@ def rewrite_location(location: str, upstream: tuple[str, int] | None = None, *, 
     return location
 
 
+# Start with a literal slash so the regex can skip long spans of form text.
+# Capture the preceding quote in the lookbehind, leaving it in the page.
+_QUOTED_ROOT = re.compile(r"""/(?<=(["'])/)(?!/|workflow/live(?:/|["'?#]))""")
+_LINK_ATTRIBUTE = re.compile(r"\b(?:href|src)=\Z")
+
+
 def rewrite_panel_html(body: bytes, *, session: str = "") -> bytes:
     """Point the panel page at the game UI prefix. Other bodies stay as they are."""
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
         return body
-    prefix = _live_prefix(session)
-    text = re.sub(
-        r"""\b(?:href|src)=["']/(?!/|workflow/live(?:/|["'?#]))""",
-        lambda match: match[0][:-1] + prefix + "/",
-        text,
-    )
-    for old, new in _HTML_REWRITES:
-        text = text.replace(old, new.replace(LIVE_PREFIX, prefix))
-    return text.encode("utf-8")
+    root = _live_prefix(session) + "/"
+
+    def rewrite(match: re.Match[str]) -> str:
+        quote, start, end = match[1], match.start(1), match.end()
+        if (
+            _LINK_ATTRIBUTE.search(text, max(0, start - 6), start)
+            or text.startswith(("step/", "structure/", "viewer/", "closed" + quote, "progress" + quote), end)
+            or (text.endswith("action=", 0, start) and text.startswith(quote, end))
+            or (text.endswith("replace(", 0, start) and text.startswith(quote + ")", end))
+        ):
+            return root
+        return match[0]
+
+    return _QUOTED_ROOT.sub(rewrite, text).encode("utf-8")
 
 
 class DiseaseWorkflow:

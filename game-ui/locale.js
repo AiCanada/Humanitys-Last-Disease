@@ -4,17 +4,33 @@
   const key = "human-ui-language";
   const controls = document.getElementById("language-switch");
   const error = document.getElementById("language-error");
+  // A modal makes the masthead inert. Keep the switch available without
+  // closing a preview or discarding a value in the key editor.
+  const switches = [controls];
+  const notices = [error];
+  for (const heading of document.querySelectorAll("dialog .panel-head h2")) {
+    const group = controls.cloneNode(true);
+    group.removeAttribute("id");
+    heading.after(group);
+    switches.push(group);
+    const notice = error.cloneNode(true);
+    notice.removeAttribute("id");
+    notice.className = "feedback";
+    notice.dataset.error = "true";
+    heading.closest("dialog").querySelector(".panel-content").prepend(notice);
+    notices.push(notice);
+  }
   const textSources = new WeakMap();
   const attributeSources = new WeakMap();
-  const attributes = ["title", "aria-label", "aria-description", "placeholder", "alt", "label", "data-count"];
+  const attributes = ["title", "aria-label", "aria-description", "aria-valuetext", "placeholder", "alt", "label", "data-count"];
   const ignore = [
-    "[translate=no]", "[contenteditable]", "script", "style", "noscript", "pre", "code", "kbd", "svg", "canvas",
-    "#ai-answer", "#record-grid table", "#record-title", "#record-print-document", "#checkpoint-name",
-    "#output-entries li", "#directory-reports", "#local-file", "#machine-selection", "#machine-path", "#machine-files bdi",
-    "#scope-name",
-    ".result-button", ".host-list li", ".disease-card", ".structure-rows label", ".prior-reply", ".llm-results",
-    ".llm-review", "#longevity-papers", ".attachment span", "#pdf-runs", "#mark-list",
-    "[data-records] select:not(#report-category)", "#model-fields select", ".provider select", "#key-model",
+    "[translate=no]", "[contenteditable]", "script", "style", "noscript", "pre:not([data-ui-notice])", "code", "kbd",
+    "svg > *", "#ai-answer", "#record-grid table", "#record-file option", "#record-print-document",
+    "#output-entries .output-entry span", "#directory-reports", "#local-file option", "#machine-path", "#machine-files bdi",
+    "#scope-name", ".host-list li", ".disease-card", ".structure-rows label", ".prior-reply", ".llm-results",
+    ".llm-review", "#longevity-papers li", "#longevity-papers .comparison", ".attachment span", "#mark-list",
+    "#model-fields option", ".provider option",
+    "#key-model option:not([value=''])", "#ai-provider option:not([value=''])",
     "#ai-message-choice option[value^='saved:']",
   ].join(",");
   let language = "en";
@@ -23,25 +39,44 @@
   let dictionary;
   let embedded;
   const patterns = [];
-  const normalize = text => text.replace(/\s+/g, " ").trim();
+  const multiSentence = [];
+  const first = new Set(), last = new Set(), buckets = new Map();
   const tokens = /\{(\d+)\}/g;
 
   function prepare(catalog) {
     if (!catalog || typeof catalog !== "object" || catalog.Home !== "Accueil") throw new Error("Invalid catalog");
     dictionary = new Map(Object.entries(catalog));
     for (const [phrase, translation] of dictionary) {
+      if (!phrase.includes("{")) continue;
       const parts = phrase.split(tokens);
       if (parts.length === 1) continue;
-      patterns.push({ parts, translation, weight: phrase.replace(tokens, "").length });
+      const prefix = parts[0], suffix = parts.at(-1);
+      if (prefix) first.add(prefix[0]);
+      if (suffix) last.add(suffix.at(-1));
+      patterns.push({ phrase, parts, prefix, suffix, translation, weight: phrase.replace(tokens, "").length });
     }
     patterns.sort((a, b) => b.weight - a.weight);
+    multiSentence.push(...patterns.filter(entry => /[.?!] /.test(entry.phrase)));
+  }
+
+  // Retain the most-specific-first order, including templates with no
+  // literal prefix or suffix. Only characters from the catalog become keys.
+  function candidatesFor(text) {
+    const a = first.has(text[0]) ? text[0] : "";
+    const b = last.has(text.at(-1)) ? text.at(-1) : "";
+    const key = a + ":" + b;
+    if (!buckets.has(key)) buckets.set(key, patterns.filter(({prefix, suffix}) =>
+      (!prefix || prefix[0] === a) && (!suffix || suffix.at(-1) === b)));
+    return buckets.get(key);
   }
 
   // Match literal delimiters, with a bounded linear scan of variable inserts.
   // Never interpret a filename, caption or catalog entry as markup or a regex.
-  function interpolate(text) {
-    for (const { parts, translation } of patterns) {
-      if (!text.startsWith(parts[0]) || !text.endsWith(parts.at(-1))) continue;
+  const number = /^[\d,. \u00a0\u202f]+$/;
+  const actionResult = /^\{0\} (?:finished|did not start|was not started|The text is in home-results)/;
+  function interpolate(text, depth = 0, candidates = candidatesFor(text)) {
+    for (const { phrase, parts, prefix, suffix, translation } of candidates) {
+      if (!text.startsWith(prefix) || !text.endsWith(suffix)) continue;
       const values = [];
       let at = parts[0].length;
       for (let i = 1; i < parts.length; i += 2) {
@@ -51,30 +86,78 @@
         at = end + parts[i + 1].length;
       }
       if (at !== text.length) continue;
-      // Short count templates must not match arbitrary prose ending in "files", etc.
-      if (parts[0] === "" && /^ (?:atoms?|files?|folders?|match(?:es)?|saved|active)\b/.test(parts[2])
-          && !/^[\d,. ]+$/.test(values[0])) continue;
+      // Do not let one counter consume the adjacent status or a file name.
+      if (parts[0] === "" && /^ (?:atoms?|files?|folders?|match(?:es|ed)?|saved|active|indexed|of|shown|ready|logical CPUs?|B|KiB|MiB|GiB|TiB)\b/.test(parts[2])
+          && !number.test(values[0])) continue;
+      if (/^(?:Local|Frame|Model|Sample|Design) \{0\}$/.test(phrase) && !number.test(values[0])) continue;
+      if (candidates === multiSentence && values.some(value => /[.?!] /.test(value))) continue;
+      if (values.some(value => value.includes(" · ")) &&
+          !/^(?:Selected[ :]|Open in tab ·|Select |Folder |Parent folder |File |Viewing |Download |Start · |End · )/.test(phrase)) continue;
       return translation.replace(tokens, (_, index) => {
         const value = values[index];
-        // Only navigation templates may contain another translatable label.
-        if (/^(Bring |Close |Open in tab |Refresh |View |Save |Download |Saved run · |Local report · )/.test(parts[0])) {
-          return dictionary.get(value) ?? value;
+        // Translate nested UI captions only. Keep user and file data verbatim.
+        if (depth < 2 && /^(Bring |Close |Open in tab |Refresh |View |Save |Saved run · |Local report · |(?:Method reference|Evidence source|Validation source) for )/.test(parts[0])) {
+          return dictionary.get(value) ?? interpolate(value, depth + 1) ?? value;
         }
+        if (phrase.startsWith("The run folder needs a file named ")) return value.replaceAll(" or ", " ou ");
+        // Convert decimal points only in numeric values rendered by the UI.
+        if (number.test(value) && (
+          (index === "0" && (/^\{0\} (?:B|KiB|MiB|GiB|TiB)$/.test(phrase) || phrase === "{0}% passed")) ||
+          (index === "2" && phrase.startsWith("{0}/{1} passed (")) ||
+          (phrase.startsWith("MP4 ready · ") && (index === "0" || index === "3"))
+        )) return value.replace(".", ",");
+        if (actionResult.test(phrase)) {
+          if (depth < 2 && index === "0") return dictionary.get(value) ?? interpolate(value, depth + 1) ?? value;
+          // Known service notices can follow a status. Do not reinterpret a status code.
+          return parts.at(-2) === index && !phrase.endsWith(".") ? dictionary.get(value) ?? value : value;
+        }
+        if ((index === "0" && phrase.startsWith("{0} · ")) || (phrase.startsWith("Edit or remove ") && value === "Any model"))
+          return dictionary.get(value) ?? value;
         return value;
       });
     }
   }
 
-  function translate(raw) {
+  function translate(raw, reason = false) {
     if (language === "en" || !raw || raw.length > 4096) return raw;
-    const base = normalize(raw);
-    if (!base || !/[a-z]/i.test(base)) return raw;
-    let value = dictionary.get(base) ?? interpolate(base);
-    if (!value && base.includes(" · ")) {
-      value = base.split(" · ").map(part => dictionary.get(part) ?? interpolate(part) ?? part).join(" · ");
+    const hasLetters = /[a-z]/i.test(raw);
+    const exact = dictionary.get(raw);
+    if (exact) return hasLetters ? exact : raw;
+    const trimmed = raw.trim();
+    if (!trimmed) return raw;
+    // Normalize only repeated or nonstandard whitespace. Keep inserts verbatim for interpolation.
+    const base = trimmed.replace(/\s{2,}|[^\S ]/g, " ");
+    let value = base === raw ? undefined : dictionary.get(base);
+    if (!value && reason === true) {
+      const parts = base.split(/(?<=[.?!]) +/);
+      if (parts.length > 1 && parts.length <= 32) return translateSentences(parts);
+    }
+    if (!hasLetters) return raw;
+    value ??= interpolate(trimmed);
+    if (!value && trimmed.includes(" · ")) {
+      value = trimmed.split(" · ").map(part => dictionary.get(part) ?? interpolate(part) ?? part).join(" · ");
     }
     return value && value !== base ? raw.slice(0, raw.length - raw.trimStart().length) + value +
       raw.slice(raw.trimEnd().length) : raw;
+  }
+
+  // Tool cards join a purpose, an availability notice and a reason in one
+  // text node. Match the longest known phrases first, including captions
+  // with several sentences. Never split file extensions or decimal numbers.
+  function translateSentences(parts) {
+    const result = [];
+    for (let start = 0; start < parts.length;) {
+      let match;
+      let end = parts.length;
+      for (; end > start + 1; end--) {
+        const phrase = parts.slice(start, end).join(" ");
+        match = dictionary.get(phrase) ?? interpolate(phrase, 0, multiSentence);
+        if (match) break;
+      }
+      result.push(match ?? translate(parts[start]));
+      start = end;
+    }
+    return result.join(" ");
   }
 
   function original(node, name) {
@@ -89,10 +172,10 @@
 
   function updateAttribute(node, name) {
     if (!attributes.includes(name) || (name === "label" && !node.matches("option, optgroup"))) return;
-    if (name === "title" && node.matches("#output-directory, #download-directory")) return;
+    if (name === "title" && node.matches("#output-directory, #download-directory, .output-entry")) return;
     if (name === "data-count" && !node.matches("#mark-options label")) return;
     const source = original(node, name);
-    const display = translate(source);
+    const display = translate(source, name === "title" && node.matches("#home-start input[data-kind]"));
     if (source === display) attributeSources.get(node)?.delete(name);
     else {
       if (!attributeSources.has(node)) attributeSources.set(node, new Map());
@@ -102,10 +185,15 @@
   }
 
   function updateText(node) {
+    if (language === "en" && !textSources.has(node)) return;
     const parent = node.parentElement;
-    if (!parent || parent.localName === "textarea") return;
+    // Result buttons contain a raw filename and one or more UI caption spans.
+    if (!parent || parent.matches("textarea, .result-button, .screen-board-page .results-tools th[scope=row]")) return;
     const source = original(node);
-    const display = translate(source);
+    let display = translate(source, parent.id.startsWith("screen-reason-"));
+    // The identical button caption is a command. Here it is a recorded status.
+    if (language === "fr-CA" && source === "Clear" && parent.matches(".chip-clear > strong"))
+      display = translate("No signal detected");
     if (display === source) textSources.delete(node);
     else textSources.set(node, { source, display });
     if (node.data === display) return;
@@ -129,19 +217,26 @@
     });
     for (let node = root; node; node = walker.nextNode()) {
       if (node.nodeType === Node.TEXT_NODE) updateText(node);
-      else for (const name of attributes) if (node.hasAttribute(name)) updateAttribute(node, name);
+      else if (language !== "en" || attributeSources.has(node)) {
+        for (const name of attributes) if (node.hasAttribute(name)) updateAttribute(node, name);
+      }
     }
   }
 
   function observe(page) {
     const root = page.documentElement;
     const changes = new MutationObserver(records => {
-      for (const record of records) {
-        if (!record.target.isConnected) continue;
-        if (record.type === "attributes") {
-          if (!record.target.closest(ignore)) updateAttribute(record.target, record.attributeName);
-        } else if (record.type === "characterData") updateTree(record.target);
-        else for (const node of record.addedNodes) if (node.isConnected) updateTree(node);
+      for (const {target, type, attributeName, addedNodes} of records) {
+        if (!target.isConnected) continue;
+        // Ignore our own translated writes, but still process intervening edits and moves.
+        if (type === "attributes") {
+          if (attributeSources.get(target)?.get(attributeName)?.display === target.getAttribute(attributeName)) continue;
+          if (!target.closest(ignore)) updateAttribute(target, attributeName);
+        } else if (type === "characterData") {
+          if (textSources.get(target)?.display !== target.data) updateTree(target);
+        } else if (!target.matches("[translate=no]")) {
+          for (const node of addedNodes) if (node.isConnected) updateTree(node);
+        }
       }
     });
     function render() {
@@ -163,19 +258,22 @@
     if (language !== "en") embedded?.render();
   }
 
+  function loadFrench() {
+    return ready ??= fetch("/api/locale/fr-CA", { credentials: "same-origin" }).then(reply => {
+      if (!reply.ok) throw new Error("Language unavailable");
+      return reply.json();
+    }).then(prepare);
+  }
+
   async function select(next, save = true) {
     const request = ++choice;
-    error.hidden = true;
+    for (const notice of notices) notice.hidden = true;
     if (next === "fr-CA" && !dictionary) {
       try {
-        ready ??= fetch("/api/locale/fr-CA", { credentials: "same-origin" }).then(reply => {
-          if (!reply.ok) throw new Error("Language unavailable");
-          return reply.json();
-        }).then(prepare);
-        await ready;
+        await loadFrench();
       } catch {
         ready = undefined;
-        if (request === choice) error.hidden = false;
+        if (request === choice) for (const notice of notices) notice.hidden = false;
         return;
       }
     }
@@ -185,7 +283,7 @@
     }
     if (next === language) return;
     language = next;
-    for (const button of controls.querySelectorAll("button")) {
+    for (const button of document.querySelectorAll(".language-switch button")) {
       button.setAttribute("aria-pressed", String(button.dataset.language === language));
     }
     embedded?.render();
@@ -194,14 +292,21 @@
   }
 
   function fold(text) {
+    if (!/[^\x00-\x7f]/.test(text)) return text.toLowerCase();
     return text.normalize("NFD").replace(/\p{Mark}/gu, "").toLowerCase().replace(/[’]/g, "'");
   }
   window.gameLocale = { attach, original, translate, fold };
-  controls.hidden = false;
-  for (const button of controls.querySelectorAll("button")) button.onclick = () => select(button.dataset.language);
+  for (const group of switches) {
+    group.hidden = false;
+    for (const button of group.querySelectorAll("button")) button.onclick = () => select(button.dataset.language);
+  }
   window.addEventListener("storage", event => {
     if (event.key === key) void select(event.newValue === "fr-CA" ? "fr-CA" : "en", false);
   });
+  // This is the first deferred script. Start the saved French preference's
+  // request while the viewer and workspace scripts are still evaluating.
+  // Rendering waits for DOMContentLoaded as before; select handles any error.
+  try { if (localStorage.getItem(key) === "fr-CA") void loadFrench().catch(() => {}); } catch { /* Storage is optional. */ }
   document.addEventListener("DOMContentLoaded", () => {
     try { if (localStorage.getItem(key) === "fr-CA") void select("fr-CA", false); } catch { /* English is the default. */ }
   }, { once: true });

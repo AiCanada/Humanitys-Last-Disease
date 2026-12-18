@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rfproteina.disease.binder_refold_summary import METHODS, from_screen
+from rfproteina.disease.archive_redaction import digest_matches
+from rfproteina.disease.generation_report_locale import tr
 from rfproteina.disease.generation_run_status import generation_run_status
 from rfproteina.disease.generation_screen_results import ScreenReading, screen_readings
 from rfproteina.disease.provenance import NOT_RECORDED
@@ -224,7 +226,10 @@ def _checked_screen(
                 digest = file_sha256(files[name]) if name in files else None
             except (OSError, ValueError):
                 digest = None
-            invalid = {method for method, row in rows.items() if row["design_sha256"].lower() != digest}
+            invalid = {
+                method for method, row in rows.items()
+                if digest is None or not digest_matches(directory, files[name], row["design_sha256"], digest)
+            }
         for method in invalid:
             rejected.setdefault(method, set()).add(name)
     if not rejected:
@@ -313,7 +318,8 @@ def _run_report(run: RunInput) -> RunReport:
     status = "unknown" if run.returncode is None else "completed" if run.returncode == 0 else "failed"
     directory = run.directory
     if directory is None or not directory.is_dir():
-        return RunReport(*identity, status, run.planned, 0, 0, run.planned, 0, None, (), ("No local output found.",))
+        note = tr("No local output found.", "Aucun fichier de sortie trouvé sur cet ordinateur.")
+        return RunReport(*identity, status, run.planned, 0, 0, run.planned, 0, None, (), (note,))
     screen_path = directory / "screen.json"
     try:
         before = _screen_stamp(screen_path)
@@ -329,7 +335,13 @@ def _run_report(run: RunInput) -> RunReport:
             0,
             None,
             (),
-            ("Output counts unavailable. Run metadata was unreadable, inconsistent or changed during the scan.",),
+            (
+                tr(
+                    "Output counts unavailable. Run metadata was unreadable, inconsistent or changed during the scan.",
+                    "Décompte non disponible. Les métadonnées de l\u2019exécution étaient illisibles ou incohérentes, "
+                    "ou ont changé pendant l\u2019analyse.",
+                ),
+            ),
             counts_available=False,
         )
     generation, screening = snapshot["generation"], snapshot["screening"]
@@ -348,12 +360,29 @@ def _run_report(run: RunInput) -> RunReport:
     screened = screening["matched"]
     if run.screen_status in ("failed", "skipped"):
         screened = 0
-        notes.append(f"Screening {run.screen_status}. Previous screening results were excluded.")
+        notes.append(
+            tr(
+                f"Screening {run.screen_status}. Previous screening results were excluded.",
+                ("Échec du criblage." if run.screen_status == "failed" else "Criblage omis.")
+                + " Les résultats des criblages précédents ont été exclus.",
+            )
+        )
     elif status == "failed":
         screened = 0
-        notes.append("Request failed. Existing screen results cannot be attributed to this attempt.")
+        notes.append(
+            tr(
+                "Request failed. Existing screen results cannot be attributed to this attempt.",
+                "Échec de la demande. Les résultats de criblage existants ne peuvent pas être attribués à cet essai.",
+            )
+        )
     elif screening["report"] not in ("per_sample", "legacy"):
-        notes.append(f"Per-sample screening unavailable. Screen record is {screening['report']}.")
+        record = {"missing": "absent", "invalid": "non valide"}.get(screening["report"], screening["report"])
+        notes.append(
+            tr(
+                f"Per-sample screening unavailable. Screen record is {screening['report']}.",
+                f"Criblage par échantillon non disponible. Le dossier de criblage est {record}.",
+            )
+        )
     else:
         try:
             saved = read_screen(directory)
@@ -367,12 +396,31 @@ def _run_report(run: RunInput) -> RunReport:
         if not saved or (
             not legacy and (not isinstance(saved.get("samples"), list) or len(saved["samples"]) != screened)
         ):
-            notes.append("Screen records could not all be matched to readable outputs. Refold totals withheld.")
+            notes.append(
+                tr(
+                    "Screen records could not all be matched to readable outputs. Refold totals withheld.",
+                    "Il n\u2019a pas été possible d\u2019associer toutes les "
+                    "fiches de criblage à des fichiers de sortie lisibles. "
+                    "Les totaux de repliement ne sont pas présentés.",
+                )
+            )
             if screening["stale"]:
-                notes.append("A saved file checksum did not match. Use the original run folder to verify the screen.")
+                notes.append(
+                    tr(
+                        "A saved file checksum did not match. Use the original run folder to verify the screen.",
+                        "Une somme de contrôle ne correspond pas à la valeur enregistrée. "
+                        "Vérifiez le criblage dans le dossier d\u2019origine de l\u2019exécution.",
+                    )
+                )
         elif saved.get("job_mismatch"):
             screened = 0
-            notes.append("Screen and job metadata disagree. Refold totals withheld.")
+            notes.append(
+                tr(
+                    "Screen and job metadata disagree. Refold totals withheld.",
+                    "Les métadonnées du criblage et de la tâche divergent. "
+                    "Les totaux de repliement ne sont pas présentés.",
+                )
+            )
         else:
             selection = saved.get("method_selection")
             selected = selection.get("selected") if isinstance(selection, dict) else None
@@ -389,7 +437,13 @@ def _run_report(run: RunInput) -> RunReport:
                     noun = "axis" if untested_count == 1 else "axes"
                     notes.append(f"{untested_count} screening {noun} remained untested.")
             if legacy:
-                notes.append("Saved aggregate only. Individual results cannot be matched to designs.")
+                notes.append(
+                    tr(
+                        "Saved aggregate only. Individual results cannot be matched to designs.",
+                        "Seul le résultat global est enregistré. Impossible "
+                        "d\u2019associer les résultats individuels aux conceptions.",
+                    )
+                )
             else:
                 sample_order = tuple(row["example_id"] for row in saved["samples"])
             summary = None if legacy else from_screen(saved)
@@ -398,9 +452,17 @@ def _run_report(run: RunInput) -> RunReport:
     if accepted is None and snapshot["requested_source"] == "screen_snapshot":
         plan = missing = None
     elif extra := generation["extra"]:
-        notes.append(f"Found {extra} additional outputs outside the plan.")
+        notes.append(
+            tr(f"Found {extra} additional outputs outside the plan.", f"Fichiers de sortie hors plan\u00a0: {extra}.")
+        )
         if missing:
-            notes.append("The planned-attempt rate is unavailable because some outputs fall outside the plan.")
+            notes.append(
+                tr(
+                    "The planned-attempt rate is unavailable because some outputs fall outside the plan.",
+                    "Le taux relatif aux essais prévus n\u2019est pas disponible, "
+                    "car certains fichiers ne figurent pas au plan.",
+                )
+            )
     panels = ()
     conditioned = None
     if generation["readable"] and status != "failed":
@@ -412,14 +474,24 @@ def _run_report(run: RunInput) -> RunReport:
             conditioned = _saved_conditioning(directory)
         if len(panels) < generation["readable"]:
             notes.append(
-                f"Structure views available for {len(panels)} of {generation['readable']} readable files. "
-                "Some files lack usable coordinates or chain assignments."
+                tr(
+                    f"Structure views available for {len(panels)} of {generation['readable']} readable files. "
+                    "Some files lack usable coordinates or chain assignments.",
+                    f"Fichiers lisibles avec vue de la structure\u00a0: {len(panels)} sur {generation['readable']}. "
+                    "Il manque des coordonnées utilisables ou des attributions de chaînes dans certains fichiers.",
+                )
             )
     if accepted is not None:
         if scored_rows:
             checked = _checked_screen(directory, accepted, sample_order, panels, scored_rows)
             if checked is not accepted:
-                notes.append("Refold results were withheld where the file or chain assignments did not match.")
+                notes.append(
+                    tr(
+                        "Refold results were withheld where the file or chain assignments did not match.",
+                        "Les résultats de repliement ne sont pas présentés lorsque les fichiers ou les attributions "
+                        "de chaînes ne correspondent pas.",
+                    )
+                )
                 accepted = checked
                 summary = from_screen(accepted)
         refolds = _refolds(summary, sample_order)
@@ -464,12 +536,16 @@ def build_generation_report(disease: str | None, runs: Iterable[RunInput]) -> Ge
     if disease is None:
         runs = tuple(runs)
         names = {_saved_study(run.directory) for run in runs}
-        disease = names.pop() if len(names) == 1 and None not in names else "Saved generation runs"
+        disease = (
+            names.pop()
+            if len(names) == 1 and None not in names
+            else tr("Saved generation runs", "Exécutions de génération enregistrées")
+        )
     name = " ".join(scrub_for_upload(disease).split())
     # A slash between phrases or study abbreviations can be punctuation.
     # Ignore it only for the path check, keeping the supplied title intact.
     checked = re.sub(r"(?<=\S) / (?=\S)", " ", name)
     checked = re.sub(r"(?<![\w.-])[A-Z][A-Z0-9]*/[A-Z][A-Z0-9]*(?![\w.-])", "", checked)
     if not name or "/" in checked or "\\" in name or "<home>" in name or "[redacted]" in name:
-        name = "Local study"
+        name = tr("Local study", "Étude locale")
     return GenerationReport(name, tuple(_run_report(run) for run in runs))

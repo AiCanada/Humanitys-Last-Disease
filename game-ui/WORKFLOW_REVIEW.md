@@ -50,6 +50,32 @@ the open workflow, draft, attachment and submitted option values intact.
 The test also checks a saved message named “Home”, an accent-free search
 for “modèle”, the next workflow page, a reload and a return to English.
 
+The follow-up review checked dialog controls, local service errors, file
+selection captions and print headings. It corrected a warning that overstated
+a detected signal, paired a chart legend with its original data labels, and
+aligned visible buttons with their accessible names. Chrome exercises every
+catalog entry with sample values, including overlapping count patterns.
+It checks language changes inside both dialogs and verifies that report
+text that happens to be a control name is left intact.
+
+### Screening and reports
+
+The catalog check reads the static captions of all screening and refolding
+tools with both values of the installation flag. It checks the names, workload,
+purpose, interpretation, significance, evidence basis and validation summary.
+Review covered decimal commas, thousands separators, negation and uncertainty,
+including the distinction between a unit printed in a source and one verified
+by measurement. In Chrome, the same word “Clear” appears on a button and
+as a result. The test checks both meanings, a combined notice with filenames,
+the accessible citation label and the unchanged checkbox value.
+
+Synthetic exports exercise both layouts and the saved-run and workflow
+language settings. The tests check the document language, section destinations,
+saved text, a return to English and an invalid language request. The browser
+test also changes language after export and checks that the download still
+identifies the language of the PDF. Page images were reviewed for line breaks,
+percentage labels and footnotes.
+
 ## Compatibility and verification limits
 
 Cell-managed sessions use the phone-compatible form client. Existing

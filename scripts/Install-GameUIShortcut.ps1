@@ -33,46 +33,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$here = $PSScriptRoot
-$repoRoot = Split-Path -Parent $here
-
-$targets = @([IO.Path]::Combine([Environment]::GetFolderPath("Desktop"), "$Name.lnk"))
-$startMenuPath = [IO.Path]::Combine(
-    [Environment]::GetFolderPath("ApplicationData"), "Microsoft\Windows\Start Menu\Programs", "$Name.lnk")
-if ($StartMenu -or $Remove) { $targets += $startMenuPath }
-
-if ($Remove) {
-    $gone = 0
-    foreach ($path in $targets) {
-        if (Test-Path $path) { Remove-Item $path -Force -Confirm:$false; $gone++; Write-Host "Removed $path" }
-    }
-    if ($gone -eq 0) { Write-Host "No $Name shortcut was installed." }
-    return
-}
-
-$start = Join-Path $here "Start-GameUI.ps1"
-if (-not (Test-Path $start)) { throw "Start-GameUI.ps1 is not beside this script." }
-$icon = Join-Path $repoRoot "assets\game-ui.ico"
-if (-not (Test-Path $icon)) { throw "The Game UI icon is missing: assets\game-ui.ico" }
-
-$powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-$arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$start`""
-if ($Distro) { $arguments += " -Distro `"$Distro`"" }
-
-$shell = New-Object -ComObject WScript.Shell
-foreach ($path in $targets) {
-    $parent = Split-Path -Parent $path
-    if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-    $shortcut = $shell.CreateShortcut($path)
-    $shortcut.TargetPath = $powershell
-    $shortcut.Arguments = $arguments
-    $shortcut.WorkingDirectory = $repoRoot
-    $shortcut.Description = "Open Game UI and keep active work running"
-    $shortcut.WindowStyle = 1
-    $shortcut.IconLocation = "$icon,0"
-    $shortcut.Save()
-    Write-Host "Installed: $path"
-}
+. (Join-Path $PSScriptRoot "HumanDesktop.ps1")
+Set-HumanDesktopShortcut -Launcher GameUI -Name $Name -Distro $Distro -StartMenu:$StartMenu -Remove:$Remove
+if ($Remove) { return }
 
 Write-Host ""
 Write-Host "Double-click $Name to open Game UI. Active work stays running."

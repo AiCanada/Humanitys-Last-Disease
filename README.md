@@ -6,6 +6,43 @@ The [Game UI](game-ui/README.md) is the default desktop interface. The standalon
 desktop client is deprecated. See the [workflow review](game-ui/WORKFLOW_REVIEW.md)
 for compatibility and testing details.
 
+**Windows full install** — Extract the complete project and double-click
+[Install of Humanity's Last Disease.cmd](Install%20of%20Humanity%27s%20Last%20Disease.cmd)
+in the top-level folder. Keep the launcher with the project. If Windows asks
+for a restart, finish Ubuntu setup and run the file again. Open **Human** on
+the desktop or Start menu to launch the Game UI.
+
+**Linux full install** — From the top-level project folder, run
+`bash "Install of Humanity's Last Disease.sh"` in a terminal. Add
+`--dry-run` to preview the setup. The [Linux launcher](Install%20of%20Humanity%27s%20Last%20Disease.sh)
+uses the same setup script that Windows calls under WSL.
+
+**Existing Windows and Linux installations** — Use the same installer to check
+or update the Python packages. Close the Game UI before switching environments.
+
+| Action | Windows (`.cmd` or PowerShell) | Linux (`.sh`) |
+| --- | --- | --- |
+| Check the installation offline | `-Check` | `--check` |
+| Preview an upgrade | `-Upgrade -WhatIf` | `--upgrade --dry-run` |
+| Update packages in a separate copy | `-Upgrade` | `--upgrade` |
+| Restore the previous environment | `-Rollback` | `--rollback` |
+
+Allow space for an additional copy of your Python environment. See the
+[maintenance guide](docs/installation.rst#updating-windows-and-linux-installations)
+for storage and recovery details.
+
+**macOS Game UI install** — On Apple silicon or Intel, extract the full project
+and run `bash "Install of Humanity's Last Disease.command"` in Terminal from the
+top-level folder. The [Mac installer](Install%20of%20Humanity%27s%20Last%20Disease.command)
+adds **Human.command** to your desktop. Double-click it to open the Game UI.
+For an existing install, add `--upgrade` to prepare and verify updated packages
+before switching. Use `--check` for an offline check or `--rollback` to return
+to the previous package environment. The Mac install includes the file viewer
+and PDF tools. Intel Macs skip the optional RDKit package. Local CUDA
+generation requires the Windows or Linux setup.
+
+See [installation options and prerequisites](docs/installation.rst).
+
 DRAFT - Experimental
 
 Generative protein design with rich conditioning.

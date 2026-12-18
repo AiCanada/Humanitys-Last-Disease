@@ -5,18 +5,21 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from library import RECORD_LIMIT
-from serve import AI_SYSTEM_MESSAGE, STRUCTURE_EVIDENCE_SYSTEM, GameServer
+from pypdf import PdfReader
+from serve import AI_SYSTEM_MESSAGE, BUNDLES, STATIC, STRUCTURE_EVIDENCE_SYSTEM, GameServer
 from workflow import WorkflowError
 
 from rfproteina.disease.generation_report_controls import ReportForm
@@ -73,14 +76,190 @@ class SettingsTest(unittest.TestCase):
     def test_running_server_identifies_its_workflow_protocol_independently_of_page_files(self) -> None:
         for path in ("/", "/api/workflow"):
             with self.subTest(path=path), urlopen(self.server.origin + path, timeout=4) as response:
-                self.assertEqual(response.headers["X-Game-UI-Protocol"], "3")
+                self.assertEqual(response.headers["X-Game-UI-Protocol"], "6")
+
+    def test_wet_lab_handoff_local_selection_revision_and_zip_download(self) -> None:
+        from zipfile import ZipFile
+        from test_wet_lab_handoff import archive_run, source_run
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch("serve.REPOSITORY", root))
+        run = archive_run(root, source_run(root, "source"), "TARGET1")
+        _, catalog = self.request("/api/library")
+        ids = [catalog["runs"][0]["id"]]
+        route = "/api/wet-lab-handoff"
+        self.assertEqual(self.request(route + "/preview", {"runs": ids}, origin="https://example.invalid")[0], 403)
+        self.assertEqual(self.request(route + "/preview", {"runs": ["unknown"]})[0], 404)
+        status, preview = self.request(route + "/preview", {"runs": ids})
+        self.assertEqual(status, 200)
+        body = {"runs": ids, "candidates": [preview["candidates"][0]["candidate_id"]],
+                "archive_revision": preview["archive_revision"], "review": False, "benchmarks": False, "language": "fr-CA"}
+        self.assertEqual(self.request(route, {**body, "candidates": ["unknown"]})[0], 400)
+        request = Request(self.server.origin + route, data=json.dumps(body).encode(), headers={
+            "Content-Type": "application/json", "Origin": self.server.origin, "X-Game-UI": "1"})
+        with urlopen(request, timeout=60) as reply:
+            self.assertEqual(reply.headers.get_content_type(), "application/zip")
+            self.assertEqual(reply.headers.get_filename(), "Wet-Lab-Handoff.zip")
+            with ZipFile(BytesIO(reply.read())) as archive:
+                self.assertIn("Lab-Submission.xlsx", archive.namelist())
+                self.assertIsNone(archive.testzip())
+                pdf = PdfReader(BytesIO(archive.read("Full-Run-Generation-Report.pdf")))
+                self.assertEqual(pdf.root_object["/Lang"], "fr-CA")
+        (run / "experimental_validation.json").write_text('{"status":"changed"}', encoding="utf-8")
+        self.assertEqual(self.request(route, body)[0], 409)
 
     def test_bundled_quebec_french_is_a_fixed_local_resource(self) -> None:
         status, labels = self.request("/api/locale/fr-CA")
         self.assertEqual(status, 200)
         self.assertEqual(labels["Home"], "Accueil")
         self.assertEqual(labels["Choose structures"], "Choisir des structures")
+        self.assertEqual(labels["File checksums"], "Sommes de contrôle des fichiers")
+        self.assertEqual(labels["Download PDF"], "Télécharger le PDF")
         self.assertEqual(self.request("/api/locale/unknown")[0], 404)
+
+    def test_only_unchanged_static_resources_reuse_bytes(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "locales" / "test.fr-CA.json"
+        path.parent.mkdir()
+        self.enterContext(patch("serve.UI", root))
+        self.enterContext(patch("serve.LANGUAGE_CATALOGS", ("test",)))
+        self.enterContext(patch.dict(STATIC, {"/test.json": (path, "application/json")}))
+        urls = ("/test.json", "/api/locale/fr-CA")
+        original = Path.read_bytes
+        with patch.object(Path, "read_bytes", autospec=True, side_effect=original) as read:
+            for generation, label in enumerate(("Test", "Edit"), 1):
+                data = {"Home": label}
+                path.write_text(json.dumps(data), encoding="utf-8")
+                os.utime(path, (generation, generation))
+                for url in urls:
+                    self.assertEqual(self.request(url), (200, data))
+                    self.assertEqual(self.request(url), (200, data))
+                self.assertEqual(read.call_count, 2 * generation)
+            path.unlink()
+            for url in urls:
+                self.assertEqual(self.request(url)[0], 404)
+
+    def test_public_bundles_and_assets_revalidate_without_bodies(self) -> None:
+        with urlopen(self.server.origin + "/", timeout=4) as response:
+            page = response.read().decode("utf-8")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertIsNone(response.headers.get("ETag"))
+        scripts = ["/" + source for source in re.findall(r'<script src="([^"]+)" defer></script>', page)]
+        self.assertEqual(scripts, ["/locale.js", "/bundles/engine.js", "/bundles/workspace.js"])
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=4)
+        self.addCleanup(connection.close)
+        paths = (*scripts, "/bundles/optional.js", "/assets/secondary.js", "/game.css", "/workflow.css",
+                 "/assets/plex-mono.woff2", "/assets/atomic-view.webp", "/api/locale/fr-CA")
+        for path in paths:
+            with self.subTest(path=path):
+                connection.request("GET", path)
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Cache-Control"), "private, no-cache")
+                etag = response.getheader("ETag")
+                self.assertTrue(etag)
+                data = response.read()
+                self.assertTrue(data)
+                if path in BUNDLES:
+                    parts = []
+                    for source in BUNDLES[path]:
+                        with urlopen(self.server.origin + source, timeout=4) as component:
+                            parts.append(component.read())
+                    self.assertEqual(data, b"\n;\n".join(parts))
+                connection.request("GET", path, headers={"If-None-Match": '"obsolete", W/' + etag})
+                unchanged = connection.getresponse()
+                self.assertEqual(unchanged.status, 304)
+                self.assertEqual(unchanged.read(), b"")
+                self.assertEqual(unchanged.getheader("ETag"), etag)
+                self.assertEqual(unchanged.getheader("Cache-Control"), "private, no-cache")
+                self.assertEqual(unchanged.getheader("X-Content-Type-Options"), "nosniff")
+        for path in ("/", "/api/settings", "/api/workflow", "/api/generation-report"):
+            with self.subTest(private=path):
+                connection.request("GET", path, headers={"If-None-Match": "*"})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                self.assertIsNone(response.getheader("ETag"))
+                self.assertTrue(response.read())
+
+    def test_bundle_revalidates_components_after_edit_and_removal(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        first, second = root / "one.js", root / "two.js"
+        first.write_bytes(b"one()")
+        second.write_bytes(b"two()")
+        self.enterContext(patch.dict(STATIC, {"/one.js": (first, "application/javascript"),
+                                             "/two.js": (second, "application/javascript")}))
+        self.enterContext(patch.dict(BUNDLES, {"/bundles/test.js": ("/one.js", "/two.js")}))
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=4)
+        self.addCleanup(connection.close)
+        original = Path.read_bytes
+        def get(tag=None):
+            connection.request("GET", "/bundles/test.js", headers={"If-None-Match": tag} if tag else {})
+            response = connection.getresponse()
+            return response.status, response.getheader("ETag"), response.read()
+        with patch.object(Path, "read_bytes", autospec=True, side_effect=original) as read:
+            status, original_tag, body = get()
+            self.assertEqual((status, body), (200, b"one()\n;\ntwo()"))
+            self.assertEqual(get(original_tag), (304, original_tag, b""))
+            self.assertEqual(read.call_count, 2)
+            before = second.stat()
+            replacement = root / "replacement.js"
+            replacement.write_bytes(b"new()")
+            os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+            replacement.replace(second)
+            status, changed_tag, body = get(original_tag)
+            self.assertEqual((status, body), (200, b"one()\n;\nnew()"))
+            self.assertNotEqual(changed_tag, original_tag)
+            self.assertEqual(get(changed_tag), (304, changed_tag, b""))
+            self.assertEqual(read.call_count, 4)
+            second.unlink()
+            status, tag, _ = get(changed_tag)
+            self.assertEqual(status, 404)
+            self.assertIsNone(tag)
+
+    def test_workflow_proxy_revalidates_viewer_and_keeps_session_pages_uncached(self) -> None:
+        requests = []
+        tag = '"sample-viewer"'
+
+        class Panel(BaseHTTPRequestHandler):
+            def do_GET(self):
+                validator = self.headers.get("If-None-Match")
+                requests.append((self.path, validator))
+                viewer = self.path == "/viewer/3dmol.js"
+                unchanged = viewer and validator == tag
+                body = b"sample()" if viewer else b"<p>Private form</p>"
+                self.send_response(304 if unchanged else 200)
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.send_header("ETag", tag)
+                if not unchanged:
+                    self.send_header("Content-Type", "application/javascript" if viewer else "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if not unchanged:
+                    self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        panel = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Panel))
+        thread = threading.Thread(target=panel.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(panel.shutdown)
+        self.server.workflow.upstream = lambda: panel.server_address
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=4)
+        self.addCleanup(connection.close)
+        for path, expected_status, expected_cache, expected_body in (
+            ("/viewer/3dmol.js", 304, "private, no-cache", b""),
+            ("/step/1", 200, "no-store", b"<p>Private form</p>"),
+        ):
+            connection.request("GET", "/workflow/live" + path, headers={"If-None-Match": tag})
+            response = connection.getresponse()
+            self.assertEqual(response.status, expected_status)
+            self.assertEqual(response.getheader("Cache-Control"), expected_cache)
+            self.assertEqual(response.getheader("ETag"), tag if expected_status == 304 else None)
+            self.assertEqual(response.read(), expected_body)
+        self.assertEqual(requests, [("/viewer/3dmol.js", tag), ("/step/1", None)])
 
     def test_key_updates_preserve_existing_slots_and_hide_secrets(self) -> None:
         save_api_keys({"grok": "test-legacy-secret", "openai": "test-other-secret"})
@@ -436,11 +615,23 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(self.request("/api/pdf", {"runs": [str(run)]})[0], 404)
         self.assertEqual(self.request("/api/pdf", {"runs": [run_id, run_id]})[0], 400)
         self.assertEqual(self.request("/api/pdf", {"runs": [run_id], "review": "false"})[0], 400)
+        self.assertEqual(self.request("/api/pdf", {**body, "language": "unsupported"})[0], 400)
         headers = {"Content-Type": "application/json", "X-Game-UI": "1", "Origin": self.server.origin}
-        request = Request(self.server.origin + "/api/pdf", data=json.dumps(body).encode(), headers=headers)
-        with urlopen(request, timeout=30) as reply:
-            self.assertEqual(reply.headers.get_content_type(), "application/pdf")
-            self.assertTrue(reply.read().startswith(b"%PDF-"))
+        for options, title, section in (
+            ({"language": "fr-CA"}, "Rapport de génération de liants", "CRIBLAGE PAR EXÉCUTION"),
+            ({}, "Binder generation report", "SCREENING BY RUN"),
+        ):
+            with self.subTest(options=options):
+                data = json.dumps({**body, **options}).encode()
+                request = Request(self.server.origin + "/api/pdf", data=data, headers=headers)
+                with urlopen(request, timeout=30) as reply:
+                    self.assertEqual(reply.headers.get_content_type(), "application/pdf")
+                    self.assertEqual(reply.headers.get_filename(), "generation-report.pdf")
+                    raw = reply.read()
+                    self.assertTrue(raw.startswith(b"%PDF-"))
+                reader = PdfReader(BytesIO(raw))
+                self.assertEqual(reader.metadata.title, f"Example - {title}")
+                self.assertIn(section, reader.pages[-1].extract_text())
         self.assertEqual([path.name for path in run.iterdir()], ["generation.json"])
 
     def test_catalog_ignores_unreadable_metadata_and_links(self) -> None:

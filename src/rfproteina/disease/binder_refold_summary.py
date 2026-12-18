@@ -8,6 +8,11 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
 METHODS = ("esmfold2", "boltz2_msa", "opendde")
+CAMPAIGN_CRITERIA = {
+    "ipsae_min": (">=", 0.5, "dimensionless"),
+    "iptm": (">=", 0.5, "dimensionless"),
+    "target_aligned_binder_ca_rmsd": ("<", 2.2, "Å"),
+}
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 _Fingerprint = tuple[str, str, tuple[str, ...]]
 
@@ -31,7 +36,11 @@ def campaign_thresholds(metrics: object) -> bool | None:
         return None
     if not (0 <= ipsae <= 1 and 0 <= iptm <= 1 and 0 <= pose < math.inf):
         return None
-    return ipsae >= 0.5 and iptm >= 0.5 and pose < 2.2
+    return (
+        ipsae >= CAMPAIGN_CRITERIA["ipsae_min"][1]
+        and iptm >= CAMPAIGN_CRITERIA["iptm"][1]
+        and pose < CAMPAIGN_CRITERIA["target_aligned_binder_ca_rmsd"][1]
+    )
 
 
 def _fingerprint(row: Mapping) -> _Fingerprint | None:

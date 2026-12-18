@@ -3,18 +3,13 @@
 window.createGameWorkflow = ({
   element, node, button, request, feedback, moveSection, navigate, connectWorkflowSettings, switchView, refreshOptions,
 }) => {
-  const session = element("workflow-session");
-  const frame = element("workflow-frame");
-  const recover = element("workflow-recover");
+  const ui = name => element("workflow-" + name);
+  const frame = ui("frame"), recover = ui("recover"), steps = ui("steps"), close = ui("close");
+  const diseaseOpen = ui("open"), longevityOpen = element("longevity-open");
+  const switchBack = element("longevity-switch-disease"), start = element("longevity-start");
+  const evidence = element("longevity-evidence"), attachments = element("longevity-attachments");
+  const returns = ["directory", "machine", "power", "report", "model", "edits", "dynamic"].map(id => element(id + "-return"));
   const pages = window.createWorkflowPages?.({ element, button, navigate, refreshOptions });
-  const steps = element("workflow-steps");
-  const close = element("workflow-close");
-  const diseaseOpen = element("workflow-open");
-  const longevityOpen = element("longevity-open");
-  const switchBack = element("longevity-switch-disease");
-  const start = element("longevity-start");
-  const evidence = element("longevity-evidence");
-  const attachments = element("longevity-attachments");
   const binderSettings = window.createBinderSettings?.({ element, feedback });
   if (!binderSettings) feedback("binder-status", "Restart the Game UI launcher to load Model settings.", true);
   const edits = window.createManualEdits?.({ element, feedback, switchEditView: jump => switchView("edits", jump) });
@@ -32,10 +27,8 @@ window.createGameWorkflow = ({
   let shortcut = null;
   let watch;
   let submitting = false;
-  let currentUrl = "";
-  let sessionId = "";
-  let lastDocument = null;
-  let pendingSubmit = null;
+  let currentUrl = "", sessionId = "";
+  let lastDocument = null, pendingSubmit = null;
   const fitSettings = new ResizeObserver(([entry]) => {
     if (owner === "longevity" && shortcut && entry.target === form.ownerDocument.body && entry.contentRect.height) {
       frame.style.height = Math.ceil(entry.contentRect.height) + 2 + "px";
@@ -58,20 +51,8 @@ window.createGameWorkflow = ({
   function mount(id) {
     if (owner === id) return;
     owner = id;
-    if (frame.hidden || !pages) moveSection(element(id + "-workflow"), session);
+    if (frame.hidden || !pages) moveSection(element(id + "-workflow"), ui("session"));
     frame.title = id === "longevity" ? "Longevity workflow" : "Disease workflow";
-  }
-
-  function returnLinks() {
-    const destination = frame.hidden ? "disease" : owner;
-    for (const id of ["directory-return", "machine-return", "power-return", "report-return", "model-return",
-      "edits-return", "dynamic-return"]) {
-      const link = element(id);
-      link.dataset.open = destination;
-      link.dataset.jump = frame.hidden ? "workflow-open" :
-        destination === "longevity" && shortcut ? "longevity-start" : "workflow-frame";
-      link.textContent = destination === "longevity" ? "Longevity workflow" : "Disease workflow";
-    }
   }
 
   // The file inputs stay in the multipart form. Reusing them keeps a draft
@@ -87,9 +68,9 @@ window.createGameWorkflow = ({
       const field = fileInput(name);
       choose.disabled = !field || submitting;
       const retained = form.querySelector('[name="clear_' + name + '"]');
-      const saved = form.querySelectorAll('input[type="hidden"][name="' + name + '"]');
       const names = Array.from(field?.files || [], file => file.name);
       if (!names.length && !retained?.checked) {
+        const saved = form.querySelectorAll('input[type="hidden"][name="' + name + '"]');
         for (const input of saved) names.push(input.value.split(/[\\/]/).pop());
       }
       if (!names.length) continue;
@@ -112,14 +93,12 @@ window.createGameWorkflow = ({
     const setup = longevity && Boolean(shortcut);
     const canSwitch = Boolean(shortcut) && !submitting;
     const open = !frame.hidden;
-    binderSettings?.connect(form, { open, owner, submitting });
-    edits?.connect(form, { open, owner, submitting });
-    dynamics?.connect(form, { open, owner, submitting });
+    const state = { open, owner, submitting };
+    for (const panel of [binderSettings, edits, dynamics]) panel?.connect(form, state);
     fitSettings.disconnect();
     if (setup) fitSettings.observe(form.ownerDocument.body);
     else frame.style.removeProperty("height");
-    close.hidden = !open;
-    steps.hidden = !open;
+    close.hidden = steps.hidden = !open;
     steps.querySelector("summary").hidden = !setup;
     steps.open = true;
     element("longevity-uploads").hidden = !setup;
@@ -132,9 +111,21 @@ window.createGameWorkflow = ({
     switchBack.hidden = !setup || submitting;
     start.hidden = !setup;
     start.disabled = submitting;
-    returnLinks();
-    pages?.connect(form, { owner, open, submitting });
-    if (!shortcut) return;
+    const destination = open ? owner : "disease";
+    const jump = !open ? "workflow-open" : setup ? "longevity-start" : "workflow-frame";
+    for (const link of returns) {
+      if (link.dataset.open !== destination) {
+        link.dataset.open = destination;
+        link.textContent = destination === "longevity" ? "Longevity workflow" : "Disease workflow";
+      }
+      if (link.dataset.jump !== jump) link.dataset.jump = jump;
+    }
+    // Restore the setup fields before the section menu checks visibility.
+    if (shortcut) configureSetup(longevity);
+    pages?.connect(form, state);
+  }
+
+  function configureSetup(longevity) {
     for (const block of form.querySelectorAll("[data-disease-only]")) block.hidden = longevity;
     for (const field of form.querySelectorAll('[name="disease"], [name="catalog"]')) field.disabled = longevity;
     const proceed = form.querySelector('.page-actions-top > button[type="submit"]:not([name])');
@@ -194,6 +185,30 @@ window.createGameWorkflow = ({
     target.scrollIntoView({ block: "nearest" });
   });
 
+  // The browser's native file button follows the operating system language.
+  // Keep the actual input for keyboard, drop and multipart behavior. Its
+  // visual caption follows the workspace language and never edits file names.
+  function labelUploads(page) {
+    for (const input of page.querySelectorAll('.uploads input[type="file"]')) {
+      const row = page.createElement("span");
+      row.className = "upload-picker";
+      const button = page.createElement("span");
+      button.textContent = input.multiple ? "Choose files" : "Choose a file";
+      const status = page.createElement("span");
+      button.setAttribute("aria-hidden", "true");
+      status.setAttribute("aria-hidden", "true");
+      function refresh() {
+        status.translate = !input.files.length;
+        status.textContent = Array.from(input.files, file => file.name).join(", ") || "No file selected";
+      }
+      input.before(row);
+      row.append(input, button, status);
+      input.addEventListener("change", refresh);
+      input.form?.addEventListener("reset", () => queueMicrotask(refresh));
+      refresh();
+    }
+  }
+
   function connect() {
     if (frame.hidden) return;
     const page = frame.contentDocument;
@@ -218,6 +233,7 @@ window.createGameWorkflow = ({
     configurePage();
     if (follow) navigate("longevity", shortcut ? "longevity-start" : "workflow-current");
     showNotice();
+    if (form) labelUploads(page);
     window.gameLocale?.attach(page);
     if (!form) {
       if (borrowed) navigate(owner, recover.id);

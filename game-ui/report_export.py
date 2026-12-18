@@ -5,6 +5,7 @@ from pathlib import Path
 
 from rfproteina.disease.generation_benchmarks import DEFAULT_BENCHMARKS
 from rfproteina.disease.generation_report_data import RunInput, build_generation_report
+from rfproteina.disease.generation_report_locale import report_language
 from rfproteina.disease.generation_report_pdf import render_generation_report_pdf
 from rfproteina.disease.screen import job_file_for_directory
 from rfproteina.disease.structure_view import _fixed_labels, _spec_path
@@ -42,15 +43,18 @@ def _check_run(folder: Path) -> None:
         require_local(_fixed_labels(spec)[1])
 
 
-def render_saved_pdf(folders: list[Path], *, title: str, review_layout: bool, benchmarks: bool) -> bytes:
+def render_saved_pdf(
+    folders: list[Path], *, title: str, review_layout: bool, benchmarks: bool, language: str = "en"
+) -> bytes:
     """Use the original generation report builder and renderer on selected saved runs."""
     if not folders or len(set(folders)) != len(folders):
         raise ValueError("Select one or more distinct saved runs.")
     for folder in folders:
         _check_run(folder)
-    report = build_generation_report(title.strip() or None, (RunInput(folder) for folder in folders))
+    with report_language(language):
+        report = build_generation_report(title.strip() or None, (RunInput(folder) for folder in folders))
     references = DEFAULT_BENCHMARKS if benchmarks else ()
-    data = render_generation_report_pdf(report, references, review_layout=review_layout)
+    data = render_generation_report_pdf(report, references, review_layout=review_layout, language=language)
     if not data.startswith(b"%PDF-") or not data.rstrip().endswith(b"%%EOF"):
         raise ValueError("The report renderer returned an incomplete PDF.")
     return data

@@ -201,7 +201,7 @@ def _read_receipt(path: Path) -> MetricsReceipt:
 
 
 def verified_receipt(
-    directory: Path, primary_digest: str, *, check_jobs: bool = True,
+    directory: Path, primary_digest: str, *, check_jobs: bool = True, allow_archive_redaction: bool = True,
 ) -> tuple[MetricsReceipt | None, str | None]:
     """Verify a published snapshot against its surviving local shards, including multiplicity."""
     try:
@@ -218,14 +218,31 @@ def verified_receipt(
             if any(p.parent == directory and p != reevaluation for p in shards):
                 return None, MetricsBlocker.AGGREGATION_REQUIRED.value
         else:
+            if allow_archive_redaction:
+                from rfproteina.disease.archive_redaction import publication_blocker
+
+                if blocker := publication_blocker(directory, primary_digest):
+                    return None, blocker
             if receipt.reports[PRIMARY] != primary_digest:
-                return None, MetricsBlocker.PROVENANCE_MISMATCH.value
+                entry = None
+                if allow_archive_redaction:
+                    from rfproteina.disease.archive_redaction import verified_entry
+
+                    entry = verified_entry(directory.parent, directory / PRIMARY, primary_digest, "metrics")
+                if not entry or entry["original_sha256"] != receipt.reports[PRIMARY]:
+                    return None, MetricsBlocker.PROVENANCE_MISMATCH.value
             recorded = Counter(receipt.sources)
             for shard in shards:
                 if receipt.version == 2 and not receipt.sources and shard == reevaluation:
                     continue
                 with shard.open("rb") as raw:
                     key = shard_record(shard, raw)
+                if not recorded[key] and allow_archive_redaction:
+                    from rfproteina.disease.archive_redaction import verified_entry
+
+                    entry = verified_entry(directory.parent, shard, key[2], "metrics")
+                    if entry and str(entry.get("archived_mtime_ns")) == key[1]:
+                        key = (key[0], str(entry.get("original_mtime_ns")), entry["original_sha256"])
                 if not recorded[key]:
                     return None, MetricsBlocker.AGGREGATION_REQUIRED.value
                 recorded[key] -= 1

@@ -61,6 +61,8 @@ dependencies = [
     "pandas>=2,<3",
     "filelock>=3.12",  # Coordinate metric writers and aggregation across processes.
     "reportlab>=4.4,<5",  # Local PDF generation reports.
+    "openpyxl>=3.1,<4",  # Wet lab handoff workbooks.
+    "rdkit==2025.9.6",  # Verify saved ligand molecular graphs in handoff packages.
     "pyyaml>=6.0",  # Packaged RFD4 residue vocabulary
     "toolz",
     "fire",

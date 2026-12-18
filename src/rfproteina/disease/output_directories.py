@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import sys
 from itertools import islice
 from pathlib import Path
@@ -56,8 +57,7 @@ def display_directory(text: str, *, already_resolved: bool = False) -> str:
 
 def _drive_text(letter: str, rest: str) -> str:
     """``A:/`` plus the remainder, with no doubled slash after the drive."""
-    tail = rest.lstrip("/")
-    return f"{letter.upper()}:/{tail}" if tail else f"{letter.upper()}:/"
+    return f"{letter.upper()}:/{rest.lstrip('/')}"
 
 
 def process_path(text: str) -> str:
@@ -96,7 +96,7 @@ def list_output_entries(
     parent = root.parent
     if parent != root:
         rows.append(("parent", str(parent)))
-    if not _is_dir(root):
+    if _path_type(root) != stat.S_IFDIR:
         return tuple(rows)
     needle = query.strip().casefold()
     matches = _search_output(root, needle, limit, walk_cap) if needle else _list_children(root, limit, scan_cap)
@@ -114,9 +114,10 @@ def choose_output_path(picked: str) -> tuple[str, str] | None:
     if not raw:
         return None
     path = safe_resolve(Path(process_path(raw)))
-    if _is_dir(path):
+    kind = _path_type(path)
+    if kind == stat.S_IFDIR:
         return str(path), ""
-    if _is_file(path):
+    if kind == stat.S_IFREG:
         return str(path.parent), str(path)
     return None
 
@@ -129,60 +130,57 @@ def safe_resolve(path: Path) -> Path:
         return path
 
 
-def _is_dir(path: Path) -> bool:
+def _path_type(path: Path) -> int | None:
     """A stale, inaccessible or overlong path should not stop browsing."""
     try:
-        return path.is_dir()
-    except OSError:
-        return False
+        return stat.S_IFMT(path.stat().st_mode)
+    except (OSError, ValueError):
+        return None
 
 
-def _is_file(path: Path) -> bool:
-    """Whether ``path`` is a file. Guarded like :func:`_is_dir`."""
+def _resolved_child(path: Path, entry: os.DirEntry[str] | None = None) -> Path:
+    """We already resolved the root and never descend through links during search."""
     try:
-        return path.is_file()
+        # Windows also needs resolve() for junctions and other reparse points.
+        if os.name != "nt" and path.is_absolute() and not (entry or path).is_symlink():
+            return path
     except OSError:
-        return False
+        pass
+    return safe_resolve(path)
 
 
 def _list_children(root: Path, limit: int, scan_cap: int) -> list[tuple[str, Path]]:
     # Reuse the directory's type information. On a mounted drive a separate
     # stat for each of the first 2,000 entries can dominate the entire page.
-    usable: list[tuple[os.DirEntry[str], str]] = []
+    folders, files = [], []
     try:
         with os.scandir(root) as entries:
             for child in islice(entries, scan_cap):
                 try:
-                    kind = "dir" if child.is_dir() else "file"
+                    folder = child.is_dir()
                 except OSError:
                     # Pathlib treats some errors (e.g. a symlink loop) as
                     # non-directories. Preserve its answer for these cases.
                     kind = _entry_kind(Path(child))
                     if kind is None:
                         continue
-                usable.append((child, kind))
+                    folder = kind == "dir"
+                (folders if folder else files).append(child)
     except OSError:
         return []
-    usable.sort(key=lambda item: (item[1] != "dir", item[0].name.casefold()))
+    if limit == 0:
+        return []
     rows = []
-    for entry, _ in usable:
-        if limit >= 0 and len(rows) >= limit:
-            break
-        # A readable directory can still deny access to its children. Only
-        # check the rows we are about to offer, skipping inaccessible paths.
-        child = Path(entry)
-        kind = _entry_kind(child)
-        if kind is None:
-            continue
-        # The parent was resolved once by list_output_entries. Windows also
-        # needs resolve() for junctions and other reparse points.
-        try:
-            resolve = os.name == "nt" or not root.is_absolute() or entry.is_symlink()
-        except OSError:
-            resolve = True
-        if resolve:
-            child = safe_resolve(child)
-        rows.append((kind, child))
+    # Sort files only if the folders leave space. Recheck access for visible rows.
+    for group in (folders, files):
+        group.sort(key=lambda entry: entry.name.casefold())
+        for entry in group:
+            child = Path(entry)
+            kind = _entry_kind(child)
+            if kind is not None:
+                rows.append((kind, _resolved_child(child, entry)))
+                if len(rows) == limit:
+                    return rows
     return rows if limit >= 0 else rows[:limit]
 
 
@@ -194,21 +192,16 @@ def _entry_kind(path: Path) -> str | None:
         return None
 
 
-def _ignore_walk_error(_error: OSError) -> None:
-    """Skip a directory the search cannot open."""
-    return
-
-
 def _search_output(root: Path, needle: str, limit: int, walk_cap: int) -> list[tuple[str, Path]]:
     found: list[tuple[str, Path]] = []
-    walk = root.walk(top_down=True, on_error=_ignore_walk_error, follow_symlinks=False)
+    walk = root.walk(top_down=True, follow_symlinks=False)
     for dirpath, dirnames, filenames in islice(walk, walk_cap):
         dirnames[:] = [name for name in dirnames if name not in _SKIP_WALK and not name.startswith(".")]
         # Keep the walk order intact. Only matching names need sorting.
         for kind, names in (("dir", dirnames), ("file", filenames)):
             matches = (name for name in names if needle in name.casefold())
             for name in sorted(matches, key=str.casefold):
-                found.append((kind, safe_resolve(dirpath / name)))
+                found.append((kind, _resolved_child(dirpath / name)))
                 if len(found) >= limit:
                     return found
     return found
@@ -218,16 +211,10 @@ def output_files_hint(directory: str, rows: tuple[tuple[str, str], ...], query: 
     root = safe_resolve(Path(process_path(directory or "disease_runs")))
     files = sum(kind == "file" for kind, _path in rows)
     folders = sum(kind == "dir" for kind, _path in rows)
-    try:
-        exists, is_dir = root.exists(), root.is_dir()
-    except OSError:
-        # A path the filesystem will not even stat -- a component past its
-        # length limit -- is reported as not existing rather than ending the
-        # run from inside a page the user is still filling in.
-        exists, is_dir = False, False
-    if not exists:
+    kind = _path_type(root)
+    if kind is None:
         text = "This output directory does not exist yet. Click .. to choose a folder that does."
-    elif not is_dir:
+    elif kind != stat.S_IFDIR:
         text = "That output path is a file. Click .. to choose the folder around it."
     elif query.strip() and files + folders == 0:
         text = f"No file or folder matches {query.strip()}."

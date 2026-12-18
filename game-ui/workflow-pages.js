@@ -1,19 +1,10 @@
 // Route a live workflow by the sections present in the current document.
 // Keep one form and one set of native submit buttons, uploaded files and drafts.
 window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => {
-  const session = element("workflow-session");
-  const frame = element("workflow-frame");
-  const stage = element("workflow-stage");
-  const current = element("workflow-current");
-  const destinations = element("workflow-destinations");
-  const back = element("workflow-owner");
-  const outline = element("workflow-outline");
-  const jump = element("workflow-jump");
-  const top = element("workflow-top");
-  const finder = element("workflow-finder");
-  const find = element("workflow-find");
-  const matches = element("workflow-matches");
-  const status = element("workflow-match-status");
+  const ui = name => element("workflow-" + name);
+  const session = ui("session"), frame = ui("frame"), current = ui("current");
+  const destinations = ui("destinations"), back = ui("owner"), jump = ui("jump");
+  const finder = ui("finder"), find = ui("find"), matches = ui("matches"), status = ui("match-status");
   const canMove = typeof session.moveBefore === "function";
   const locale = window.gameLocale;
   const sourceText = el => locale?.original(el) ?? el.textContent;
@@ -56,6 +47,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
   let longevitySetup = false;
   let routes = [];
   let targets = [];
+  let menu = [];
 
   function available(target) {
     if (!target || target.closest("[hidden], [inert], [aria-hidden=true]")) return false;
@@ -87,7 +79,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
 
   function reveal(target, center = false) {
     if (!form?.contains(target) || target.ownerDocument !== frame.contentDocument || !available(target)) return;
-    element("workflow-steps").open = true;
+    ui("steps").open = true;
     for (let box = target.closest("details"); box; box = box.parentElement?.closest("details")) box.open = true;
     if (!target.hasAttribute("tabindex") && target.tabIndex < 0) target.tabIndex = -1;
     target.focus({ preventScroll: true });
@@ -105,18 +97,25 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     jump.selectedIndex = 0;
     if (entry) reveal(entry.target);
   };
-  top.onclick = () => reveal(form);
+  ui("top").onclick = () => reveal(form);
   back.onclick = () => navigate(owner, current.id);
 
   // A wrapping label can include a textarea's initial text, every option of a
   // select, or a live output. Only read the caption's own text and formatting.
+  const exclude = "input, textarea, select, option, output, script, style, [hidden], [aria-hidden=true]";
   function caption(source) {
-    const walker = source.ownerDocument.createTreeWalker(source, NodeFilter.SHOW_TEXT);
-    const exclude = "input, textarea, select, option, output, script, style, [hidden], [aria-hidden=true]";
+    if (source.closest(exclude)) return "";
+    // Skip excluded subtrees in one step, even for selects with thousands of options.
     const words = [];
-    while (walker.nextNode()) {
-      const text = walker.currentNode;
-      if (!text.parentElement.closest(exclude)) words.push(sourceText(text));
+    let node = source.firstChild;
+    while (node) {
+      if (node.nodeType === Node.TEXT_NODE) words.push(sourceText(node));
+      else if (node.firstChild && !node.matches(exclude)) {
+        node = node.firstChild;
+        continue;
+      }
+      while (node !== source && !node.nextSibling) node = node.parentNode;
+      node = node === source ? null : node.nextSibling;
     }
     return words.join(" ").replace(/\s+/g, " ").trim();
   }
@@ -139,41 +138,61 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     return !control.matches(":disabled, [aria-disabled=true]") && available(control) && visible(control);
   }
 
+  // Index captions only while searching this page. An explicit label can
+  // live outside the form. Discard the index on the first relevant mutation.
+  let controls, shownMatches;
+  const edits = new MutationObserver(resetIndex);
+  function resetIndex() {
+    edits.disconnect();
+    controls = shownMatches = null;
+  }
+
   function findControls() {
-    matches.replaceChildren();
-    status.textContent = "";
     const query = fold(find.value.trim());
-    if (!query || !form || form.ownerDocument !== frame.contentDocument) return;
+    if (!query || !form || form.ownerDocument !== frame.contentDocument) {
+      resetIndex();
+      matches.replaceChildren();
+      status.textContent = "";
+      return;
+    }
+    // A change event can follow a DOM edit in the same task.
+    if (!controls || edits.takeRecords().length) {
+      const selector = "button, input:not([type=hidden], [type=password]), select, textarea, summary, a[href]";
+      controls = Array.from(form.querySelectorAll(selector), control => ({ control }));
+      edits.observe(form.ownerDocument.documentElement, {
+        subtree: true, childList: true, characterData: true,
+        attributeFilter: ["aria-label", "aria-labelledby", "aria-hidden", "hidden", "id", "for", "type", "href"],
+      });
+    }
     const terms = query.split(/\s+/);
     const rows = [];
     const limit = 40;
-    const controls = "button, input:not([type=hidden], [type=password]), select, textarea, summary, a[href]";
-    for (const control of form.querySelectorAll(controls)) {
-      const label = controlName(control);
-      const text = fold(label + " " + (locale?.translate(label) ?? ""));
+    for (const entry of controls) {
+      const { control } = entry;
+      const label = entry.label ??= controlName(control);
+      const text = entry.text ??= fold(label + " " + (locale?.translate(label) ?? ""));
       if (!terms.every(term => text.includes(term)) || !discoverable(control)) continue;
-      if (rows.length === limit) {
-        status.textContent = "Showing the first " + limit + " matches. Type more to narrow the list.";
-        break;
-      }
-      rows.push(button(label, () => {
-        if (form?.contains(control) && discoverable(control)) reveal(control, true);
-        else findControls();
-      }, "workflow-match"));
+      rows.push(entry);
+      if (rows.length > limit) break;
     }
-    matches.replaceChildren(...rows);
-    if (!status.textContent) status.textContent = rows.length
-      ? rows.length + (rows.length === 1 ? " match" : " matches") : "No matching controls.";
+    if (rows.length === shownMatches?.length && rows.every((row, i) => row === shownMatches[i])) return;
+    shownMatches = rows;
+    matches.replaceChildren(...rows.slice(0, limit).map(({ control, label }) => button(label, () => {
+      if (form?.contains(control) && discoverable(control)) reveal(control, true);
+      else findControls();
+    }, "workflow-match")));
+    status.textContent = rows.length > limit ? "Showing the first " + limit + " matches. Type more to narrow the list." :
+      rows.length ? rows.length + (rows.length === 1 ? " match" : " matches") : "No matching controls.";
   }
   find.oninput = findControls;
   window.addEventListener("game-language-change", () => {
+    resetIndex();
     if (finder.open) findControls();
   });
   finder.ontoggle = () => { if (finder.open) findControls(); };
 
   function indexSections() {
     targets = [];
-    jump.replaceChildren(new Option("Jump to section…", ""));
     if (form) {
       for (const [selector, label] of sections) {
         const target = firstAvailable(selector);
@@ -186,9 +205,12 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
         if (label) targets.push({ target: heading, label });
       }
       targets.sort((a, b) => (a.target.compareDocumentPosition(b.target) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
-      targets.forEach(({ label }, i) => jump.add(new Option(label, String(i))));
     }
-    outline.hidden = !form;
+    const options = document.createDocumentFragment();
+    options.append(new Option("Jump to section…", ""));
+    targets.forEach(({ label }, i) => options.append(new Option(label, String(i))));
+    jump.replaceChildren(options);
+    ui("outline").hidden = !form;
     jump.hidden = !targets.length;
   }
 
@@ -211,7 +233,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
   }
 
   // Keep Home's page browser and search in step with the available tabs.
-  function options() {
+  function buildOptions() {
     if (!form) return [];
     if (!canMove || !routes.length) {
       return [["Workflow", sourceText(current), owner, current.id, targets.map(entry => entry.label).join(" · ")]];
@@ -222,13 +244,13 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     };
     // Keep shared headings searchable everywhere, and tab-specific sections
     // such as previous screens or downloads on their own tab.
-    return routes.map(([id]) => {
-      const keywords = targets.filter(({ target }) => {
-        const route = routes.find(([, , selector]) => target.closest(selector));
-        return !route || route[0] === id;
-      }).map(entry => entry.label);
-      return ["Workflow", labels[id], id, current.id, ["current step", ...keywords].join(" · ")];
-    });
+    const keywords = new Map(routes.map(([id]) => [id, ["current step"]]));
+    for (const { target, label } of targets) {
+      const route = routes.find(([, , selector]) => target.closest(selector));
+      if (route) keywords.get(route[0]).push(label);
+      else for (const words of keywords.values()) words.push(label);
+    }
+    return routes.map(([id]) => ["Workflow", labels[id], id, current.id, keywords.get(id).join(" · ")]);
   }
 
   // On older browsers, appending an ancestor of an iframe unloads its page.
@@ -237,6 +259,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     if (!canMove) element("panel-scroll").prepend(session);
   }
 
+  let shownDestination;
   function place() {
     const open = !frame.hidden;
     const here = canMove && open && routes.find(([id]) => id === active);
@@ -246,7 +269,11 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
       if (canMove) parent.moveBefore(session, null);
       else if (!open) parent.append(session);
     }
-    session.hidden = !canMove && open && active !== owner;
+    const hidden = !canMove && open && active !== owner;
+    if (session.hidden !== hidden) session.hidden = hidden;
+    // Switching between unrelated tabs leaves the workflow's routes intact.
+    if (shownDestination === destination) return;
+    shownDestination = destination;
     for (const [id] of hosts) element(id + "-workflow").hidden = destination !== id;
     back.hidden = !here;
     back.textContent = owner === "longevity" ? "Longevity · 10" : "Disease · 02";
@@ -270,8 +297,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     form = next;
     owner = state.owner;
     longevitySetup = owner === "longevity" && Boolean(form?.querySelector("[data-open-longevity]"));
-    stage.hidden = !form;
-    finder.hidden = !form;
+    ui("stage").hidden = finder.hidden = !form;
     if (changed) {
       find.value = "";
       finder.open = false;
@@ -281,8 +307,10 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
         board.textContent = "Results board";
       }
       routes = form ? hosts.filter(([, , selector]) => firstAvailable(selector)) : [];
+      shownDestination = null;
       current.textContent = pageName();
       indexSections();
+      menu = buildOptions();
     }
     place();
     if (changed) refreshOptions?.();
@@ -307,5 +335,5 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
       }
     }
   }
-  return { activate, prepare, connect, options };
+  return { activate, prepare, connect, options: () => menu };
 };

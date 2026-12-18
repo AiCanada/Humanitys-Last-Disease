@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rfproteina.disease.binder_refold_summary import METHODS as REFOLD_IDS
 from rfproteina.disease.dispatch import start_local
-from rfproteina.disease.screen_selection import METHODS
 from rfproteina.disease.shards import MODIFIED_EXPERIMENT, ORIGINAL_EXPERIMENT, model_overrides
+
+if TYPE_CHECKING:
+    from rfproteina.disease.validation_checks import ValidationCheck
 
 _SPEC_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.yaml\Z")
 _CKPT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\Z")
@@ -50,14 +53,14 @@ _MODIFIED_UNAVAILABLE = (
 
 def offerings() -> dict[str, object]:
     """Proteina, every screen, and every refold, as labels only."""
+    # Loading the optional tools is unnecessary while the desktop server starts.
+    from rfproteina.disease.screen_selection import METHODS
+
     screens = []
     refolds = []
     for method in METHODS:
-        row = {"id": method.key, "label": method.label}
-        if method.key in _REFOLDS:
-            refolds.append(row)
-        else:
-            screens.append(row)
+        group = refolds if method.key in _REFOLDS else screens
+        group.append({"id": method.key, "label": method.label})
     return {
         "proteina": {"id": "proteina", "label": "Proteina"},
         "designs": [{"id": key, "label": label} for key, label in _DESIGNS],
@@ -127,7 +130,9 @@ def start_proteina(
     overrides = model_overrides(chosen)
     expected = MODIFIED_EXPERIMENT if model == "modified" else ORIGINAL_EXPERIMENT
     if f"inference_experiment={expected}" not in overrides:
-        raise ValueError(_MODIFIED_UNAVAILABLE if model == "modified" else "Choose Original RFD4 or Modified Low Toxic.")
+        raise ValueError(
+            _MODIFIED_UNAVAILABLE if model == "modified" else "Choose Original RFD4 or Modified Low Toxic."
+        )
     if generations is not None:
         overrides = [*overrides, f"num_replicates={generations}"]
     argv = [
@@ -151,7 +156,7 @@ def start_proteina(
     )
 
 
-def _validation_checks():
+def _validation_checks() -> tuple[ValidationCheck, ...]:
     from rfproteina.disease.validation_checks import CHECKS
 
     return CHECKS

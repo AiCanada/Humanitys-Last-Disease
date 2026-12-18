@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from html import escape
 
 from rfproteina.disease.generation_benchmarks import DEFAULT_BENCHMARKS, Benchmark, validated_benchmarks
+from rfproteina.disease.generation_report_locale import REPORT_LANGUAGES
 
 BENCHMARK_FIELDS = ("name", "method", "passed", "total", "source", "targets")
 
@@ -37,9 +38,12 @@ class ReportForm:
 
     enabled: bool = False
     rows: tuple[tuple[str, ...], ...] = ()
+    language: str = "en"
 
     @classmethod
-    def initial(cls, enabled: bool = False, benchmarks: tuple[Benchmark, ...] = DEFAULT_BENCHMARKS) -> "ReportForm":
+    def initial(
+        cls, enabled: bool = False, benchmarks: tuple[Benchmark, ...] = DEFAULT_BENCHMARKS, language: str = "en"
+    ) -> "ReportForm":
         return cls(
             enabled,
             tuple(
@@ -53,15 +57,18 @@ class ReportForm:
                 )
                 for b in benchmarks
             ),
+            language,
         )
 
     def posted(self, fields: dict[str, list[str]]) -> "ReportForm":
         if "report_editor" not in fields:
-            return ReportForm(True, self.rows) if fields.get("generation_pdf") else self
+            return ReportForm(True, self.rows, self.language) if fields.get("generation_pdf") else self
+        languages = fields.get("report_language", [])
+        language = languages[0] if len(languages) == 1 and languages[0] in REPORT_LANGUAGES else self.language
         values = [fields.get("benchmark_" + name, []) for name in BENCHMARK_FIELDS]
         length = max(map(len, values))
         rows = tuple(tuple(column[i].strip() if i < len(column) else "" for column in values) for i in range(length))
-        return ReportForm(bool(fields.get("generation_pdf")), rows)
+        return ReportForm(bool(fields.get("generation_pdf")), rows, language)
 
     def benchmarks(self) -> tuple[Benchmark, ...]:
         return validated_benchmarks([_entry(row) for row in self.rows])
@@ -72,6 +79,8 @@ class ReportForm:
 
     def _embedded_html(self, error: str) -> str:
         fields = '<input type="hidden" name="report_editor" value="yes">'
+        if self.language == "fr-CA":
+            fields += '<input type="hidden" name="report_language" value="fr-CA">'
         if self.enabled:
             fields += '<input type="hidden" name="generation_pdf" value="yes">'
         for row in self.row_dicts():
@@ -99,9 +108,10 @@ class ReportForm:
         opened = " open" if error else ""
         notice = f'<p class="notice" role="alert">{escape(error)}</p>' if error else ""
         rows = "".join(_row_html(row) for row in self.rows)
+        language = '<input type="hidden" name="report_language" value="fr-CA">' if self.language == "fr-CA" else ""
         return f"""
 <div class="report-editor" data-report-editor>
-<input type="hidden" name="report_editor" value="yes">
+<input type="hidden" name="report_editor" value="yes">{language}
 <label><input type="checkbox" name="generation_pdf" value="yes"{checked}>
 Create and Export PDF report of generation</label>
 <p class="hint">Include saved screening results for disease or Longevity Search runs.

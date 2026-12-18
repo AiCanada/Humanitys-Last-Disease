@@ -180,16 +180,19 @@ def _digest(path: Path) -> str | None:
 
 
 def _matching_scores(
-    rows: Mapping[str, Mapping], digest: str, target: tuple[Backbone, ...], binder: tuple[Backbone, ...]
+    rows: Mapping[str, Mapping], digest: str, target: tuple[Backbone, ...], binder: tuple[Backbone, ...],
+    directory: Path, path: Path,
 ) -> dict[str, RefoldScores]:
     """Bind accepted results to the actual illustrated complex, including its chain roles."""
     if not target or len(binder) != 1:
         return {}
     scores = {}
+    from rfproteina.disease.archive_redaction import digest_matches
+
     target_ids = sorted(trace.chain for trace in target)
     for method, row in rows.items():
         if (
-            row["design_sha256"].lower() != digest
+            not digest_matches(directory, path, row["design_sha256"], digest)
             or row["binder_chain"] != binder[0].chain
             or sorted(row["target_chains"]) != target_ids
         ):
@@ -241,7 +244,7 @@ def structure_panels(
             source = originals[key]
         scores = {}
         if digest and digest == _digest(trio.complex_file):
-            scores = _matching_scores(rows, digest, target, binder)
+            scores = _matching_scores(rows, digest, target, binder, directory, trio.complex_file)
         panels.append(
             StructurePanel(label, source or target, target, binder, _sequences(text, binder), bool(source), scores)
         )

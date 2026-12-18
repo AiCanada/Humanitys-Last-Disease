@@ -7,22 +7,10 @@
   <title>Humanity's Last Disease · PROJECT H.U.M.A.N</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="game.css">
+  <link rel="preload" href="/api/library" as="fetch" crossorigin="anonymous">
   <script src="locale.js" defer></script>
-  <script src="assets/3dmol.js" defer></script>
-  <script src="assets/secondary.js" defer></script>
-  <script src="assets/instruments.js" defer></script>
-  <script src="mp4.js" defer></script>
-  <script src="movie.js" defer></script>
-  <script src="records.js" defer></script>
-  <script src="directories.js" defer></script>
-  <script src="generation-report.js" defer></script>
-  <script src="binder-settings.js" defer></script>
-  <script src="manual-edits.js" defer></script>
-  <script src="dynamic-viewer.js" defer></script>
-  <script src="workflow-pages.js" defer></script>
-  <script src="workflow.js" defer></script>
-  <script src="viewer.js" defer></script>
-  <script src="game.js" defer></script>
+  <script src="bundles/engine.js" defer></script>
+  <script src="bundles/workspace.js" defer></script>
 </head>
 <body>
   <main class="workspace" id="workspace" data-panel="open" data-rail="full">
@@ -37,8 +25,8 @@
       <div class="session-tools">
         <div class="local-signal" id="local-signal" data-status="loading"><span aria-hidden="true"></span><span>Connecting</span></div>
         <div class="language-switch" id="language-switch" role="group" aria-label="Language / Langue" translate="no" hidden>
-          <button type="button" lang="en" data-language="en" title="English" aria-label="English" aria-pressed="true">EN</button>
-          <button type="button" lang="fr-CA" data-language="fr-CA" title="Français (Québec)" aria-label="Français (Québec)" aria-pressed="false">FR</button>
+          <button type="button" lang="en" data-language="en" title="English" aria-label="English" aria-pressed="true"><span>EN</span><span>English</span></button>
+          <button type="button" lang="fr-CA" data-language="fr-CA" title="Français (Québec)" aria-label="Français (Québec)" aria-pressed="false"><span>FR</span><span>Français (Québec)</span></button>
         </div>
         <button type="button" class="square-button" id="theme-switch" aria-label="Dark theme" aria-pressed="true" title="Switch to original colors"></button>
       </div>
@@ -60,7 +48,7 @@
         <button type="button" role="tab" id="tab-human" aria-selected="false" aria-controls="human" data-icon-name="human" data-title="HUMAN Protocol" aria-label="HUMAN Protocol" title="HUMAN Protocol" tabindex="-1"><canvas class="icon" data-icon="human" aria-hidden="true"></canvas><span>HUMAN Protocol</span><span class="short-label" aria-hidden="true">HUMAN</span></button>
         <button type="button" role="tab" id="tab-longevity" aria-selected="false" aria-controls="longevity" data-icon-name="longevity" data-title="Longevity / Anti-aging" aria-label="Longevity / Anti-aging" title="Longevity / Anti-aging" tabindex="-1"><canvas class="icon" data-icon="longevity" aria-hidden="true"></canvas><span>Longevity / Anti-aging</span><span class="short-label" aria-hidden="true">Longevity</span></button>
         <button type="button" role="tab" id="tab-results" aria-selected="false" aria-controls="results" data-icon-name="results" data-title="Generation Results" aria-label="Generation Results" title="Generation Results" tabindex="-1"><canvas class="icon" data-icon="results" aria-hidden="true"></canvas><span>Generation Results</span><span class="short-label" aria-hidden="true">Results</span></button>
-        <button type="button" role="tab" id="tab-pdf" aria-selected="false" aria-controls="pdf" data-icon-name="document" data-title="PDF Report" aria-label="PDF Report" title="PDF Report" tabindex="-1"><canvas class="icon" data-icon="document" aria-hidden="true"></canvas><span>PDF Report</span></button>
+        <button type="button" role="tab" id="tab-pdf" aria-selected="false" aria-controls="pdf" data-icon-name="document" data-title="Wet Lab Handoff / PDF reports" aria-label="Wet Lab Handoff / PDF reports" title="Wet Lab Handoff / PDF reports" tabindex="-1"><canvas class="icon" data-icon="document" aria-hidden="true"></canvas><span>Wet Lab Handoff / PDF reports</span><span class="short-label" aria-hidden="true">Handoff / PDF</span></button>
         <button type="button" role="tab" id="tab-model" aria-selected="false" aria-controls="model" data-icon-name="layers" data-title="Model settings" aria-label="Model" title="Model" tabindex="-1"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas><span>Model</span></button>
         <button type="button" role="tab" id="tab-power" aria-selected="false" aria-controls="power" data-icon-name="bolt" data-title="Power-Ups" aria-label="Power-Ups" title="Power-Ups" tabindex="-1"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas><span>Power-Ups</span></button>
         <button type="button" role="tab" id="tab-machines" aria-selected="false" aria-controls="machines" data-icon-name="chip" data-title="Machines" aria-label="Machines" title="Machines" tabindex="-1"><canvas class="icon" data-icon="chip" aria-hidden="true"></canvas><span>Machines</span></button>
@@ -159,6 +147,12 @@
             <p id="option-status" class="feedback" role="status"></p>
             <div id="option-list"></div>
             <button type="button" class="action" id="show-cage" hidden>Show synthetic cage</button>
+            <template id="option-template">
+              <div class="option-pair">
+                <button type="button" class="option-row" aria-controls="home-controls"><canvas class="icon" aria-hidden="true"></canvas></button>
+                <button type="button" class="open-tab">↗</button>
+              </div>
+            </template>
           </div>
           <div id="home-work" hidden>
             <div class="tool-switch">
@@ -290,7 +284,7 @@
             </div>
             <label class="check-line"><input type="checkbox" id="longevity-selected" disabled>Show selected only</label>
             <div class="library-actions">
-              <button type="button" class="action" id="longevity-select">Select shown</button>
+              <button type="button" class="action" id="longevity-select" disabled>Select shown</button>
               <button type="button" class="action" id="longevity-clear" disabled>Clear selection</button>
               <button type="button" class="action primary" id="longevity-export" disabled>Export selected (.txt)</button>
             </div>
@@ -299,6 +293,7 @@
           </div>
         </section>
         <section class="panel-content" id="pdf" role="tabpanel" aria-labelledby="tab-pdf" tabindex="0" hidden>
+          <p class="input-help">New PDFs use the interface language. Saved text and identifiers stay in their original language.</p>
           <section id="generation-report" aria-labelledby="generation-report-title">
             <h3 class="field" id="generation-report-title" tabindex="-1">Disease &amp; Longevity workflow</h3>
             <div id="generation-downloads" hidden></div>
@@ -374,6 +369,27 @@
             <a class="action" id="pdf-download" download="generation-report.pdf" hidden>Download PDF</a>
             <p class="input-help">Includes saved results and available structure illustrations. Review the file before sharing.</p>
           </form>
+          <section id="wet-lab-handoff" aria-labelledby="handoff-title">
+            <h3 class="field" id="handoff-title" tabindex="-1">Wet Lab Handoff</h3>
+            <p class="input-help">Select saved runs above, then review their individual candidates and evidence.</p>
+            <div class="form-actions handoff-actions">
+              <button type="button" class="action primary" id="handoff-preview" disabled>Review handoff candidates</button>
+              <button type="button" class="action" id="handoff-passers" disabled>Select verified passers</button>
+              <button type="button" class="text-button" id="handoff-clear" disabled>Clear candidate selection</button>
+            </div>
+            <div id="handoff-count" class="handoff-count" role="status" aria-live="polite"></div>
+            <div class="handoff-table-scroll" id="handoff-table-wrap" tabindex="0" aria-label="Handoff candidate evidence" hidden>
+              <table class="handoff-table" id="handoff-table">
+                <thead><tr><th scope="col">Include</th><th scope="col">Candidate</th><th scope="col">Target</th><th scope="col">Molecule</th><th scope="col">Identity</th><th scope="col">Evaluation</th><th scope="col">Refolding</th><th scope="col">Screening</th><th scope="col">Experimental evidence</th><th scope="col">Package completeness</th></tr></thead>
+                <tbody id="handoff-candidates"></tbody>
+              </table>
+            </div>
+            <p class="input-help">Verified suggestions require two qualifying structural refolding methods and verified molecular identity and chain assignments. Other readable candidates can be selected for review.</p>
+            <p class="input-help">The ZIP contains the laboratory submission workbook, CSV evidence, selected molecular files and the complete generation PDF for all selected runs.</p>
+            <button type="button" class="action primary" id="handoff-create" disabled>Create Wet Lab Handoff package</button>
+            <p class="feedback" role="status" id="handoff-status"></p>
+            <a class="action" id="handoff-download" download="Wet-Lab-Handoff.zip" hidden>Download Wet Lab Handoff ZIP</a>
+          </section>
           <details class="shortcuts" id="saved-pdf"><summary>Archived PDFs</summary><div data-records="pdf"></div></details>
         </section>
         <section class="panel-content" id="results" role="tabpanel" aria-labelledby="tab-results" tabindex="0" hidden>

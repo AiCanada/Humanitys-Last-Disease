@@ -22,6 +22,20 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
   let loading = 0;
   let locked = false;
   let revision = 0;
+  let mirrors = new WeakMap();
+  const linked = new WeakSet();
+
+  function bindLanguage(workflow) {
+    if (linked.has(workflow)) return;
+    linked.add(workflow);
+    // Capture the current interface language at submission. Merely changing
+    // languages must never edit the saved benchmark rows or trigger a POST.
+    workflow.addEventListener("formdata", event => {
+      if (event.formData.has("generation_pdf")) {
+        event.formData.set("report_language", document.documentElement.lang);
+      }
+    });
+  }
 
   function readRows() {
     return Array.from(list.children, row =>
@@ -36,33 +50,48 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
       ? (100 * Number(passed) / Number(total)).toFixed(1) + "% passed" : "";
   }
 
-  function appendRow(values = {}) {
+  function appendRow(parent, values = {}, columns, index) {
     const row = element("benchmark-row").content.firstElementChild.cloneNode(true);
-    for (const key of fields) input(row, key).value = values[key] ?? "";
+    for (const key of fields) {
+      const control = input(row, key);
+      const hidden = columns?.[key][index];
+      if (hidden) mirrors.set(control, hidden);
+      control.value = hidden?.value ?? values[key] ?? "";
+    }
     renderRate(row);
-    list.append(row);
+    parent.append(row);
     return row;
   }
 
-  function numberRows() {
+  function numberRows(start = 0) {
     element("benchmark-count").textContent = "(" + list.childElementCount + ")";
-    Array.from(list.children).forEach((row, index) => {
+    for (let index = start; index < list.childElementCount; index++) {
+      const row = list.children[index];
       const label = "Benchmark " + (index + 1);
       row.querySelector("legend").textContent = label;
       row.querySelector("[data-remove-benchmark]").setAttribute("aria-label", "Remove benchmark " + (index + 1));
       const help = row.querySelector(".input-help");
       help.id = "benchmark-format-" + index;
       input(row, "targets").setAttribute("aria-describedby", help.id);
-    });
+    }
   }
 
   function populate(settings) {
     ++revision;
-    enabled.checked = settings.enabled;
     undo.hidden = true;
     undo.onclick = null;
-    list.replaceChildren();
-    for (const row of settings.rows) appendRow(row);
+    const rows = document.createDocumentFragment();
+    if (settings) {
+      enabled.checked = settings.enabled;
+      for (const values of settings.rows) appendRow(rows, values);
+    } else {
+      const container = section.querySelector("[data-report-fields]");
+      enabled.checked = Boolean(container.querySelector('[name="generation_pdf"]'));
+      const columns = Object.fromEntries(fields.map(key =>
+        [key, container.querySelectorAll('[name="benchmark_' + key + '"]')]));
+      for (let i = 0; i < columns.name.length; i++) appendRow(rows, {}, columns, i);
+    }
+    list.replaceChildren(rows);
     numberRows();
     ready = true;
     controls.disabled = locked;
@@ -94,27 +123,15 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
     }
   }
 
-  function fromWorkflow() {
-    const container = section.querySelector("[data-report-fields]");
-    const columns = fields.map(key => Array.from(container.querySelectorAll('[name="benchmark_' + key + '"]')));
-    return {
-      enabled: Boolean(container.querySelector('[name="generation_pdf"]')),
-      rows: columns[0].map((_, i) => Object.fromEntries(fields.map((key, j) => [key, columns[j][i].value]))),
-    };
-  }
-
   function sync(field) {
     if (!section) return;
-    const container = section.querySelector("[data-report-fields]");
-    // A single keystroke need only update one value, even for a long list.
-    if (field?.name.startsWith("benchmark_")) {
-      const index = Array.prototype.indexOf.call(list.children, field.closest("[data-benchmark]"));
-      const existing = container.querySelectorAll('[name="' + field.name + '"]')[index];
-      if (existing) {
-        existing.value = field.value;
-        return;
-      }
+    // Pair controls once per form or structural edit, never scan rows while typing.
+    const existing = mirrors.get(field);
+    if (existing && section.contains(existing)) {
+      existing.value = field.value;
+      return;
     }
+    const container = section.querySelector("[data-report-fields]");
     const doc = section.ownerDocument;
     const values = doc.createDocumentFragment();
     function hidden(name, value) {
@@ -123,17 +140,20 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
       field.name = name;
       field.value = value;
       values.append(field);
+      return field;
     }
     // Keep the marker even for an empty list. Otherwise the server restores
     // the default benchmark instead of accepting an intentional removal.
     hidden("report_editor", "yes");
     if (enabled.checked) hidden("generation_pdf", "yes");
-    const rows = readRows();
-    for (const row of rows) {
-      for (const key of fields) hidden("benchmark_" + key, row[key]);
+    for (const row of list.children) {
+      for (const key of fields) {
+        const control = input(row, key);
+        mirrors.set(control, hidden(control.name, control.value));
+      }
     }
     container.replaceChildren(values);
-    const count = rows.length;
+    const count = list.childElementCount;
     section.querySelector("[data-report-summary]").textContent = enabled.checked
       ? "Generation PDF enabled · " + (count ? count + (count === 1 ? " benchmark" : " benchmarks") : "No comparisons")
       : "Generation PDF off";
@@ -160,8 +180,8 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
     changed(event.target);
   });
   add.onclick = () => {
-    const row = appendRow();
-    numberRows();
+    const row = appendRow(list);
+    numberRows(list.childElementCount - 1);
     changed();
     input(row, "name").focus();
   };
@@ -172,14 +192,14 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
     const index = Array.prototype.indexOf.call(list.children, row);
     const neighbor = row.nextElementSibling || row.previousElementSibling;
     row.remove();
-    numberRows();
+    numberRows(index);
     changed();
     undo.hidden = false;
     undo.onclick = () => {
       list.insertBefore(row, list.children[index] || null);
       undo.hidden = true;
       undo.onclick = null;
-      numberRows();
+      numberRows(index);
       changed();
       input(row, "name").focus();
     };
@@ -239,6 +259,7 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
   }
 
   function connect(workflow, open) {
+    mirrors = new WeakMap();
     section = workflow?.querySelector("[data-report-settings]");
     showDownloads(open ? element("workflow-frame").contentDocument : null);
     element("report-longevity").hidden = open;
@@ -258,7 +279,8 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
         ? "Report settings are editable at setup and final review." : "Download the report before closing the workflow.");
       return;
     }
-    if (!edited) populate(fromWorkflow());
+    bindLanguage(workflow);
+    if (!edited) populate();
     else sync();
     feedback("generation-report-status", "");
     const notice = section.querySelector("[data-report-error]");

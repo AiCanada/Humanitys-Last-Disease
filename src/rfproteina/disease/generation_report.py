@@ -14,6 +14,7 @@ from rfproteina.disease.generation_benchmarks import (
     benchmark_json,
 )
 from rfproteina.disease.generation_report_data import RunInput, build_generation_report
+from rfproteina.disease.generation_report_locale import report_language
 
 
 def export_report(
@@ -24,6 +25,7 @@ def export_report(
     *,
     output: Path | None = None,
     review_layout: bool = True,
+    language: str = "en",
 ) -> tuple[Path, bytes]:
     """Render once so the browser attachment is identical to the saved report."""
     from rfproteina.disease.generation_report_pdf import render_generation_report_pdf
@@ -33,10 +35,13 @@ def export_report(
         output = directory / "generation-reports" / f"generation-{stamp}-{secrets.token_hex(4)}.pdf"
     if output.suffix.lower() != ".pdf":
         raise ValueError("Choose a filename ending in .pdf.")
-    report = build_generation_report(title, runs)
+    with report_language(language):
+        report = build_generation_report(title, runs)
     if not report.runs:
         raise ValueError("No generation requests were supplied.")
-    if review_layout:
+    if language != "en":
+        payload = render_generation_report_pdf(report, benchmarks, review_layout=review_layout, language=language)
+    elif review_layout:
         payload = render_generation_report_pdf(report, benchmarks)
     else:
         payload = render_generation_report_pdf(report, benchmarks, review_layout=False)
@@ -94,6 +99,7 @@ def main(argv: list[str]) -> int:
             args.report_benchmarks,
             output=args.output,
             review_layout=args.review_layout,
+            language=args.report_language,
         )
     except (ValueError, OSError, ImportError, RuntimeError) as exc:
         print(f"Could not save the generation report. {exc}", file=sys.stderr)

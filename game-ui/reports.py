@@ -45,6 +45,14 @@ _PATH = re.compile(r"(?:^|[\s=('\"])(?:[a-zA-Z]:[\\/]|\\\\|/[^/]|~/)")
 _CREDENTIAL = re.compile(r"(?:authorization|bearer\s+|(?:api[-_ ]?key|token|password|secret)\s*[:=])", re.IGNORECASE)
 
 
+def _identifier(category: str, name: str) -> str:
+    return hashlib.sha256(f"{category}/{name}".encode()).hexdigest()[:24]
+
+
+_SECTIONS = (("human", "human_protocol"), ("dynamics", "dynamics"), ("refolding", "refold"))
+_SECTION_IDS = tuple(_identifier(category, f"screen.json · {key}") for category, key in _SECTIONS)
+
+
 @dataclass(frozen=True)
 class _Report:
     path: Path
@@ -53,32 +61,29 @@ class _Report:
     size: int
     section: dict | None = None
 
-    @property
-    def identifier(self) -> str:
-        return hashlib.sha256(f"{self.category}/{self.name}".encode()).hexdigest()[:24]
 
-
-def _folder(path: Path) -> bool:
+def _local_stat(path: Path, kind: int) -> os.stat_result | None:
     try:
         info = path.lstat()
-    except OSError:
-        return False
+    except (OSError, RuntimeError):
+        return None
     linked = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    return stat.S_ISDIR(info.st_mode) and not linked
+    return info if stat.S_IFMT(info.st_mode) == kind and not linked else None
 
 
 def _files(run: Path) -> Iterator[tuple[str, str]]:
     # Only literal filenames under the run and its immediate directories.
-    folders = {run: True}
+    folders = {"": True}
     for category, name in _FILES:
-        parent = (run / name).parent
+        parent = name.rpartition("/")[0]
         if parent not in folders:
-            folders[parent] = parent.parent == run and _folder(parent)
+            folder = run / parent
+            folders[parent] = folder.parent == run and _local_stat(folder, stat.S_IFDIR) is not None
         if folders[parent]:
             yield category, name
     folder = run / "generation-reports"
     try:
-        if not _folder(folder):
+        if _local_stat(folder, stat.S_IFDIR) is None:
             return
         with os.scandir(folder) as entries:
             names = [entry.name for entry in islice(entries, 512) if _PDF_NAME.fullmatch(entry.name)]
@@ -101,36 +106,31 @@ def _sections(path: Path, size: int) -> Iterator[_Report]:
         screen = _json(read_regular(path, TEXT_LIMIT, "report", ValueError))
     except (OSError, ValueError, RecursionError):
         return
-    for category, key in (("human", "human_protocol"), ("dynamics", "dynamics")):
-        if isinstance(screen.get(key), dict) and screen[key]:
-            yield _Report(path, category, f"screen.json · {key}", size, screen[key])
-    refolds = {}
-    if isinstance(screen.get("refold"), dict) and screen["refold"]:
-        refolds["refold"] = screen["refold"]
+    refold = screen.get("refold")
+    screen["refold"] = {"refold": refold} if isinstance(refold, dict) and refold else {}
     selection = screen.get("method_selection")
     if isinstance(selection, dict) and selection.get("binder_refold_summary"):
-        refolds["method_selection"] = {"binder_refold_summary": selection["binder_refold_summary"]}
-    if refolds:
-        yield _Report(path, "refolding", "screen.json · refold", size, refolds)
+        screen["refold"]["method_selection"] = {"binder_refold_summary": selection["binder_refold_summary"]}
+    for category, key in _SECTIONS:
+        if isinstance(screen.get(key), dict) and screen[key]:
+            yield _Report(path, category, f"screen.json · {key}", size, screen[key])
 
 
-def _documents(run: Path) -> Iterator[_Report]:
+def _documents(run: Path, identifier: str | None = None) -> Iterator[_Report]:
     try:
         if run.resolve(strict=True) != run.absolute() or not run.is_dir():
             return
     except (OSError, RuntimeError):
         return
     for category, name in _files(run):
+        section = name == "screen.json" and identifier in _SECTION_IDS
+        if identifier is not None and not section and identifier != _identifier(category, name):
+            continue
         path = run / name
-        try:
-            info = path.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                continue
-            if not 0 < info.st_size <= (PDF_LIMIT if category == "pdf" else TEXT_LIMIT):
-                continue
-            if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                continue
-        except (OSError, RuntimeError):
+        info = _local_stat(path, stat.S_IFREG)
+        if info is None or info.st_nlink != 1:
+            continue
+        if not 0 < info.st_size <= (PDF_LIMIT if category == "pdf" else TEXT_LIMIT):
             continue
         yield _Report(path, category, name, info.st_size)
         if name == "screen.json":
@@ -140,7 +140,8 @@ def _documents(run: Path) -> Iterator[_Report]:
 def list_reports(run: Path) -> list[dict]:
     """Public document names and source sizes for a server-selected run."""
     return [
-        {"id": doc.identifier, "category": doc.category, "name": doc.name, "size": doc.size} for doc in _documents(run)
+        {"id": _identifier(doc.category, doc.name), "category": doc.category, "name": doc.name, "size": doc.size}
+        for doc in _documents(run)
     ]
 
 
@@ -177,7 +178,7 @@ def _redact(value: object, depth: int = 0) -> object:
 
 def read_report(run: Path, identifier: str) -> tuple[bytes, str]:
     """Recheck availability on every request. The client supplies only an opaque ID."""
-    doc = next((doc for doc in _documents(run) if doc.identifier == identifier), None)
+    doc = next((d for d in _documents(run, identifier) if _identifier(d.category, d.name) == identifier), None)
     if doc is None:
         raise FileNotFoundError
     if doc.category == "pdf":

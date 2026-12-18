@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import errno
+import hashlib
 import hmac
 import http.client
 import json
@@ -10,17 +12,21 @@ import os
 import platform
 import re
 import secrets
+import shutil
+import tempfile
 from contextlib import suppress
+from functools import lru_cache
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from urllib.parse import parse_qs
 
 import yaml
 import zstandard
 
 from rfproteina.disease.generation_report_controls import BENCHMARK_FIELDS, ReportForm
+from rfproteina.disease.generation_report_locale import REPORT_LANGUAGES
 from rfproteina.disease.home_start import (
     checkpoint_choices,
     offerings,
@@ -56,7 +62,7 @@ from rfproteina.disease.secondary_structure import SECONDARY_STRUCTURE_SCRIPT, s
 if __package__:
     from .attached import AttachedWorkflow
     from .directories import DirectoryError, directory_view
-    from .library import scan_library
+    from .library import LibraryIndex
     from .reports import list_reports, read_report
     from .workflow import (
         DiseaseWorkflow,
@@ -69,7 +75,7 @@ if __package__:
 else:
     from attached import AttachedWorkflow
     from directories import DirectoryError, directory_view
-    from library import scan_library
+    from library import LibraryIndex
     from workflow import (
         DiseaseWorkflow,
         WorkflowError,
@@ -149,32 +155,48 @@ def _prepared_message(preset_id: object) -> dict[str, object] | None:
 
 # Bump with incompatible changes to the page/launcher contract. An older
 # process can serve the current files without understanding their requests.
-GAME_UI_PROTOCOL = "3"
-LANGUAGE_CATALOGS = ("shell", "forms", "workspace", "viewer")
+GAME_UI_PROTOCOL = "6"
+LANGUAGE_CATALOGS = (
+    "shell",
+    "forms",
+    "workspace",
+    "viewer",
+    "service",
+    "screening",
+    "screening-availability",
+    "screening-evidence",
+    "handoff",
+)
 
+_JS = "application/javascript; charset=utf-8"
+_JSON = "application/json; charset=utf-8"
+_SCRIPTS = (
+    "locale", "directories", "generation-report", "binder-settings", "manual-edits", "dynamic-viewer",
+    "workflow", "workflow-pages", "game", "viewer", "movie", "mp4", "records", "wet-lab-handoff",
+    "longevity-references", "assets/instruments",
+)
 STATIC = {
     "/": (UI / "index.html", "text/html; charset=utf-8"),
     "/game.css": (UI / "game.css", "text/css; charset=utf-8"),
-    "/locale.js": (UI / "locale.js", "application/javascript; charset=utf-8"),
-    "/directories.js": (UI / "directories.js", "application/javascript; charset=utf-8"),
-    "/generation-report.js": (UI / "generation-report.js", "application/javascript; charset=utf-8"),
-    "/binder-settings.js": (UI / "binder-settings.js", "application/javascript; charset=utf-8"),
-    "/manual-edits.js": (UI / "manual-edits.js", "application/javascript; charset=utf-8"),
-    "/dynamic-viewer.js": (UI / "dynamic-viewer.js", "application/javascript; charset=utf-8"),
-    "/workflow.js": (UI / "workflow.js", "application/javascript; charset=utf-8"),
-    "/workflow-pages.js": (UI / "workflow-pages.js", "application/javascript; charset=utf-8"),
     "/workflow.css": (UI / "workflow.css", "text/css; charset=utf-8"),
-    "/game.js": (UI / "game.js", "application/javascript; charset=utf-8"),
-    "/viewer.js": (UI / "viewer.js", "application/javascript; charset=utf-8"),
-    "/movie.js": (UI / "movie.js", "application/javascript; charset=utf-8"),
-    "/mp4.js": (UI / "mp4.js", "application/javascript; charset=utf-8"),
-    "/records.js": (UI / "records.js", "application/javascript; charset=utf-8"),
-    "/assets/cage.json": (UI / "assets/cage.json", "application/json; charset=utf-8"),
-    "/assets/instruments.js": (UI / "assets/instruments.js", "application/javascript; charset=utf-8"),
+    **{f"/{name}.js": (UI / f"{name}.js", _JS) for name in _SCRIPTS},
+    "/assets/cage.json": (UI / "assets/cage.json", _JSON),
     "/assets/atomic-view.webp": (UI / "assets/atomic-view.webp", "image/webp"),
     "/assets/favicon.svg": (REPOSITORY / "website/assets/favicon.svg", "image/svg+xml"),
-    "/assets/3dmol.js": (REPOSITORY / "website/vendor/3Dmol-min.js", "application/javascript; charset=utf-8"),
+    "/assets/3dmol.js": (REPOSITORY / "website/vendor/3Dmol-min.js", _JS),
     "/assets/plex-mono.woff2": (REPOSITORY / "docs/_static/fonts/IBMPlexMono-Regular.woff2", "font/woff2"),
+}
+# Keep classic scripts in dependency order. The optional components are loaded
+# from the last bundle on the first visit to their respective tools.
+BUNDLES = {
+    "/bundles/engine.js": (
+        "/assets/3dmol.js", "/assets/secondary.js", "/assets/instruments.js", "/mp4.js", "/movie.js",
+    ),
+    "/bundles/workspace.js": (
+        "/records.js", "/directories.js", "/generation-report.js", "/binder-settings.js",
+        "/manual-edits.js", "/dynamic-viewer.js", "/workflow-pages.js", "/workflow.js", "/viewer.js", "/game.js",
+    ),
+    "/bundles/optional.js": ("/wet-lab-handoff.js", "/longevity-references.js"),
 }
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -246,12 +268,10 @@ class GameServer(ThreadingHTTPServer):
         self.host = f"{HOST}:{self.server_port}"
         self.origin = f"http://{self.host}"
         self.settings_lock = Lock()
-        self.library_lock = Lock()
+        self.library = LibraryIndex()
         self.pdf_lock = Lock()
         self.ai_lock = Lock()
         self.revision_secret = secrets.token_bytes(32)
-        self.structures = {}
-        self.runs = {}
         self.start_lock = Lock()
         # Serialize lifecycle changes with binding a connection to a specific
         # instance. Long uploads and waiting for panel responses stay outside.
@@ -328,32 +348,88 @@ class GameServer(ThreadingHTTPServer):
             raise RequestError(HTTPStatus.BAD_REQUEST, "Select a model offered for this provider.")
 
 
+def _version(path: Path) -> tuple[int, ...]:
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _representation(data: bytes) -> tuple[bytes, str]:
+    return data, '"' + hashlib.sha256(data).hexdigest() + '"'
+
+
+_SECONDARY = _representation(SECONDARY_STRUCTURE_SCRIPT.encode())
+
+
+@lru_cache(maxsize=len(STATIC))
+def _asset(path: Path, _version: tuple[int, ...]) -> tuple[bytes, str]:
+    """Cache only the allowlisted UI files. Session-specific edits happen after this read."""
+    return _representation(path.read_bytes())
+
+
+@lru_cache(maxsize=len(BUNDLES))
+def _bundle(files: tuple[tuple[Path | None, tuple[int, ...]], ...]) -> tuple[bytes, str]:
+    # Explicit separators also end a trailing line comment. Read component
+    # bytes straight into the bundle, so startup needn't retain two copies.
+    return _representation(b"\n;\n".join(path.read_bytes() if path else _SECONDARY[0] for path, _ in files))
+
+
+def _bundle_bytes(scripts: tuple[str, ...]) -> tuple[bytes, str]:
+    paths = (None if script == "/assets/secondary.js" else STATIC[script][0] for script in scripts)
+    return _bundle(tuple((path, _version(path) if path else ()) for path in paths))
+
+
+@lru_cache(maxsize=1)
+def _french_catalog(files: tuple[tuple[Path, tuple[int, ...]], ...]) -> tuple[bytes, str]:
+    catalog = {}
+    for path, _ in files:
+        catalog.update(json.loads(path.read_bytes()))
+    return _representation(json.dumps(catalog, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def _catalog_bytes() -> tuple[bytes, str]:
+    paths = (UI / "locales" / f"{section}.fr-CA.json" for section in LANGUAGE_CATALOGS)
+    return _french_catalog(tuple((p, _version(p)) for p in paths))
+
+
+def check_installation() -> None:
+    """Check the desktop resources and loopback binding without opening a session."""
+    for path, _ in STATIC.values():
+        if not path.is_file() or not path.stat().st_size:
+            raise FileNotFoundError(f"Missing or empty Game UI file: {path}")
+    _catalog_bytes()
+    _generation_model()
+    with GameServer(0):
+        pass
+
+
 class Handler(BaseHTTPRequestHandler):
     server: GameServer
 
     def do_GET(self) -> None:
         try:
             self._check_host()
-            if live_target(self.path) is not None:
-                self._proxy_workflow()
+            if (target := live_target(self.path)) is not None:
+                self._proxy_workflow(target)
                 return
             path, _, query = self.path.partition("?")
             if path in STATIC:
                 file_path, mime = STATIC[path]
-                body = file_path.read_bytes()
-                if path == "/" and isinstance(self.server.workflow, AttachedWorkflow):
-                    body = body.replace(b'<html lang="en">', b'<html lang="en" data-attached-workflow>', 1)
-                self._send(body, mime)
+                body, etag = _asset(file_path, _version(file_path))
+                if path == "/":
+                    if isinstance(self.server.workflow, AttachedWorkflow):
+                        body = body.replace(b'<html lang="en">', b'<html lang="en" data-attached-workflow>', 1)
+                    self._send(body, mime)
+                else:
+                    self._send(body, mime, etag=etag)
+            elif path in BUNDLES:
+                body, etag = _bundle_bytes(BUNDLES[path])
+                self._send(body, _JS, etag=etag)
             elif path == "/assets/secondary.js":
-                self._send(SECONDARY_STRUCTURE_SCRIPT.encode(), "application/javascript; charset=utf-8")
+                body, etag = _SECONDARY
+                self._send(body, _JS, etag=etag)
             elif path == "/api/locale/fr-CA":
-                # The client requests the bundled dictionary only. No text
-                # from a form or saved record is sent for translation.
-                catalog = {}
-                for section in LANGUAGE_CATALOGS:
-                    source = UI / "locales" / f"{section}.fr-CA.json"
-                    catalog.update(json.loads(source.read_text(encoding="utf-8")))
-                self._json(catalog)
+                body, etag = _catalog_bytes()
+                self._send(body, _JSON, etag=etag)
             elif path == "/api/settings":
                 self._settings()
             elif path == "/api/generation-report":
@@ -364,12 +440,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/ai/presets":
                 self._json({"presets": [_public_preset(item) for item in _prepared_messages()]})
             elif path == "/api/library":
-                folders = {}
-                catalog, structures = scan_library(REPOSITORY, run_folders=folders)
-                with self.server.library_lock:
-                    self.server.structures = structures
-                    self.server.runs = folders
-                self._json(catalog)
+                self._json(self.server.library.refresh(REPOSITORY).catalog)
             elif path.startswith("/api/structure/"):
                 self._structure(path.removeprefix("/api/structure/"))
             elif path.startswith("/api/view/"):
@@ -403,25 +474,32 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         try:
             self._check_host()
-            if live_target(self.path) is not None:
+            if (target := live_target(self.path)) is not None:
                 if self.headers.get("Origin") != self.server.origin:
                     raise RequestError(HTTPStatus.FORBIDDEN, "This action is available from the local game UI.")
-                self._proxy_workflow()
+                self._proxy_workflow(target)
                 return
             if self.path not in (
                 "/api/keys", "/api/models", "/api/pdf", "/api/start", "/api/ai/message", "/api/ai/scrub-message",
                 "/api/workflow", "/api/workflow/stop", "/api/machines/browse", "/api/directories",
                 "/api/generation-report",
+                "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff",
             ):
                 raise RequestError(HTTPStatus.NOT_FOUND, "Resource unavailable.")
             if self.headers.get("Origin") != self.server.origin or self.headers.get("X-Game-UI") != "1":
                 raise RequestError(HTTPStatus.FORBIDDEN, "This action is available from the local game UI.")
             # A generation report can carry the same long target lists as the workflow form.
-            data = self._read_json(limit=PROXY_BODY_LIMIT if self.path == "/api/generation-report" else BODY_LIMIT)
+            data = self._read_json(limit=PROXY_BODY_LIMIT if self.path in {
+                "/api/generation-report", "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff"
+            } else BODY_LIMIT)
             if self.path == "/api/pdf":
                 self._export_pdf(data)
             elif self.path == "/api/generation-report":
                 self._validate_generation_report(data)
+            elif self.path == "/api/wet-lab-handoff/preview":
+                self._wet_lab_handoff(data, preview=True)
+            elif self.path == "/api/wet-lab-handoff":
+                self._wet_lab_handoff(data, preview=False)
             elif self.path == "/api/start":
                 self._start(data)
             elif self.path == "/api/ai/message":
@@ -564,8 +642,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"label": label, "message": message})
 
     def _run_folder(self, run_id: str) -> Path:
-        with self.server.library_lock:
-            folder = self.server.runs.get(run_id)
+        folder = self.server.library.run_folder(run_id)
         if folder is None or folder.resolve(strict=True) != folder or not folder.is_dir():
             raise FileNotFoundError
         return folder
@@ -588,9 +665,10 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
         self._json({"valid": True})
 
-    def _export_pdf(self, data: dict) -> None:
+    def _pdf_settings(self, data: dict) -> tuple[list[str], str, bool, bool, str]:
         ids, title = data.get("runs"), data.get("title", "")
         review, benchmarks = data.get("review", True), data.get("benchmarks", True)
+        language = data.get("language", "en")
         if (
             not isinstance(ids, list)
             or not ids
@@ -600,8 +678,14 @@ class Handler(BaseHTTPRequestHandler):
             or len(title) > 120
             or not isinstance(review, bool)
             or not isinstance(benchmarks, bool)
+            or not isinstance(language, str)
+            or language not in REPORT_LANGUAGES
         ):
             raise RequestError(HTTPStatus.BAD_REQUEST, "Check the selected runs and report settings.")
+        return ids, title.strip(), review, benchmarks, language
+
+    def _export_pdf(self, data: dict) -> None:
+        ids, title, review, benchmarks, language = self._pdf_settings(data)
         try:
             folders = [self._run_folder(run_id) for run_id in ids]
         except OSError as error:
@@ -613,7 +697,9 @@ class Handler(BaseHTTPRequestHandler):
                 from report_export import render_saved_pdf
 
             with self.server.pdf_lock:
-                payload = render_saved_pdf(folders, title=title.strip(), review_layout=review, benchmarks=benchmarks)
+                payload = render_saved_pdf(
+                    folders, title=title.strip(), review_layout=review, benchmarks=benchmarks, language=language
+                )
             if not payload.startswith(b"%PDF-") or not payload.rstrip().endswith(b"%%EOF"):
                 raise ValueError
         except Exception as error:
@@ -621,6 +707,56 @@ class Handler(BaseHTTPRequestHandler):
                 HTTPStatus.UNPROCESSABLE_ENTITY, "The report maker could not read the selected runs or render the PDF."
             ) from error
         self._send(payload, "application/pdf")
+
+    def _wet_lab_handoff(self, data: dict, *, preview: bool) -> None:
+        """Re-index opaque run IDs and bind the export to the reviewed archive bytes."""
+        if __package__:
+            from . import wet_lab_handoff as handoff
+        else:
+            import wet_lab_handoff as handoff
+
+        ids, title, review_layout, benchmarks, language = self._pdf_settings(data)
+        if preview:
+            if data.keys() != {"runs"}:
+                raise RequestError(HTTPStatus.BAD_REQUEST, "Choose saved runs to review handoff candidates.")
+            revision, candidates = None, []
+        else:
+            revision, candidates = data.get("archive_revision"), data.get("candidates")
+            if (
+                not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
+                or not isinstance(candidates, list) or not candidates or not all(isinstance(item, str) for item in candidates)
+                or len(set(candidates)) != len(candidates)
+                or data.keys() - {"runs", "candidates", "archive_revision", "title", "review", "benchmarks", "language"}
+            ):
+                raise RequestError(HTTPStatus.BAD_REQUEST, "Choose one or more available handoff candidates.")
+        try:
+            snapshot = self.server.library.refresh(REPOSITORY)
+            selected = {key: snapshot.runs[key].folder for key in ids}
+        except (KeyError, OSError) as error:
+            raise RequestError(HTTPStatus.NOT_FOUND, "Refresh the archive and select the runs again.") from error
+        reviewed = None
+        try:
+            reviewed = handoff.review_runs(selected, revision=revision)
+            if preview:
+                self._json(handoff.preview(reviewed))
+                return
+            with tempfile.TemporaryDirectory(prefix="wet-lab-handoff-") as temporary:
+                output = Path(temporary) / "Wet-Lab-Handoff.zip"
+                with self.server.pdf_lock:
+                    handoff.create_package(reviewed, candidates, output, title=title, review_layout=review_layout,
+                                           benchmarks=benchmarks, language=language)
+                self._send_file(output, "application/zip")
+        except handoff.ArchiveChangedError as error:
+            raise RequestError(HTTPStatus.CONFLICT, str(error)) from None
+        except handoff.InvalidSelectionError as error:
+            raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
+        except Exception as error:
+            if reviewed is not None:
+                try:
+                    reviewed.unchanged()
+                except handoff.ArchiveChangedError as changed:
+                    raise RequestError(HTTPStatus.CONFLICT, str(changed)) from None
+            raise RequestError(HTTPStatus.UNPROCESSABLE_ENTITY, "The wet lab handoff could not be prepared from the selected runs.") from error
 
     def _plan(self) -> None:
         from urllib.parse import parse_qs
@@ -701,8 +837,7 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.UNPROCESSABLE_ENTITY, "This report could not be displayed.") from error
 
     def _structure(self, identifier: str, *, display: bool = False) -> None:
-        with self.server.library_lock:
-            structure = self.server.structures.get(identifier)
+        structure = self.server.library.structure(identifier)
         if structure is None:
             raise FileNotFoundError
         try:
@@ -715,17 +850,12 @@ class Handler(BaseHTTPRequestHandler):
         except (EOFError, zstandard.ZstdError) as error:
             raise RequestError(HTTPStatus.UNPROCESSABLE_ENTITY, "The structure could not be decoded.") from error
 
-    def _proxy_workflow(self) -> None:
-        """Forward one panel request. The browser stays on this server's port."""
-        target = live_target(self.path)
-        if target is None:
-            self._send(_WORKFLOW_CLOSED, "text/html; charset=utf-8", HTTPStatus.SERVICE_UNAVAILABLE)
-            return
+    def _proxy_workflow(self, target: str) -> None:
+        """Forward a validated live target. The browser stays on this server's port."""
         session, target = panel_request(target)
-        length_header = self.headers.get("Content-Length", "0" if self.command == "POST" else "")
         body = None
         if self.command == "POST":
-            text = length_header.strip()
+            text = self.headers.get("Content-Length", "0").strip()
             if not text.isascii() or not text.isdecimal() or len(text) > 10 or int(text) > PROXY_BODY_LIMIT:
                 self._send(
                     b"<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\"><title>Disease workflow</title>"
@@ -740,6 +870,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(_WORKFLOW_DROPPED, "text/html; charset=utf-8", HTTPStatus.BAD_REQUEST)
                 return
         forwarded = {}
+        viewer_asset = self.command == "GET" and target.partition("?")[0].rstrip("/") == "/viewer/3dmol.js"
+        if viewer_asset:
+            validator = self.headers.get("If-None-Match")
+            if validator:
+                forwarded["If-None-Match"] = validator
         if self.command == "GET" and target.startswith("/step/"):
             # A delayed page load or browser history entry must not roll back
             # shared state. The panel's explicit Back and Forward controls POST.
@@ -776,13 +911,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Location", rewrite_location(location, upstream, session=session))
             if reply_type:
                 self.send_header("Content-Type", reply_type)
-            for name in ("Cache-Control", "ETag", "Content-Disposition"):
-                value = upstream_reply.getheader(name)
-                if value:
-                    self.send_header(name, value)
-            if upstream_reply.getheader("Cache-Control") is None:
+            disposition = upstream_reply.getheader("Content-Disposition")
+            if disposition:
+                self.send_header("Content-Disposition", disposition)
+            etag = upstream_reply.getheader("ETag")
+            if viewer_asset and etag and (
+                upstream_reply.status == 304 or (upstream_reply.status == 200 and reply_type.startswith("application/javascript"))
+            ):
+                self.send_header("Cache-Control", "private, no-cache")
+                self.send_header("ETag", etag)
+            else:
                 self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(payload)))
+            if upstream_reply.status != 304:
+                self.send_header("Content-Length", str(len(payload)))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "same-origin")
             self.end_headers()
@@ -815,31 +956,65 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def _json(self, value: object, status: HTTPStatus = HTTPStatus.OK) -> None:
-        self._send(json.dumps(value).encode(), "application/json; charset=utf-8", status)
+        self._send(json.dumps(value, separators=(",", ":")).encode(), _JSON, status)
 
-    def _send(self, data: bytes, mime: str, status: HTTPStatus = HTTPStatus.OK) -> None:
+    def _response_headers(self, size: int, mime: str, status: HTTPStatus, *, etag: str = "") -> None:
         self.send_response(status)
         self.send_header("X-Game-UI-Protocol", GAME_UI_PROTOCOL)
         self.send_header("Content-Type", mime)
         if mime == "application/pdf":
             self.send_header("Content-Disposition", 'attachment; filename="generation-report.pdf"')
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        elif mime == "application/zip":
+            self.send_header("Content-Disposition", 'attachment; filename="Wet-Lab-Handoff.zip"')
+        if status != HTTPStatus.NOT_MODIFIED:
+            self.send_header("Content-Length", str(size))
+        if etag:
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "private, no-cache")
+        else:
+            self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy", CSP)
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
+
+    def _send(self, data: bytes, mime: str, status: HTTPStatus = HTTPStatus.OK, *, etag: str = "") -> None:
+        if etag and any(
+            value.strip() in ("*", etag, "W/" + etag)
+            for header in self.headers.get_all("If-None-Match", [])
+            for value in header.split(",")
+        ):
+            status = HTTPStatus.NOT_MODIFIED
+        self._response_headers(len(data), mime, status, etag=etag)
+        if status == HTTPStatus.NOT_MODIFIED:
+            return
         with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.wfile.write(data)
+
+    def _send_file(self, path: Path, mime: str) -> None:
+        with path.open("rb") as stream:
+            self._response_headers(path.stat().st_size, mime, HTTPStatus.OK)
+            with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                shutil.copyfileobj(stream, self.wfile, length=1024 * 1024)
 
     def log_message(self, _format: str, *_args) -> None:
         pass
 
 
+def _open_browser(url: str) -> None:
+    import webbrowser
+
+    with suppress(webbrowser.Error, OSError):
+        if webbrowser.open(url):
+            return
+    print(f"Open {url} in your browser to use the Game UI.", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=4174, help="Loopback port for the game UI")
+    parser.add_argument("--port", type=int, help="Loopback port for the game UI (default 4174)")
+    parser.add_argument("--open-browser", action="store_true", help="Open the Game UI in the default browser")
     parser.add_argument(
         "--modified-ckpt",
         type=Path,
@@ -853,8 +1028,18 @@ def main() -> None:
             "Modified Low Toxic needs a checkpoint file, so Original RFD4 is the model this page can generate with.",
             flush=True,
         )
-    with GameServer(args.port, modified) as server:
+    try:
+        server = GameServer(4174 if args.port is None else args.port, modified)
+    except OSError as error:
+        # A desktop launch should only open a socket that this process owns.
+        if not args.open_browser or args.port is not None or error.errno != errno.EADDRINUSE:
+            raise
+        server = GameServer(0, modified)
+    with server:
         print(f"PROJECT H.U.M.A.N game UI · {server.origin}/", flush=True)
+        if args.open_browser:
+            # Let the server answer even if the browser waits for the page to load.
+            Thread(target=_open_browser, args=(server.origin + "/",), daemon=True).start()
         with suppress(KeyboardInterrupt):
             server.serve_forever()
 

@@ -77,17 +77,20 @@
     restoreSection();
     // Dedicated tabs can reveal or hide actions while Home is out of view.
     if (tab === tabs[0] && activeTab !== tab && (optionPage.value || optionSearch.value)) renderOptions();
-    if (push) remember(id);
     if (!panel.inert) scrollPositions.set(activeTab, panelScroll.scrollTop);
+    if (push) remember(id);
     activeTab.setAttribute("aria-selected", "false");
     activeTab.tabIndex = -1;
-    element(activeTab.getAttribute("aria-controls")).hidden = true;
+    // Open desktop windows move directly into a preview. Hiding one first
+    // forces the browser to lay out its entire document again.
+    if (!windows.isOpen(activeTab)) element(activeTab.getAttribute("aria-controls")).hidden = true;
     activeTab = tab;
     tab.setAttribute("aria-selected", "true");
     tab.tabIndex = 0;
     const content = element(id);
     if (content.parentElement !== panelScroll) moveSection(panelScroll, content);
     content.hidden = false;
+    openList(id);
     element("panel-title").textContent = tab.dataset.title;
     window.previewArt.drawIcon(element("panel-icon"), tab.dataset.iconName);
     workspace.dataset.panel = "open";
@@ -103,6 +106,7 @@
     const id = content.id;
     const hotspots = workflow?.activate(id, jump);
     void window.gameRecords.show(id);
+    activateOptional(id);
     const resultView = id === "dynamics" && !element("dynamic-results").hidden;
     if ((hotspots || resultView) && !desktop.matches) setExpanded(true);
     else if (["edits", "dynamics", "viewer"].includes(id)) setExpanded(false);
@@ -180,6 +184,7 @@
       homeTool.value = id;
       moveSection(homeControls, inlineSection);
       inlineSection.hidden = false;
+      openList(id);
     }
     if (compact.matches) setRail(false);
     panelScroll.scrollTop = 0;
@@ -248,7 +253,7 @@
   element("movie-cycles").addEventListener("change", updateMovie);
   new MutationObserver(updateMovie).observe(element("specimen-title"), { childList: true });
   exportShortcut("pdf", "pdf", "pdf-create", "PDF", () => {
-    const count = element("pdf-runs").querySelectorAll(":checked").length;
+    const count = Number(element("pdf-create").dataset.selected);
     return count ? "Create PDF · " + count : "Create PDF";
   });
 
@@ -317,23 +322,28 @@
       const current = !panel.inert && desktop.matches ? entries.get(activeTab) : null;
       workspace.toggleAttribute("data-windows", desktop.matches);
       const large = Boolean(current?.large);
-      panel.toggleAttribute("data-maximized", large);
-      maximize.textContent = large ? "❐" : "+";
-      maximize.title = large ? "Restore window size" : "Maximize window";
-      maximize.setAttribute("aria-label", maximize.title);
-      maximize.setAttribute("aria-pressed", String(large));
-      grip.disabled = large;
+      if (panel.hasAttribute("data-maximized") !== large) {
+        panel.toggleAttribute("data-maximized", large);
+        maximize.textContent = large ? "❐" : "+";
+        maximize.title = large ? "Restore window size" : "Maximize window";
+        maximize.setAttribute("aria-label", maximize.title);
+        maximize.setAttribute("aria-pressed", String(large));
+        grip.disabled = large;
+      }
       applySize(current);
 
       stack.hidden = !current || large || openTabs.size < 2;
       workspace.style.setProperty("--layers", stack.hidden ? 0 : openTabs.size - 1);
-      const order = [...openTabs];
+      const order = [...openTabs], previews = [];
       for (const tab of tabs) {
         const open = openTabs.has(tab);
-        const title = tabLabel(tab);
-        if (desktop.matches) tab.setAttribute("aria-expanded", String(open));
-        else tab.removeAttribute("aria-expanded");
-        tab.title = open ? "Close " + title + " window" : title;
+        const expanded = desktop.matches ? String(open) : null;
+        if (tab.getAttribute("aria-expanded") !== expanded) {
+          if (expanded === null) tab.removeAttribute("aria-expanded");
+          else tab.setAttribute("aria-expanded", expanded);
+          const title = tabLabel(tab);
+          tab.title = open ? "Close " + title + " window" : title;
+        }
         const state = entries.get(tab);
         if (!state) continue;
         const {layer, preview, content} = state;
@@ -343,12 +353,14 @@
           applySize(state, layer);
           if (content.parentElement !== preview) moveSection(preview, content);
           content.hidden = false;
-          preview.scrollTop = scrollPositions.get(tab) || 0;
+          previews.push([preview, scrollPositions.get(tab) || 0]);
         } else if (content.parentElement === preview) {
           content.hidden = true;
           moveSection(panelScroll, content);
         }
       }
+      // Finish moving and sizing all workflow panels before any scroll forces layout.
+      for (const [preview, top] of previews) preview.scrollTop = top;
     }
 
     function show(tab) {
@@ -432,7 +444,8 @@
       if (openTabs.has(tab)) minimize(tab);
       else openPanel(tab);
     }
-    return {show, minimize, collapse, close, toggle, toggleSize, maximized: () => !!entries.get(activeTab)?.large};
+    return {show, minimize, collapse, close, toggle, toggleSize,
+      isOpen: tab => openTabs.has(tab), maximized: () => !!entries.get(activeTab)?.large};
   }
 
   setRail(!compact.matches);
@@ -502,8 +515,8 @@
 
   function feedback(id, text, error = false) {
     const node = element(id);
-    node.textContent = text;
-    node.dataset.error = String(error);
+    if (text !== "" || node.firstChild) node.textContent = text;
+    if (node.dataset.error !== String(error)) node.dataset.error = String(error);
   }
 
   function node(tag, text, className = "") {
@@ -520,12 +533,53 @@
     return control;
   }
 
-  function option(id, label) {
-    const item = document.createElement("option");
-    item.value = id;
-    item.textContent = label;
-    return item;
+  const optionalTools = new Map([
+    ["pdf", { factory: "createWetLabHandoff", status: "handoff-status" }],
+    ["longevity", { factory: "createLongevityReferences", status: "longevity-count" }],
+  ]);
+  let optionalScripts;
+
+  function loadOptionalScripts() {
+    return optionalScripts ??= new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "/bundles/optional.js";
+      script.onload = () => {
+        if (typeof window.createWetLabHandoff === "function" && typeof window.createLongevityReferences === "function") resolve();
+        else script.onerror();
+      };
+      script.onerror = () => {
+        script.remove();
+        reject(new Error("Local request failed."));
+      };
+      document.head.append(script);
+    }).catch(error => {
+      optionalScripts = undefined;
+      throw error;
+    });
   }
+
+  function activateOptional(id) {
+    const tool = optionalTools.get(id);
+    if (!tool || tool.loading) return;
+    const initialize = () => {
+      feedback(tool.status, "");
+      window[tool.factory]();
+      optionalTools.delete(id);
+    };
+    // A second optional tool initializes immediately once the shared script
+    // has loaded. Never replace the actual controls or replay a shortcut.
+    if (typeof window[tool.factory] === "function") initialize();
+    else {
+      tool.loading = true;
+      feedback(tool.status, "Loading…");
+      void loadOptionalScripts().then(initialize).catch(() => {
+        tool.loading = false;
+        feedback(tool.status, "Could not load this tool. Reopen this panel to retry.", true);
+      });
+    }
+  }
+
+  const option = (id, label) => new Option(label, id);
 
   // Home actions share the same panels and inputs as the persistent tab rail.
   const shortcuts = [
@@ -537,7 +591,7 @@
     ["Saved results", "HUMAN Protocol", "human", "", "H.U.M.A.N. records"],
     ["Saved results", "Longevity / Anti-aging", "longevity", "", "aging antiaging citations studies bibliography library structures"],
     ["Saved results", "Generation results", "results", "", "binder filter saved runs history kind", "runs"],
-    ["Saved results", "PDF report", "pdf", "", "create export print maker benchmarks review classic layout"],
+    ["Saved results", "Wet Lab Handoff / PDF reports", "pdf", "", "laboratory delivery handoff shortlist ZIP Excel create export PDF print maker benchmarks review classic layout"],
     ["Library", "Disease workflow", "disease", "workflow-open", "condition catalog pathway mechanism generation PDB CIF structure IDs"],
     ["Library", "Disease archive", "disease", "disease-search", "search target condition", "diseases"],
     ["Library", "Saved structures", "structures", "structure-search", "search library directory PDB CIF mmCIF", "structures"],
@@ -675,6 +729,10 @@
     ["Saved results", "Select report runs", "pdf", "pdf-all", "PDF all clear"],
     ["Saved results", "Create PDF report", "pdf", "pdf-create", "generate print"],
     ["Saved results", "Download PDF", "pdf", "pdf-download", "save document"],
+    ["Saved results", "Review handoff candidates", "pdf", "handoff-preview", "wet lab laboratory selection shortlist evidence molecular identity"],
+    ["Saved results", "Select verified passers", "pdf", "handoff-passers", "two of three refold candidate selection"],
+    ["Saved results", "Create Wet Lab Handoff package", "pdf", "handoff-create", "Excel workbook assay molecular files ZIP laboratory submission"],
+    ["Saved results", "Download Wet Lab Handoff ZIP", "pdf", "handoff-download", "save laboratory package"],
     ["Saved results", "Archived PDFs", "pdf", "saved-pdf", "open existing"],
     ["Saved results", "Saved dynamics", "dynamics", "saved-dynamics", "records"],
     ["Settings", "Save model defaults", "model", "save-models", "preferences"],
@@ -691,8 +749,10 @@
     }
   }
 
+  const menuTools = new Set(Array.from(homeTool.options, item => item.value));
   for (const [group, label, id] of shortcuts) {
-    if (Array.from(homeTool.options).some(item => item.value === id)) continue;
+    if (menuTools.has(id)) continue;
+    menuTools.add(id);
     let header = homeTool.lastElementChild;
     if (header?.label !== group) {
       header = document.createElement("optgroup");
@@ -712,60 +772,74 @@
     }
   }
 
+  const fold = locale?.fold ?? (text => text.toLowerCase());
+  function matcher(query) {
+    const terms = fold(query.trim()).split(/\s+/);
+    return terms[0] ? text => terms.every(term => text.includes(term)) : null;
+  }
+
+  // Static entries keep their folded labels across keystrokes. Temporary
+  // workflow entries can be collected with their source page.
+  let searchText = new WeakMap();
+  let optionRows = new WeakMap();
+  let archiveRows = new WeakMap();
+  let choiceRows = new WeakMap();
+  let iconScale = devicePixelRatio;
+
+  function optionRow(entry, tab) {
+    if (optionRows.has(entry)) return optionRows.get(entry);
+    const [, label, id, jump, , counter, icon] = entry;
+    const row = element("option-template").content.firstElementChild.cloneNode(true);
+    const [action, separate] = row.children;
+    action.dataset.tool = separate.dataset.open = id;
+    action.dataset.jump = separate.dataset.jump = jump;
+    window.previewArt.drawIcon(action.firstElementChild, icon || tab.dataset.iconName);
+    action.append(node("span", label));
+    if (counter) {
+      const badge = node("span", "", "option-count");
+      badge.dataset.count = counter;
+      action.append(badge);
+    }
+    separate.title = "Open in tab · " + label;
+    separate.setAttribute("aria-label", separate.title);
+    optionRows.set(entry, row);
+    return row;
+  }
+
   function renderOptions() {
+    if (iconScale !== devicePixelRatio) {
+      iconScale = devicePixelRatio;
+      optionRows = new WeakMap();
+    }
     const query = optionSearch.value.trim();
+    const match = matcher(query);
     const page = optionPage.value;
     const list = [...shortcuts];
     if (query || page) {
-      element("option-status").after(optionList);
       if (workflow) list.push(...workflow.options());
       for (const entry of searchTargets) {
         const target = element(entry[3]);
         // A jump activates its parent view. Still omit individually unavailable controls.
         if (target && !target.closest("[hidden]:not(.panel-content, [data-tool-view])")) list.push(entry);
       }
-      for (const provider of providers) {
-        list.push(["Providers", provider.label + " model", "model", "model-" + provider.id, "research default"]);
-        list.push(["Providers", provider.label + " keys", "power", "add-" + provider.id, "api power-ups add edit remove"]);
-        list.push(["Providers", provider.label + " default model", "power", "power-model-" + provider.id,
-          provider.choices.map(choice => choice.label).join(" ")]);
-      }
-    } else {
-      element("show-cage").before(optionList);
+      list.push(...providerOptions);
     }
     const groups = new Map();
     let count = 0;
-    for (const [category, label, id, jump, keywords, counter, icon] of list) {
+    for (const entry of list) {
+      const [category, label, id, , keywords] = entry;
       if (page && page !== "all" && page !== id) continue;
-      const title = element("tab-" + id).dataset.title;
-      const terms = [category, label, keywords, title];
-      if (locale && query) terms.push(...terms.map(locale.translate));
-      if (!matches(query, ...terms)) continue;
+      const tab = element("tab-" + id);
+      const title = tab.dataset.title;
+      if (match && !searchText.has(entry)) {
+        const terms = [category, label, keywords, title];
+        if (locale) terms.push(...terms.map(locale.translate));
+        searchText.set(entry, fold(terms.join(" ")));
+      }
+      if (match && !match(searchText.get(entry))) continue;
       const group = page ? title : category;
       if (!groups.has(group)) groups.set(group, [node("h3", group, "overline")]);
-      const row = node("div", "", "option-pair");
-      const action = node("button", "", "option-row");
-      action.type = "button";
-      action.dataset.tool = id;
-      action.dataset.jump = jump;
-      action.setAttribute("aria-controls", "home-controls");
-      const glyph = node("canvas", "", "icon");
-      glyph.setAttribute("aria-hidden", "true");
-      window.previewArt.drawIcon(glyph, icon || element("tab-" + id).dataset.iconName);
-      action.append(glyph, node("span", label));
-      if (counter) {
-        const badge = node("span", "", "option-count");
-        badge.dataset.count = counter;
-        action.append(badge);
-      }
-      const separate = node("button", "↗", "open-tab");
-      separate.type = "button";
-      separate.title = "Open in tab · " + label;
-      separate.setAttribute("aria-label", separate.title);
-      separate.dataset.open = id;
-      separate.dataset.jump = jump;
-      row.append(action, separate);
-      groups.get(group).push(row);
+      groups.get(group).push(optionRow(entry, tab));
       count++;
     }
     optionList.replaceChildren(...Array.from(groups.values()).flat());
@@ -785,7 +859,12 @@
 
   optionSearch.addEventListener("input", renderOptions);
   window.addEventListener("game-language-change", () => {
+    searchText = new WeakMap();
+    optionRows = new WeakMap(); // Detached rows missed the language change.
+    archiveRows = new WeakMap();
+    choiceRows = new WeakMap();
     if (optionSearch.value && !inlineSection) renderOptions();
+    if (runSearch.value.trim()) renderRuns();
   });
   optionPage.addEventListener("change", () => {
     optionSearch.value = "";
@@ -810,6 +889,7 @@
   });
 
   let providers = [];
+  let providerOptions = [];
   document.addEventListener("keydown", (event) => {
     if (document.querySelector("dialog[open]") || event.defaultPrevented) return;
     if (event.target.closest("#ai-search")) return;
@@ -850,7 +930,14 @@
     const cards = element("providers");
     models.replaceChildren();
     cards.replaceChildren();
+    providerOptions = [];
     for (const provider of providers) {
+      const { label, id, choices } = provider;
+      providerOptions.push(
+        ["Providers", label + " model", "model", "model-" + id, "research default"],
+        ["Providers", label + " keys", "power", "add-" + id, "api power-ups add edit remove"],
+        ["Providers", label + " default model", "power", "power-model-" + id, choices.map(c => c.label).join(" ")],
+      );
       const card = element("provider-card").content.firstElementChild.cloneNode(true);
       card.id = "provider-" + provider.id;
       card.querySelector("h3").textContent = provider.label;
@@ -897,7 +984,9 @@
         edit.setAttribute("aria-label", `Edit or remove ${provider.label} key ${index + 1} for ${label}`);
         const mask = node("span", "*****", "key-mask");
         mask.setAttribute("aria-label", "Saved key " + (index + 1));
-        row.append(mask, node("span", label), edit);
+        const model = node("span", label);
+        model.translate = !slot.model;
+        row.append(mask, model, edit);
         card.append(row);
       }
     }
@@ -1003,6 +1092,7 @@
       const settings = await request("/api/settings");
       providers = settings.providers;
       keys = settings.keys;
+      element("checkpoint-name").translate = settings.checkpoint.checkpoint === "Native checkpoint";
       element("checkpoint-name").textContent = settings.checkpoint.checkpoint;
       element("checkpoint-revision").textContent = settings.checkpoint.revision ? `Revision ${settings.checkpoint.revision}` : "";
       element("checkpoint").hidden = false;
@@ -1039,18 +1129,13 @@
   const cageButton = element("show-cage");
   const structureLimit = 12 * 1024 * 1024;
   let library = null;
+  let archiveRefreshFailed = false;
   let archiveScope = null;
   let selection = 0;
   let localFiles = [];
   let localIndex = -1;
   let pendingLocalRead;
   const refreshButtons = document.querySelectorAll("[data-refresh]");
-
-  function matches(query, ...fields) {
-    const fold = locale?.fold || (text => text.toLowerCase());
-    const source = fold(fields.join(" "));
-    return fold(query.trim()).split(/\s+/).every(term => source.includes(term));
-  }
 
   const generationReport = window.createGenerationReport?.({ element, node, request, feedback });
   if (!generationReport) {
@@ -1078,15 +1163,32 @@
     }
   }
 
+  // Render on first use, before focus or scroll restoration. Once used,
+  // even empty filters and background previews stay current on refresh.
+  const pendingLists = new Map([
+    ["disease", renderDiseases], ["results", renderRuns],
+    // A preview may already have replaced the loading message with a file name.
+    ["structures", () => renderStructures(!selection || !element("structure-status").textContent)],
+    ["longevity", renderLongevityStructures],
+  ]);
+  function openList(id) {
+    const render = pendingLists.get(id);
+    if (!render) return;
+    pendingLists.delete(id);
+    if (library || localFiles.length) render();
+  }
+
   function renderDiseases() {
+    pendingLists.delete("disease");
     if (!library) return;
-    const query = diseaseSearch.value;
+    const match = matcher(diseaseSearch.value);
     const rows = [];
     for (const disease of library.diseases) {
-      const targets = disease.targets.filter((target) => matches(query, disease.name, target));
-      if (!matches(query, disease.name) && targets.length === 0) continue;
+      const targets = !match || match(fold(disease.name)) ? disease.targets :
+        disease.targets.filter(target => match(fold(disease.name + " " + target)));
+      if (!targets.length && match && !match(fold(disease.name))) continue;
       const card = node("details", "", "disease-card");
-      card.open = Boolean(query.trim());
+      card.open = Boolean(match);
       card.append(node("summary", disease.name));
       for (const target of targets) {
         card.append(button(target, () => browseScope({ disease: disease.name, target }), "result-button"));
@@ -1097,33 +1199,64 @@
     feedback("disease-status", rows.length ? `${rows.length} archived ${rows.length === 1 ? "disease" : "diseases"}` : "No matching disease folders.");
   }
 
+  // The run data is fixed between archive refreshes. Sort each requested
+  // order once, even when a search changes on every keystroke.
+  function orderedRuns(order) {
+    if (!library.orders.has(order)) {
+      const runs = library.runs.slice();
+      if (order === "oldest") runs.reverse();
+      else if (order === "name" || order === "disease") {
+        const compare = new Intl.Collator(undefined, { numeric: true }).compare;
+        runs.sort((a, b) => compare(a[order], b[order]));
+      }
+      library.orders.set(order, runs);
+    }
+    return library.orders.get(order);
+  }
+
+  // Rows belong to this library snapshot. Reuse their buttons and handlers
+  // while filtering, and leave the DOM alone when a query keeps the same rows.
+  function showRows(list, rows) {
+    if (rows.length === list.childElementCount && rows.every((row, i) => list.children[i] === row)) return;
+    // Detach the old list in one mutation before reusing any of its children.
+    list.replaceChildren();
+    const content = document.createDocumentFragment();
+    for (const row of rows) content.append(row);
+    list.append(content);
+  }
+
+  function runRow(run, kind) {
+    const count = library.counts.get(run.id) || 0;
+    const item = count
+      ? button(run.name, () => browseScope(run), "result-button")
+      : node("article", run.name, "result-button");
+    const scope = node("span", run.disease + " · " + run.target);
+    scope.translate = false;
+    const summary = node("span", [run.savedAt.slice(0, 10), kind].filter(Boolean).join(" · "), "run-meta");
+    summary.append(" · ", count ? `${count} indexed · Open` : "No indexed files");
+    item.append(scope, summary);
+    return item;
+  }
+
   function renderRuns() {
+    pendingLists.delete("results");
     if (!library) return;
-    const counts = new Map();
-    for (const { runId } of library.structures) counts.set(runId, (counts.get(runId) || 0) + 1);
+    const match = matcher(runSearch.value);
     const rows = [];
     const matchesForPDF = [];
-    const ordered = library.runs.slice();
-    const order = runOrder.value;
-    if (order === "oldest") ordered.reverse();
-    if (order === "name" || order === "disease") {
-      ordered.sort((a, b) => a[order].localeCompare(b[order], undefined, {numeric: true}));
-    }
-    for (const run of ordered) {
+    const binder = binderFilter.value;
+    for (const run of orderedRuns(runOrder.value)) {
       const kind = run.binder || "Unrecorded";
-      if (binderFilter.value && kind !== binderFilter.value) continue;
-      if (!matches(runSearch.value, run.disease, run.target, run.name, kind, run.savedAt)) continue;
+      if (binder && kind !== binder) continue;
+      if (match && !searchText.has(run)) {
+        searchText.set(run, fold([run.disease, run.target, run.name, kind, locale?.translate(kind), run.savedAt].join(" ")));
+      }
+      if (match && !match(searchText.get(run))) continue;
       matchesForPDF.push(run.id);
-      const count = counts.get(run.id) || 0;
-      const item = count
-        ? button(run.name, () => browseScope(run), "result-button")
-        : node("article", run.name, "result-button");
-      const date = run.savedAt.slice(0, 10);
-      const summary = [date, kind, count ? `${count} indexed · Open` : "No indexed files"].filter(Boolean);
-      item.append(node("span", run.disease + " · " + run.target), node("span", summary.join(" · "), "run-meta"));
-      rows.push(item);
+      if (!archiveRows.has(run)) archiveRows.set(run, runRow(run, kind));
+      rows.push(archiveRows.get(run));
     }
-    element("run-results").replaceChildren(...rows);
+    showRows(element("run-results"), rows);
     window.gameRecords.setMatches(matchesForPDF);
     const label = rows.length ? `${rows.length} saved ${rows.length === 1 ? "run" : "runs"}` : "No matching runs.";
     feedback("run-status", label + (library.truncated ? " · Structure index limited" : ""));
@@ -1139,32 +1272,48 @@
     else openPanel(element("tab-structures"), { focus: true, jump: "structure-search" });
   }
 
-  function renderStructures() {
-    const query = structureSearch.value;
+  function localCaption(index, filename) {
+    const caption = node("span", "Local " + (index + 1));
+    if (filename) {
+      const path = node("bdi", filename);
+      path.translate = false;
+      caption.append(" · ", path);
+    }
+    return caption;
+  }
+
+  function fileRow({entry, index, local}) {
+    const item = button(entry.name, local ? () => visitLocal(index) : () => void showSaved(entry), "result-button");
+    if (local) item.append(localCaption(index, entry.webkitRelativePath || entry.name));
+    else {
+      item.translate = !entry.disease;
+      item.append(node("span", entry.disease ? `${entry.disease} · ${entry.target}` : "Project example · Calmodulin complex"));
+    }
+    return item;
+  }
+
+  function renderStructures(reportCount = true) {
+    pendingLists.delete("structures");
+    const match = matcher(structureSearch.value);
     const results = [];
     element("structure-scope").hidden = !archiveScope;
     sourceFilter.disabled = Boolean(archiveScope);
     if (archiveScope) {
       element("scope-name").textContent = [archiveScope.disease, archiveScope.target, archiveScope.name].filter(Boolean).join(" · ");
-    } else if (sourceFilter.value !== "saved") {
-      for (const [index, file] of localFiles.entries()) {
-        if (!matches(query, file.webkitRelativePath, file.name)) continue;
-        const item = button(file.name, () => visitLocal(index), "result-button");
-        item.append(node("span", "Local " + (index + 1) + " · " + (file.webkitRelativePath || file.name)));
-        results.push(item);
-      }
     }
-    const saved = sourceFilter.value === "local" ? [] : library?.structures || [];
-    for (const structure of saved) {
-      if (archiveScope && (archiveScope.disease !== structure.disease || archiveScope.target !== structure.target ||
-          (archiveScope.id && archiveScope.id !== structure.runId))) continue;
-      if (!matches(query, structure.name, structure.disease, structure.target)) continue;
-      const item = button(structure.name, () => void showSaved(structure), "result-button");
-      const source = structure.disease ? `${structure.disease} · ${structure.target}` : "Project example · Calmodulin complex";
-      item.append(node("span", source));
-      results.push(item);
+    const filter = sourceFilter.value;
+    for (const file of listFiles()) {
+      const {entry, local} = file;
+      if (local ? archiveScope || filter === "saved" : filter === "local") continue;
+      if (archiveScope && (archiveScope.disease !== entry.disease || archiveScope.target !== entry.target ||
+          (archiveScope.id && archiveScope.id !== entry.runId))) continue;
+      if (match && !match(file.search ??= fold(local ? entry.webkitRelativePath + " " + entry.name :
+          [entry.name, entry.disease, entry.target].join(" ")))) continue;
+      if (!archiveRows.has(file)) archiveRows.set(file, fileRow(file));
+      results.push(archiveRows.get(file));
     }
-    element("structure-results").replaceChildren(...results);
+    showRows(element("structure-results"), results);
+    if (!reportCount) return;
     const label = results.length ? `${results.length} ${results.length === 1 ? "structure" : "structures"} listed` : "No matching structures.";
     feedback("structure-status", label + (library?.truncated ? " · Structure index limited" : ""));
   }
@@ -1197,41 +1346,67 @@
       (library?.truncated ? " · Limited index" : ""));
   }
 
-  function renderLongevityStructures() {
-    const entries = [...localFiles, ...(library?.structures || [])];
-    const available = new Set(entries.map(item => item.id ?? item));
-    for (const key of shortlist) if (!available.has(key)) shortlist.delete(key);
-    if (!available.has(viewedKey)) markViewed(undefined);
-    if (!shortlist.size) longevityOnly.checked = false;
-    const names = new Map(library?.runs.map(run => [run.id, run.name]));
-    const rows = document.createDocumentFragment();
-    viewButtons.clear();
-    for (const [index, entry] of entries.entries()) {
-      const key = entry.id ?? entry;
-      if (longevityOnly.checked && !shortlist.has(key)) continue;
-      const source = entry instanceof File
+  // Local ordinals and saved labels change with the collection, not the query.
+  let fileEntries;
+  function listFiles() {
+    return fileEntries ??= [...localFiles, ...(library?.structures || [])].map((entry, index) => {
+      const local = entry instanceof File;
+      const source = local
         ? ["Local " + (index + 1), entry.webkitRelativePath].filter(Boolean).join(" · ")
-        : [entry.disease, entry.target, names.get(entry.runId)].filter(Boolean).join(" · ") || "Project example";
-      if (!matches(longevitySearch.value, entry.name, source)) continue;
-      const row = node("div", "", "structure-choice");
-      const check = node("input");
-      check.type = "checkbox";
-      check.checked = shortlist.has(key);
-      check.setAttribute("aria-label", "Select " + entry.name + " · " + source);
-      check.onchange = () => {
-        if (check.checked) shortlist.add(key);
-        else shortlist.delete(key);
-        if (longevityOnly.checked) renderLongevityStructures();
-        else updateShortlist();
-      };
-      const view = button(entry.name, () => void showStructure(entry, longevityStatus), "result-button");
-      view.append(node("span", source));
-      if (key === viewedKey) view.setAttribute("aria-current", "true");
-      viewButtons.set(key, view);
-      row.append(check, view);
-      rows.append(row);
+        : [entry.disease, entry.target, library.byId.get(entry.runId)?.name].filter(Boolean).join(" · ") || "Project example";
+      return {entry, index, local, source, key: entry.id ?? entry};
+    });
+  }
+
+  function refreshFiles() {
+    fileEntries = undefined;
+    if (shortlist.size || viewedKey !== undefined) {
+      const available = new Set(listFiles().map(file => file.key));
+      for (const key of shortlist) if (!available.has(key)) shortlist.delete(key);
+      if (!available.has(viewedKey)) markViewed(undefined);
     }
-    longevityList.replaceChildren(rows);
+    if (!pendingLists.has("structures")) renderStructures();
+    if (!pendingLists.has("longevity")) renderLongevityStructures();
+  }
+
+  function choiceRow({entry, key, source, local, index}) {
+    const row = node("div", "", "structure-choice");
+    const check = node("input");
+    check.type = "checkbox";
+    check.setAttribute("aria-label", "Select " + entry.name + " · " + source);
+    check.onchange = () => {
+      if (check.checked) shortlist.add(key);
+      else shortlist.delete(key);
+      if (longevityOnly.checked) renderLongevityStructures();
+      else updateShortlist();
+    };
+    const view = button(entry.name, () => void showStructure(entry, longevityStatus), "result-button");
+    const caption = local ? localCaption(index, entry.webkitRelativePath) : node("span", source);
+    caption.translate = local || source === "Project example";
+    view.append(caption);
+    row.append(check, view);
+    return {row, check, view};
+  }
+
+  function renderLongevityStructures() {
+    pendingLists.delete("longevity");
+    if (!shortlist.size) longevityOnly.checked = false;
+    const match = matcher(longevitySearch.value);
+    const rows = [];
+    viewButtons.clear();
+    for (const file of listFiles()) {
+      const {key} = file;
+      if (longevityOnly.checked && !shortlist.has(key)) continue;
+      if (match && !match(file.choiceSearch ??= fold(file.entry.name + " " + file.source))) continue;
+      if (!choiceRows.has(file)) choiceRows.set(file, choiceRow(file));
+      const {row, check, view} = choiceRows.get(file);
+      check.checked = shortlist.has(key);
+      if (key === viewedKey) view.setAttribute("aria-current", "true");
+      else view.removeAttribute("aria-current");
+      viewButtons.set(key, view);
+      rows.push(row);
+    }
+    showRows(longevityList, rows);
     updateShortlist();
   }
   longevitySearch.oninput = () => {
@@ -1294,8 +1469,7 @@
     localPicker.selectedIndex = localIndex = index;
     element("local-collection").hidden = !localFiles.length;
     element("local-prev").disabled = element("local-next").disabled = localFiles.length < 2;
-    renderStructures();
-    renderLongevityStructures();
+    refreshFiles();
   }
 
   function visitLocal(index) {
@@ -1457,22 +1631,41 @@
   async function loadLibrary() {
     for (const control of refreshButtons) control.disabled = true;
     try {
-      library = await request("/api/library");
+      const catalog = await request("/api/library");
+      if (catalog.revision && catalog.revision === library?.revision) {
+        // The saved-run report index and handoff review still need refreshing
+        // when report contents change without changing any library entries.
+        window.gameRecords.setLibrary(library.runs);
+        if (archiveRefreshFailed) {
+          if (!pendingLists.has("disease")) renderDiseases();
+          if (!pendingLists.has("results")) renderRuns();
+          if (!pendingLists.has("structures")) renderStructures();
+        }
+        archiveRefreshFailed = false;
+        return;
+      }
+      library = catalog;
       library.runs.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+      library.orders = new Map([["newest", library.runs]]);
+      library.byId = new Map(library.runs.map(run => [run.id, run]));
+      const counts = library.counts = new Map();
+      for (const { runId } of library.structures) counts.set(runId, (counts.get(runId) || 0) + 1);
       window.gameRecords.setLibrary(library.runs);
       const kinds = new Set(library.runs.map((run) => run.binder || "Unrecorded"));
       const previous = binderFilter.value;
       binderFilter.replaceChildren(option("", "All binder kinds"), ...[...kinds].sort().map((kind) => option(kind, kind)));
       if (kinds.has(previous)) binderFilter.value = previous;
       updateCounts();
-      renderDiseases();
-      renderRuns();
-      renderStructures();
-      renderLongevityStructures();
-      showSelectedRun();
+      if (!pendingLists.has("disease")) renderDiseases();
+      if (pendingLists.has("results") && !runSearch.value && !binderFilter.value) {
+        window.gameRecords.setMatches(library.runs.map(run => run.id));
+      } else renderRuns();
+      refreshFiles();
+      archiveRefreshFailed = false;
       const example = library.structures.find(item => !item.runId && !item.disease);
       if (!selection && example) void showSaved(example);
     } catch (error) {
+      archiveRefreshFailed = true;
       feedback("disease-status", error.message, true);
       feedback("run-status", error.message, true);
       feedback("structure-status", error.message, true);
@@ -1512,6 +1705,13 @@
     machineFields.hosts.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
+  function machineValue(value) {
+    // A host name or a directory can itself be a translatable caption.
+    const name = node("bdi", value);
+    name.translate = false;
+    return name;
+  }
+
   // Only the first page accepts destinations. The review form carries worker limits alone.
   function syncMachineSettings() {
     machineFields.hosts.required = machineFields.where.value === "remote";
@@ -1531,7 +1731,8 @@
       const where = machineFields.where.selectedOptions[0];
       summary.push(locale?.original(where) ?? where.text);
       if (machineFields.where.value !== "local") {
-        summary.push(machineFields.hosts.value || "No remote machines selected", machineFields.remote_dir.value);
+        const hosts = machineFields.hosts.value;
+        summary.push(hosts ? machineValue(hosts) : "No remote machines selected", machineValue(machineFields.remote_dir.value));
       }
     }
     for (const scope of ["local", "remote"]) {
@@ -1541,7 +1742,8 @@
       summary.push(value === "every" ? "No " + scope + " limit" :
         (scope === "local" ? "Local" : "Remote") + " limit " + (value || "unset"));
     }
-    machineSection.querySelector("[data-machine-summary]").textContent = summary.join(" · ");
+    const caption = machineSection.querySelector("[data-machine-summary]");
+    caption.replaceChildren(...summary.flatMap((part, i) => i ? [" · ", part] : [part]));
   }
 
   function checkMachineSettings(event) {
@@ -1690,7 +1892,7 @@
 
   function showSelectedRun() {
     const id = window.gameRecords.selectedId();
-    const run = library?.runs.find((item) => item.id === id);
+    const run = library?.byId.get(id);
     const name = run ? [run.disease, run.target, run.name].filter(Boolean).join(" · ") : "";
     element("start-run").textContent = name
       ? "Selected run: " + name
@@ -1794,14 +1996,20 @@
         const answer = await request("/api/start", { body });
         lines.push(answer.sentence || "Started.");
       }
-      feedback("start-status", lines.join(" "));
+      showStartMessages(lines);
     } catch (error) {
       lines.push(error.message || "That did not start.");
-      feedback("start-status", lines.join(" "), true);
+      showStartMessages(lines, true);
     } finally {
       starting = false;
       button.disabled = false;
     }
+  }
+
+  function showStartMessages(lines, failed = false) {
+    const status = element("start-status");
+    status.dataset.error = String(failed);
+    status.replaceChildren(...lines.map((line, i) => node("span", (i ? " " : "") + line)));
   }
 
   async function loadStarts() {
@@ -1809,15 +2017,13 @@
       const data = await request("/api/starts");
       element("start-proteina-label").textContent = data.proteina.label;
       showCheckpoints(data.checkpoints);
-      element("start-design-list").replaceChildren(...data.designs.map((item) => startChoice("design", item)));
-      element("start-screen-list").replaceChildren(...data.screens.map((item) => startChoice("screen", item)));
-      element("start-refold-list").replaceChildren(...data.refolds.map((item) => startChoice("refold", item)));
-      element("start-results-list").replaceChildren(...data.results.map((item) => startChoice("results", item)));
-      element("start-validation-list").replaceChildren(...data.validation.map((item) => startChoice("validation", item)));
-      element("start-screen-count").textContent = String(data.screens.length);
-      element("start-refold-count").textContent = String(data.refolds.length);
-      element("start-results-count").textContent = String(data.results.length);
-      element("start-validation-count").textContent = String(data.validation.length);
+      for (const [kind, entries] of Object.entries({
+        design: data.designs, screen: data.screens, refold: data.refolds, results: data.results, validation: data.validation,
+      })) {
+        element("start-" + kind + "-list").replaceChildren(...entries.map(item => startChoice(kind, item)));
+        const count = element("start-" + kind + "-count");
+        if (count) count.textContent = String(entries.length);
+      }
       if (latestPlan) usePlan(latestPlan);
       element("run-availability").hidden = true;
       element("home-start").hidden = false;
@@ -2171,11 +2377,12 @@ function setupAI(request, feedback) {
 // Keep only names and sizes from the directory picker. No file contents are read.
 (() => {
   const el = id => document.getElementById("machine-" + id);
+  const fold = window.gameLocale?.fold ?? (text => text.toLowerCase());
   const picker = el("folder");
   const search = el("file-search");
   const list = el("files");
   const selected = new Set();
-  const order = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  const comparePaths = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
   let files = [];
   let root = "";
   let folder = "";
@@ -2203,6 +2410,7 @@ function setupAI(request, feedback) {
     el("clear-selection").disabled = !selected.size;
     el("select-matching").disabled = matches.every(file => selected.has(file));
     el("selected").querySelector("summary").textContent = selected.size + (selected.size === 1 ? " file selected" : " files selected");
+    el("selection").toggleAttribute("data-ui-notice", !selected.size);
     el("selection").textContent = el("selected").open
       ? Array.from(selected, file => file.path).join("\n") || "Select files to see their paths here."
       : "";
@@ -2210,7 +2418,9 @@ function setupAI(request, feedback) {
 
   function showMore() {
     const page = document.createDocumentFragment();
-    for (const { name, file } of rows.slice(shown, shown + 100)) {
+    for (const entry of rows.slice(shown, shown + 100)) {
+      const file = typeof entry === "string" ? null : entry;
+      const name = file ? file.path.slice(folder.length) : entry;
       const row = document.createElement(file ? "label" : "button");
       const text = document.createElement("bdi");
       text.textContent = name;
@@ -2242,18 +2452,17 @@ function setupAI(request, feedback) {
   }
 
   function render() {
-    const query = search.value.trim().toLowerCase();
+    const query = fold(search.value.trim());
     const folders = new Set();
     matches = [];
     for (const file of files) {
       if (!file.path.startsWith(folder)) continue;
-      const path = file.path.slice(folder.length);
-      if (!query && path.includes("/")) folders.add(path.slice(0, path.indexOf("/")));
-      else if (!query || file.name.toLowerCase().includes(query)) matches.push(file);
+      const slash = query ? -1 : file.path.indexOf("/", folder.length);
+      if (slash >= 0) folders.add(file.path.slice(folder.length, slash));
+      else if (!query || (file.key ??= fold(file.name)).includes(query)) matches.push(file);
     }
-    rows = Array.from(folders, name => ({ name })).concat(
-      matches.map(file => ({ name: file.path.slice(folder.length), file }))
-    );
+    // Reuse the selected file objects. Only the displayed page needs labels.
+    rows = folders.size ? [...folders, ...matches] : matches;
     const count = matches.length + (matches.length === 1 ? " file" : " files");
     const prefix = folders.size ? folders.size + (folders.size === 1 ? " folder · " : " folders · ") : "";
     el("file-count").textContent = rows.length ? prefix + count : "No matching files.";
@@ -2277,10 +2486,10 @@ function setupAI(request, feedback) {
   picker.onchange = () => {
     if (!picker.files.length) return;
     files = Array.from(picker.files, file => ({
-      name: file.name, path: file.webkitRelativePath || file.name, size: file.size,
+      name: file.name, path: file.webkitRelativePath || file.name, size: file.size, key: undefined,
     }));
     picker.value = "";
-    files.sort((a, b) => order.compare(a.path, b.path));
+    files.sort((a, b) => comparePaths(a.path, b.path));
     root = files[0].path.slice(0, files[0].path.indexOf("/") + 1);
     selected.clear();
     el("browser").hidden = el("close-folder").hidden = false;
@@ -2311,199 +2520,4 @@ function setupAI(request, feedback) {
     el("browser").hidden = el("close-folder").hidden = true;
     picker.focus();
   };
-})();
-
-// Bibliography from longevity_studies.py (LONGEVITY_STUDIES), limited to citation, PMID and DOI.
-(() => {
-  const citations = [
-    ["Flachsbart et al., Experimental Gerontology (2006)",16257164,"10.1016/j.exger.2005.09.008"],
-    ["Herranz et al., Nature Communications (2010)",20975665,"10.1038/ncomms1001"],
-    ["Satoh et al., Cell Metabolism (2013)",24011076,"10.1016/j.cmet.2013.07.013"],
-    ["Mercken et al., Aging Cell (2014)",23941528,"10.1111/acel.12151"],
-    ["Mitchell et al., Cell Reports (2014)",24582957,"10.1016/j.celrep.2014.01.031"],
-    ["Harrison et al., Nature (2009)",19587680,"10.1038/nature08221"],
-    ["Wu et al., Cell Reports (2013)",23994476,"10.1016/j.celrep.2013.07.030"],
-    ["Miller et al., Aging Cell (2014)",24341993,"10.1111/acel.12194"],
-    ["Mannick et al., The Lancet Healthy Longevity (2021)",33977284,"10.1016/S2666-7568(21)00062-3"],
-    ["Ortega-Molina et al., Nature Aging (2024)",38849535,"10.1038/s43587-024-00635-x"],
-    ["Apfeld et al., Genes & Development (2004)",15574588,"10.1101/gad.1255404"],
-    ["Greer et al., Current Biology (2007)",17900900,"10.1016/j.cub.2007.08.047"],
-    ["Mair et al., Nature (2011)",21331044,"10.1038/nature09706"],
-    ["Stenesen et al., Cell Metabolism (2013)",23312286,"10.1016/j.cmet.2012.12.006"],
-    ["Ulgherait et al., Cell Reports (2014)",25199830,"10.1016/j.celrep.2014.08.006"],
-    ["Rallis et al., Scientific Reports (2017)",28281664,"10.1038/srep44257"],
-    ["Weir et al., Cell Metabolism (2017)",29107506,"10.1016/j.cmet.2017.09.024"],
-    ["Dos Santos et al., Aging Cell (2026)",42810392,"10.1111/acel.70721"],
-    ["Qiao et al., Proteomics (2026)",42445996,"10.1002/pmic.70162"],
-    ["van der Veer et al., Journal of Biological Chemistry (2007)",17307730,"10.1074/jbc.C700018200"],
-    ["Stein & Imai, The EMBO Journal (2014)",24811750,"10.1002/embj.201386917"],
-    ["Frederick et al., Cell Metabolism (2016)",27508874,"10.1016/j.cmet.2016.07.005"],
-    ["Yoshida et al., Cell Metabolism (2019)",31204283,"10.1016/j.cmet.2019.05.015"],
-    ["Chubanava et al., Cell Metabolism (2025)",40311622,"10.1016/j.cmet.2025.04.002"],
-    ["Willcox et al., PNAS (2008)",18765803,"10.1073/pnas.0801030105"],
-    ["Flachsbart et al., PNAS (2009)",19196970,"10.1073/pnas.0809594106"],
-    ["Viviani Anselmi et al., Rejuvenation Research (2009)",19415983,"10.1089/rej.2008.0827"],
-    ["Li et al., Human Molecular Genetics (2009)",19793722,"10.1093/hmg/ddp459"],
-    ["Willcox et al., Aging Cell (2016)",27071935,"10.1111/acel.12452"],
-    ["Flachsbart et al., Nature Communications (2017)",29234056,"10.1038/s41467-017-02183-y"],
-    ["Grossi et al., Nucleic Acids Research (2018)",29733381,"10.1093/nar/gky331"],
-    ["Tomás-Loba et al., Cell (2008)",19013273,"10.1016/j.cell.2008.09.034"],
-    ["Atzmon et al., PNAS (2010)",19915151,"10.1073/pnas.0906191106"],
-    ["Jaskelioff et al., Nature (2011)",21113150,"10.1038/nature09603"],
-    ["Soerensen et al., Aging Cell (2012)",22136229,"10.1111/j.1474-9726.2011.00775.x"],
-    ["Bernardes de Jesus et al., EMBO Molecular Medicine (2012)",22585399,"10.1002/emmm.201200245"],
-    ["Mostoslavsky et al., Cell (2006)",16439206,"10.1016/j.cell.2005.11.044"],
-    ["Kanfi et al., Nature (2012)",22367546,"10.1038/nature10815"],
-    ["Tian et al., Cell (2019)",31002797,"10.1016/j.cell.2019.03.043"],
-    ["Roichman et al., Nature Communications (2021)",34050173,"10.1038/s41467-021-23545-7"],
-    ["Taylor et al., PNAS (2022)",35091469,"10.1073/pnas.2111176119"],
-    ["Simon et al., The EMBO Journal (2022)",36215696,"10.15252/embj.2021110393"],
-    ["Kuro-o et al., Nature (1997)",9363890,"10.1038/36285"],
-    ["Arking et al., PNAS (2002)",11792841,"10.1073/pnas.022484299"],
-    ["Kurosu et al., Science (2005)",16123266,"10.1126/science.1112766"],
-    ["Semba et al., Journals of Gerontology, Series A (2011)",21474560,"10.1093/gerona/glr058"],
-    ["Dubal et al., Cell Reports (2014)",24813892,"10.1016/j.celrep.2014.03.076"],
-    ["Roig-Soriano et al., Molecular Therapy (2025)",39988871,"10.1016/j.ymthe.2025.02.030"],
-    ["Holzenberger et al., Nature (2003)",12483226,"10.1038/nature01298"],
-    ["Suh et al., PNAS (2008)",18316725,"10.1073/pnas.0705467105"],
-    ["Kappeler et al., PLOS Biology (2008)",18959478,"10.1371/journal.pbio.0060254"],
-    ["Bokov et al., PLOS ONE (2011)",22132081,"10.1371/journal.pone.0026891"],
-    ["Xu et al., Aging Cell (2014)",23898955,"10.1111/acel.12145"],
-    ["Mao et al., Nature Communications (2018)",29921922,"10.1038/s41467-018-04805-5"],
-    ["Schächter et al., Nature Genetics (1994)",8136829,"10.1038/ng0194-29"],
-    ["Jacobsen et al., Aging Cell (2010)",20849521,"10.1111/j.1474-9726.2010.00626.x"],
-    ["Joshi et al., Nature Communications (2016)",27029810,"10.1038/ncomms11174"],
-    ["Sebastiani et al., Journals of Gerontology, Series A (2019)",30060062,"10.1093/gerona/gly174"],
-    ["Wolters et al., PLOS ONE (2019)",31356640,"10.1371/journal.pone.0219668"],
-    ["Belloy et al., JAMA Neurology (2020)",32282020,"10.1001/jamaneurol.2020.0414"],
-    ["Matheu et al., Aging Cell (2009)",19239418,"10.1111/j.1474-9726.2009.00458.x"],
-    ["Baker et al., Nature (2011)",22048312,"10.1038/nature10600"],
-    ["Boquoi et al., Aging Cell (2015)",25481981,"10.1111/acel.12279"],
-    ["Baker et al., Nature (2016)",26840489,"10.1038/nature16932"],
-    ["Grosse et al., Cell Metabolism (2020)",32485135,"10.1016/j.cmet.2020.05.002"],
-    ["Valdivieso et al., Aging Cell (2026)",42649478,"10.1111/acel.70693"],
-    ["Ocampo et al., Cell (2016)",27984723,"10.1016/j.cell.2016.11.052"],
-    ["Browder et al., Nature Aging (2022)",37118377,"10.1038/s43587-022-00183-2"],
-    ["Gill et al., eLife (2022)",35390271,"10.7554/eLife.71624"],
-    ["Alle et al., Aging Cell (2022)",36251933,"10.1111/acel.13714"],
-    ["Lu et al., Nature (2020)",33268865,"10.1038/s41586-020-2975-4"],
-    ["Cano Macip et al., Cellular Reprogramming (2024)",38381405,"10.1089/cell.2023.0072"],
-    ["Sahu et al., Science Translational Medicine (2024)",39259812,"10.1126/scitranslmed.adg1777"],
-    ["Blanco & Bernabeu, Aging Cell (2011)",21668763,"10.1111/j.1474-9726.2011.00727.x"],
-    ["Lopez-Mejia et al., Human Molecular Genetics (2011)",21875900,"10.1093/hmg/ddr385"],
-    ["Fregoso et al., Molecular Cell (2013)",23478443,"10.1016/j.molcel.2013.02.001"],
-    ["Wang et al., Journal of Cachexia, Sarcopenia and Muscle (2024)",39381961,"10.1002/jcsm.13607"],
-    ["Plesa et al., Nature Aging (2026)",42875585,"10.1038/s43587-026-01234-8"],
-    ["Chen et al., Genes & Development (2009)",19451219,"10.1101/gad.1779509"],
-    ["Wu et al., Human Molecular Genetics (2012)",22661501,"10.1093/hmg/dds210"],
-    ["Yeh et al., PLOS Biology (2019)",31593566,"10.1371/journal.pbio.3000508"],
-    ["Yeh et al., International Journal of Molecular Sciences (2021)",34768917,"10.3390/ijms222111487"],
-    ["Yeh et al., Journal of Biomedical Science (2022)",35871686,"10.1186/s12929-022-00838-7"],
-    ["Shen et al., Journal of Biomedical Science (2024)",38263133,"10.1186/s12929-024-01005-w"],
-    ["Lapierre et al., Nature Communications (2013)",23925298,"10.1038/ncomms3267"],
-    ["Lin et al., Nature Communications (2018)",30353013,"10.1038/s41467-018-06624-0"],
-    ["Wang et al., Neurobiology of Aging (2021)",34229273,"10.1016/j.neurobiolaging.2021.06.003"],
-    ["Wong et al., Aging Cell (2023)",36419219,"10.1111/acel.13741"],
-    ["Matthews et al., Cell Reports (2023)",37952157,"10.1016/j.celrep.2023.113436"],
-    ["Zhang et al., eLife (2012)",23066506,"10.7554/eLife.00065"],
-    ["Conte et al., Journals of Gerontology, Series A (2019)",29955888,"10.1093/gerona/gly153"],
-    ["Hill et al., Nature Communications (2022)",35393401,"10.1038/s41467-022-29499-8"],
-    ["Handzlik et al., Aging (2024)",39302236,"10.18632/aging.206114"],
-    ["Gliniak et al., Cell Metabolism (2025)",40527315,"10.1016/j.cmet.2025.05.011"],
-    ["Matsumoto et al., G3 (2019)",31619459,"10.1534/g3.119.400487"],
-    ["Matsumoto & Miglietta, Genome Biology and Evolution (2021)",34132809,"10.1093/gbe/evab136"],
-    ["Pascual-Torner et al., PNAS (2022)",36037356,"10.1073/pnas.2118763119"],
-    ["Hasegawa et al., DNA Research (2023)",36519838,"10.1093/dnares/dsac047"],
-    ["Grigorenko et al., Cell (December 2026)",43166466,"10.1016/j.cell.2026.10.048"],
-    ["Ai et al., Marine Biotechnology (2026)",42635858,"10.1007/s10126-026-10697-0"],
-  ];
-  const control = name => document.getElementById("longevity-" + name);
-  const list = control("list");
-  const search = control("search");
-  const year = control("year");
-  const sort = control("sort");
-  const selectedOnly = control("selected");
-  const selectShown = control("select");
-  const clear = control("clear");
-  const download = control("export");
-
-  function link(label, url) {
-    const anchor = document.createElement("a");
-    anchor.textContent = label;
-    anchor.href = url;
-    anchor.target = "_blank";
-    anchor.rel = "noopener noreferrer";
-    return anchor;
-  }
-
-  const items = citations.map(([citation, pmid, doi]) => {
-    const row = document.createElement("li");
-    const label = document.createElement("label");
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    label.className = "check-line";
-    label.append(checkbox, citation);
-    const pubmed = link("PMID " + pmid, "https://pubmed.ncbi.nlm.nih.gov/" + pmid + "/");
-    const journal = link("DOI " + doi, "https://doi.org/" + doi);
-    row.append(label, pubmed, journal);
-    return {
-      citation, row, checkbox, pubmed, journal,
-      year: citation.match(/\b(?:19|20)\d{2}\b/)[0],
-      text: [citation, pubmed.textContent, journal.textContent].join(" ").toLowerCase()
-    };
-  });
-  const years = new Set(items.map(item => item.year));
-  for (const value of [...years].sort().reverse()) year.add(new Option(value, value));
-
-  function update() {
-    const count = items.filter(item => item.checkbox.checked).length;
-    if (!count) selectedOnly.checked = false;
-    selectedOnly.disabled = clear.disabled = download.disabled = !count;
-    const terms = search.value.toLowerCase().trim().split(/\s+/);
-    let shown = 0;
-    selectShown.disabled = true;
-    for (const item of items) {
-      item.row.hidden = (selectedOnly.checked && !item.checkbox.checked)
-        || (year.value !== "" && year.value !== item.year)
-        || !terms.every(term => item.text.includes(term));
-      if (!item.row.hidden) {
-        shown++;
-        if (!item.checkbox.checked) selectShown.disabled = false;
-      }
-    }
-    control("count").textContent = shown + " of " + items.length + " shown · " + count + " selected";
-  }
-
-  function reorder() {
-    const direction = sort.value === "oldest" ? 1 : sort.value === "newest" ? -1 : 0;
-    items.sort((a, b) => direction * (a.year - b.year) || a.citation.localeCompare(b.citation));
-    list.replaceChildren(...items.map(item => item.row));
-    list.scrollTop = 0;
-  }
-
-  search.addEventListener("input", update);
-  year.addEventListener("change", update);
-  sort.addEventListener("change", reorder);
-  selectedOnly.addEventListener("change", update);
-  list.addEventListener("change", update);
-  selectShown.addEventListener("click", () => {
-    for (const item of items) if (!item.row.hidden) item.checkbox.checked = true;
-    update();
-  });
-  clear.addEventListener("click", () => {
-    for (const item of items) item.checkbox.checked = false;
-    update();
-  });
-  download.addEventListener("click", () => {
-    const references = items.filter(item => item.checkbox.checked)
-      .map(item => [item.citation, item.pubmed.href, item.journal.href].join("\n"));
-    const file = new Blob([references.join("\n\n") + "\n"], { type: "text/plain;charset=utf-8" });
-    const anchor = document.createElement("a");
-    anchor.href = URL.createObjectURL(file);
-    anchor.download = "longevity-bibliography.txt";
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(anchor.href), 30000);
-  });
-  reorder();
-  update();
 })();

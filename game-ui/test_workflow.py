@@ -50,10 +50,33 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(workflow.stop(), {"running": False, "ready": False, "url": ""})
             self.assertIsNone(workflow.upstream())
 
+    def test_link_rewrite_preserves_non_panel_urls_and_quote_boundaries(self) -> None:
+        session = "a" * 32
+        prefix = "/workflow/live/" + session
+        for quote in ("'", '"'):
+            other = "'" if quote == '"' else '"'
+            with self.subTest(quote=quote):
+                unchanged = (
+                    f"href={quote}//example.org/file{quote} href={quote}/workflow/live?query{quote} "
+                    f"ésrc={quote}/asset{quote} href=\n{quote}/unrelated{quote} "
+                    f"{quote}/closed{other} {quote}/progressive{quote} {quote}/step{quote}"
+                )
+                links = f"href={quote}/file{quote} src={quote}/image{quote} replace({quote}/{quote})"
+                expected = links.replace(quote + "/", quote + prefix + "/")
+                body = (unchanged + " " + links).encode()
+                result = rewrite_panel_html(body, session=session)
+                self.assertEqual(result, (unchanged + " " + expected).encode())
+                self.assertEqual(rewrite_panel_html(result, session=session), result)
+        invalid = b'\xff href="/file"'
+        self.assertEqual(rewrite_panel_html(invalid), invalid)
+
     def test_the_page_path_stays_on_this_server(self) -> None:
         self.assertEqual(live_target("/workflow/live/"), "/")
         self.assertEqual(live_target("/workflow/live"), "/")
         self.assertEqual(live_target("/workflow/live/step/0?open=1"), "/step/0?open=1")
+        self.assertEqual(live_target("/workflow/live/a..b?q=//../"), "/a..b?q=//../")
+        for suffix in ("ly/step/1", "//other", "/step//", "/step/../next", "/step/..", "/.."):
+            self.assertIsNone(live_target("/workflow/live" + suffix))
         self.assertIsNone(live_target("/workflow/live/../secret"))
         self.assertIsNone(live_target("/api/workflow"))
         sample = (

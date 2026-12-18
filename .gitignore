@@ -161,6 +161,8 @@ celerybeat.pid
 # Private user-created runtime profile
 .ipd/.env.local
 .venv
+/.human-macos/
+/.human-linux/
 env/
 venv/
 ENV/

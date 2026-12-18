@@ -45,6 +45,42 @@ class SavedPDFTest(unittest.TestCase):
                 self.assertNotIn(str(self.root), text)
                 self.assertEqual(before, contents())
 
+    def test_french_export_localizes_layout_and_saved_notes_only_for_this_report(self) -> None:
+        title = "Étude & notes"
+        for review in (True, False):
+            with self.subTest(review=review):
+                raw = report_export.render_saved_pdf(
+                    [self.run], title=title, review_layout=review, benchmarks=review, language="fr-CA"
+                )
+                reader = PdfReader(BytesIO(raw))
+                self.assertEqual(reader.root_object["/Lang"], "fr-CA")
+                self.assertEqual(reader.metadata.title, f"{title} - Rapport de génération de liants")
+                self.assertEqual(reader.metadata.subject, title)
+                text = " ".join(" ".join(page.extract_text() for page in reader.pages).split())
+                self.assertIn("CRIBLAGE PAR EXÉCUTION", text)
+                self.assertIn("Résultats par cible", text)
+                self.assertIn("Criblage par échantillon non disponible", text)
+                self.assertEqual("COMPARAISON AVEC LES DONNÉES DE RÉFÉRENCE" in text, review)
+                self.assertIn("FIRST", text)
+                self.assertNotIn("SCREENING BY RUN", text)
+                self.assertNotIn("Per-sample screening unavailable", text)
+
+        raw = report_export.render_saved_pdf([self.run], title="", review_layout=True, benchmarks=False)
+        reader = PdfReader(BytesIO(raw))
+        self.assertNotEqual(reader.root_object.get("/Lang"), "fr-CA")
+        self.assertEqual(reader.metadata.title, "Saved title - Binder generation report")
+        text = " ".join(page.extract_text() for page in reader.pages)
+        self.assertIn("Per-sample screening unavailable", text)
+        self.assertNotIn("CRIBLAGE PAR EXÉCUTION", text)
+
+    def test_unsupported_report_language_is_rejected_before_building(self) -> None:
+        with patch.object(report_export, "build_generation_report") as builder:
+            with self.assertRaisesRegex(ValueError, "Unsupported report language"):
+                report_export.render_saved_pdf(
+                    [self.run], title="", review_layout=True, benchmarks=False, language="fr-FR"
+                )
+            builder.assert_not_called()
+
     def test_rejects_empty_duplicate_and_linked_inputs_before_rendering(self) -> None:
         empty = self.root / "empty"
         empty.mkdir()

@@ -122,13 +122,17 @@
       // At 24 fps every allowed cycle count divides a whole second evenly.
       const perCycle = count / repeats;
       const frames = viewer.frameCount;
-      // Give every rendered pose a frame, even when rendering is slower than playback.
-      // Fixed presentation times keep the chosen duration independent of GPU throughput.
+      // Fixed timestamps decouple playback from display refresh. On a fast
+      // renderer, encode a few frames per repaint while leaving time for input.
+      let yieldAt = 0;
       for (let i = 0; i < count; i++) {
-        do {
-          await new Promise(requestAnimationFrame);
-          if (active !== job) return;
-        } while (encoder.encodeQueueSize > 5);
+        if (i % 4 === 0 || performance.now() >= yieldAt || encoder.encodeQueueSize > 5) {
+          do {
+            await new Promise(requestAnimationFrame);
+            if (active !== job) return;
+          } while (encoder.encodeQueueSize > 5);
+          yieldAt = performance.now() + 8;
+        }
         // Downsampling still shows both selected endpoints. Longer clips hold
         // saved frames for equal intervals without inventing intermediate poses.
         const sample = i % perCycle;

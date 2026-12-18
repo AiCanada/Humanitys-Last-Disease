@@ -75,8 +75,8 @@ function workflowPage(path, report) {
     <p data-disease-only><button type="button" class="nav" data-open-longevity
       data-longevity-action="longevity-search" ${retry ? 'data-longevity-retry' : ''}>Open in Longevity</button></p>
     ${retry ? '<p class="notice">Check your files.</p><input type="hidden" name="longevity_search" value="yes">' : ''}
-    <input type="file" name="target_structure" multiple>
-    <input type="file" name="structures_csv">
+    <div class="uploads"><label class="field">Structures<input type="file" name="target_structure" multiple></label>
+    <label class="field">CSV<input type="file" name="structures_csv"></label></div>
     <button type="button" class="nav" data-open-power>Manage API keys in Power-Ups</button>`;
   const evidence = path.endsWith('/step/2') ? `<template data-longevity-evidence>
     <details class="longevity-studies" open><summary>Reviews</summary>
@@ -191,6 +191,7 @@ async function smoke(binary, url) {
     const workflowRequests = [];
     let attached = false;
     let failLocale = false;
+    let testLanguage = false;
     const validationRequests = [];
     const benchmarks = {
       initial: {name: 'Sample comparison', method: 'Original method', passed: '2', total: '7',
@@ -220,7 +221,50 @@ async function smoke(binary, url) {
           requestId, responseCode, responseHeaders: [{name: 'Content-Type', value: type}],
           body: Buffer.from(type === 'text/html' ? value : JSON.stringify(value)).toString('base64'),
         });
-        if (failLocale && target.origin === url.origin && target.pathname === '/api/locale/fr-CA') {
+        if (testLanguage && target.origin === url.origin && target.pathname === '/api/library') {
+          stub({runs: [
+            {id: 'fixture', disease: 'Demo', name: 'Example', target: 'X', savedAt: '2026-01-01'},
+            {id: 'one', disease: 'Demo 2', name: 'Test 10', target: 'X', binder: 'sample', savedAt: '2025-12-02'},
+            {id: 'two', disease: 'Demo 10', name: 'Test 2', target: 'X', binder: 'sample', savedAt: '2025-12-01'},
+          ],
+            structures: [
+              {id: 'a', runId: 'fixture', disease: 'Demo', target: 'X', name: 'Été.txt'},
+              {id: 'b', runId: 'two', disease: 'Demo 10', target: 'X', name: 'Été.txt'},
+            ], diseases: [], revision: 'fixture-library'});
+        } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/reports/fixture') {
+          stub({reports: [
+            {id: 'a', category: 'generation', name: 'Résumé.txt'},
+            {id: 'b', category: 'generation', name: 'Another.txt'},
+            {id: 'c', category: 'pdf', name: 'Résumé.pdf'},
+          ]});
+        } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/pdf' && request.method === 'POST') {
+          const payload = JSON.parse(request.postData);
+          assert.deepEqual(payload.runs, ['fixture']);
+          assert.equal(payload.language, 'fr-CA');
+          stub('preview', 200, 'application/pdf');
+        } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/wet-lab-handoff/preview' && request.method === 'POST') {
+          assert.deepEqual(JSON.parse(request.postData), {runs: ['fixture']});
+          const candidate = (id, suggested, selectable) => ({candidate_id: id, example_id: id, original_run_name: 'Example',
+            target: 'X', disease: 'Demo', entry_id: 'TEST', target_chain: 'A', modality: 'protein', designed_chains: 'B',
+            identity_status: selectable ? 'verified' : 'blocked', identity_basis: 'fixed_target_sequence', identity_blocker: selectable ? '' : 'unreadable',
+            selectable, suggested, components: [], metrics: [], refolds: [], refold_status: suggested ? 'pass' : 'unresolved',
+            screen_status: suggested ? 'verified' : 'unverified', evidence: [], experimental: {scope: 'none', status: 'not_recorded'},
+            completeness: 'incomplete', gaps: ['fixture_gap'], available_inputs: [], artifacts: [], design_file: 'design.cif'});
+          stub({archive_revision: 'a'.repeat(64), runs: ['fixture'], counts: {total: 3, suggested: 1, incomplete: 3, blocked: 1},
+            candidates: [candidate('passer', true, true), candidate('manual', false, true), candidate('blocked', false, false)]});
+        } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/wet-lab-handoff' && request.method === 'POST') {
+          const payload = JSON.parse(request.postData);
+          assert.deepEqual(payload.runs, ['fixture']);
+          assert.equal(payload.archive_revision, 'a'.repeat(64));
+          assert.equal(payload.language, 'fr-CA');
+          if (payload.candidates.length === 1) {
+            assert.deepEqual(payload.candidates, ['manual']);
+            stub({error: 'The saved archive changed. Review handoff candidates again.'}, 409);
+          } else {
+            assert.deepEqual(payload.candidates, ['passer', 'manual']);
+            stub('zip', 200, 'application/zip');
+          }
+        } else if (failLocale && target.origin === url.origin && target.pathname === '/api/locale/fr-CA') {
           failLocale = false;
           stub({}, 503);
         } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/' && attached) {
@@ -380,6 +424,7 @@ async function smoke(binary, url) {
       attached = false;
       console.log(width + 'px automatic attachment to a prefilled window passed');
       await load('about:blank');
+      testLanguage = true;
       await load(url.href + '#disease');
       failLocale = true;
       for (const reload of [false, true]) {
@@ -390,6 +435,7 @@ async function smoke(binary, url) {
         assert.equal(result.value, 'ok', result.value);
       }
       assert.deepEqual(workflowRequests.slice(10), ['open', 'close'], 'Language changes must reuse the same session');
+      testLanguage = false;
       assert.equal(aiRequests.length, 5, 'Language selection must stay local');
       console.log(width + 'px Québec French switching, retry, draft preservation, search and reload passed');
       if (width === 1366 && process.argv.includes('--edits')) {
@@ -468,6 +514,13 @@ async function checkLanguage(selectWindow, reload) {
       localStorage.getItem('human-ui-language') === 'en' ? 'ok' : 'restore English';
   }
   if (!active('en')) return 'default language';
+  if (!await waitFor(() => !el('quick-pdf').disabled && el('quick-pdf').textContent.includes('1')))
+    return 'quick PDF follows the active run before opening the archive';
+  const pickers = [...document.querySelectorAll('[data-records] select[translate=no]')];
+  if (pickers.length !== 6 || pickers.some(p => p.length !== 1 || p.value !== 'fixture') ||
+      ['run-results', 'structure-results', 'longevity-structure-list', 'longevity-list', 'pdf-runs'].some(id => el(id).childElementCount) ||
+      window.createWetLabHandoff || window.createLongevityReferences || document.querySelectorAll('script[src]').length > 4)
+    return 'startup should keep only saved captions and defer unopened lists';
   const frame = el('workflow-frame');
   const inside = selector => frame.contentDocument?.querySelector(selector);
   el('workflow-open').click();
@@ -480,12 +533,17 @@ async function checkLanguage(selectWindow, reload) {
   transfer.items.add(new File(['example'], 'Model 1.pdb'));
   const upload = inside('[name=target_structure]');
   upload.files = transfer.files;
+  upload.dispatchEvent(new Event('change', {bubbles: true}));
   const option = page.createElement('option');
   const select = page.createElement('select');
   select.name = 'example';
   option.textContent = 'Home';
   select.append(option);
   form.append(select);
+  for (const [id, value] of [['machine-where', 'remote'], ['machine-hosts', 'Home'], ['machine-remote-dir', 'Results']]) {
+    el(id).value = value;
+    el(id).dispatchEvent(new Event('input', {bubbles: true}));
+  }
   const saved = new Option('Home', 'saved:example');
   el('ai-message-choice').append(saved);
   el('ai-reply').textContent = 'Home';
@@ -500,10 +558,66 @@ async function checkLanguage(selectWindow, reload) {
       inside('[data-open-model]').textContent !== 'Modifier dans Modèle' ||
       option.textContent !== 'Accueil' || select.value !== 'Home') return 'French controls and values';
   if (saved.text !== 'Home' || el('ai-reply').textContent !== 'Home') return 'user text was translated';
+  if (!upload.closest('.upload-picker')?.textContent.includes('Choisir des fichiers') ||
+      !upload.closest('.upload-picker').textContent.includes('Model 1.pdb') ||
+      !inside('[name=structures_csv]').closest('.upload-picker')?.textContent.includes('Aucun fichier sélectionné'))
+    return 'localize native picker captions but preserve file names';
+  const catalog = await (await fetch('/api/locale/fr-CA')).json();
+  const card = page.createElement('section');
+  card.innerHTML = '<label><input type="checkbox" name="screen_method" value="example" checked>' +
+    '<strong>ChEMBL structure checker</strong></label><small>Stored evidence review</small>' +
+    '<p id="screen-reason-example"></p><a aria-label="Validation source for ChEMBL structure checker">Validation source</a>' +
+    '<div class="chip-clear"><strong>Clear</strong></div><button type="button">Clear</button>';
+  const purpose = 'Review the supplied method, study and measurement scale.';
+  const reason = card.querySelector('p');
+  const originalReason = purpose + ' The run folder needs a file named A.csv or B.tsv. Links cannot be used here.';
+  reason.textContent = originalReason;
+  form.append(card);
+  const methodName = catalog['ChEMBL structure checker'];
+  if (!await waitFor(() => reason.textContent.startsWith(catalog[purpose]) && reason.textContent.includes('A.csv ou B.tsv') &&
+      card.querySelector('small').textContent === catalog['Stored evidence review'] &&
+      card.querySelector('a').ariaLabel.endsWith(methodName) && card.querySelector('strong').textContent === methodName &&
+      card.querySelector('.chip-clear strong').textContent === 'Aucun signal' &&
+      card.querySelector('button').textContent === 'Effacer')) return 'French screening card, status and accessibility';
+  reason.textContent = '1 saved observation in this selection. ' + purpose;
+  if (!await waitFor(() => reason.textContent === catalog['1 saved observation in this selection.'] + ' ' + catalog[purpose]))
+    return 'French screening observation count';
+  const linkLabel = card.querySelector('a');
+  linkLabel.firstChild.data = linkLabel.ariaLabel = 'Home';
+  if (!await waitFor(() => linkLabel.textContent === 'Accueil' && linkLabel.ariaLabel === 'Accueil'))
+    return 'translate an edited caption and accessible name';
+  choose('en');
+  if (linkLabel.textContent !== 'Home' || linkLabel.ariaLabel !== 'Home') return 'restore latest caption and name';
+  if (card.querySelector('.chip-clear strong').textContent !== 'Clear' ||
+      reason.textContent !== '1 saved observation in this selection. ' + purpose ||
+      !card.querySelector('input').checked || new FormData(form).get('screen_method') !== 'example')
+    return 'English screening selection and descriptions';
+  card.remove();
+  choose('fr-CA');
+  const fill = text => text.replace(/\{(\d+)\}/g, (_, i) => String(21 + Number(i)));
+  for (const [source, expected] of Object.entries(catalog)) {
+    if (window.gameLocale.translate(fill(source)) !== fill(expected)) return 'unreachable translation: ' + source;
+  }
+  const translate = window.gameLocale.translate;
+  if (!translate('1/3 passed (33.3%), 1 failed, 1 unresolved.').includes('33,3 %')) return 'French result percent';
+  const machine = inside('[data-machine-summary]');
+  if (!await waitFor(() => machine.textContent.includes('Machines distantes uniquement · Home · Results · Aucune limite')))
+    return 'preserve machine name and directory in French';
+  if (translate('25 750 atoms · Ball & stick') !== '25 750 atomes · Boules et bâtonnets' ||
+      translate('25 750 atoms') !== '25 750 atomes' || translate(' · 2 active') !== ' · Options actives : 2' ||
+      translate('12.5% passed') !== 'Taux de réussite : 12,5 %' ||
+      !translate('MP4 ready · 10s · 600 × 600 · 2.54 MB').endsWith('2,54 Mo')) return 'French numeric labels';
+  if (!translate('2 of 3 selected · 1 match · 2 selected outside the filter').includes('1 résultat') ||
+      translate('Local limit 2 · Remote limit 3') !== 'Limite locale : 2 · Limite pour les machines distantes : 3' ||
+      translate('1.5 MiB') !== '1,5 Mio' || translate('Chain B') !== 'Chaîne B' ||
+      !translate('File checksums did not start. Resource unavailable.').includes(catalog['Resource unavailable.']) ||
+      translate('Folder Model  1 · Home') !== 'Dossier Model  1 · Home' ||
+      !translate('File checksums finished.').includes(catalog['File checksums'])) return 'interpolated French captions';
   const header = document.querySelector('.masthead');
   if (header.scrollWidth > header.clientWidth + 1 || !el('language-switch').checkVisibility()) return 'language layout';
   choose('en');
   if (inside('[data-open-model]').textContent !== 'Edit in Model' || option.textContent !== 'Home') return 'restore form';
+  if (!machine.textContent.includes('Remote machines only · Home · Results · No remote limit')) return 'restore machine summary';
   choose('fr-CA');
   selectWindow(el('tab-home'));
   const search = el('option-search');
@@ -516,6 +630,17 @@ async function checkLanguage(selectWindow, reload) {
   selectWindow(el('tab-disease'));
   if (frame.contentDocument !== page || original !== payload() || upload.files[0]?.name !== 'Model 1.pdb' ||
       field.value !== 'Home <Québec>') return 'language switch changed the draft';
+  const pdf = el('generation-pdf');
+  const reportLanguage = () => new FormData(form).getAll('report_language').join(',');
+  if (pdf.checked || reportLanguage()) return 'unsolicited report language';
+  pdf.click();
+  if (reportLanguage() !== 'fr-CA') return 'French PDF selection';
+  choose('en');
+  if (reportLanguage() !== 'en' || !pdf.checked) return 'English PDF selection';
+  choose('fr-CA');
+  if (reportLanguage() !== 'fr-CA') return 'stale report language';
+  pdf.click();
+  if (reportLanguage()) return 'unexpected language after disabling PDF';
   frame.contentWindow.location.replace('/workflow/live/step/choose');
   if (!await waitFor(() => frame.contentDocument !== page && frame.contentDocument?.documentElement?.lang === 'fr-CA' &&
       el('workflow-current').textContent === 'Choisir des structures')) return 'French next page';
@@ -525,7 +650,155 @@ async function checkLanguage(selectWindow, reload) {
   if (!await waitFor(() => el('workflow-matches').textContent.includes('Continuer'))) return 'French form search';
   if (inside('textarea[name=draft]').value !== 'Private entry') return 'translated draft';
   el('workflow-close').click();
-  return await waitFor(() => frame.hidden) ? 'ok' : 'close translated workflow';
+  if (!await waitFor(() => frame.hidden)) return 'close translated workflow';
+  selectWindow(el('tab-power'));
+  if (!await waitFor(() => el('add-openrouter') && !el('add-openrouter').disabled)) return 'open translated key editor';
+  el('add-openrouter').click();
+  const editor = el('key-dialog');
+  const any = el('key-model').options[0];
+  if (!await waitFor(() => any.text === catalog['Any model'])) return 'translate model placeholder';
+  const fieldValue = el('key-value');
+  fieldValue.value = 'Home';
+  editor.querySelector('[data-language=en]').click();
+  if (!active('en') || !editor.open || fieldValue.value !== 'Home' || any.text !== 'Any model')
+    return 'preserve unsaved input in modal';
+  editor.querySelector('[data-language=fr-CA]').click();
+  el('close-key-dialog').click();
+  const filterArchive = (id, text) => {
+    el(id).value = text;
+    el(id).dispatchEvent(new Event('input'));
+  };
+  const archive = el('structure-results');
+  selectWindow(el('tab-structures'));
+  if (archive.childElementCount !== 2 || !await waitFor(() => el('structure-status').textContent === translate('2 structures listed')))
+    return 'first Structures visit replaces the loading message and lists all files';
+  filterArchive('structure-search', 'ete');
+  if (archive.childElementCount !== 2) return 'preserve duplicate accented filenames';
+  const second = archive.lastElementChild;
+  filterArchive('structure-search', 'ete 10');
+  if (archive.childElementCount !== 1 || archive.firstElementChild !== second) return 'reuse the matching file row';
+  filterArchive('structure-search', '');
+  if (archive.childElementCount !== 2 || archive.lastElementChild !== second) return 'restore file order';
+  const reports = document.querySelector('[data-records="generation"] .results');
+  let draws = 0;
+  const observer = new MutationObserver(changes => {
+    for (const change of changes) if (change.addedNodes.length) draws++;
+  });
+  observer.observe(reports, {childList: true});
+  selectWindow(el('tab-results'));
+  if (el('generation-run').length !== 3 || el('generation-run').value !== 'fixture' ||
+      el('run-results').childElementCount !== 3) return 'open all saved runs synchronously';
+  const savedChoice = el('generation-run').options[2];
+  for (const term of ['r', 're', 'res', 'resume']) filterArchive('report-search', term);
+  if (!await waitFor(() => reports.childElementCount === 1 && reports.firstChild.textContent === 'Résumé.txt'))
+    return 'use the latest report query';
+  observer.disconnect();
+  if (draws !== 1) return 'draw only once when pending searches share an index';
+  el('report-category').value = 'all';
+  el('report-category').dispatchEvent(new Event('change'));
+  if (!await waitFor(() => reports.childElementCount === 2 && reports.lastElementChild.download === 'Résumé.pdf'))
+    return 'include a matching downloadable report';
+  selectWindow(el('tab-human'));
+  if (el('human-run').length !== 3 || el('generation-run').value !== 'fixture' ||
+      pickers.filter(p => p.length === 3).length !== 1) return 'keep one full run picker and the preview caption';
+  if (el('human-run').options[2] !== savedChoice || pickers.some(select =>
+      select.closest('[data-records]').querySelector('label[for]').control !== select))
+    return 'reuse the run options with the correct label in each window';
+  selectWindow(el('tab-results'));
+  if (el('generation-run').options[2] !== savedChoice || el('human-run').value !== 'fixture')
+    return 'restore the picker and preserve the background caption';
+  selectWindow(el('tab-human'));
+  const files = new DataTransfer();
+  files.items.add(new File(['Home\nÉté'], 'Home.txt'));
+  files.items.add(new File(['{'], 'not-json.json'));
+  const picker = el('local-human');
+  picker.files = files.files;
+  picker.dispatchEvent(new Event('change'));
+  const record = el('record-body');
+  const reader = el('record-dialog');
+  if (!await waitFor(() => reader.open && record.textContent === 'Home\nÉté')) return 'preserve report contents';
+  const filter = el('record-filter');
+  filter.value = 'ete';
+  filter.dispatchEvent(new Event('input'));
+  if (record.textContent !== 'Été') return 'accent-free report search';
+  filter.value = 'missing';
+  filter.dispatchEvent(new Event('input'));
+  if (!await waitFor(() => record.textContent === catalog['No matches'])) return 'French empty search';
+  el('record-next').click();
+  if (!await waitFor(() => record.textContent === catalog['This file contains invalid JSON.'])) return 'French report error';
+  reader.querySelector('[data-language=en]').click();
+  if (!reader.open || record.textContent !== 'This file contains invalid JSON.') return 'restore English in modal';
+  reader.querySelector('[data-language=fr-CA]').click();
+  el('record-prev').click();
+  if (!await waitFor(() => record.textContent === 'Home\nÉté')) return 'notice leaked into report content';
+  el('record-close').click();
+  const query = el('run-search');
+  const order = el('run-order');
+  for (const [key, first] of [['name', 'Test 2'], ['disease', 'Test 10'], ['oldest', 'Test 2'],
+                              ['newest', 'Test 10'], ['name', 'Test 2']]) {
+    order.value = key;
+    order.dispatchEvent(new Event('change'));
+    query.value = 'test';
+    query.dispatchEvent(new Event('input'));
+    const rows = el('run-results').children;
+    if (rows.length !== 2 || rows[0].firstChild.data !== first) return 'numeric run order with active search';
+  }
+  query.value = 'non precise';
+  query.dispatchEvent(new Event('input'));
+  const matches = () => el('run-results').children.length === 1 && !el('results-to-pdf').disabled;
+  if (!await waitFor(matches)) return 'French results query';
+  choose('en');
+  if (el('run-results').children.length || !el('results-to-pdf').disabled) return 'stale French results';
+  choose('fr-CA');
+  if (!await waitFor(matches)) return 'restore French results';
+  const unchanged = el('run-results').firstElementChild;
+  let refreshed = false;
+  window.addEventListener('game-saved-archive', () => { refreshed = true; }, {once: true});
+  const refresh = el('results').querySelector('[data-refresh]');
+  refresh.click();
+  if (!await waitFor(() => refreshed && !refresh.disabled) || el('run-results').firstElementChild !== unchanged)
+    return 'unchanged archive refresh should keep the results list';
+  selectWindow(el('tab-pdf'));
+  if (el('pdf-runs').childElementCount !== 3 || el('pdf-runs').querySelector(':checked')?.value !== 'fixture')
+    return 'first PDF opening keeps the shortcut selection';
+  el('pdf-create').click();
+  const link = el('pdf-download');
+  if (!await waitFor(() => !link.hidden && link.hreflang === 'fr-CA' && link.textContent === catalog['Download PDF · Français (Québec)']))
+    return 'French archive export';
+  if (el('tab-pdf').ariaLabel !== catalog['Wet Lab Handoff / PDF reports']) return 'localized handoff tab';
+  if (!await waitFor(() => !el('handoff-preview').disabled)) return 'load handoff controls on first use';
+  el('handoff-preview').click();
+  if (!await waitFor(() => el('handoff-candidates').children.length === 3 && !el('handoff-passers').disabled))
+    return 'handoff candidate review';
+  if (el('handoff-preview').textContent !== catalog['Review handoff candidates']) return 'localized handoff controls';
+  const candidateBox = id => el('handoff-candidates').querySelector(`input[value="${id}"]`);
+  if (!candidateBox('blocked').disabled || candidateBox('manual').checked) return 'blocked and manual handoff candidates';
+  el('handoff-passers').click();
+  if (!candidateBox('passer').checked || candidateBox('manual').checked) return 'verified-only suggestions';
+  candidateBox('manual').click();
+  el('handoff-create').click();
+  const zip = el('handoff-download');
+  if (!await waitFor(() => !zip.hidden && zip.hreflang === 'fr-CA' && !link.hidden)) return 'independent handoff ZIP';
+  el('handoff-clear').click();
+  if (!zip.hidden || link.hidden) return 'candidate selection preserves PDF';
+  candidateBox('manual').click();
+  el('handoff-create').click();
+  if (!await waitFor(() => !el('handoff-candidates').children.length && el('handoff-status').textContent === catalog['The saved archive changed. Review handoff candidates again.']))
+    return 'stale handoff selection requests refresh';
+  if (link.hidden) return 'stale handoff keeps PDF available';
+  choose('en');
+  if (link.hidden || link.textContent !== 'Download PDF · Français (Québec)') return 'retain document language';
+  const href = link.href;
+  el('pdf-search').value = 'Test 10';
+  el('pdf-search').dispatchEvent(new Event('input', {bubbles: true}));
+  if (link.hidden || link.href !== href || !el('pdf-count').textContent.includes('1 selected outside the filter'))
+    return 'filtering preserves the download and hidden selection';
+  el('pdf-title').value = 'Revised title';
+  el('pdf-title').dispatchEvent(new Event('input', {bubbles: true}));
+  if (!link.hidden || link.hasAttribute('href') || el('pdf-runs').querySelector(':checked')?.value !== 'fixture')
+    return 'editing the title invalidates the download without changing the selection';
+  choose('fr-CA');
+  return 'ok';
 }
 
 async function checkAttachedWindow() {
@@ -625,6 +898,21 @@ async function checkWorkflowPages(selectWindow) {
   finder.open = true;
   if (match('Private entry') || match('Saved text') || match('hidden option') || match('disabled option'))
     return 'finder exposed a field value or unavailable control';
+  // Reuse the page's search index, then change captions and availability
+  // without waiting for the MutationObserver callback.
+  const dynamic = chooser.createElement('button');
+  dynamic.type = 'button';
+  dynamic.textContent = 'Added control';
+  inside('form').append(dynamic);
+  if (!match('added control')) return 'finder missed an inserted control';
+  dynamic.firstChild.data = 'Renamed control';
+  if (match('added control') || !match('renamed control')) return 'finder kept an old caption';
+  dynamic.setAttribute('aria-label', 'Accessible caption');
+  if (!match('accessible caption')) return 'finder missed an updated accessible name';
+  dynamic.disabled = true;
+  if (match('accessible caption')) return 'finder kept a disabled match';
+  dynamic.remove();
+  if (match('accessible caption')) return 'finder retained a removed control';
   const example = match('example');
   if (!visible(example) || example.type !== 'button' || el('workflow-match-status').textContent !== '1 match')
     return 'missing matching control';
@@ -739,6 +1027,7 @@ async function checkDynamicViews(selectWindow) {
     }
     return false;
   };
+  if (!await waitFor(() => find('#longevity-list').childElementCount === 100)) return 'direct Longevity reading list';
   find('#longevity-open').click();
   if (!await waitFor(() => embedded('[data-open-longevity]') && visible(find('#longevity-start'))))
     return 'open workflow for Dynamic Viewer';
@@ -1121,7 +1410,10 @@ async function checkLongevityStructures() {
   };
   el('tab-longevity').click();
   const run = window.gameRecords.selectedId();
+  for (let i = 0; i < 80 && !el('longevity-list').firstElementChild; i++)
+    await new Promise(resolve => setTimeout(resolve, 25));
   const references = el('longevity-list').querySelector('input');
+  if (!references) return 'load Longevity reading list';
   references.click();
   const checked = references.checked;
   const files = new DataTransfer();
@@ -1143,6 +1435,11 @@ async function checkLongevityStructures() {
   el('longevity-structure-clear').click();
   if (choices.querySelector(':checked') || references.checked !== checked || window.gameRecords.selectedId() !== run)
     return 'independent Longevity selections';
+  query.value = '';
+  query.dispatchEvent(new Event('input'));
+  if (choices.querySelector(':checked')) return 'clear selections hidden by the filter';
+  if (!choices.querySelector('button[aria-current="true"]')?.textContent.includes('view-02.pdb'))
+    return 'retain the current preview when clearing the filter';
   return 'ok';
 }
 
@@ -1684,6 +1981,15 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   }
   if (!reportMatches(posted(), true, benchmarks.edited, benchmarks.initial))
     return 'mirror repeated benchmark fields and multiline targets in order';
+  removeButtons()[0].click();
+  input(benchmarkField('name'), 'Renumbered');
+  const renumbered = {...benchmarks.initial, name: 'Renumbered'};
+  if (!reportMatches(posted(), true, renumbered)) return 'edit the remaining benchmark after removal';
+  find('#undo-benchmark').click();
+  input(benchmarkField('name'), 'Reinserted');
+  if (!reportMatches(posted(), true, {...benchmarks.edited, name: 'Reinserted'}, renumbered))
+    return 'edit the restored benchmark without changing its neighbor';
+  input(benchmarkField('name'), benchmarks.edited.name);
   removeButtons()[1].click();
   find('#report-return').click();
   if (!active(disease) || !reportMatches(posted(), true, benchmarks.edited)) return 'return PDF draft to Disease';
@@ -1842,6 +2148,9 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       posted().get('disease') !== 'Example draft' || posted().get('catalog') !== 'catalog.json' ||
       posted().get('modified_ckpt') !== 'Draft checkpoint' || submissions.length)
     return 'return from Longevity restores the same Disease draft';
+  const restored = Array.from(find('#workflow-jump').options, option => option.text);
+  if (!['Machines', 'Directories'].every(label => restored.includes(label)))
+    return 'return from Longevity restores the Disease section menu';
   draft.removeEventListener('submit', interceptSearch, true);
   frame.contentWindow.location.replace('/workflow/live/step/1');
   if (!await waitFor(() => embedded('[data-machine-settings="workers"]') && settings.where.disabled))
@@ -1885,6 +2194,9 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   embedded('[data-open-pdf]').click();
   if (!active(pdf) || !generationPDF.checked || !benchmarkMatches(benchmarks.edited)) return 'edit PDF at review';
   expandComparisons();
+  input(benchmarkField('name'), 'Review only');
+  if (!reportMatches(posted(), true, {...benchmarks.edited, name: 'Review only'}))
+    return 'reconnect benchmark edits to the review document';
   removeBenchmark();
   if (!reportMatches(posted(), true)) return 'review can request a PDF without comparisons';
   find('#report-return').click();
@@ -2061,7 +2373,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   find('#home-back').click();
   find('#option-list [data-tool="longevity"][data-jump="longevity-search"]').click();
   const references = find('#longevity-list');
-  if (!visible(references) || references.childElementCount !== 100 || references.querySelectorAll('a').length !== 200)
+  if (!await waitFor(() => references.childElementCount === 100) || !visible(references) || references.querySelectorAll('a').length !== 200)
     return 'longevity bibliography';
   const year = find('#longevity-year');
   year.selectedIndex = 1;

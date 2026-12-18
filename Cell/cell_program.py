@@ -204,6 +204,10 @@ class Program:
         self._lines.append(text[:MAX_LINE_CHARS])
 
     def _line(self, text: str) -> None:
+        # A trailing CR leaves the visible text intact.
+        # An earlier CR restarts the line at the following character.
+        if "\r" in text:
+            text = text.rstrip("\r").rpartition("\r")[2]
         if "\x1b" in text:
             text = ANSI.sub("", text)
         text = text.rstrip()
@@ -223,17 +227,6 @@ class Program:
                 self._run_log = log_file.group(1).strip()
         self._add(text)
 
-    @staticmethod
-    def _overwritten(text: str) -> str:
-        """What a terminal would show for text holding carriage returns.
-
-        A carriage return restarts the line only once something is written after it.
-        One at the very end is kept, so the text before it stays visible until then.
-        """
-        if "\r" not in text:
-            return text
-        return text.rstrip("\r").rpartition("\r")[2]
-
     def _feed(self, text: str) -> None:
         """Add output text. A carriage return restarts the line, as a terminal does."""
         with self._lock:
@@ -243,7 +236,7 @@ class Program:
                 pieces = self._partial.replace("\r\n", "\n").split("\n")
                 self._partial = pieces.pop()
                 for piece in pieces:
-                    self._line(self._overwritten(piece))
+                    self._line(piece)
             if "\r" in self._partial and not self._partial.endswith("\r"):
                 self._partial = self._partial.rpartition("\r")[2]
             self._partial = self._partial[-MAX_LINE_CHARS:]
@@ -264,7 +257,7 @@ class Program:
         code = proc.wait()
         with self._lock:
             if self._partial:
-                self._line(self._overwritten(self._partial))
+                self._line(self._partial)
                 self._partial = ""
             if self._proc is proc:
                 self._code = code
@@ -283,9 +276,11 @@ class Program:
             # _add numbers every retained line consecutively. Read just the
             # requested tail, including when the caller missed a full batch.
             count = min(MAX_BATCH, self._seq - since)
-            lines = list(islice(reversed(self._lines), count))
+            lines = list(islice(reversed(self._lines), count)) if count else []
             lines.reverse()
-            partial = ANSI.sub("", self._partial.rstrip("\r"))
+            partial = self._partial.rstrip("\r")
+            if "\x1b" in partial:
+                partial = ANSI.sub("", partial)
             return {"lines": lines, "next": self._seq, "partial": partial, "reset": reset}
 
     def send_line(self, text: str) -> tuple[bool, str]:

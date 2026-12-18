@@ -6,6 +6,7 @@ import re
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+from rfproteina.disease.generation_report_locale import REPORT_LANGUAGES
 from rfproteina.disease.publish import scrub_for_upload
 
 
@@ -167,6 +168,10 @@ def _read(path: str) -> tuple[Benchmark, ...]:
 
 
 def add_benchmark_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--report-language", choices=REPORT_LANGUAGES, default="en",
+        help="PDF captions and navigation in English (en) or Québec French (fr-CA).",
+    )
     choices = parser.add_mutually_exclusive_group()
     choices.add_argument(
         "--report-benchmarks",

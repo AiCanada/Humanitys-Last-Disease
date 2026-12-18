@@ -13,20 +13,27 @@ import zlib
 ACCENT = "#0b6e4f"
 APP_NAME = "H.U.M.A.N"
 
-#: Put before </head> of every panel page that passes through the relay.
 #: The apple-* tags and the manifest make "Add to Home Screen" on an iPhone and on
 #: Android open the panel as its own app, with this icon and name.
-HEAD_SNIPPET = (
+_APP_TAGS = (
     '<meta name="apple-mobile-web-app-capable" content="yes">\n'
     '<meta name="mobile-web-app-capable" content="yes">\n'
     f'<meta name="apple-mobile-web-app-title" content="{APP_NAME}">\n'
-    '<meta name="apple-mobile-web-app-status-bar-style" content="default">\n'
+)
+_APP_LINKS = (
     f'<meta name="theme-color" content="{ACCENT}">\n'
     '<meta name="format-detection" content="telephone=no">\n'
     '<link rel="manifest" href="/cell/app.webmanifest">\n'
     '<link rel="apple-touch-icon" href="/cell/icon-180.png">\n'
     '<link rel="icon" type="image/png" sizes="192x192" href="/cell/icon-192.png">\n'
-    '<link rel="stylesheet" href="/cell/panel.css">\n'
+)
+
+#: Put before </head> of every panel page that passes through the relay.
+HEAD_SNIPPET = (
+    _APP_TAGS
+    + '<meta name="apple-mobile-web-app-status-bar-style" content="default">\n'
+    + _APP_LINKS
+    + '<link rel="stylesheet" href="/cell/panel.css">\n'
 )
 
 #: Put before </body> of every panel page, after the panel's own script.
@@ -368,13 +375,13 @@ _HUB_SCRIPT = r"""
 })();
 """
 
-_HUB_HTML = """<!DOCTYPE html>
+_HUB_HTML = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cell</title>
-__HEAD__<style>__STYLE__</style>
+{_APP_TAGS}{_APP_LINKS}<style>{_HUB_STYLE}</style>
 </head>
 <body data-mode="__MODE__" data-token="__TOKEN__">
 <main>
@@ -424,17 +431,6 @@ __HEAD__<style>__STYLE__</style>
 </html>
 """
 
-_HEAD_FOR_HUB = (
-    '<meta name="apple-mobile-web-app-capable" content="yes">\n'
-    '<meta name="mobile-web-app-capable" content="yes">\n'
-    f'<meta name="apple-mobile-web-app-title" content="{APP_NAME}">\n'
-    f'<meta name="theme-color" content="{ACCENT}">\n'
-    '<meta name="format-detection" content="telephone=no">\n'
-    '<link rel="manifest" href="/cell/app.webmanifest">\n'
-    '<link rel="apple-touch-icon" href="/cell/icon-180.png">\n'
-    '<link rel="icon" type="image/png" sizes="192x192" href="/cell/icon-192.png">\n'
-)
-
 
 def _attribute(value: str) -> str:
     return value.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
@@ -444,9 +440,7 @@ def hub_page(mode: str = "hub", token: str = "") -> bytes:
     """The Cell page. ``mode`` is ``hub``, or ``working`` while a sent page is processed."""
     own = "/cell/working?t=" + token if mode == "working" and token else "/cell/"
     html = (
-        _HUB_HTML.replace("__HEAD__", _HEAD_FOR_HUB)
-        .replace("__STYLE__", _HUB_STYLE)
-        .replace("__MODE__", _attribute(mode))
+        _HUB_HTML.replace("__MODE__", _attribute(mode))
         .replace("__TOKEN__", _attribute(token))
         .replace("__SELF__", _attribute(own))
         .replace("__SCRIPT__", _HUB_SCRIPT)

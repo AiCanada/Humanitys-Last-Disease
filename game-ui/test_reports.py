@@ -84,7 +84,9 @@ class ReportTest(unittest.TestCase):
         path = self.save("generation-reports/generation-20260514-150902-1234abcd.pdf", pdf)
         (document,) = list_reports(self.run)
         self.assertEqual(document["category"], "pdf")
-        self.assertEqual(read_report(self.run, document["id"]), (pdf, "application/pdf"))
+        self.save("screen.json", {"dynamics": {"label": "unrelated"}})
+        with patch("reports._sections", side_effect=AssertionError("Unrelated report read")):
+            self.assertEqual(read_report(self.run, document["id"]), (pdf, "application/pdf"))
         path.write_bytes(b"%PDF-1.7\n")
         with self.assertRaises(ValueError):
             read_report(self.run, document["id"])

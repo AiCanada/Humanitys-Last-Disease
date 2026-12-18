@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import unicodedata
@@ -17,7 +18,7 @@ _FIELD = re.compile(r"\{([0-9]+)\}")
 _BAD_ENCODING = re.compile(r"[\ufffd\ufeff\ud800-\udfff]|[\u00c2\u00c3][\u0080-\u00bf]|\u00e2\u20ac")
 _VOID = set("area base br col embed hr img input link meta param source track wbr".split())
 _IGNORE = {"script", "style", "noscript", "pre", "code", "kbd", "svg", "canvas"}
-_DISPLAY = {"title", "aria-label", "aria-description", "placeholder", "alt", "label", "data-title"}
+_DISPLAY = {"title", "aria-label", "aria-description", "aria-valuetext", "placeholder", "alt", "label", "data-title"}
 
 
 def _normalize(text: str) -> str:
@@ -94,6 +95,79 @@ class LocaleTest(unittest.TestCase):
                     self.assertEqual(phrase.strip(), phrase)
                     self.assertEqual(phrase, unicodedata.normalize("NFC", phrase))
                     self.assertNotRegex(phrase, _BAD_ENCODING)
+
+    def test_screening_cards_include_all_static_labels_and_validation_text(self) -> None:
+        # Inspect both versions of each card without probing for software or
+        # loading a run. Installation can change the validation wording.
+        from rfproteina.disease.screen_selection import METHODS, Choice, catalogue_methods, screen_assays
+
+        for method in METHODS:
+            with self.subTest(method=method.key):
+                for caption in (method.label, method.workload, method.purpose):
+                    self.assertIn(_normalize(caption), self.phrases)
+                for installed in (False, True):
+                    info = Choice(method, installed, False, False, "").performance
+                    for field in ("basis", "interpretation", "significance", "summary"):
+                        source = _normalize(info[field])
+                        self.assertNotEqual(self.phrases[source], source)
+                if method.key in catalogue_methods.BY_KEY:
+                    entry = catalogue_methods.BY_KEY[method.key]
+                    for caption in (entry.requirement, entry.missing_input):
+                        if caption:
+                            self.assertIn(_normalize(caption), self.phrases)
+        for purpose in screen_assays.PURPOSE.values():
+            self.assertIn(_normalize(purpose), self.phrases)
+
+    def test_screening_evidence_preserves_figures_and_signs(self) -> None:
+        def figures(text: str, *, french: bool) -> list[str]:
+            # A decimal comma is different from the grouping comma in English.
+            # Keep decimal points in software versions and signs on measurements.
+            separator = r"[\u00a0\u202f ]" if french else ","
+            text = re.sub(rf"(?<=\d){separator}(?=\d{{3}}(?!\d))", "", text)
+            if french:
+                text = re.sub(r"(?<=\d),(?=\d)", ".", text)
+            return re.findall(r"(?<![\w.])[+-]?\d+(?:\.\d+)*|(?<=[a-zA-Z])\d+", text.replace("\u2212", "-"))
+
+        path = UI / "locales" / "screening-evidence.fr-CA.json"
+        for source, translation in json.loads(path.read_text(encoding="utf-8")).items():
+            with self.subTest(source=source):
+                self.assertCountEqual(figures(source, french=False), figures(translation, french=True))
+                percent_count = source.count("%") + len(re.findall(r"(?<=\d) percent\b", source))
+                self.assertEqual(percent_count, translation.count("%"))
+
+    def test_fixed_local_service_errors_are_translated(self) -> None:
+        # Only literals from the app belong in the catalog. Do not collect
+        # exception details, request data or messages returned by providers.
+        messages = set()
+        for name in ("serve", "workflow", "directories", "attached", "reports", "report_export", "wet_lab_handoff"):
+            source = (UI / f"{name}.py").read_text(encoding="utf-8")
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+                    for value in node.exc.args:
+                        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                            messages.add(value.value)
+                elif isinstance(node, ast.Dict):
+                    for key, value in zip(node.keys, node.values, strict=True):
+                        if (
+                            isinstance(key, ast.Constant)
+                            and key.value == "error"
+                            and isinstance(value, ast.Constant)
+                            and isinstance(value.value, str)
+                        ):
+                            messages.add(value.value)
+        self.assertIn("Invalid directory request.", messages)
+        self.assertFalse(messages - self.phrases.keys(), messages - self.phrases.keys())
+
+    def test_action_names_agree_with_their_accessible_and_counted_labels(self) -> None:
+        for caption, detail in (
+            ("Remove benchmark", "Remove benchmark {0}"),
+            ("Use matches for PDF", "Use matches for PDF · {0}"),
+            ("Clear all", "Clear all {0}"),
+        ):
+            self.assertIn(self.phrases[caption], self.phrases[detail])
+        for key, value in self.phrases.items():
+            if "Check Use picked atoms" in key:
+                self.assertIn(self.phrases["Use picked atoms for this structure"], value)
 
     def test_interpolation_preserves_fields_and_allows_reordering(self) -> None:
         for source, translation in self.phrases.items():

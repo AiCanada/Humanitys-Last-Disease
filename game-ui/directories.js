@@ -30,13 +30,16 @@ window.createStructureDirectories = ({ element, request, feedback, node, button 
   function sync() {
     const path = output.value.trim();
     validateOutput();
-    if (follow.checked) download.value = output.value;
-    output.title = path;
-    download.title = download.value.trim();
+    if (follow.checked && download.value !== output.value) download.value = output.value;
+    const downloads = download.value.trim();
+    if (output.title !== path) output.title = path;
+    if (download.title !== downloads) download.title = downloads;
     if (!section) return;
-    const destination = download.value.trim() || path;
-    section.querySelector('[name="out_dir"]').value = path;
-    section.querySelector('[name="download_dir"]').value = destination;
+    const destination = downloads || path;
+    const out = section.querySelector('[name="out_dir"]');
+    const dest = section.querySelector('[name="download_dir"]');
+    if (out.value !== path) out.value = path;
+    if (dest.value !== destination) dest.value = destination;
     section.querySelector("[data-directory-summary]").textContent = !path ? "Choose an output directory." :
       path === destination ? "Output and downloads use " + path + "." :
         "Output goes to " + path + ". Downloads go to " + destination + ".";
@@ -62,10 +65,12 @@ window.createStructureDirectories = ({ element, request, feedback, node, button 
     try {
       const data = await read({ out_dir: path, history_only: true });
       if (current !== reportRequest) return;
-      for (const report of data.reports) {
-        if (report.label) reports.append(node("h3", report.label));
-        for (const line of report.lines) reports.append(node("p", line));
+      const content = document.createDocumentFragment();
+      for (const { label, lines } of data.reports) {
+        if (label) content.append(node("h3", label));
+        for (const line of lines) content.append(node("p", line));
       }
+      reports.append(content);
       feedback("directory-history-status", data.reports.length ? "" : "No saved results in this folder.");
     } catch (error) {
       if (current === reportRequest) feedback("directory-history-status", error.message, true);
@@ -93,7 +98,11 @@ window.createStructureDirectories = ({ element, request, feedback, node, button 
     });
     entries.replaceChildren(...rows);
     entries.scrollTop = 0;
-    feedback("output-status", data.hint);
+    // The optional selected path is a separate sentence and can contain
+    // periods, spaces and even a word that matches a translatable label.
+    const suffix = data.selected ? data.hint.indexOf(" Selected ") : -1;
+    feedback("output-status", suffix < 0 ? data.hint : data.hint.slice(0, suffix));
+    if (suffix >= 0) element("output-status").append(node("span", data.hint.slice(suffix)));
   }
 
   // A slow search must never undo a newer path, selection or workflow step.
@@ -159,21 +168,16 @@ window.createStructureDirectories = ({ element, request, feedback, node, button 
     });
     field.addEventListener("input", () => {
       if (field.value.includes("\n")) field.value = field.value.replaceAll("\n", "");
+      edited = true;
+      if (field === output) {
+        resetListing();
+        // Resolve only the archive preview while typing. Committing lists the folder.
+        previewTimer = setTimeout(() => browse("", true), 300);
+      } else follow.checked = false;
+      sync();
     });
   }
-  output.addEventListener("input", () => {
-    edited = true;
-    resetListing();
-    sync();
-    // Resolve only the archive preview while typing. A committed edit lists the folder.
-    previewTimer = setTimeout(() => browse("", true), 300);
-  });
   output.addEventListener("change", () => browse());
-  download.addEventListener("input", () => {
-    edited = true;
-    follow.checked = false;
-    sync();
-  });
   download.addEventListener("change", () => {
     follow.checked = !download.value.trim() || download.value.trim() === output.value.trim();
     sync();
@@ -219,8 +223,8 @@ window.createStructureDirectories = ({ element, request, feedback, node, button 
       clearTimeout(previewTimer);
       entries.removeAttribute("aria-busy");
       listed = false;
+      for (const field of [output, download, follow, ...entries.querySelectorAll("button")]) field.disabled = locked;
     }
-    for (const field of [output, download, follow, ...entries.querySelectorAll("button")]) field.disabled = locked;
     feedback("directory-context", locked ? "Return to the first Disease workflow page to change directories." : "");
     element("directory-return").dataset.jump = open ? "workflow-frame" : "workflow-open";
     shortcut.dataset.jump = locked ? "structure-directories" : "output-directory";

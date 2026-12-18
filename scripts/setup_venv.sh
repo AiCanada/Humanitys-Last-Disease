@@ -3,6 +3,28 @@
 
 set -e
 
+repo_root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$repo_root"
+
+# Install the same project profile into either the original environment or
+# the installer's isolated copy. Never rely on an inherited VIRTUAL_ENV.
+install_project_packages() {
+    local env_dir="$1" build_torch_constraint
+    shift
+    build_torch_constraint=$("$env_dir/bin/python" -B -c "import tomllib; print(next(d for d in tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies'] if d.startswith('torch')))")
+    "$env_dir/bin/uv" pip install --python "$env_dir/bin/python" --build-constraint <(printf '%s\n' "$build_torch_constraint") --torch-backend cu132 -e ".[all-cuda13]" "$@"
+}
+
+# Internal handoff from maintain_human.py. Skip all first-install side effects.
+if [[ "${1:-}" == --staged-upgrade ]]; then
+    [[ "${2:-}" == "$repo_root"/.human-linux/slot-[123]/venv && -f "$2/pyvenv.cfg" ]] || exit 2
+    [[ "$(CDPATH= cd -P -- "$2" && pwd)" == "$2" && ! "$2" -ef "$repo_root/.venv" ]] || exit 2
+    # uv may hard-link or symlink cached packages by default. A staged upgrade
+    # needs independent files even when the active environment used that cache.
+    install_project_packages "$2" --upgrade --link-mode copy
+    exit 0
+fi
+
 runtime=false
 case "${1:-}" in
     --runtime) runtime=true ;;
@@ -13,9 +35,6 @@ if [[ "$runtime" == true && ( "$(uname -s)" != Linux || "$(uname -m)" != x86_64 
     echo "The native CUDA 13 dependency profile currently supports Linux x86_64 only." >&2
     exit 1
 fi
-
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$repo_root"
 
 # ── 1. Install uv ──────────────────────────────────────────────────────────
 if ! command -v uv &>/dev/null; then
@@ -76,14 +95,13 @@ mkdir -p "$CUSTOM_SAMPLING_TRANSFORMS_PKG"
 
 # ── 6. Install dependencies ────────────────────────────────────────────────
 echo ">>> Installing dependencies..."
-build_torch_constraint=$(python -c "import tomllib; print(next(d for d in tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies'] if d.startswith('torch')))")
 if [[ "$runtime" == true ]]; then
-    "$runtime_uv" pip install --build-constraint <(printf '%s\n' "$build_torch_constraint") --torch-backend cu132 -e ".[all-cuda13]"
+    install_project_packages "$repo_root/.venv"
     "$runtime_uv" pip check
     echo ">>> Native CUDA 13 environment ready: source $repo_root/.venv/bin/activate"
     exit 0
 fi
-"$runtime_uv" pip install --build-constraint <(printf '%s\n' "$build_torch_constraint") --torch-backend cu132 -e ".[all-cuda13]" --group dev
+install_project_packages "$repo_root/.venv" --group dev
 "$runtime_uv" pip check
 
 # ── Register Jupyter kernel (non-fatal) ──────────────────────────────────────

@@ -17,10 +17,14 @@ if TYPE_CHECKING:
     from rdkit import Chem
 
 
-def read_regular(path: Path, limit: int, role: str, error: type[ValueError]) -> bytes:
+def read_regular(
+    path: Path, limit: int, role: str, error: type[ValueError], *, expected_stat: os.stat_result | None = None
+) -> bytes:
     """Read a bounded snapshot of a regular file, preserving the caller's error vocabulary."""
     try:
-        info = path.lstat()
+        # An index may already have performed the non-following lookup to
+        # decide whether the file has changed. Verify its identity on open.
+        info = path.lstat() if expected_stat is None else expected_stat
         if not stat.S_ISREG(info.st_mode):
             raise error(f"{role}_not_regular")
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)

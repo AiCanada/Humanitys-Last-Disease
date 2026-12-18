@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from rfproteina.disease import archive_redaction
 from rfproteina.disease.publish import scrub_for_upload, scrubbed_json
 
 #: Directory name under the output directory. The main page shows this folder.
@@ -35,7 +36,6 @@ _SCRUB_LIMIT = 8_388_608
 #: account name is personal data wherever it sits. The value is replaced with
 #: the mmCIF null rather than the file being rewritten. A loop header of the
 #: same name has no value on its line and does not match.
-_AUTHOR_ITEM = re.compile(r"^(_entry\.author[ \t]+)(\S.*?)[ \t]*$", re.MULTILINE)
 _AUTHOR_SUFFIXES = frozenset({".cif"})
 _TEXT_SUFFIXES = _SCRUBBED_SUFFIXES | _AUTHOR_SUFFIXES
 
@@ -105,6 +105,14 @@ def save_generation(
     ):
         _copy_children(output_dir, dest)
     _copy_inputs(Path(out_dir), source_stem, dest)
+    witnesses = archive_redaction.capture(dest, _SCRUB_LIMIT)
+    # Check the copied source screen while its original checksums still apply.
+    from rfproteina.disease.generation_run_status import generation_run_status
+
+    try:
+        source_screen = generation_run_status(dest)["screening"]
+    except (OSError, ValueError, RuntimeError, ImportError):
+        source_screen = {"report": "unavailable"}
     scrubbed = _scrub_archived_text(dest)
     saved_at = datetime.now(UTC).isoformat()
     record = {
@@ -125,6 +133,9 @@ def save_generation(
         "scrubbed_files": scrubbed,
     }
     (dest / "generation.json").write_text(scrubbed_json(record), encoding="utf-8")
+    receipt = archive_redaction.finish(dest, record["run_id"], witnesses)
+    receipt["source_screen"] = source_screen
+    (dest / archive_redaction.FILENAME).write_text(scrubbed_json(receipt), encoding="utf-8")
     return dest
 
 
@@ -158,17 +169,17 @@ def _scrub_archived_text(dest: Path) -> int:
         if not stat.S_ISREG(info.st_mode) or path.is_junction() or info.st_size > _SCRUB_LIMIT:
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_bytes().decode("utf-8")
         except (OSError, UnicodeError):
             continue
         if suffix in _AUTHOR_SUFFIXES:
-            scrubbed = _AUTHOR_ITEM.sub(r"\1.", text) if "_entry.author" in text else text
+            scrubbed = archive_redaction.redact_cif_author(text)
         else:
             scrubbed = scrub_for_upload(text)
         if scrubbed == text:
             continue
         try:
-            path.write_text(scrubbed, encoding="utf-8")
+            path.write_bytes(scrubbed.encode("utf-8"))
         except OSError:
             continue
         cleaned += 1
@@ -222,7 +233,7 @@ def _ignored_links(directory: str, names: list[str]) -> set[str]:
 def _copy_children(source: Path, dest: Path) -> None:
     for child in source.iterdir():
         target = dest / child.name
-        if _is_link(child) or target.exists():
+        if child.name == archive_redaction.FILENAME or _is_link(child) or target.exists():
             continue
         if child.is_dir():
             shutil.copytree(child, target, symlinks=True, ignore=_ignored_links)

@@ -1,38 +1,33 @@
 // All report tabs share one saved run. Only its document index is fetched on entry.
 (() => {
   const el = id => document.getElementById(id);
-  const dialog = el("record-dialog");
-  const filter = el("record-filter");
-  const body = el("record-body");
-  const grid = el("record-grid");
-  const changeView = el("record-switch");
-  const count = el("record-count");
-  const pageSize = 50;
+  const fold = window.gameLocale?.fold ?? (text => text.toLowerCase());
+  const dialog = el("record-dialog"), filter = el("record-filter");
+  const body = el("record-body"), grid = el("record-grid");
+  const changeView = el("record-switch"), count = el("record-count");
+  const pageSize = 50, columnLimit = 1024;
   const chooser = el("record-file");
-  const previousFile = el("record-prev");
-  const nextFile = el("record-next");
-  const form = el("pdf-form");
-  const selection = el("pdf-runs");
-  const followRun = el("pdf-follow-run");
-  const resultsToPDF = el("results-to-pdf");
-  const reportCategory = document.createElement("select");
-  const reportSearch = document.createElement("input");
-  const create = el("pdf-create");
-  const download = el("pdf-download");
+  const previousFile = el("record-prev"), nextFile = el("record-next");
+  const form = el("pdf-form"), selection = el("pdf-runs");
+  selection.translate = false;
+  const followRun = el("pdf-follow-run"), resultsToPDF = el("results-to-pdf");
+  const reportCategory = document.createElement("select"), reportSearch = document.createElement("input");
+  const create = el("pdf-create"), download = el("pdf-download");
   const labels = {
     screening: "screening", refolding: "refolding or confidence", human: "HUMAN Protocol",
     generation: "generation", pdf: "PDF", dynamics: "dynamics",
   };
   const sections = new Map();
   let runs = [];
+  let runNames = [];
+  let pickerOwner;
   let activeId = "";
   let index;
+  let lastLookup = 0;
   let currentTab;
-  let lines = [];
-  let table = null;
+  let record = { text: "" };
   let offset = 0;
-  let previews = [];
-  let previewId = 0;
+  let previews = [], previewId = 0;
   let pdfURL;
   let pending = false;
   let matchesForPDF = new Set();
@@ -50,29 +45,35 @@
   // Local delimited files can contain quoted separators, newlines and doubled
   // quotes. Leave irregular input in text mode rather than dropping fields.
   function delimited(text, separator) {
+    // With no quoting, split whole lines. Keep one extra field to detect overflow.
+    const plain = !text.includes('"');
+    const boundary = plain ? /[\r\n]/g : separator === "\t" ? /[\t\r\n]/g : /[,\r\n]/g;
     const rows = [];
-    let row = [], field = "", quoted = false, closed = false;
-    for (let i = 0; i <= text.length; i++) {
-      const c = text[i];
-      if (quoted) {
-        if (c === undefined) return null;
-        if (c !== '"') field += c;
-        else if (text[i + 1] === '"') { field += '"'; i++; }
-        else { quoted = false; closed = true; }
-      } else if (c === separator || c === "\n" || c === "\r" || c === undefined) {
-        if (c === undefined && !row.length && !closed && !field) break;
-        row.push(field);
-        if (row.length > 1024) return null;
-        field = "";
-        closed = false;
-        if (c === separator) continue;
-        if (c === "\r" && text[i + 1] === "\n") i++;
-        if (rows.length && row.length !== rows[0].length) return null;
-        rows.push(row);
-        row = [];
-      } else if (closed) return null;
-      else if (c === '"' && !field) quoted = true;
-      else field += c;
+    let row = [];
+    for (let i = 0; i < text.length || row.length;) {
+      const start = i;
+      if (text[i] === '"') {
+        do {
+          const end = text.indexOf('"', i + 1);
+          if (end < 0) return null;
+          i = end + 1;
+        } while (text[i] === '"');
+        row.push(text.slice(start + 1, i - 1).replaceAll('""', '"'));
+      } else {
+        boundary.lastIndex = i;
+        i = boundary.test(text) ? boundary.lastIndex - 1 : text.length;
+        const value = text.slice(start, i);
+        if (plain) row = value.split(separator, columnLimit + 1);
+        else row.push(value);
+      }
+      if (row.length > columnLimit) return null;
+      const c = text[i++];
+      if (c === separator) continue;
+      if (c !== undefined && c !== "\n" && c !== "\r") return null;
+      if (c === "\r" && text[i] === "\n") i++;
+      if (rows.length && row.length !== rows[0].length) return null;
+      rows.push(row);
+      row = [];
     }
     return rows.length > 1 && rows[0].length > 1 ? { columns: rows.shift(), rows } : null;
   }
@@ -87,7 +88,7 @@
     try { data = JSON.parse(text); } catch { return null; }
     const { columns, rows } = data;
     const simple = value => value === null || typeof value !== "object";
-    if (!Array.isArray(columns) || !columns.length || columns.length > 1024 || !columns.every(simple) ||
+    if (!Array.isArray(columns) || !columns.length || columns.length > columnLimit || !columns.every(simple) ||
         !Array.isArray(rows) || !rows.every(row => Array.isArray(row) && row.length === columns.length && row.every(simple))) return null;
     return data;
   }
@@ -103,7 +104,8 @@
   }
 
   function renderRecord() {
-    const query = filter.value.trim().toLowerCase();
+    const { table, text, notice } = record;
+    const query = fold(filter.value.trim());
     const useTable = table && !grid.hidden;
     filter.placeholder = useTable ? "Filter rows" : "Filter lines";
     filter.setAttribute("aria-label", filter.placeholder);
@@ -111,13 +113,25 @@
     body.hidden = Boolean(useTable);
     el("record-pages").hidden = true;
     if (!useTable) {
-      const shown = query ? lines.filter(line => line.toLowerCase().includes(query)) : lines;
+      const lines = query ? (record.lines ??= text.split("\n")) : [text];
+      if (query) record.searchableLines ??= lines.map(fold);
+      const shown = query ? lines.filter((_, i) => record.searchableLines[i].includes(query)) : lines;
+      body.toggleAttribute("data-ui-notice", notice || !shown.length);
       body.textContent = shown.length ? shown.join("\n") : "No matches";
       body.scrollTop = 0;
       count.textContent = query ? shown.length + " of " + lines.length + " lines" : "";
       return;
     }
-    const rows = query ? table.rows.filter(row => row.some(value => String(value).toLowerCase().includes(query))) : table.rows;
+    // Keep searches within individual cells. Paging reuses the last result.
+    if (query && query !== record.query) {
+      // One flat index avoids a second array per row in large, sparse files.
+      const width = table.columns.length;
+      const cells = record.cells ??= new Array(table.rows.length * width);
+      record.matches = table.rows.filter((row, i) =>
+        row.some((value, j) => (cells[i * width + j] ??= fold(String(value))).includes(query)));
+      record.query = query;
+    }
+    const rows = query ? record.matches : table.rows;
     const end = Math.min(rows.length, offset + pageSize);
     el("record-rows").replaceChildren(...rows.slice(offset, end).map(row => tableRow(row, "td")));
     grid.scrollTop = 0;
@@ -128,10 +142,9 @@
     el("record-page-next").disabled = end === rows.length;
   }
 
-  function setBody(text, data = null) {
+  function setBody(text, table = null, notice = false) {
+    record = { text, table, notice };
     filter.disabled = false;
-    lines = text.split("\n");
-    table = data;
     offset = 0;
     grid.hidden = changeView.hidden = !table;
     el("record-head").replaceChildren();
@@ -143,13 +156,14 @@
 
   function showNotice(text) {
     filter.value = "";
-    setBody(text);
+    setBody(text, null, true);
     filter.disabled = true;
   }
   function showRecord(title, text) {
+    el("record-title").translate = false;
     el("record-title").textContent = title;
     filter.value = "";
-    setBody(text);
+    setBody(text, null, true);
     if (!dialog.open) {
       dialog.showModal();
       filter.focus();
@@ -245,14 +259,18 @@
     syncPrint();
     const sheet = node("article");
     sheet.id = "record-print-document";
-    sheet.append(node("h1", "Saved report previews"), node("p", previewLimits));
+    // Printing can begin before a mutation observer runs. Capture the language
+    // once for all headings, even when a preview is still being fetched.
+    const captions = ["Saved report previews", previewLimits, "Screening", "Refolding & Confidence", "This report is empty."];
+    const [heading, limits, screening, refolding, empty] = captions.map(text => window.gameLocale?.translate(text) ?? text);
+    sheet.append(node("h1", heading), node("p", limits));
     let message = "";
     try {
       for (const file of printFiles.values()) {
         const text = await readReport(file, request.signal);
         if (request.signal.aborted) return;
-        const title = file.category === "screening" ? "Screening" : "Refolding & Confidence";
-        sheet.append(node("h2", title + " · " + file.name), node("pre", text || "This report is empty."));
+        const title = file.category === "screening" ? screening : refolding;
+        sheet.append(node("h2", title + " · " + file.name), node("pre", text || empty));
       }
       if (document.querySelector("dialog[open]")) {
         message = "Close the dialog and try printing again.";
@@ -320,6 +338,7 @@
   function populate(section) {
     const category = section.dataset.records;
     const select = document.createElement("select");
+    select.translate = false; // Only saved names are added here, never UI captions.
     const label = node("label", "Saved run", "field");
     label.htmlFor = select.id = category + "-run";
     const note = node("p", "", "feedback");
@@ -384,6 +403,30 @@
   matchActions.append(selectMatching, deselectMatching);
   selection.before(pdfSearch, pdfCount, matchActions);
 
+  // Move the populated picker as a unit. The previous window only needs
+  // its selected caption. IDs stay with the panels for labels and jumps.
+  function showPicker(section) {
+    const select = section.select;
+    if (!pickerOwner && runs.length) {
+      const options = document.createDocumentFragment();
+      runs.forEach((run, i) => options.append(new Option(runNames[i], run.id)));
+      select.replaceChildren(options);
+    } else if (pickerOwner && pickerOwner !== section) {
+      const full = pickerOwner.select;
+      const {parentNode, nextSibling} = select;
+      const caption = full.selectedOptions[0];
+      select.replaceChildren();
+      if (caption) select.append(caption.cloneNode(true));
+      full.replaceWith(select);
+      [select.id, full.id] = [full.id, select.id];
+      parentNode.insertBefore(full, nextSibling);
+      pickerOwner.select = select;
+      section.select = full;
+    }
+    if (runs.length) pickerOwner = section;
+    if (section.select.value !== activeId) section.select.value = activeId;
+  }
+
   async function show(tab) {
     if (printing && currentTab !== tab) {
       printing.abort();
@@ -393,28 +436,29 @@
     currentTab = tab;
     const section = sections.get(tab);
     if (!section) return;
-    const { select, documents, note, category } = section;
+    if (tab === "pdf" && !pdfReady) populatePDF();
+    const { documents, note, category } = section;
     documents.replaceChildren();
-    select.value = activeId;
+    showPicker(section);
     if (!activeId) {
       note.textContent = "No saved run selected.";
       return;
     }
-    const runId = activeId;
-    const url = "/api/reports/" + runId;
+    const lookup = ++lastLookup;
+    const url = "/api/reports/" + activeId;
     note.textContent = "Checking saved records…";
     const request = index ??= fetch(url).then(reply => {
       if (!reply.ok) throw Error();
       return reply.json();
-    });
+    }).then(data => data.reports.map(({id, name, category}) => ({name, category, link: url + "/" + id})));
     try {
-      const data = await request;
-      if (currentTab !== tab || index !== request || section.category !== category) return;
+      const reports = await request;
+      // Several keystrokes can be waiting for the same index. Render only the latest.
+      if (lookup !== lastLookup || currentTab !== tab || index !== request || section.category !== category) return;
       const selected = category === "generation" ? reportCategory.value : category;
-      const query = category === "generation" ? reportSearch.value.trim().toLowerCase() : "";
-      const files = data.reports.filter(item => (selected === "all" || item.category === selected) &&
-        item.name.toLowerCase().includes(query))
-        .map(file => ({name: file.name, category: file.category, link: url + "/" + file.id}));
+      const query = category === "generation" ? fold(reportSearch.value.trim()) : "";
+      const files = reports.filter(item => (selected === "all" || item.category === selected) &&
+        (!query || (item.search ??= fold(item.name)).includes(query)));
       note.textContent = files.length ? "Saved records · " + files.length : query ? "No matching reports." :
         selected === "all" ? "No saved reports for this run." : "No saved " + labels[selected] + " report for this run.";
       const readable = files.filter(file => file.category !== "pdf");
@@ -434,32 +478,52 @@
       });
       documents.replaceChildren(...rows);
     } catch {
-      if (activeId !== runId || index !== request || section.category !== category) return;
+      if (lookup !== lastLookup || index !== request) return;
       index = undefined;
+      if (currentTab !== tab || section.category !== category) return;
       note.textContent = "Records unavailable. Refresh the archive and try again.";
     }
   }
 
-  function checked() {
-    return Array.from(selection.querySelectorAll(":checked"), item => item.value);
+  // Before first use, the PDF shortcut follows the active saved run. Once
+  // opened, the checkboxes own the selection, including an explicit clear.
+  let pdfReady = false;
+  let pdfRows = [];
+  const checked = () => pdfRows.filter(({box}) => box.checked).map(({box}) => box.value);
+  let lastPDFSelection = "";
+  function pdfSettings() {
+    return {
+      runs: checked(), title: el("pdf-title").value, review: el("pdf-layout").value === "review",
+      benchmarks: el("pdf-benchmarks").checked, language: document.documentElement.lang,
+    };
   }
   function sameSelection(ids) {
     const current = checked();
     return ids.length === current.length && ids.every((id, i) => id === current[i]);
   }
-  function filterRuns() {
-    const terms = pdfSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    for (const row of selection.children) {
-      const label = row.textContent.toLowerCase();
-      row.hidden = !terms.every(term => label.includes(term));
+  function syncPDFControls(refilter = false) {
+    const query = pdfSearch.value.trim();
+    const terms = refilter && query ? fold(query).split(/\s+/) : [];
+    if (refilter) selection.scrollTop = 0;
+    let count = 0, matches = 0, selectedMatches = 0;
+    if (!pdfReady) {
+      matches = runs.length;
+      count = selectedMatches = activeId && followRun.checked ? 1 : 0;
     }
-    selection.scrollTop = 0;
-  }
-  function syncPDFControls() {
-    const count = checked().length;
-    const filtered = Boolean(pdfSearch.value.trim());
-    const matches = selection.querySelectorAll("label:not([hidden])").length;
-    const selectedMatches = selection.querySelectorAll("label:not([hidden]) :checked").length;
+    for (let i = 0; i < pdfRows.length; i++) {
+      const item = pdfRows[i];
+      const selected = item.box.checked;
+      if (selected) count++;
+      let hidden = item.row.hidden;
+      if (refilter) {
+        const hide = !terms.every(term => (item.label ??= fold(runNames[i])).includes(term));
+        if (hidden !== hide) item.row.hidden = hidden = hide;
+      }
+      if (hidden) continue;
+      matches++;
+      if (selected) selectedMatches++;
+    }
+    const filtered = Boolean(query);
     const outside = count - selectedMatches;
     const summary = [count + " of " + runs.length + " selected"];
     if (filtered) {
@@ -475,13 +539,18 @@
     selectMatching.disabled = pending || selectedMatches === matches;
     deselectMatching.disabled = pending || !selectedMatches;
     create.disabled = !count || pending;
+    create.dataset.selected = count;
     el("pdf-all").disabled = !runs.length || pending;
     const all = count && count === runs.length ? "Clear all" : "Select all";
     el("pdf-all").textContent = filtered && runs.length ? all + " " + runs.length : all;
     create.textContent = pending ? "Creating PDF…" : "Create PDF report · " + count;
+    const current = checked().join("|");
+    if (current !== lastPDFSelection) {
+      lastPDFSelection = current;
+      window.dispatchEvent(new Event("game-pdf-runs"));
+    }
   }
-  function updatePDF() {
-    syncPDFControls();
+  function invalidatePDF() {
     if (pdfURL) URL.revokeObjectURL(pdfURL);
     pdfURL = undefined;
     download.hidden = true;
@@ -490,8 +559,23 @@
   }
   function setChecked(next, matchingOnly) {
     followRun.checked = false;
-    for (const box of selection.querySelectorAll(matchingOnly ? "label:not([hidden]) input" : "input")) box.checked = next;
-    updatePDF();
+    for (const {row, box} of pdfRows) {
+      if ((!matchingOnly || !row.hidden) && box.checked !== next) box.checked = next;
+    }
+    syncPDFControls();
+    invalidatePDF();
+  }
+  function selectRuns(test, refilter = false) {
+    let changed = false;
+    for (const {box} of pdfRows) {
+      const next = test(box.value);
+      if (box.checked !== next) {
+        box.checked = next;
+        changed = true;
+      }
+    }
+    syncPDFControls(refilter);
+    if (changed && !pending) invalidatePDF();
   }
   function setMatches(ids) {
     matchesForPDF = new Set(ids);
@@ -500,40 +584,41 @@
   }
   resultsToPDF.onclick = () => {
     if (pending || !matchesForPDF.size) return;
+    if (!pdfReady) populatePDF();
     followRun.checked = false;
     pdfSearch.value = "";
-    filterRuns();
-    const previous = checked();
-    for (const box of selection.querySelectorAll("input")) box.checked = matchesForPDF.has(box.value);
-    if (sameSelection(previous)) syncPDFControls();
-    else updatePDF();
+    selectRuns(id => matchesForPDF.has(id), true);
   };
-  el("pdf-all").onclick = () => setChecked(checked().length !== runs.length, false);
+  el("pdf-all").onclick = () => setChecked(pdfRows.some(({box}) => !box.checked), false);
   selectMatching.onclick = () => setChecked(true, true);
   deselectMatching.onclick = () => setChecked(false, true);
   pdfSearch.onkeydown = event => {
     if (event.key === "Enter") event.preventDefault();
   };
   form.oninput = event => {
-    if (selection.contains(event.target)) followRun.checked = false;
     if (event.target === followRun) {
-      if (followRun.checked) selectCurrentForPDF();
+      if (followRun.checked) selectRuns(id => id === activeId);
       return;
     }
     // Filtering only changes visibility. Keep a finished report downloadable.
-    if (event.target !== pdfSearch) return updatePDF();
-    filterRuns();
-    syncPDFControls();
+    if (event.target === pdfSearch) return syncPDFControls(true);
+    if (selection.contains(event.target)) {
+      followRun.checked = false;
+      syncPDFControls();
+    } else {
+      window.dispatchEvent(new Event("game-pdf-options"));
+    }
+    invalidatePDF();
   };
   form.onsubmit = async event => {
     event.preventDefault();
-    if (pending || !checked().length) return;
-    const body = {
-      runs: checked(), title: el("pdf-title").value, review: el("pdf-layout").value === "review",
-      benchmarks: el("pdf-benchmarks").checked,
-    };
+    if (!pdfReady) populatePDF();
+    const selected = checked();
+    if (pending || !selected.length) return;
+    const body = pdfSettings();
     pending = true;
-    updatePDF();
+    syncPDFControls();
+    invalidatePDF();
     for (const control of form.elements) control.disabled = true;
     const status = el("pdf-status");
     status.textContent = "Rendering the selected saved runs…";
@@ -547,6 +632,8 @@
       if (pdf.type !== "application/pdf") throw Error("No PDF received.");
       if (!sameSelection(body.runs)) throw Error("Selected runs changed. Review the selection and create a new report.");
       download.href = pdfURL = URL.createObjectURL(pdf);
+      download.hreflang = body.language;
+      download.textContent = body.language === "fr-CA" ? "Download PDF · Français (Québec)" : "Download PDF · English";
       download.hidden = false;
       status.textContent = "Report ready · " + Math.ceil(pdf.size / 1024) + " KiB";
       if (currentTab === "pdf") download.focus();
@@ -563,19 +650,12 @@
     window.dispatchEvent(new CustomEvent("game-run"));
   }
 
-  function selectCurrentForPDF() {
-    const previous = checked();
-    for (const box of selection.querySelectorAll("input")) box.checked = box.value === activeId;
-    if (!sameSelection(previous) && !pending) updatePDF();
-    else syncPDFControls();
-  }
-
   function selectRun(id) {
     if (activeId !== id) {
       clearPrintFiles();
       activeId = id;
       index = undefined;
-      if (followRun.checked) selectCurrentForPDF();
+      if (followRun.checked) selectRuns(id => id === activeId);
     }
     publishRun();
     void show(currentTab);
@@ -583,30 +663,46 @@
 
   function setLibrary(next) {
     clearPrintFiles();
-    runs = next;
     index = undefined;
-    if (!runs.some(run => run.id === activeId)) activeId = runs[0]?.id || "";
-    const label = run => [run.disease, run.target, run.name].join(" · ");
-    for (const { select } of sections.values()) {
-      select.replaceChildren(...runs.map(run => new Option(label(run), run.id)));
-      select.disabled = !runs.length;
+    if (runs !== next) {
+      runs = next;
+      const current = Math.max(0, runs.findIndex(run => run.id === activeId));
+      activeId = runs[current]?.id || "";
+      runNames = runs.map(run => [run.disease, run.target, run.name].join(" · "));
+      pickerOwner = undefined;
+      for (const { select } of sections.values()) {
+        select.replaceChildren();
+        if (runs.length) select.append(new Option(runNames[current], activeId));
+        select.disabled = !runs.length;
+      }
+      if (pdfReady) populatePDF();
+      else syncPDFControls();
     }
+    window.dispatchEvent(new Event("game-saved-archive"));
+    publishRun();
+    void show(currentTab);
+  }
+
+  function populatePDF() {
+    const refilter = pdfReady || Boolean(pdfSearch.value);
+    pdfReady = true;
     const previous = checked();
-    selection.replaceChildren(...runs.map(run => {
+    const retained = new Set(previous);
+    const content = document.createDocumentFragment();
+    pdfRows = runs.map((run, i) => {
       const row = node("label", "", "check-line");
       const box = node("input");
       box.type = "checkbox";
       box.value = run.id;
       box.disabled = pending;
-      box.checked = followRun.checked ? run.id === activeId : previous.includes(run.id);
-      row.append(box, node("span", label(run)));
-      return row;
-    }));
-    filterRuns();
-    if (pending || sameSelection(previous)) syncPDFControls();
-    else updatePDF();
-    publishRun();
-    void show(currentTab);
+      box.checked = followRun.checked ? run.id === activeId : retained.has(run.id);
+      row.append(box, runNames[i]);
+      content.append(row);
+      return { row, box };
+    });
+    selection.replaceChildren(content);
+    syncPDFControls(refilter);
+    if (!pending && !sameSelection(previous)) invalidatePDF();
   }
-  window.gameRecords = { setLibrary, setMatches, selectRun, show, selectedId: () => activeId };
+  window.gameRecords = { setLibrary, setMatches, selectRun, show, selectedId: () => activeId, pdfSettings };
 })();
