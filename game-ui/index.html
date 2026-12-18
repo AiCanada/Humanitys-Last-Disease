@@ -8,9 +8,24 @@
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="game.css">
   <link rel="preload" href="/api/library" as="fetch" crossorigin="anonymous">
+  <!-- Older running launchers serve this file verbatim. Current launchers
+       combine the ordered scripts into bundles when serving the page. -->
   <script src="locale.js" defer></script>
-  <script src="bundles/engine.js" defer></script>
-  <script src="bundles/workspace.js" defer></script>
+  <script src="assets/3dmol.js" defer></script>
+  <script src="assets/secondary.js" defer></script>
+  <script src="assets/instruments.js" defer></script>
+  <script src="mp4.js" defer></script>
+  <script src="movie.js" defer></script>
+  <script src="records.js" defer></script>
+  <script src="directories.js" defer></script>
+  <script src="generation-report.js" defer></script>
+  <script src="binder-settings.js" defer></script>
+  <script src="manual-edits.js" defer></script>
+  <script src="dynamic-viewer.js" defer></script>
+  <script src="workflow-pages.js" defer></script>
+  <script src="workflow.js" defer></script>
+  <script src="viewer.js" defer></script>
+  <script src="game.js" defer></script>
 </head>
 <body>
   <main class="workspace" id="workspace" data-panel="open" data-rail="full">

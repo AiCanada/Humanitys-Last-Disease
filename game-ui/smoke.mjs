@@ -155,6 +155,11 @@ function testSettings() {
 }
 
 async function smoke(binary, url) {
+  const page = await fetch(url, {redirect: 'error'}).then(response => response.text());
+  const originalScripts = new Set([
+    '/assets/3dmol.js', '/assets/secondary.js', '/assets/instruments.js',
+    '/mp4.js', '/movie.js', '/records.js', '/viewer.js', '/game.js',
+  ]);
   const root = realpathSync(tmpdir());
   const profile = mkdtempSync(join(root, 'human-ui-smoke-'));
   const browser = spawn(binary, [
@@ -190,6 +195,7 @@ async function smoke(binary, url) {
     const historyRequests = [];
     const workflowRequests = [];
     let attached = false;
+    let legacy = false;
     let failLocale = false;
     let testLanguage = false;
     const validationRequests = [];
@@ -221,7 +227,13 @@ async function smoke(binary, url) {
           requestId, responseCode, responseHeaders: [{name: 'Content-Type', value: type}],
           body: Buffer.from(type === 'text/html' ? value : JSON.stringify(value)).toString('base64'),
         });
-        if (testLanguage && target.origin === url.origin && target.pathname === '/api/library') {
+        if (legacy && target.origin === url.origin && target.pathname === '/') {
+          stub(readFileSync(new URL('./index.html', import.meta.url), 'utf8'), 200, 'text/html');
+        } else if (legacy && target.origin === url.origin && target.pathname.endsWith('.js') && !originalScripts.has(target.pathname)) {
+          stub({}, 404);
+        } else if (legacy && target.origin === url.origin && target.pathname === '/api/workflow' && request.method === 'GET') {
+          stub({running: true, ready: true, url: '/workflow/live/'});
+        } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/library') {
           stub({runs: [
             {id: 'fixture', disease: 'Demo', name: 'Example', target: 'X', savedAt: '2026-01-01'},
             {id: 'one', disease: 'Demo 2', name: 'Test 10', target: 'X', binder: 'sample', savedAt: '2025-12-02'},
@@ -268,7 +280,6 @@ async function smoke(binary, url) {
           failLocale = false;
           stub({}, 503);
         } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/' && attached) {
-          const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
           stub(page.replace('<html lang="en">', '<html lang="en" data-attached-workflow>'), 200, 'text/html');
         } else if (target.origin === url.origin && request.method === 'GET' &&
             ['/api/starts', '/api/plan'].includes(target.pathname)) {
@@ -292,7 +303,8 @@ async function smoke(binary, url) {
           stub({keys: settings.keys});
         } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/machines') {
           const query = target.searchParams.get('q') || '';
-          const hosts = query ? ['gpu-east', 'gpu-west'].filter(host => host.includes(query)) : ['gpu-east'];
+          const hosts = legacy ? ['gpu-east', 'gpu-west'] :
+            query ? ['gpu-east', 'gpu-west'].filter(host => host.includes(query)) : ['gpu-east'];
           stub({system: 'Test', processors: 4, hosts});
         } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/machines/browse') {
           stub({host: 'picker-node'});
@@ -465,10 +477,21 @@ async function smoke(binary, url) {
         await load('about:blank');
         await load(url.href);
         const {result} = await call('Runtime.evaluate', {
-          expression: `(${checkDesktopWindows})()`, returnByValue: true, awaitPromise: true,
+          expression: `(${checkDesktopWindows})(${checkArtwork})`, returnByValue: true, awaitPromise: true,
         });
         assert.equal(result.value, 'ok', result.value);
         console.log('Multiple desktop windows, sizing and independent Workspace tab toggles passed');
+        await load('about:blank');
+        legacy = true;
+        const before = workflowRequests.length;
+        await load(url.href);
+        const fallback = await call('Runtime.evaluate', {
+          expression: `(${checkOriginalLauncher})(${checkArtwork})`, returnByValue: true, awaitPromise: true,
+        });
+        assert.equal(fallback.result.value, 'ok', fallback.result.value);
+        assert.equal(workflowRequests.length, before, 'Reconnect without posting or ending a workflow');
+        legacy = false;
+        console.log('Original launcher icons, right-hand controls and existing form passed');
       }
       assert.equal(errors, 0, 'Unexpected script error or blocked request');
       console.log(`${width} × ${height} navigation, report browsing and PDF controls passed`);
@@ -1443,8 +1466,60 @@ async function checkLongevityStructures() {
   return 'ok';
 }
 
-async function checkDesktopWindows() {
+function checkArtwork() {
+  const painted = canvas => {
+    if (!canvas) return false;
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] < 180 && pixels[i + 1] > 200 && pixels[i + 2] > 200 && pixels[i + 3] > 100) return true;
+    }
+    return false;
+  };
+  if (!painted(document.querySelector('.brand-mark canvas[data-icon="atom"]'))) return 'PROJECT H.U.M.A.N atom';
+  if (!document.fonts.check('14px "IBM Plex Mono"')) return 'workspace font';
+  const tabs = [...document.querySelectorAll('#tabs [role="tab"]')];
+  const options = [...document.querySelectorAll('#option-list .option-row')];
+  if (tabs.length !== 15 || options.length < 17 ||
+      ![...tabs, ...options].every(row => painted(row.querySelector('canvas'))) ||
+      !painted(document.getElementById('panel-icon'))) return 'cyan workspace and option icons';
+  return 'ok';
+}
+
+async function checkOriginalLauncher(checkArtwork) {
   await document.fonts.ready;
+  const art = checkArtwork();
+  if (art !== 'ok') return art;
+  const el = id => document.getElementById(id);
+  const open = id => document.querySelector(`#option-list .open-tab[data-open="${id}"]`).click();
+  const raise = id => document.querySelector(`.window-pick[aria-controls="${id}"]`).click();
+  open('disease');
+  el('workflow-open').click();
+  const frame = el('workflow-frame');
+  for (let i = 0; i < 100 && !frame.contentDocument?.querySelector('form'); i++)
+    await new Promise(done => setTimeout(done, 25));
+  const field = frame.contentDocument?.querySelector('[name="disease"]');
+  if (!field || !frame.checkVisibility()) return 'existing form unavailable';
+  field.value = 'Saved draft';
+  raise('home');
+  open('viewer');
+  if (el('tab-viewer').ariaSelected !== 'true') return 'right-hand tab shortcut';
+  raise('disease');
+  if (!frame.checkVisibility() || frame.contentDocument !== field.ownerDocument || field.value !== 'Saved draft')
+    return 'existing draft lost';
+  raise('home');
+  open('machines');
+  el('machine-search').value = 'West';
+  el('machine-search-button').click();
+  for (let i = 0; i < 100 && el('refresh-machines').disabled; i++)
+    await new Promise(done => setTimeout(done, 25));
+  if (el('host-list').textContent !== 'gpu-west') return 'original launcher machine search';
+  return 'ok';
+}
+
+async function checkDesktopWindows(checkArtwork) {
+  await document.fonts.ready;
+  const art = checkArtwork();
+  if (art !== 'ok') return art;
   const el = id => document.getElementById(id);
   const panel = el('workspace-panel');
   const workspaceTab = id => el('tab-' + id);
@@ -1579,6 +1654,10 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       [document.documentElement, find('#panel-scroll'), find('.rail')].every(el => el.scrollWidth <= el.clientWidth + 1);
   }
   if (innerWidth !== width) return 'viewport mismatch';
+  if (!visible(find('.brand-mark canvas')) || !visible(find('.brand p')) ||
+      find('.wordmark').getBoundingClientRect().right > find('.session-tools').getBoundingClientRect().left)
+    return 'PROJECT H.U.M.A.N logo and tagline';
+  if (find('#tab-pdf').scrollWidth > find('#tab-pdf').clientWidth + 1) return 'clipped PDF tab';
   const title = find('.masthead h1');
   if (!visible(title) || title.textContent !== "Humanity's Last Disease") return 'workspace title';
   const bounds = title.getBoundingClientRect();

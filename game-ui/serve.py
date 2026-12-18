@@ -360,10 +360,21 @@ def _representation(data: bytes) -> tuple[bytes, str]:
 _SECONDARY = _representation(SECONDARY_STRUCTURE_SCRIPT.encode())
 
 
+def _script_tag(route: str) -> bytes:
+    return f'<script src="{route.removeprefix("/")}" defer></script>'.encode()
+
+
 @lru_cache(maxsize=len(STATIC))
 def _asset(path: Path, _version: tuple[int, ...]) -> tuple[bytes, str]:
     """Cache only the allowlisted UI files. Session-specific edits happen after this read."""
-    return _representation(path.read_bytes())
+    data = path.read_bytes()
+    if path == STATIC["/"][0]:
+        # Only combine complete sequences in dependency order. A launcher
+        # still serving an earlier version can use the original script URLs.
+        for route, scripts in BUNDLES.items():
+            sequence = rb"\s+".join(re.escape(_script_tag(script)) for script in scripts)
+            data = re.sub(sequence, _script_tag(route), data, count=1)
+    return _representation(data)
 
 
 @lru_cache(maxsize=len(BUNDLES))

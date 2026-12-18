@@ -125,7 +125,7 @@ button:disabled { cursor: default; opacity: 0.43; }
 .classic .language-switch [aria-pressed="true"] { color: white; }
 .language-switch button:focus-visible { outline-offset: 1px; }
 .language-switch button span:last-child { display: none; }
-@media (min-width: 1200px) {
+@media (min-width: 1240px) {
   .masthead .language-switch button span:first-child { display: none; }
   .masthead .language-switch button span:last-child { display: inline; }
 }
@@ -149,12 +149,11 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
   .masthead .local-signal span:last-child { display: none; }
 }
 @media (max-width: 425px) {
-  .masthead .brand p { display: none; }
-  .masthead .wordmark { font-size: 12px; letter-spacing: .04em; }
   .language-switch button { min-width: 28px; padding-inline: 4px; }
 }
 @media (max-width: 350px) {
-  .masthead .brand-mark { display: none; }
+  .masthead .local-signal { padding: 0; border: 0; }
+  .masthead .brand { gap: 5px; }
 }
 #theme-switch { width: 32px; height: 32px; }
 #theme-switch::before {
@@ -246,7 +245,7 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 }
 
 .tabs button::after { content: counter(tab, decimal-leading-zero); margin-left: auto; color: #6a8c98; font-size: 10px; }
-#tab-refolding, #tab-results, #tab-longevity { white-space: normal; text-wrap: balance; }
+#tab-refolding, #tab-results, #tab-longevity, #tab-pdf { white-space: normal; text-wrap: balance; }
 .tabs .short-label, .workspace[data-rail="compact"] .tabs button:has(.short-label) span:first-of-type { display: none; }
 .workspace[data-rail="compact"] .tabs button .short-label { display: block; }
 .tabs button[aria-selected="true"]::after { color: var(--mint); }

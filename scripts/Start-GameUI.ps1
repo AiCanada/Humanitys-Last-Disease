@@ -140,7 +140,12 @@ try {
     # The server is its own process, not a child of this window: closing the
     # window must leave it running.
     $launch = "-- bash -lc `"exec bash '$script' serve $Port`""
-    if ($Distro) { $launch = "-d `"$Distro`" $launch" }
+    if ($Distro) {
+        # Match the foreground probe. WSL can treat redundant quotes as part
+        # of the distribution name in the raw CreateProcess command line.
+        $distroArgument = if ($Distro -match '\s') { "`"$Distro`"" } else { $Distro }
+        $launch = "-d $distroArgument $launch"
+    }
     if (-not ("GameUiLaunch" -as [type])) {
         Add-Type -TypeDefinition @"
 using System;

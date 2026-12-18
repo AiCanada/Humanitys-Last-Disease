@@ -574,7 +574,9 @@
       feedback(tool.status, "Loading…");
       void loadOptionalScripts().then(initialize).catch(() => {
         tool.loading = false;
-        feedback(tool.status, "Could not load this tool. Reopen this panel to retry.", true);
+        feedback(tool.status, window.createGameWorkflow
+          ? "Could not load this tool. Reopen this panel to retry."
+          : "Keep this session open. Use the Game UI desktop shortcut to open this tool in the updated version.", true);
       });
     }
   }
@@ -1157,10 +1159,75 @@
       },
     });
   } else {
-    for (const id of ["workflow-open", "longevity-open"]) {
-      element(id).disabled = true;
-      element(id).after(node("p", "Restart the Game UI launcher to load the updated workflow.", "feedback"));
+    // A running pre-module launcher still owns its form. Reconnect to that
+    // form on request without starting a replacement or replaying a step.
+    const frame = element("workflow-frame");
+    const steps = element("workflow-steps");
+    const open = element("workflow-open");
+    const close = element("workflow-close");
+    const session = element("workflow-session");
+    let sessionId;
+    let watch;
+    function detach() {
+      clearInterval(watch);
+      watch = undefined;
+      frame.hidden = steps.hidden = close.hidden = true;
+      frame.removeAttribute("src");
+      feedback("workflow-status", "The workflow has closed.");
     }
+    open.onclick = async () => {
+      if (!frame.hidden) return frame.scrollIntoView({ block: "nearest" });
+      open.disabled = true;
+      try {
+        const status = await request("/api/workflow");
+        const current = status.running ? status : await request("/api/workflow", { body: {} });
+        if (!current.ready || current.url !== "/workflow/live/") {
+          feedback("workflow-status", "The workflow did not open. Restart the Game UI launcher and try again.", true);
+          return;
+        }
+        sessionId = current.session;
+        const url = new URL(current.url, location.origin);
+        if (sessionId) url.searchParams.set("session", sessionId);
+        if (!panelScroll.moveBefore) panelScroll.append(session);
+        session.hidden = !panelScroll.moveBefore && !panelScroll.contains(element("disease"));
+        frame.src = url.href;
+        frame.hidden = steps.hidden = close.hidden = false;
+        steps.open = true;
+        feedback("workflow-status", "");
+        const timer = watch = setInterval(async () => {
+          try {
+            const state = await request("/api/workflow");
+            if (timer === watch && (!state.running || sessionId !== state.session)) detach();
+          } catch { /* A failed status check must leave the form intact. */ }
+        }, 3000);
+      } catch (error) {
+        feedback("workflow-status", error.message, true);
+      } finally {
+        open.disabled = false;
+      }
+    };
+    close.onclick = async () => {
+      close.disabled = true;
+      const closing = watch;
+      try {
+        await request("/api/workflow/stop", { body: { session: sessionId } });
+        if (closing === watch) detach();
+      } catch (error) {
+        feedback("workflow-status", error.message, true);
+      } finally {
+        close.disabled = false;
+      }
+    };
+    element("longevity-open").onclick = () => {
+      openPanel(element("tab-disease"), { jump: "workflow-open" });
+      open.click();
+    };
+    workflow = {
+      options: () => [],
+      activate(id) {
+        if (session.parentElement === panelScroll) session.hidden = id !== "disease";
+      },
+    };
   }
 
   // Render on first use, before focus or scroll restoration. Once used,
@@ -1826,6 +1893,10 @@
     try {
       const machines = await request("/api/machines" + (query ? "?q=" + encodeURIComponent(query) : ""));
       if (current !== machineRequest || query !== machineSearch.value.trim()) return;
+      // The original launcher returns every host even when given a query.
+      if (query && !window.createGameWorkflow) {
+        machines.hosts = machines.hosts.filter(host => fold(host).includes(fold(query)));
+      }
       machineQuery = query;
       const processors = machines.processors ? ` · ${machines.processors} logical CPUs` : "";
       element("local-machine").textContent = `${machines.system}${processors}`;
