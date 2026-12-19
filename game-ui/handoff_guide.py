@@ -624,6 +624,12 @@ def _return_check(brief: Brief, checks: dict) -> str:
     "manque, demandez à la personne qui vous a envoyé le dossier comment procéder.",
 )}</p>
 <div id="response" data-spec="{spec}">
+<dl id="check-status" hidden>
+<dt>{tr("Original folder", "Dossier d'origine")}</dt><dd id="check-package"></dd>
+<dt>{tr("Workbook IDs", "ID du classeur")}</dt><dd id="check-identity"></dd>
+<dt>{tr("Required entries", "Champs obligatoires")}</dt><dd id="check-fields"></dd>
+{f'<dt>{tr("Additional items", "Éléments supplémentaires")}</dt><dd id="check-extras"></dd>' if brief.extras else ""}
+</dl>
 <div class="actions" id="response-picker" hidden>
 <input id="response-file" type="file" accept=".xlsx">
 <label for="response-file">{tr("Check saved workbook", "Vérifier le classeur enregistré")}</label>
@@ -644,6 +650,11 @@ def _return_check(brief: Brief, checks: dict) -> str:
 )}</p>
 {extra}
 <output id="response-result" role="status">{tr("Workbook not checked", "Classeur non vérifié")}</output>
+<div class="actions" id="response-pages" hidden>
+<button type="button" id="response-prev" aria-controls="response-errors">{tr("Previous", "Précédent")}</button>
+<span id="response-page" role="status"></span>
+<button type="button" id="response-next" aria-controls="response-errors">{tr("Next", "Suivant")}</button>
+</div>
 <ul id="response-errors"></ul>
 </div>
 <p class="return-route"><strong>{tr("Return your saved copy", "Retour de la copie enregistrée")}</strong>

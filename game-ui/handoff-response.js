@@ -4,7 +4,7 @@ function checkResponseSheet(name, spec, rows, t) {
   const errors = [];
   const expected = new Map(spec.ids.map((ids, i) => [JSON.stringify(ids), i]));
   const seen = new Set();
-  let total = 0, filled = 0;
+  let total = 0, filled = 0, identity = true;
   const fields = Object.entries(spec.required);
   for (let i = 0; i < spec.ids.length; i++) {
     total += fields.length - (spec.except[i]?.length ?? 0);
@@ -13,7 +13,7 @@ function checkResponseSheet(name, spec, rows, t) {
   if (!headers || spec.headers.some((label, i) => headers.get(String.fromCharCode(65 + i)) !== label)) {
     errors.push(name + ' · ' + t('Restore the original column headings and order.',
                                  'Rétablissez les titres et l’ordre des colonnes d’origine.'));
-    return {total, filled, errors};
+    return {total, filled, errors, identity: false};
   }
   for (const [n, cells] of rows) {
     if (n === 1 || !cells.size) continue;
@@ -21,6 +21,7 @@ function checkResponseSheet(name, spec, rows, t) {
     if (name === 'Candidates' || name === 'Constructs') ids.push(cells.get('B'));
     const index = expected.get(JSON.stringify(ids));
     if (index === undefined || seen.has(index)) {
+      identity = false;
       const issue = index === undefined ?
         t('ID missing or changed, or unexpected row', 'ID manquant ou modifié, ou ligne inattendue') :
         t('Duplicate ID', 'ID en double');
@@ -45,7 +46,7 @@ function checkResponseSheet(name, spec, rows, t) {
   spec.ids.forEach((ids, i) => {
     if (!seen.has(i)) errors.push(name + ' · ' + t('Missing ID', 'ID absent') + ' · ' + ids.join(' / '));
   });
-  return {total, filled, errors};
+  return {total, filled, errors, identity: identity && seen.size === expected.size};
 }
 
 (() => {
@@ -56,11 +57,8 @@ function checkResponseSheet(name, spec, rows, t) {
   try { new DecompressionStream('deflate-raw'); } catch { return; }
 
   const spec = JSON.parse(root.dataset.spec);
-  const input = byId('response-file');
-  const result = byId('response-result');
-  const problems = byId('response-errors');
-  const extras = byId('extras-checked');
   const t = (en, fr) => document.documentElement.lang === 'fr-CA' ? fr : en;
+  const pause = () => window.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
   const decoder = new TextDecoder('utf-8', {fatal: true});
   const utf8 = bytes => decoder.decode(bytes);
   const children = (node, tag) => Array.from(node.getElementsByTagNameNS('*', tag));
@@ -133,7 +131,10 @@ function checkResponseSheet(name, spec, rows, t) {
         }
       } finally { await reader.cancel(); }
       let crc = 0xffffffff;
-      for (const b of output) crc = crcTable[(crc ^ b) & 255] ^ (crc >>> 8);
+      for (let i = 0; i < output.length; i++) {
+        crc = crcTable[(crc ^ output[i]) & 255] ^ (crc >>> 8);
+        if ((i & 0x1fffff) === 0x1fffff) await pause();
+      }
       requireValid(pos === output.length && ((crc ^ 0xffffffff) >>> 0) === entry.crc);
       const text = utf8(output);
       requireValid(!/<!DOCTYPE|<!ENTITY/i.test(text));
@@ -146,7 +147,7 @@ function checkResponseSheet(name, spec, rows, t) {
   function textOf(node) {
     return children(node, 't').map(child => child.textContent).join('');
   }
-  function readSheet(xml, strings) {
+  async function readSheet(xml, strings) {
     const rows = new Map();
     for (const row of children(first(xml, 'sheetData'), 'row')) {
       const n = Number(row.getAttribute('r'));
@@ -166,6 +167,7 @@ function checkResponseSheet(name, spec, rows, t) {
         if (value !== '') cells.set(address[1], value);
       }
       rows.set(n, cells);
+      if (rows.size % 256 === 0) await pause();
     }
     return rows;
   }
@@ -188,17 +190,18 @@ function checkResponseSheet(name, spec, rows, t) {
     const shared = await part('xl/sharedStrings.xml');
     const strings = shared ? children(shared, 'si').map(textOf) : [];
     const errors = [];
-    let filled = 0, total = 0;
+    let filled = 0, total = 0, identity = true;
     const names = ['Start Here', ...Object.keys(spec.sheets)];
     for (const name of names) {
       const path = sheets.get(name);
       if (!path) {
+        identity = false;
         if (name !== 'Start Here') total += checkResponseSheet(name, spec.sheets[name], new Map(), t).total;
         errors.push(name + ' · ' + t('Missing worksheet', 'Feuille manquante'));
         continue;
       }
       requireValid(/^xl\/worksheets\/[^/]+\.xml$/.test(path));
-      const rows = readSheet(await part(path), strings);
+      const rows = await readSheet(await part(path), strings);
       if (name === 'Start Here') {
         const values = new Map(Array.from(rows.values(), row => [row.get('A'), row.get('B')]));
         if (Object.entries(spec.start).some(([label, value]) => values.get(label) !== value)) {
@@ -208,24 +211,67 @@ function checkResponseSheet(name, spec, rows, t) {
         for (const [key] of spec.sheets.Candidates.ids) {
           if (!values.has(key)) errors.push('Start Here · ' + t('Missing ID', 'ID absent') + ' · ' + key);
         }
+        if (errors.length) identity = false;
       } else {
         const check = checkResponseSheet(name, spec.sheets[name], rows, t);
+        if (!check.identity) identity = false;
         filled += check.filled;
         total += check.total;
         for (const error of check.errors) errors.push(error);
       }
     }
-    return {errors, filled, total};
+    return {errors, filled, total, identity};
   }
 
-  let complete = '';
+  onFolderCheck = responseReview(byId, t, inspect);
+})();
+
+function responseReview(byId, t, inspect) {
+  const input = byId('response-file'), result = byId('response-result');
+  const problems = byId('response-errors'), extras = byId('extras-checked');
+  const previous = byId('response-prev'), next = byId('response-next');
+  const pageSize = 50;
+  let errors = [], offset = 0, version = 0, complete = '';
+  let folder = byId('verify').hidden ? 'manual' : 'unchecked';
+  const unchecked = t('Not checked', 'Non vérifié');
+  const states = {
+    unchecked, manual: t('Manual check only', 'Vérification manuelle seulement'),
+    ok: t('Verified', 'Vérifié'), busy: t('Checking…', 'Vérification en cours…'),
+    error: t('Check failed', 'Échec de la vérification'),
+    warning: t('Extra files unchecked', 'Fichiers supplémentaires non vérifiés'),
+  };
+  function page(start) {
+    offset = start;
+    problems.replaceChildren();
+    for (const text of errors.slice(start, start + pageSize)) {
+      const item = document.createElement('li');
+      item.textContent = text;
+      problems.append(item);
+    }
+    problems.scrollTop = 0;
+    byId('response-pages').hidden = errors.length <= pageSize;
+    previous.disabled = !start;
+    next.disabled = start + pageSize >= errors.length;
+    byId('response-page').textContent = errors.length ?
+      (start + 1) + '–' + Math.min(start + pageSize, errors.length) + ' / ' + errors.length : '';
+  }
+  previous.addEventListener('click', () => { if (!previous.disabled) page(offset - pageSize); });
+  next.addEventListener('click', () => { if (!next.disabled) page(offset + pageSize); });
   function show(state, text) {
     result.dataset.state = state;
     result.textContent = text;
   }
   function finish() {
+    if (extras) byId('check-extras').textContent = extras.checked ?
+      t('Confirmed by you', 'Confirmation fournie') : t('Not confirmed', 'À confirmer');
     if (!complete) return;
-    if (extras && !extras.checked) {
+    if (folder !== 'ok') {
+      show('warning', complete + (folder === 'manual' ?
+        t(' Automatic folder checking is unavailable. Follow the manual checks above.',
+          ' La vérification automatique du dossier est indisponible. Suivez les étapes de vérification manuelle ci-dessus.') :
+        t(' Verify the original folder automatically before final review.',
+          ' Faites vérifier automatiquement le dossier d’origine avant la révision finale.')));
+    } else if (extras && !extras.checked) {
       show('warning', complete + t(' Confirm the additional items before returning.',
                                    ' Confirmez les éléments supplémentaires avant le retour.'));
     } else {
@@ -233,29 +279,42 @@ function checkResponseSheet(name, spec, rows, t) {
                               ' Faites une dernière lecture et retournez la copie selon les modalités ci-dessous.'));
     }
   }
+  function reset() {
+    version++;
+    complete = '';
+    errors = [];
+    page(0);
+    byId('response-name').textContent = '';
+    byId('check-identity').textContent = unchecked;
+    byId('check-fields').textContent = t('Not checked', 'Non vérifiés');
+    byId('response-fallback').hidden = true;
+    if (extras) extras.checked = false;
+    show('unchecked', t('Workbook not checked', 'Classeur non vérifié'));
+    finish();
+  }
   extras?.addEventListener('change', finish);
   input.addEventListener('change', async () => {
     const file = input.files[0];
-    if (!file) return;
+    if (!file || input.disabled) return;
     input.value = '';
+    reset();
+    const current = version;
     input.disabled = true;
-    complete = '';
-    problems.replaceChildren();
     byId('response-name').textContent = file.name;
-    byId('response-fallback').hidden = true;
     show('busy', t('Checking the saved workbook…', 'Vérification du classeur enregistré…'));
     try {
-      const {errors, filled, total} = await inspect(file);
-      if (errors.length) {
+      const check = await inspect(file);
+      if (current !== version) return;
+      const {filled, total, identity} = check;
+      errors = check.errors;
+      byId('check-identity').textContent = identity ? t('Match', 'Concordance') : t('Check IDs and headings', 'Vérifiez les ID et les titres');
+      byId('check-fields').textContent = filled + ' / ' + total;
+      if (errors.length || !identity || filled !== total) {
         const count = filled + ' / ' + total;
         show('error', t('Required entries present · ', 'Champs obligatoires remplis · ') + count +
           t('. Review the items below, save corrections and check again.',
             '. Vérifiez les points ci-dessous, enregistrez les corrections et recommencez.'));
-        for (const text of errors) {
-          const li = document.createElement('li');
-          li.textContent = text;
-          problems.append(li);
-        }
+        page(0);
       } else {
         complete = total === 1 ?
           t('IDs match. The required entry is present.', 'Les ID concordent. Le champ obligatoire est rempli.') :
@@ -264,6 +323,7 @@ function checkResponseSheet(name, spec, rows, t) {
         finish();
       }
     } catch {
+      if (current !== version) return;
       show('error', t('Unable to check this file. Choose an unencrypted .xlsx copy or check it manually.',
                       'Impossible de vérifier ce fichier. Choisissez une copie .xlsx non chiffrée ou vérifiez-la manuellement.'));
       byId('response-fallback').hidden = false;
@@ -272,5 +332,15 @@ function checkResponseSheet(name, spec, rows, t) {
     }
   });
   byId('response-picker').hidden = false;
-  byId('response-fallback').hidden = true;
-})();
+  byId('check-status').hidden = false;
+  byId('check-package').textContent = states[folder];
+  reset();
+  return state => {
+    // The first folder check can follow the workbook. Replacing the folder
+    // invalidates all confirmations, even while an old workbook is parsing.
+    if (state === 'busy' && folder !== 'unchecked') reset();
+    folder = state;
+    byId('check-package').textContent = states[state];
+    finish();
+  };
+}

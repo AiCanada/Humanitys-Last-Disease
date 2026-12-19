@@ -96,13 +96,16 @@
     workspace.dataset.panel = "open";
     panel.hidden = false;
     panel.inert = false;
+    // Move the shared picker and populate the active list before restoring
+    // preview scroll positions. Scrolling and focusing both force layout.
+    activate(content, jump);
     windows.show(tab);
     panelScroll.scrollTop = top || jump ? 0 : scrollPositions.get(tab) || 0;
     if (revealTab) tab.scrollIntoView({ block: "nearest" });
-    activate(content, focus, jump);
+    focusPanel(content, focus, jump);
   }
 
-  function activate(content, focus, jump) {
+  function activate(content, jump) {
     const id = content.id;
     const hotspots = workflow?.activate(id, jump);
     void window.gameRecords.show(id);
@@ -114,6 +117,9 @@
     if (id === "machines") void loadMachines();
     if (id === "structures") directories?.activate(jump);
     if (id === "pdf") generationReport?.activate(jump);
+  }
+
+  function focusPanel(content, focus, jump) {
     if (focus) content.focus({ preventScroll: true });
     const destination = jump ? element(jump) : null;
     const sharedControls = destination?.closest("#home-start");
@@ -187,14 +193,15 @@
       openList(id);
     }
     if (compact.matches) setRail(false);
+    activate(inlineSection, jump);
     panelScroll.scrollTop = 0;
-    activate(inlineSection, !jump, jump);
+    focusPanel(inlineSection, !jump, jump);
   }
 
   function returnToMenu() {
     restoreSection();
     remember("home");
-    activate(element("home"), false, "");
+    activate(element("home"), "");
     (menuOrigin?.isConnected ? menuOrigin : optionSearch).focus({ preventScroll: true });
   }
 
@@ -499,13 +506,13 @@
     }
   }
 
-  async function request(url, { body, text = false } = {}) {
+  async function request(url, { body, text = false, signal } = {}) {
     const options = body ? {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Game-UI": "1" },
       body: JSON.stringify(body),
     } : {};
-    const response = await fetch(url, options);
+    const response = await fetch(url, { ...options, signal });
     if (!response.ok) {
       const problem = await response.json().catch(() => ({}));
       throw new ResponseError(problem.error || "Local request failed.", response.status);
@@ -538,6 +545,19 @@
     ["longevity", { factory: "createLongevityReferences", status: "longevity-count" }],
   ]);
   let optionalScripts;
+
+  // Warm public assets and defaults. Form initialization stays on first use.
+  if (document.querySelector('script[src$="bundles/workspace.js"]')) {
+    window.addEventListener("load", () => {
+      const warm = () => {
+        if (document.hidden) return;
+        if (!optionalScripts) void loadOptionalScripts().catch(() => {});
+        generationReport?.preload?.();
+      };
+      if (window.requestIdleCallback) requestIdleCallback(warm);
+      else setTimeout(warm, 250);
+    }, { once: true });
+  }
 
   function loadOptionalScripts() {
     return optionalScripts ??= new Promise((resolve, reject) => {
@@ -784,7 +804,8 @@
   // workflow entries can be collected with their source page.
   let searchText = new WeakMap();
   let optionRows = new WeakMap();
-  let archiveRows = new WeakMap();
+  let fileRows = new WeakMap();
+  const runRows = new WeakMap();
   let choiceRows = new WeakMap();
   let iconScale = devicePixelRatio;
 
@@ -863,10 +884,10 @@
   window.addEventListener("game-language-change", () => {
     searchText = new WeakMap();
     optionRows = new WeakMap(); // Detached rows missed the language change.
-    archiveRows = new WeakMap();
+    fileRows = new WeakMap();
     choiceRows = new WeakMap();
     if (optionSearch.value && !inlineSection) renderOptions();
-    if (runSearch.value.trim()) renderRuns();
+    if (!pendingLists.has("results") || runSearch.value.trim()) renderRuns();
   });
   optionPage.addEventListener("change", () => {
     optionSearch.value = "";
@@ -1134,6 +1155,25 @@
   let archiveRefreshFailed = false;
   let archiveScope = null;
   let selection = 0;
+  let pendingView;
+
+  function nextView(id) {
+    if (pendingView && pendingView.id !== id) {
+      pendingView.controller.abort();
+      pendingView = undefined;
+    }
+    return ++selection;
+  }
+
+  function readView(id) {
+    if (pendingView) return pendingView.promise;
+    const controller = new AbortController();
+    const promise = request("/api/view/" + id, { signal: controller.signal }).finally(() => {
+      if (pendingView?.controller === controller) pendingView = undefined;
+    });
+    pendingView = { id, controller, promise };
+    return promise;
+  }
   let localFiles = [];
   let localIndex = -1;
   let pendingLocalRead;
@@ -1150,8 +1190,10 @@
         if (activeTab === tabs[0] && !inlineSection && (optionSearch.value || optionPage.value)) renderOptions();
       },
       switchView(id, jump) {
+        const content = element(id);
+        activate(content, jump);
         panelScroll.scrollTop = 0;
-        activate(element(id), false, jump);
+        focusPanel(content, false, jump);
       },
       navigate(id, jump) {
         if (inlineSection) useTool(id, jump);
@@ -1281,28 +1323,31 @@
     return library.orders.get(order);
   }
 
-  // Rows belong to this library snapshot. Reuse their buttons and handlers
-  // while filtering, and leave the DOM alone when a query keeps the same rows.
-  function showRows(list, rows) {
-    if (rows.length === list.childElementCount && rows.every((row, i) => list.children[i] === row)) return;
-    // Detach the old list in one mutation before reusing any of its children.
-    list.replaceChildren();
-    const content = document.createDocumentFragment();
-    for (const row of rows) content.append(row);
-    list.append(content);
-  }
+  const { showRows } = window.gameRecords;
 
-  function runRow(run, kind) {
+  // Only the metadata caption is UI text. Localize it once per language
+  // instead of walking every saved name whenever the window moves.
+  const runResults = element("run-results");
+  runResults.translate = false;
+  function runRow(run, kind, language) {
+    let cached = runRows.get(run);
+    if (cached?.language === language) return cached.item;
     const count = library.counts.get(run.id) || 0;
-    const item = count
-      ? button(run.name, () => browseScope(run), "result-button")
-      : node("article", run.name, "result-button");
-    const scope = node("span", run.disease + " · " + run.target);
-    scope.translate = false;
-    const summary = node("span", [run.savedAt.slice(0, 10), kind].filter(Boolean).join(" · "), "run-meta");
-    summary.append(" · ", count ? `${count} indexed · Open` : "No indexed files");
-    item.append(scope, summary);
-    return item;
+    if (!cached) {
+      const item = count
+        ? button(run.name, () => browseScope(run), "result-button")
+        : node("article", run.name, "result-button");
+      const summary = node("span", "", "run-meta");
+      item.append(node("span", run.disease + " · " + run.target), summary);
+      cached = {item, summary};
+      runRows.set(run, cached);
+    }
+    const dateAndKind = [run.savedAt.slice(0, 10), kind].filter(Boolean).join(" · ");
+    const files = count ? `${count} indexed · Open` : "No indexed files";
+    cached.summary.textContent = (locale?.translate(dateAndKind) ?? dateAndKind) + " · " +
+      (locale?.translate(files) ?? files);
+    cached.language = language;
+    return cached.item;
   }
 
   function renderRuns() {
@@ -1312,6 +1357,7 @@
     const rows = [];
     const matchesForPDF = [];
     const binder = binderFilter.value;
+    const language = document.documentElement.lang;
     for (const run of orderedRuns(runOrder.value)) {
       const kind = run.binder || "Unrecorded";
       if (binder && kind !== binder) continue;
@@ -1320,10 +1366,9 @@
       }
       if (match && !match(searchText.get(run))) continue;
       matchesForPDF.push(run.id);
-      if (!archiveRows.has(run)) archiveRows.set(run, runRow(run, kind));
-      rows.push(archiveRows.get(run));
+      rows.push(runRow(run, kind, language));
     }
-    showRows(element("run-results"), rows);
+    showRows(runResults, rows);
     window.gameRecords.setMatches(matchesForPDF);
     const label = rows.length ? `${rows.length} saved ${rows.length === 1 ? "run" : "runs"}` : "No matching runs.";
     feedback("run-status", label + (library.truncated ? " · Structure index limited" : ""));
@@ -1376,8 +1421,8 @@
           (archiveScope.id && archiveScope.id !== entry.runId))) continue;
       if (match && !match(file.search ??= fold(local ? entry.webkitRelativePath + " " + entry.name :
           [entry.name, entry.disease, entry.target].join(" ")))) continue;
-      if (!archiveRows.has(file)) archiveRows.set(file, fileRow(file));
-      results.push(archiveRows.get(file));
+      if (!fileRows.has(file)) fileRows.set(file, fileRow(file));
+      results.push(fileRows.get(file));
     }
     showRows(element("structure-results"), results);
     if (!reportCount) return;
@@ -1497,16 +1542,16 @@
     const { name } = entry;
     const local = entry instanceof File;
     const format = local ? localFormat(entry) : entry.format;
-    const current = ++selection;
+    const current = nextView(local ? undefined : entry.id);
     if (local) pendingLocalRead = current;
     window.gameViewer.setLoading(true);
     if (status !== longevityStatus) feedback(longevityStatus, "");
     else feedback("structure-status", "");
     feedback(status, "Loading coordinates…");
     try {
-      const coordinates = local ? await entry.text() : await request("/api/view/" + entry.id);
+      const coordinates = local ? await entry.text() : await readView(entry.id);
       if (current !== selection) return;
-      await window.gameViewer.load(coordinates, format, name);
+      await window.gameViewer.load(coordinates, format, name, () => current === selection);
       if (current !== selection) return;
       markViewed(entry.id ?? entry);
       if (local && status === longevityStatus) {
@@ -1571,7 +1616,7 @@
   for (const input of pairInputs) input.onchange = updatePair;
   pairShow.onclick = async () => {
     if (!canSwitchFile(pairStatus)) return;
-    const current = ++selection;
+    const current = nextView();
     pairShow.disabled = true;
     for (const input of pairInputs) input.disabled = true;
     window.gameViewer.setLoading(true);
@@ -1582,7 +1627,7 @@
         return { name: file.name, format: localFormat(file), text: await file.text() };
       }));
       if (selection !== current) return;
-      await window.gameViewer.loadPair(...files);
+      await window.gameViewer.loadPair(...files, () => current === selection);
       if (selection !== current) return;
       markViewed(undefined);
       cageButton.hidden = false;
@@ -1679,8 +1724,8 @@
 
   element("viewer-cage").addEventListener("click", () => cageButton.click());
   cageButton.addEventListener("click", async () => {
-    const current = ++selection;
-    await window.gameViewer.showCage();
+    const current = nextView();
+    await window.gameViewer.showCage(() => current === selection);
     if (current !== selection) return;
     markViewed(undefined);
     feedback(longevityStatus, "");
@@ -2095,7 +2140,7 @@
         const count = element("start-" + kind + "-count");
         if (count) count.textContent = String(entries.length);
       }
-      if (latestPlan) usePlan(latestPlan);
+      if (latestPlan && plannedRun === window.gameRecords.selectedId()) usePlan(latestPlan);
       element("run-availability").hidden = true;
       element("home-start").hidden = false;
     } catch (error) {
@@ -2117,6 +2162,7 @@
   });
 
   let plannedRun = "";
+  let planRequest;
   let latestPlan = null;
   function usePlan(plan) {
     applyPlan(plan);
@@ -2125,14 +2171,26 @@
   }
   async function loadPlan() {
     const runId = window.gameRecords.selectedId();
-    if (!runId || runId === plannedRun) return;
+    if (planRequest?.runId === runId) return;
+    planRequest?.controller.abort();
+    planRequest = undefined;
+    if (runId === plannedRun) return;
+    plannedRun = "";
+    latestPlan = null;
+    if (!runId) return;
+    const controller = new AbortController();
+    planRequest = { runId, controller };
     try {
-      const plan = await request("/api/plan?runId=" + encodeURIComponent(runId));
+      const plan = await request("/api/plan?runId=" + encodeURIComponent(runId), { signal: controller.signal });
+      if (controller.signal.aborted || runId !== window.gameRecords.selectedId()) return;
       plannedRun = runId;
       latestPlan = plan;
       if (document.querySelector("#start-screen-list input")) usePlan(plan);
     } catch (error) {
-      if (error.status !== 404) feedback("start-status", error.message || "The run plan could not be read.", true);
+      if (!controller.signal.aborted && error.status !== 404)
+        feedback("start-status", error.message || "The run plan could not be read.", true);
+    } finally {
+      if (planRequest?.controller === controller) planRequest = undefined;
     }
   }
   renderOptions();

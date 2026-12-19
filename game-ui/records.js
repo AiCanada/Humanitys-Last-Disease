@@ -20,9 +20,15 @@
   const sections = new Map();
   let runs = [];
   let runNames = [];
+  let preparedOptions = document.createDocumentFragment();
+  let preparedRows = [];
   let pickerOwner;
   let activeId = "";
   let index;
+  let indexController, previewRead;
+  const parsed = new Map();
+  const previewBudget = 16 * 1024 * 1024;
+  let previewBytes = 0;
   let lastLookup = 0;
   let currentTab;
   let record = { text: "" };
@@ -40,6 +46,58 @@
     item.textContent = text;
     item.className = style;
     return item;
+  }
+
+  // Keep every row in the light DOM for find, keyboard navigation, translation
+  // and form submission. Let the browser skip layout for offscreen groups.
+  function groupRows(list, rows) {
+    if (rows.length < 256 && !list.shadowRoot) return;
+    if (!window.HTMLSlotElement?.prototype.assign || !CSS.supports("content-visibility", "auto")) return;
+    const root = list.shadowRoot || list.attachShadow({ mode: "open", slotAssignment: "manual" });
+    const chunk = 64;
+    const count = Math.ceil(rows.length / chunk);
+    while (root.childElementCount > count) root.lastElementChild.remove();
+    for (let i = 0; i < count; ++i) {
+      let group = root.children[i];
+      if (!group) {
+        group = document.createElement("div");
+        group.style.contentVisibility = "auto";
+        if (list !== selection) {
+          group.style.display = "grid";
+          group.style.gridTemplateColumns = "minmax(0, 1fr)";
+          group.style.gap = "8px";
+        }
+        group.append(document.createElement("slot"));
+        root.append(group);
+      }
+      const page = rows.slice(i * chunk, (i + 1) * chunk);
+      group.style.containIntrinsicBlockSize = "auto " + page.length * (list === selection ? 32 : 84) + "px";
+      group.firstChild.assign(...page);
+    }
+  }
+
+  function showRows(list, rows) {
+    if (rows.length === list.childElementCount && rows.every((row, i) => list.children[i] === row)) return;
+    // A major filter or sort change is cheaper as one fragment. Preserve a
+    // focused row and avoid removing neighbours for incremental changes.
+    const oldCount = list.childElementCount;
+    if (!oldCount || (!list.contains(document.activeElement) &&
+        Math.abs(oldCount - rows.length) > Math.max(8, oldCount / 2))) {
+      list.replaceChildren();
+      const content = document.createDocumentFragment();
+      for (const row of rows) content.append(row);
+      list.append(content);
+    } else {
+      const keep = new Set(rows);
+      for (const child of Array.from(list.children)) if (!keep.has(child)) child.remove();
+      let at = list.firstElementChild;
+      for (const row of rows) {
+        if (row === at) at = at.nextElementSibling;
+        else if (row.parentNode === list && list.moveBefore) list.moveBefore(row, at);
+        else list.insertBefore(row, at);
+      }
+    }
+    if (list.id === "run-results") groupRows(list, rows);
   }
 
   // Local delimited files can contain quoted separators, newlines and doubled
@@ -185,10 +243,43 @@
     if (!response.ok) throw Error();
     return response.text();
   }
+  function parsePreview(file, text) {
+    // A name or URL is not a version. Re-read the content before reusing a parse.
+    const saved = parsed.get(file);
+    if (saved) {
+      parsed.delete(file);
+      previewBytes -= saved.size;
+    }
+    if (saved?.text === text) {
+      parsed.set(file, saved);
+      previewBytes += saved.size;
+      return saved;
+    }
+    const report = !file.link && /\.json$/i.test(file.name) ? JSON.stringify(JSON.parse(text), null, 2) : text;
+    const table = asTable(file, report);
+    // Include headroom for the arrays and strings of the parsed table.
+    const size = 128 + 2 * (text.length + report.length) +
+      (table ? 64 * (1 + table.rows.length) * (1 + table.columns.length) : 0);
+    const value = { text, report, table, size };
+    if (size <= previewBudget) {
+      while (previewBytes + size > previewBudget) {
+        const oldest = parsed.keys().next().value;
+        previewBytes -= parsed.get(oldest).size;
+        parsed.delete(oldest);
+      }
+      parsed.set(file, value);
+      previewBytes += size;
+    }
+    return value;
+  }
   async function browseReport(position) {
     const file = previews[position];
     if (!file) return;
     const request = ++previewId;
+    if (previewRead?.file !== file) {
+      previewRead?.controller.abort();
+      previewRead = undefined;
+    }
     chooser.selectedIndex = position;
     previousFile.disabled = position === 0;
     nextFile.disabled = position === previews.length - 1;
@@ -198,14 +289,20 @@
       return;
     }
     try {
-      const text = await readReport(file);
+      if (!previewRead) {
+        const controller = new AbortController();
+        previewRead = { file, controller, promise: readReport(file, controller.signal) };
+      }
+      const text = await previewRead.promise;
       if (!dialog.open || request !== previewId) return;
-      const report = !file.link && /\.json$/i.test(file.name) ? JSON.stringify(JSON.parse(text), null, 2) : text;
-      if (report) setBody(report, asTable(file, report));
+      const saved = parsePreview(file, text);
+      if (saved.report) setBody(saved.report, saved.table);
       else showNotice("This report is empty.");
     } catch (error) {
       if (!dialog.open || request !== previewId) return;
       showNotice(error instanceof SyntaxError ? "This file contains invalid JSON." : "This report could not be read.");
+    } finally {
+      if (request === previewId) previewRead = undefined;
     }
   }
   chooser.onchange = () => browseReport(chooser.selectedIndex);
@@ -226,6 +323,10 @@
   dialog.onclose = () => {
     if (dialog.open) return;
     ++previewId;
+    previewRead?.controller.abort();
+    previewRead = undefined;
+    parsed.clear();
+    previewBytes = 0;
     previews = [];
     chooser.replaceChildren();
     filter.value = "";
@@ -358,7 +459,14 @@
       reportSearch.placeholder = "Find a report by name";
       reportSearch.setAttribute("aria-label", reportSearch.placeholder);
       note.before(typeLabel, reportCategory, reportSearch);
-      reportCategory.onchange = reportSearch.oninput = () => { void show("results"); };
+      reportCategory.onchange = () => { void show("results"); };
+      let frame;
+      reportSearch.oninput = () => {
+        frame ??= requestAnimationFrame(() => {
+          frame = undefined;
+          if (currentTab === "results") void show("results");
+        });
+      };
     }
     select.onchange = () => selectRun(select.value);
     if (category !== "pdf") {
@@ -377,11 +485,15 @@
     }
     const tab = section.closest("[role=tabpanel]").id;
     const tools = category === "screening" || category === "refolding" ? printTools(category, documents) : null;
-    sections.set(tab, { select, documents, note, tools, get category() {
+    sections.set(tab, { select, documents, note, tools, rows: new WeakMap(), get category() {
       return section.dataset.recordCategory || category;
     } });
   }
   document.querySelectorAll("[data-records]").forEach(populate);
+  window.addEventListener("game-language-change", () => {
+    // Hidden search results were detached during translation.
+    for (const section of sections.values()) section.rows = new WeakMap();
+  });
 
   const pdfSearch = node("input");
   pdfSearch.id = "pdf-search";
@@ -408,18 +520,20 @@
   function showPicker(section) {
     const select = section.select;
     if (!pickerOwner && runs.length) {
-      const options = document.createDocumentFragment();
-      runs.forEach((run, i) => options.append(new Option(runNames[i], run.id)));
-      select.replaceChildren(options);
+      for (let i = preparedOptions.childElementCount; i < runs.length; i++) {
+        preparedOptions.append(new Option(runNames[i], runs[i].id));
+      }
+      select.replaceChildren(preparedOptions);
     } else if (pickerOwner && pickerOwner !== section) {
       const full = pickerOwner.select;
       const {parentNode, nextSibling} = select;
       const caption = full.selectedOptions[0];
-      select.replaceChildren();
-      if (caption) select.append(caption.cloneNode(true));
-      full.replaceWith(select);
+      if (!caption) select.replaceChildren();
+      else if (select.value !== caption.value) select.replaceChildren(caption.cloneNode(true));
+      full.parentNode.insertBefore(select, full);
       [select.id, full.id] = [full.id, select.id];
-      parentNode.insertBefore(full, nextSibling);
+      if (parentNode.moveBefore && full.isConnected && parentNode.isConnected) parentNode.moveBefore(full, nextSibling);
+      else parentNode.insertBefore(full, nextSibling);
       pickerOwner.select = select;
       section.select = full;
     }
@@ -438,7 +552,6 @@
     if (!section) return;
     if (tab === "pdf" && !pdfReady) populatePDF();
     const { documents, note, category } = section;
-    documents.replaceChildren();
     showPicker(section);
     if (!activeId) {
       note.textContent = "No saved run selected.";
@@ -446,8 +559,11 @@
     }
     const lookup = ++lastLookup;
     const url = "/api/reports/" + activeId;
-    note.textContent = "Checking saved records…";
-    const request = index ??= fetch(url).then(reply => {
+    if (!index) {
+      note.textContent = "Checking saved records…";
+      indexController = new AbortController();
+    }
+    const request = index ??= fetch(url, { signal: indexController.signal }).then(reply => {
       if (!reply.ok) throw Error();
       return reply.json();
     }).then(data => data.reports.map(({id, name, category}) => ({name, category, link: url + "/" + id})));
@@ -457,26 +573,36 @@
       if (lookup !== lastLookup || currentTab !== tab || index !== request || section.category !== category) return;
       const selected = category === "generation" ? reportCategory.value : category;
       const query = category === "generation" ? fold(reportSearch.value.trim()) : "";
+      if (section.reports === reports && section.selected === selected && section.query === query) return;
+      if (section.selected !== selected) section.rows = new WeakMap();
       const files = reports.filter(item => (selected === "all" || item.category === selected) &&
         (!query || (item.search ??= fold(item.name)).includes(query)));
       note.textContent = files.length ? "Saved records · " + files.length : query ? "No matching reports." :
         selected === "all" ? "No saved reports for this run." : "No saved " + labels[selected] + " report for this run.";
       const readable = files.filter(file => file.category !== "pdf");
+      section.readable = readable;
       const rows = files.map(file => {
+        const previous = section.rows.get(file);
+        if (previous) return previous;
         if (file.category === "pdf") {
           const button = node("a", file.name, "result-button");
           button.href = file.link;
           button.download = file.name;
           button.append(node("span", "Download PDF"));
+          section.rows.set(file, button);
           return button;
         }
         const button = node("button", file.name, "result-button");
         button.type = "button";
         if (selected === "all") button.append(node("span", labels[file.category]));
-        button.onclick = () => openReports(readable, readable.indexOf(file));
-        return section.tools ? printRow(file, button) : button;
+        button.onclick = () => openReports(section.readable, section.readable.indexOf(file));
+        const row = section.tools ? printRow(file, button) : button;
+        section.rows.set(file, row);
+        return row;
       });
-      documents.replaceChildren(...rows);
+      showRows(documents, rows);
+      Object.assign(section, { reports, selected, query });
+      if (section.tools) syncPrint();
     } catch {
       if (lookup !== lastLookup || index !== request) return;
       index = undefined;
@@ -501,11 +627,12 @@
     const current = checked();
     return ids.length === current.length && ids.every((id, i) => id === current[i]);
   }
-  function syncPDFControls(refilter = false) {
+  function syncPDFControls({refilter = false, regroup = false} = {}) {
     const query = pdfSearch.value.trim();
     const terms = refilter && query ? fold(query).split(/\s+/) : [];
     if (refilter) selection.scrollTop = 0;
     let count = 0, matches = 0, selectedMatches = 0;
+    const ids = [], visible = refilter || regroup ? [] : null;
     if (!pdfReady) {
       matches = runs.length;
       count = selectedMatches = activeId && followRun.checked ? 1 : 0;
@@ -513,16 +640,24 @@
     for (let i = 0; i < pdfRows.length; i++) {
       const item = pdfRows[i];
       const selected = item.box.checked;
-      if (selected) count++;
+      if (selected) {
+        count++;
+        ids.push(item.box.value);
+      }
       let hidden = item.row.hidden;
       if (refilter) {
         const hide = !terms.every(term => (item.label ??= fold(runNames[i])).includes(term));
-        if (hidden !== hide) item.row.hidden = hidden = hide;
+        if (hidden !== hide) {
+          item.row.hidden = hidden = hide;
+          regroup = true;
+        }
       }
       if (hidden) continue;
+      visible?.push(item.row);
       matches++;
       if (selected) selectedMatches++;
     }
+    if (regroup) groupRows(selection, visible);
     const filtered = Boolean(query);
     const outside = count - selectedMatches;
     const summary = [count + " of " + runs.length + " selected"];
@@ -544,7 +679,7 @@
     const all = count && count === runs.length ? "Clear all" : "Select all";
     el("pdf-all").textContent = filtered && runs.length ? all + " " + runs.length : all;
     create.textContent = pending ? "Creating PDF…" : "Create PDF report · " + count;
-    const current = checked().join("|");
+    const current = ids.join("|");
     if (current !== lastPDFSelection) {
       lastPDFSelection = current;
       window.dispatchEvent(new Event("game-pdf-runs"));
@@ -574,7 +709,7 @@
         changed = true;
       }
     }
-    syncPDFControls(refilter);
+    syncPDFControls({refilter});
     if (changed && !pending) invalidatePDF();
   }
   function setMatches(ids) {
@@ -601,7 +736,7 @@
       return;
     }
     // Filtering only changes visibility. Keep a finished report downloadable.
-    if (event.target === pdfSearch) return syncPDFControls(true);
+    if (event.target === pdfSearch) return syncPDFControls({refilter: true});
     if (selection.contains(event.target)) {
       followRun.checked = false;
       syncPDFControls();
@@ -650,11 +785,21 @@
     window.dispatchEvent(new CustomEvent("game-run"));
   }
 
+  function clearIndex() {
+    indexController?.abort();
+    index = undefined;
+    for (const section of sections.values()) {
+      section.reports = section.readable = undefined;
+      section.rows = new WeakMap();
+      section.documents.replaceChildren();
+    }
+  }
+
   function selectRun(id) {
     if (activeId !== id) {
       clearPrintFiles();
       activeId = id;
-      index = undefined;
+      clearIndex();
       if (followRun.checked) selectRuns(id => id === activeId);
     }
     publishRun();
@@ -663,7 +808,7 @@
 
   function setLibrary(next) {
     clearPrintFiles();
-    index = undefined;
+    clearIndex();
     if (runs !== next) {
       runs = next;
       const current = Math.max(0, runs.findIndex(run => run.id === activeId));
@@ -675,12 +820,47 @@
         if (runs.length) select.append(new Option(runNames[current], activeId));
         select.disabled = !runs.length;
       }
+      prepareArchive();
       if (pdfReady) populatePDF();
       else syncPDFControls();
     }
     window.dispatchEvent(new Event("game-saved-archive"));
     publishRun();
     void show(currentTab);
+  }
+
+  function pdfRow(i) {
+    const row = node("label", "", "check-line");
+    const box = node("input");
+    box.type = "checkbox";
+    // The app restores selections by run ID. Browser history would save
+    // thousands of positional checkbox states on every panel change.
+    box.setAttribute("autocomplete", "off");
+    box.value = runs[i].id;
+    row.append(box, runNames[i]);
+    return {row, box};
+  }
+
+  // Only build detached controls in idle time. Opening either view can
+  // consume a partial batch immediately, with the current selection.
+  function prepareArchive() {
+    const options = document.createDocumentFragment();
+    preparedOptions = options;
+    preparedRows = [];
+    if (runs.length < 256 || !window.requestIdleCallback) return;
+    const limit = Math.min(runs.length, 5000);
+    let i = 0;
+    function prepare(deadline) {
+      if (options !== preparedOptions || (pickerOwner && pdfReady) || document.hidden || window.gameMovie?.recording) return;
+      const end = Math.min(limit, i + 256);
+      while (i < end && deadline.timeRemaining() > 1) {
+        if (!pickerOwner) options.append(new Option(runNames[i], runs[i].id));
+        if (!pdfReady) preparedRows.push(pdfRow(i));
+        i++;
+      }
+      if (i < limit) requestIdleCallback(prepare);
+    }
+    requestIdleCallback(prepare);
   }
 
   function populatePDF() {
@@ -690,19 +870,16 @@
     const retained = new Set(previous);
     const content = document.createDocumentFragment();
     pdfRows = runs.map((run, i) => {
-      const row = node("label", "", "check-line");
-      const box = node("input");
-      box.type = "checkbox";
-      box.value = run.id;
-      box.disabled = pending;
-      box.checked = followRun.checked ? run.id === activeId : retained.has(run.id);
-      row.append(box, runNames[i]);
-      content.append(row);
-      return { row, box };
+      const item = preparedRows[i] ?? pdfRow(i);
+      item.box.disabled = pending;
+      item.box.checked = followRun.checked ? run.id === activeId : retained.has(run.id);
+      content.append(item.row);
+      return item;
     });
+    preparedRows = [];
     selection.replaceChildren(content);
-    syncPDFControls(refilter);
+    syncPDFControls({refilter, regroup: true});
     if (!pending && !sameSelection(previous)) invalidatePDF();
   }
-  window.gameRecords = { setLibrary, setMatches, selectRun, show, selectedId: () => activeId, pdfSettings };
+  window.gameRecords = { setLibrary, setMatches, selectRun, show, showRows, selectedId: () => activeId, pdfSettings };
 })();

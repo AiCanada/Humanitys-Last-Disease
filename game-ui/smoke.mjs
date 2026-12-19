@@ -11,7 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 const chrome = process.argv[2] ?? process.env.CHROME_BINARY;
 const port = Number(process.argv[3] ?? 4174);
 if (!chrome || chrome === '--help') {
-  console.log('Usage: node game-ui/smoke.mjs <chromium executable> [port] [--movie] [--edits]');
+  console.log('Usage: node game-ui/smoke.mjs <chromium executable> [port] [--movie] [--edits] [--performance]');
   if (!chrome) process.exitCode = 2;
 } else {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Expected a local port number');
@@ -225,6 +225,7 @@ async function smoke(binary, url) {
     let failLocale = false;
     let testLanguage = false;
     let testHandoffV2 = false;
+    let archiveSize = 0;
     const handoffModes = [];
     const validationRequests = [];
     const benchmarks = {
@@ -261,6 +262,14 @@ async function smoke(binary, url) {
           stub({}, 404);
         } else if (legacy && target.origin === url.origin && target.pathname === '/api/workflow' && request.method === 'GET') {
           stub({running: true, ready: true, url: '/workflow/live/'});
+        } else if (archiveSize && target.origin === url.origin && target.pathname === '/api/library') {
+          const runs = Array.from({length: archiveSize}, (_, i) => ({
+            id: 'id' + i, name: 'Example ' + i, disease: 'group' + i % 10,
+            target: 'X', binder: 'sample', savedAt: '2026-01-01',
+          }));
+          stub({runs, structures: [], diseases: [], revision: String(archiveSize)});
+        } else if (archiveSize && target.origin === url.origin && target.pathname.startsWith('/api/reports/')) {
+          stub({reports: []});
         } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/library') {
           stub({runs: [
             {id: 'fixture', disease: 'Demo', name: 'Example', target: 'X', savedAt: '2026-01-01'},
@@ -428,6 +437,30 @@ async function smoke(binary, url) {
         address ? call('Page.navigate', {url: address}) : call('Page.reload'),
       ]);
     }
+    if (process.argv.includes('--performance')) {
+      await call('Emulation.setDeviceMetricsOverride', {width: 1366, height: 820, deviceScaleFactor: 1, mobile: false});
+      for (const size of [100, 1000, 5000]) {
+        settings = testSettings();
+        archiveSize = size;
+        await load('about:blank');
+        await load(url.href);
+        const {result} = await call('Runtime.evaluate', {
+          expression: `(${archivePerformance})(${size})`, awaitPromise: true, returnByValue: true,
+        }, 120000);
+        console.log('Synthetic archive', size, result.value);
+        assert.equal(errors, 0);
+      }
+      settings = testSettings();
+      archiveSize = 100;
+      await load('about:blank');
+      await load(url.href);
+      await call('Runtime.evaluate', {expression: `(${archiveRefresh})()`, awaitPromise: true});
+      assert.equal(errors, 0);
+      console.log('Archive replacement, partial preparation and ordered selection passed');
+      send('Browser.close');
+      await Promise.race([closed, delay(1500)]);
+      return;
+    }
     for (const [width, height] of [[1366, 820], [390, 844]]) {
       aiRequests.length = 0;
       saveRequests.length = 0;
@@ -573,6 +606,178 @@ async function smoke(binary, url) {
     assert.equal(realpathSync(profile), profile);
     await rm(profile, {recursive: true, force: true, maxRetries: 4, retryDelay: 200});
   }
+}
+
+// Replace the library between idle slices and open the PDF before preparation finishes.
+async function archiveRefresh() {
+  const el = id => document.getElementById(id);
+  const records = window.gameRecords;
+  if (!records.selectedId()) await new Promise(resolve => window.addEventListener('game-saved-archive', resolve, {once: true}));
+  const idle = window.requestIdleCallback;
+  const queue = [];
+  window.requestIdleCallback = fn => queue.push(fn);
+  const slice = () => queue.shift()?.({timeRemaining: () => 5});
+  try {
+    const runs = prefix => Array.from({length: 700}, (_, i) => ({
+      id: prefix + i, name: prefix + i, disease: 'Example', target: 'X',
+    }));
+    records.setLibrary(runs('old'));
+    slice();
+    const current = runs('new');
+    records.setLibrary(current);
+    slice();
+    slice();
+    if (el('pdf-runs').childElementCount || el('pdf-run').length !== 1) throw Error('Premature archive rendering');
+    records.selectRun('new699');
+    el('tab-pdf').click();
+    while (queue.length) slice();
+    const boxes = el('pdf-runs').querySelectorAll('input');
+    const options = el('pdf-run').options;
+    if (boxes.length !== current.length || options.length !== current.length ||
+        current.some(({id}, i) => boxes[i].value !== id || options[i].value !== id) ||
+        records.pdfSettings().runs.join() !== 'new699') throw Error('Stale archive rows or selection');
+    boxes[0].click();
+    records.setLibrary(current.slice().reverse());
+    if (records.pdfSettings().runs.join() !== 'new699,new0') throw Error('Refresh lost the ordered selection');
+  } finally {
+    window.requestIdleCallback = idle;
+  }
+}
+
+// Wall time through the next frame and layout. Timing is diagnostic, correctness is mandatory.
+async function archivePerformance(size) {
+  const el = id => document.getElementById(id);
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const wait = async condition => {
+    const start = performance.now();
+    while (!condition()) {
+      if (performance.now() - start > 10000) throw Error('Timed out waiting for ' + condition);
+      await frame();
+    }
+  };
+  const time = async (action, done, handlers) => {
+    await frame();
+    const start = performance.now();
+    action();
+    handlers?.push(Math.round((performance.now() - start) * 100) / 100);
+    await frame();
+    if (done) await wait(done);
+    void document.body.offsetHeight;
+    return Math.round((performance.now() - start) * 10) / 10;
+  };
+  const activate = id => document.querySelector('.window-pick[aria-controls="' + id + '"]').click();
+  const filter = (id, text) => {
+    el(id).value = text;
+    el(id).dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  const summary = times => {
+    times.sort((a, b) => a - b);
+    return {median: Math.round((times[9] + times[10]) * 50) / 100, p95: times[18]};
+  };
+  await wait(() => window.gameRecords?.selectedId() && el('viewer-status').dataset.rotation);
+  await document.fonts.ready;
+  // Include initial viewer layout in startup, independent of which tab is tested first.
+  await frame();
+  await frame();
+  const startup = Math.round(performance.now());
+  const results = el('run-results'), pdf = el('pdf-runs');
+  const firstHandlers = [];
+  const firstResults = await time(() => el('tab-results').click(), () => results.childElementCount === size, firstHandlers);
+  const firstPDF = await time(() => el('tab-pdf').click(), () => pdf.childElementCount === size, firstHandlers);
+  // Finish opening both windows before measuring subsequent switches.
+  await wait(() => !el('generation-report-controls').disabled && !el('handoff-preview').disabled);
+  await document.fonts.ready;
+  await time(() => activate('results'));
+  await time(() => activate('pdf'));
+  const tabs = [], tabHandlers = [], search = [], same = [];
+  for (let i = 0; i < 20; i++) tabs.push(await time(() => activate(i % 2 ? 'pdf' : 'results'), null, tabHandlers));
+  activate('results');
+  for (let i = 0; i < 20; i++) {
+    search.push(await time(() => filter('run-search', i % 2 ? '' : 'group7'),
+      () => results.childElementCount === (i % 2 ? size : size / 10)));
+  }
+  for (let i = 0; i < 20; i++) same.push(await time(() => filter('run-search', i % 2 ? 'group' : 'gr')));
+  const last = results.lastElementChild;
+  last.scrollIntoView({block: 'center'});
+  await wait(() => last.checkVisibility({contentVisibilityAuto: true}));
+  activate('pdf');
+  const box = pdf.lastElementChild.querySelector('input');
+  box.focus();
+  await wait(() => document.activeElement === box && box.checkVisibility({contentVisibilityAuto: true}));
+  box.click();
+  filter('pdf-search', 'group7');
+  filter('pdf-search', 'GROUP7 ');
+  el('pdf-select-matching').click();
+  const ids = window.gameRecords.pdfSettings().runs;
+  if (!ids.includes(box.value) || ids.length !== size / 10 + 2) throw Error('Lost a hidden PDF selection');
+  filter('pdf-search', '');
+  if (!box.checked || box.closest('label').hidden || (pdf.shadowRoot && !box.closest('label').assignedSlot))
+    throw Error('Last checkbox was not restored');
+  const toggles = [], pdfFilter = [], toggleHandlers = [];
+  let changes = 0;
+  const onSelection = () => changes++;
+  window.addEventListener('game-pdf-runs', onSelection);
+  for (let i = 0; i < 20; i++) {
+    toggles.push(await time(() => box.click(), null, toggleHandlers));
+  }
+  if (!box.checked || changes !== 20) throw Error('A checkbox change was lost');
+  for (let i = 0; i < 20; i++) {
+    pdfFilter.push(await time(() => filter('pdf-search', i % 2 ? '' : 'group7')));
+  }
+  window.removeEventListener('game-pdf-runs', onSelection);
+  if (changes !== 20 || window.gameRecords.pdfSettings().runs.join() !== ids.join())
+    throw Error('Filtering changed the ordered selection');
+  el('pdf-all').click();
+  if (window.gameRecords.pdfSettings().runs.length !== size) throw Error('Incomplete select all');
+  el('pdf-all').click();
+  if (window.gameRecords.pdfSettings().runs.length || !el('pdf-create').disabled)
+    throw Error('Incomplete clear all');
+  const follow = el('pdf-follow-run');
+  follow.click();
+  if (window.gameRecords.pdfSettings().runs.join() !== 'id0') throw Error('Follow did not restore the active run');
+  const picker = el('pdf-run');
+  picker.value = 'id' + (size - 1);
+  picker.dispatchEvent(new Event('change'));
+  if (window.gameRecords.pdfSettings().runs.join() !== box.value || !box.checked)
+    throw Error('Follow did not track the last run');
+  el('panel-back').click();
+  await wait(() => el('tab-results').ariaSelected === 'true');
+  el('panel-forward').click();
+  await wait(() => el('tab-pdf').ariaSelected === 'true');
+  if (window.gameRecords.pdfSettings().runs.join() !== box.value || !box.checked ||
+      !follow.checked || el('pdf-run').value !== box.value) throw Error('History lost the active selection');
+  const french = {};
+  if (size === 5000) {
+    const language = async lang => {
+      document.querySelector('[data-language="' + lang + '"]').click();
+      await wait(() => document.documentElement.lang === lang);
+      await frame();
+    };
+    const checkCaption = (row, name, label) => {
+      if (row.firstChild.data !== name || !row.querySelector('.run-meta').textContent.endsWith(label))
+        throw Error('Incorrect archive caption for ' + name);
+    };
+    activate('results');
+    await time(() => filter('run-search', 'group7'), () => results.childElementCount === size / 10);
+    await language('fr-CA');
+    checkCaption(results.firstElementChild, 'Example 7', 'Aucun fichier indexé');
+    await time(() => filter('run-search', ''), () => results.childElementCount === size);
+    checkCaption(results.firstElementChild, 'Example 0', 'Aucun fichier indexé');
+    const switches = [], filters = [];
+    for (let i = 0; i < 20; i++) switches.push(await time(() => activate(i % 2 ? 'results' : 'pdf')));
+    for (let i = 0; i < 20; i++) {
+      filters.push(await time(() => filter('run-search', i % 2 ? '' : 'group7'),
+        () => results.childElementCount === (i % 2 ? size : size / 10)));
+    }
+    french.tabs = summary(switches);
+    french.search = summary(filters);
+    await language('en');
+    checkCaption(results.lastElementChild, 'Example 4999', 'No indexed files');
+    if (!box.checked || el('generation-run').value !== box.value) throw Error('Language change lost the selection');
+  }
+  return {startup, firstResults, firstPDF, tabs: summary(tabs), search: summary(search), same: summary(same),
+    toggles: summary(toggles), pdfFilter: summary(pdfFilter), firstHandlers, french,
+    tabHandlers: summary(tabHandlers), toggleHandlers: summary(toggleHandlers)};
 }
 
 // Optional. Requires a live WebGL view and H.264 WebCodecs support.
@@ -1482,6 +1687,43 @@ async function checkMovie(selectWindow) {
   }
   if (el('movie-start').disabled) return 'Recording unavailable';
   if (!el('specimen-detail').textContent.includes('Alternate Display')) return 'Unexpected default view';
+  // Drive two paints 100 ms apart. A slow browser must combine all four
+  // rotation steps, then stop scheduling them when the user pauses.
+  const spin = el('spin'), speed = el('speed');
+  const initialSpeed = speed.value, moving = el('auto-spin').checked;
+  if (moving) spin.click();
+  const requestFrame = window.requestAnimationFrame, cancelFrame = window.cancelAnimationFrame;
+  const drawAxes = window.previewArt.drawAxes, callbacks = new Map();
+  let serial = 0, pose;
+  window.requestAnimationFrame = fn => { callbacks.set(++serial, fn); return serial; };
+  window.cancelAnimationFrame = id => callbacks.delete(id);
+  window.previewArt.drawAxes = (canvas, view) => { pose = view; drawAxes(canvas, view); };
+  function paint(now) {
+    for (const [id, fn] of [...callbacks]) if (callbacks.delete(id)) fn(now);
+    return pose;
+  }
+  try {
+    for (const option of speed.options) {
+      speed.value = option.value;
+      speed.dispatchEvent(new Event('change'));
+      spin.click();
+      const t = performance.now();
+      const a = paint(t + 30), b = paint(t + 130);
+      if (!a || !b) return 'missing rotation';
+      const delta = 2 * Math.acos(Math.abs(a.reduce((s, v, i) => s + v * b[i], 0))) * 180 / Math.PI;
+      const expected = 4 * Number(option.value) * Math.hypot(0.17, 1, 0.09);
+      if (!Number.isFinite(delta) || Math.abs(delta - expected) > 0.001) return 'rotation speed ' + option.text;
+      spin.click();
+      if (paint(t + 330) !== b || el('dynamic-spin').checked || el('auto-spin').checked) return 'pause rotation';
+    }
+  } finally {
+    if (el('auto-spin').checked) spin.click();
+    window.requestAnimationFrame = requestFrame;
+    window.cancelAnimationFrame = cancelFrame;
+    window.previewArt.drawAxes = drawAxes;
+    speed.value = initialSpeed;
+    if (moving) spin.click();
+  }
   const reticle = el('reticle');
   const reticleToggle = el('reticle-toggle');
   const fullscreen = el('scene-fullscreen');

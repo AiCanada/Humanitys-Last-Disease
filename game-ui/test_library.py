@@ -21,6 +21,46 @@ def run_folder(root: Path, name: str) -> Path:
 
 
 class LibraryTest(unittest.TestCase):
+    def test_slow_reads_overlap_but_preserve_order_and_errors(self) -> None:
+        barrier = threading.Barrier(4, timeout=5)
+        workers = set()
+
+        def read(i: int) -> int:
+            if 8 <= i < 12:
+                workers.add(threading.get_ident())
+                barrier.wait()
+            if i == 21:
+                raise ValueError("unreadable")
+            return i
+
+        with patch("library.perf_counter", side_effect=[0, 1]):
+            results = library.ordered_reads(read, range(32))
+            self.assertEqual([next(results) for _ in range(21)], list(range(21)))
+            with self.assertRaisesRegex(ValueError, "unreadable"):
+                next(results)
+        self.assertEqual(len(workers), 4)
+
+        workers.clear()
+        with patch("library.perf_counter", side_effect=AssertionError("Known large files need no sample")):
+            self.assertEqual(list(library.ordered_reads(read, range(8, 12), large_files=True)), list(range(8, 12)))
+        self.assertEqual(len(workers), 4)
+
+    def test_fast_metadata_stays_serial_and_parallel_scan_preserves_order_and_limit(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for i in range(23):
+            run = run_folder(root, f"r-{i:02d}")
+            (run / "example.cif").touch()
+        with patch("library.ARCHIVE_LIMIT", 11):
+            with patch("library.perf_counter", side_effect=[0, 0]), patch("library.ThreadPoolExecutor") as pool:
+                serial = LibraryIndex().refresh(root)
+                pool.assert_not_called()
+            with patch("library.perf_counter", side_effect=[0, 1]):
+                parallel = LibraryIndex().refresh(root)
+        self.assertEqual(parallel.catalog["runs"], serial.catalog["runs"])
+        self.assertEqual(parallel.catalog["structures"], serial.catalog["structures"])
+        self.assertTrue(parallel.catalog["truncated"])
+        self.assertEqual(len(parallel.runs), 23)
+
     @patch("library.ARCHIVE_LIMIT", 2)
     def test_sorted_prefix_skips_links_and_keeps_later_runs(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

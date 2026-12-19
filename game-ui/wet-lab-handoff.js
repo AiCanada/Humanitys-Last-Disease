@@ -56,6 +56,8 @@ window.createWetLabHandoff = () => {
   let shortlist = [], draft, beforeSuggestion;
   const fold = window.gameLocale.fold;
   const selected = new Set();
+  const byId = new Map();
+  let summaries = new WeakMap();
   let result, request, zipURL, noteURL;
   let matches = [], start = 0;
   const boxes = new Map();
@@ -149,22 +151,28 @@ window.createWetLabHandoff = () => {
   }
   function updateSummary() {
     const list = el("handoff-shortlist"), shared = el("handoff-run-files");
-    shortlist = (result?.candidates ?? []).filter(item => selected.has(item.candidate_id));
+    shortlist = Array.from(selected, id => byId.get(id)).sort((a, b) => a.order - b.order);
     refreshSuggestion();
     el("handoff-empty").hidden = Boolean(selected.size);
     el("handoff-contents").hidden = !selected.size;
-    list.replaceChildren();
-    shared.replaceChildren();
-    if (!selected.size) return;
+    if (!selected.size) {
+      list.replaceChildren();
+      shared.replaceChildren();
+      return;
+    }
     // Follow the export order, independent of the current filter or the order of clicks.
-    for (const item of shortlist) {
+    const rows = shortlist.map(item => {
+      if (summaries.has(item)) return summaries.get(item);
       const entry = node("li");
       entry.append(node("strong", item.example_id, true), " · ", badge(item.completeness),
         node("small", [item.original_run_name, item.target, item.candidate_id].filter(Boolean).join(" · "), true));
       addFiles(entry, item.available_files ?? [], item.missing_files ?? []);
       if (item.gaps.length) entry.append(detail("Evidence gaps", item.gaps.join("\n")));
-      list.append(entry);
-    }
+      summaries.set(item, entry);
+      return entry;
+    });
+    window.gameRecords.showRows(list, rows);
+    if (shared.childElementCount) return;
     for (const id of result.runs) {
       const files = result.run_files?.[id];
       if (!files) continue;
@@ -355,7 +363,7 @@ window.createWetLabHandoff = () => {
   };
   function refreshControls() {
     const busy = Boolean(request), rows = result?.candidates ?? [];
-    review.disabled = busy || !settings().runs.length;
+    review.disabled = busy || !Number(el("pdf-create").dataset.selected);
     review.textContent = request?.kind === "preview" ? "Reviewing saved candidates…" : "Review handoff candidates";
     passers.disabled = busy || !rows.some(item => item.suggested && item.selectable && !selected.has(item.candidate_id));
     clear.disabled = busy || !selected.size;
@@ -368,7 +376,8 @@ window.createWetLabHandoff = () => {
     count.replaceChildren();
     if (result) {
       const { total, suggested, incomplete, blocked } = result.counts;
-      const outside = selected.size - matches.filter(item => selected.has(item.candidate_id)).length;
+      let outside = selected.size;
+      for (const item of matches) if (selected.has(item.candidate_id)) outside--;
       for (const text of [
         selected.size === 1 ? "1 selected candidate" : `${selected.size} selected candidates`,
         matches.length === 1 ? "1 visible record" : `${matches.length} visible records`,
@@ -388,6 +397,7 @@ window.createWetLabHandoff = () => {
     cancelRequest();
     result = undefined;
     selected.clear();
+    byId.clear();
     boxes.clear();
     matches = [];
     clearFilters();
@@ -412,7 +422,9 @@ window.createWetLabHandoff = () => {
       option.value = id;
       run.append(option);
     }
-    for (const item of result.candidates) {
+    for (const [order, item] of result.candidates.entries()) {
+      item.order = order;
+      byId.set(item.candidate_id, item);
       item.searchText = fold([item.candidate_id, item.example_id, item.run_id, item.original_run_id,
         item.original_run_name, item.disease, item.target, item.entry_id, item.target_chain, item.original_structure].join(" "));
     }
@@ -422,13 +434,15 @@ window.createWetLabHandoff = () => {
   function applyFilters() {
     if (!result) return;
     const terms = fold(search.value.trim()).split(/\s+/).filter(Boolean);
+    const runId = run.value, kind = selection.value;
+    const onlyIncomplete = incomplete.checked, onlyMissing = missing.checked;
     matches = result.candidates.filter(item => {
-      if (run.value && run.value !== item.run_id) return false;
-      if (selection.value === "selected" && !selected.has(item.candidate_id)) return false;
-      if (selection.value === "unselected" && selected.has(item.candidate_id)) return false;
-      if (selection.value === "blocked" && item.selectable) return false;
-      if (incomplete.checked && item.completeness !== "incomplete") return false;
-      if (missing.checked && !item.missing_files?.length && !result.run_files?.[item.run_id]?.missing.length) return false;
+      if (runId && runId !== item.run_id) return false;
+      if (kind === "selected" && !selected.has(item.candidate_id)) return false;
+      if (kind === "unselected" && selected.has(item.candidate_id)) return false;
+      if (kind === "blocked" && item.selectable) return false;
+      if (onlyIncomplete && item.completeness !== "incomplete") return false;
+      if (onlyMissing && !item.missing_files?.length && !result.run_files?.[item.run_id]?.missing.length) return false;
       return terms.every(term => item.searchText.includes(term));
     });
     if (start >= matches.length) start = Math.max(0, Math.ceil(matches.length / pageSize) - 1) * pageSize;
@@ -456,9 +470,16 @@ window.createWetLabHandoff = () => {
     el("handoff-page").textContent = `Page ${start / pageSize + 1} of ${Math.ceil(matches.length / pageSize)}`;
     wrap.hidden = !matches.length;
     wrap.scrollTop = 0;
+    const old = new Map(boxes);
     boxes.clear();
-    const fragment = document.createDocumentFragment();
+    const rows = [];
     for (const item of matches.slice(start, start + pageSize)) {
+      if (old.has(item)) {
+        const box = old.get(item);
+        boxes.set(item, box);
+        rows.push(box.closest("tr"));
+        continue;
+      }
       const row = node("tr");
       row.dataset.blocked = String(!item.selectable);
       const box = node("input");
@@ -510,9 +531,9 @@ window.createWetLabHandoff = () => {
         inputs: item.available_inputs, refolds: item.artifacts, components: item.components.map(component => ({
           chain: component.chain, sequence: component.sequence_file, chemistry: component.chemistry_file,
         })) }));
-      fragment.append(row);
+      rows.push(row);
     }
-    table.replaceChildren(fragment);
+    window.gameRecords.showRows(table, rows);
     refreshControls();
   }
   async function post(path, data, current) {
@@ -604,6 +625,8 @@ window.createWetLabHandoff = () => {
   window.addEventListener("game-pdf-runs", runsChanged);
   window.addEventListener("game-saved-archive", runsChanged);
   window.addEventListener("game-language-change", () => {
+    // Detached summary rows missed this translation pass.
+    summaries = new WeakMap();
     for (const field of fields.querySelectorAll("[data-workbook-caption]")) {
       field.textContent = workbookCaption(field.dataset.workbookCaption);
     }

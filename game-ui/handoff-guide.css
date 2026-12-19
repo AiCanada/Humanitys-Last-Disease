@@ -141,6 +141,9 @@ dt { font-weight: 600; }
 #assignment dt, .required { color: var(--teal); }
 .required { font-weight: 600; font-size: .9rem; }
 #response { margin: 1rem 0; padding: .4rem 1rem 1rem; background: var(--mint); }
+#check-status:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .35rem .8rem; }
+#check-status dt { font-weight: 650; }
+#check-status dd { margin: 0; overflow-wrap: anywhere; }
 #response-result, .extras { display: block; margin-top: .9rem; }
 #response-errors { max-height: 24rem; overflow: auto; padding-left: 1.2rem; }
 #response-errors li { margin-top: .5rem; }

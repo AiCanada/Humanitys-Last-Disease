@@ -226,6 +226,7 @@
   function observe(page) {
     const root = page.documentElement;
     const changes = new MutationObserver(records => {
+      const roots = new Set();
       for (const {target, type, attributeName, addedNodes} of records) {
         if (!target.isConnected) continue;
         // Ignore our own translated writes, but still process intervening edits and moves.
@@ -233,10 +234,16 @@
           if (attributeSources.get(target)?.get(attributeName)?.display === target.getAttribute(attributeName)) continue;
           if (!target.closest(ignore)) updateAttribute(target, attributeName);
         } else if (type === "characterData") {
-          if (textSources.get(target)?.display !== target.data) updateTree(target);
+          if (textSources.get(target)?.display !== target.data) roots.add(target);
         } else if (!target.matches("[translate=no]")) {
-          for (const node of addedNodes) if (node.isConnected) updateTree(node);
+          for (const node of addedNodes) if (node.isConnected) roots.add(node);
         }
+      }
+      // Moving a panel and populating it can report both the panel and all of its rows.
+      for (const node of roots) {
+        let parent = node.parentNode;
+        while (parent && !roots.has(parent)) parent = parent.parentNode;
+        if (!parent) updateTree(node);
       }
     });
     function render() {

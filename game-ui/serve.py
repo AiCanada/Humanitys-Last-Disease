@@ -14,6 +14,8 @@ import re
 import secrets
 import shutil
 import tempfile
+from collections import OrderedDict
+from concurrent.futures import Future
 from contextlib import suppress
 from functools import lru_cache
 from http import HTTPStatus
@@ -25,7 +27,6 @@ from urllib.parse import parse_qs
 import yaml
 import zstandard
 
-from rfproteina.disease.generation_report_controls import BENCHMARK_FIELDS, ReportForm
 from rfproteina.disease.generation_report_locale import REPORT_LANGUAGES
 from rfproteina.disease.home_start import (
     checkpoint_choices,
@@ -262,6 +263,50 @@ def _generation_model() -> dict[str, str]:
     }
 
 
+class DisplayCache:
+    """Per-launcher, byte-bounded LRU for derived viewer responses. Always reread the source first."""
+
+    def __init__(self, limit: int = 224 * 1024 * 1024):
+        self.limit = limit
+        self.size = 0
+        self.lock = Lock()
+        self.entries: OrderedDict[bytes, bytes] = OrderedDict()
+        self.pending: dict[bytes, Future[bytes]] = {}
+
+    def response(self, raw: bytes) -> bytes:
+        with self.lock:
+            if raw in self.entries:
+                self.entries.move_to_end(raw)
+                return self.entries[raw]
+            pending = self.pending.get(raw)
+            if pending is None:
+                pending = self.pending[raw] = Future()
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            return pending.result()
+        try:
+            text = raw.decode("utf-8")
+            data = json.dumps({"cif": text, **secondary_structure_view(text)}, separators=(",", ":")).encode()
+            size = len(raw) + len(data)
+            if size <= self.limit:
+                with self.lock:
+                    while self.size + size > self.limit:
+                        key, old = self.entries.popitem(last=False)
+                        self.size -= len(key) + len(old)
+                    self.entries[raw] = data
+                    self.size += size
+            pending.set_result(data)
+            return data
+        except BaseException as error:
+            pending.set_exception(error)
+            raise
+        finally:
+            with self.lock:
+                del self.pending[raw]
+
+
 class GameServer(ThreadingHTTPServer):
     def __init__(self, port: int, modified_ckpt: Path | None = None):
         super().__init__((HOST, port), Handler)
@@ -270,6 +315,9 @@ class GameServer(ThreadingHTTPServer):
         self.origin = f"http://{self.host}"
         self.settings_lock = Lock()
         self.library = LibraryIndex()
+        self.displays = DisplayCache()
+        self.catalog_lock = Lock()
+        self.catalog_response: tuple[dict, bytes] | None = None
         self.pdf_lock = Lock()
         self.ai_lock = Lock()
         self.revision_secret = secrets.token_bytes(32)
@@ -278,6 +326,15 @@ class GameServer(ThreadingHTTPServer):
         # instance. Long uploads and waiting for panel responses stay outside.
         self.workflow_lock = Lock()
         self.workflow: DiseaseWorkflow | AttachedWorkflow = DiseaseWorkflow()
+
+    def library_response(self) -> bytes:
+        catalog = self.library.refresh(REPOSITORY).catalog
+        with self.catalog_lock:
+            if self.catalog_response and self.catalog_response[0] is catalog:
+                return self.catalog_response[1]
+            body = json.dumps(catalog, separators=(",", ":")).encode()
+            self.catalog_response = (catalog, body) if len(body) <= 16 * 1024 * 1024 else None
+            return body
 
     def revision(self, provider: str, slots: tuple[KeySlot, ...]) -> str:
         state = json.dumps([provider, [(slot.model, slot.secret) for slot in slots]]).encode()
@@ -445,6 +502,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/settings":
                 self._settings()
             elif path == "/api/generation-report":
+                from rfproteina.disease.generation_report_controls import ReportForm
+
                 report = ReportForm.initial()
                 self._json({"enabled": report.enabled, "rows": report.row_dicts()})
             elif path == "/api/ai/providers":
@@ -452,7 +511,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/ai/presets":
                 self._json({"presets": [_public_preset(item) for item in _prepared_messages()]})
             elif path == "/api/library":
-                self._json(self.server.library.refresh(REPOSITORY).catalog)
+                self._send(self.server.library_response(), _JSON)
             elif path.startswith("/api/structure/"):
                 self._structure(path.removeprefix("/api/structure/"))
             elif path.startswith("/api/view/"):
@@ -661,6 +720,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _validate_generation_report(self, data: dict) -> None:
         """Check the workflow's editable comparisons without saving or rendering a report."""
+        from rfproteina.disease.generation_report_controls import BENCHMARK_FIELDS, ReportForm
+
         rows = data.get("rows")
         if data.keys() != {"rows"} or not isinstance(rows, list):
             raise RequestError(HTTPStatus.BAD_REQUEST, "Supply a list of report benchmarks.")
@@ -736,10 +797,13 @@ class Handler(BaseHTTPRequestHandler):
             revision, candidates = data.get("archive_revision"), data.get("candidates")
             if (
                 not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
-                or not isinstance(candidates, list) or not candidates or not all(isinstance(item, str) for item in candidates)
+                or not isinstance(candidates, list) or not candidates
+                or not all(isinstance(item, str) for item in candidates)
                 or len(set(candidates)) != len(candidates)
                 or ("brief" in data and not isinstance(data["brief"], dict))
-                or data.keys() - {"runs", "candidates", "archive_revision", "title", "review", "benchmarks", "language", "brief"}
+                or data.keys() - {
+                    "runs", "candidates", "archive_revision", "title", "review", "benchmarks", "language", "brief"
+                }
             ):
                 raise RequestError(HTTPStatus.BAD_REQUEST, "Choose one or more available handoff candidates.")
         try:
@@ -756,8 +820,10 @@ class Handler(BaseHTTPRequestHandler):
             with tempfile.TemporaryDirectory(prefix="wet-lab-handoff-") as temporary:
                 output = Path(temporary) / "Wet-Lab-Handoff.zip"
                 with self.server.pdf_lock:
-                    note = handoff.create_package(reviewed, candidates, output, title=title, review_layout=review_layout,
-                                                 benchmarks=benchmarks, language=language, brief=data.get("brief"))
+                    note = handoff.create_package(
+                        reviewed, candidates, output, title=title, review_layout=review_layout,
+                        benchmarks=benchmarks, language=language, brief=data.get("brief"),
+                    )
                 self._send_file(output, "application/zip", note=note)
         except handoff.ArchiveChangedError as error:
             raise RequestError(HTTPStatus.CONFLICT, str(error)) from None
@@ -769,7 +835,9 @@ class Handler(BaseHTTPRequestHandler):
                     reviewed.unchanged()
                 except handoff.ArchiveChangedError as changed:
                     raise RequestError(HTTPStatus.CONFLICT, str(changed)) from None
-            raise RequestError(HTTPStatus.UNPROCESSABLE_ENTITY, "The wet lab handoff could not be prepared from the selected runs.") from error
+            raise RequestError(
+                HTTPStatus.UNPROCESSABLE_ENTITY, "The wet lab handoff could not be prepared from the selected runs."
+            ) from error
 
     def _plan(self) -> None:
         from urllib.parse import parse_qs
@@ -856,8 +924,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             raw = structure.coordinates()
             if display:
-                text = raw.decode("utf-8")
-                self._json({"cif": text, **secondary_structure_view(text)})
+                self._send(self.server.displays.response(raw), _JSON)
             else:
                 self._send(raw, "text/plain; charset=utf-8")
         except (EOFError, zstandard.ZstdError) as error:
@@ -929,7 +996,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Disposition", disposition)
             etag = upstream_reply.getheader("ETag")
             if viewer_asset and etag and (
-                upstream_reply.status == 304 or (upstream_reply.status == 200 and reply_type.startswith("application/javascript"))
+                upstream_reply.status == 304
+                or (upstream_reply.status == 200 and reply_type.startswith("application/javascript"))
             ):
                 self.send_header("Cache-Control", "private, no-cache")
                 self.send_header("ETag", etag)

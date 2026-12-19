@@ -8,15 +8,19 @@ import json
 import os
 import secrets
 import stat
-from collections.abc import Iterator
-from concurrent.futures import Future
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
 from heapq import nsmallest
+from itertools import islice
 from pathlib import Path
 from threading import Lock
+from time import perf_counter
+from typing import TypeVar
 
 import zstandard
 
@@ -27,7 +31,37 @@ from rfproteina.utils.metrics_files import file_version
 STRUCTURE_LIMIT = 12 * 1024 * 1024
 ARCHIVE_LIMIT = 160
 RECORD_LIMIT = 16 * 1024
+_Input = TypeVar("_Input")
+_Result = TypeVar("_Result")
 SUFFIXES = (".cif", ".mmcif", ".pdb", ".cif.gz", ".mmcif.gz", ".pdb.gz", ".cif.zst", ".mmcif.zst", ".pdb.zst")
+
+
+def ordered_reads(
+    read: Callable[[_Input], _Result], items: Iterable[_Input], *, large_files: bool = False
+) -> Iterator[_Result]:
+    """Overlap slow independent reads. Keep fast local scans serial and bound work ahead of the caller."""
+    source = iter(items)
+    # Enumerating the first entry can itself sort thousands of directory
+    # names. Only measure the reads that workers can actually overlap.
+    if not large_files:
+        initial = list(islice(source, 8))
+        if len(initial) < 8:
+            yield from map(read, initial)
+            return
+        start = perf_counter()
+        sample = list(map(read, initial))
+        elapsed = perf_counter() - start
+        yield from sample
+        if elapsed < 0.002:
+            yield from map(read, source)
+            return
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="archive") as pool:
+        pending = deque(pool.submit(read, item) for item in islice(source, 8))
+        for item in source:
+            yield pending.popleft().result()
+            pending.append(pool.submit(read, item))
+        for result in pending:
+            yield result.result()
 
 
 def _identifier(root: Path, path: Path) -> str:
@@ -128,7 +162,27 @@ def _subfolders(directory: Path) -> Iterator[Path]:
 
 
 def _coordinate_files(run: Path) -> Iterator[Path]:
-    for folder in (run / "inference_samples", run / "evaluation_samples", run):
+    # Inspect the root once. Most sparse archives have neither sample directory.
+    if not _directory(run):
+        return
+    try:
+        with os.scandir(run) as entries:
+            children = set()
+
+            def coordinates() -> Iterator[str]:
+                for entry in entries:
+                    if entry.name.casefold() in ("inference_samples", "evaluation_samples"):
+                        children.add(entry.name.casefold())
+                    if entry.name.lower().endswith(SUFFIXES) and entry.is_file(follow_symlinks=False):
+                        yield entry.name
+
+            root_files = nsmallest(ARCHIVE_LIMIT + 1, coordinates(), key=str.casefold)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    for name in ("inference_samples", "evaluation_samples"):
+        if name not in children:
+            continue
+        folder = run / name
         if not _directory(folder):
             continue
         try:
@@ -141,6 +195,8 @@ def _coordinate_files(run: Path) -> Iterator[Path]:
             continue
         for name in selected:
             yield folder / name
+    for name in root_files:
+        yield run / name
 
 
 def _parse_metadata(raw: bytes) -> tuple[str, str]:
@@ -280,32 +336,40 @@ def _scan_library(repository: Path, archive: Path, previous: LibrarySnapshot | N
 
     folders = _subfolders(archive) if _directory(archive.parent) else ()
     last_runs = previous.runs if previous is not None else {}
-    for disease in folders:
-        disease_name = disease.name
-        targets = []
-        for target in _subfolders(disease):
-            target_name = target.name
-            targets.append(target_name)
-            prefix = f"{disease_name}/{target_name}/"
-            for run in _subfolders(target):
-                # A folder listed earlier can have been removed or replaced
-                # by a link before its metadata is reached.
-                if not _directory(run):
-                    continue
-                run_id = _relative_identifier(prefix + run.name)
-                saved = _saved_run(run, run_id, disease_name, target_name, last_runs.get(run_id))
-                run_index[run_id] = saved
-                runs.append(saved.item)
-                if truncated:
-                    continue
-                for path in _coordinate_files(run):
-                    if count >= ARCHIVE_LIMIT:
-                        truncated = True
-                        break
-                    item = Structure(archive, path, disease_name, target_name, run_id)
-                    structures[item.identifier] = item
-                    count += 1
-        diseases.append({"name": disease_name, "targets": targets})
+
+    def folders_to_scan() -> Iterator[tuple[Path, str, str]]:
+        for disease in folders:
+            targets = []
+            for target in _subfolders(disease):
+                targets.append(target.name)
+                for run in _subfolders(target):
+                    yield run, disease.name, target.name
+            diseases.append({"name": disease.name, "targets": targets})
+
+    def read_folder(entry: tuple[Path, str, str]) -> tuple[SavedRun, tuple[Path, ...]] | None:
+        run, disease, target = entry
+        # Recheck after enumeration, including for queued reads.
+        if not _directory(run):
+            return None
+        run_id = _relative_identifier(f"{disease}/{target}/{run.name}")
+        saved = _saved_run(run, run_id, disease, target, last_runs.get(run_id))
+        paths = () if truncated else tuple(islice(_coordinate_files(run), ARCHIVE_LIMIT + 1))
+        return saved, paths
+
+    for result in ordered_reads(read_folder, folders_to_scan()):
+        if result is None:
+            continue
+        saved, paths = result
+        run_id = saved.item["id"]
+        run_index[run_id] = saved
+        runs.append(saved.item)
+        for path in paths:
+            if count >= ARCHIVE_LIMIT:
+                truncated = True
+                break
+            item = Structure(archive, path, saved.item["disease"], saved.item["target"], run_id)
+            structures[item.identifier] = item
+            count += 1
     catalog = {
         "diseases": diseases,
         "runs": runs,

@@ -17,6 +17,7 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
   const input = (row, key) => row.querySelector('[name="benchmark_' + key + '"]');
   let section = null;
   let defaults = null;
+  let defaultRequest;
   let ready = false;
   let edited = false;
   let loading = 0;
@@ -101,6 +102,18 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
     feedback("generation-report-status", "");
   }
 
+  function loadDefaults() {
+    return defaultRequest ??= request(endpoint).catch(error => {
+      defaultRequest = undefined;
+      throw error;
+    });
+  }
+
+  function preload() {
+    // Cache just the launcher's defaults. Never populate or reset a working form here.
+    if (!ready && !locked) void loadDefaults().catch(() => {});
+  }
+
   async function activate(jump) {
     if (ready || loading || locked) return;
     const current = ++revision;
@@ -108,7 +121,7 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
     retry.hidden = true;
     feedback("generation-report-status", "Loading comparison benchmarks…");
     try {
-      const response = await request(endpoint);
+      const response = await loadDefaults();
       if (current !== revision) return;
       defaults = response;
       populate(defaults);
@@ -292,5 +305,5 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
     section.querySelector("[data-open-pdf]").onclick = () => shortcut.click();
   }
 
-  return { activate, connect, resetDraft };
+  return { activate, connect, resetDraft, preload };
 };

@@ -1,4 +1,6 @@
 // Embedded in Start-Here.html. Keep every link and record usable without JavaScript.
+// The optional workbook checker subscribes inside the same offline script.
+let onFolderCheck;
 (() => {
   'use strict';
   const byId = id => document.getElementById(id);
@@ -139,6 +141,7 @@
   const changed = t('Contents differ', 'Contenu différent');
 
   function show(state, message) {
+    if (state !== 'busy' || result.dataset.state !== 'busy') onFolderCheck?.(state);
     result.dataset.state = state;
     result.textContent = message;
   }
@@ -220,16 +223,26 @@
     await checkIndex(entries.get(manifest), entries.get(guide));
     entries.delete(manifest);
     entries.delete(guide);
-    for (const [i, item] of expected.entries()) {
-      show('busy', t('Checking files', 'Vérification des fichiers') + ' · ' + (i + 1) + ' / ' + expected.length);
-      try {
-        const error = await verifyFile(entries.get(item.path), item);
-        if (error) problem(item.path, error);
-      } catch {
-        problem(item.path, unreadable);
+    // At most four blocks in flight, with errors always shown in inventory order.
+    let next = 0, done = 0;
+    const errors = new Array(expected.length);
+    async function worker() {
+      while (next < expected.length) {
+        const index = next++;
+        const {path} = expected[index];
+        try {
+          errors[index] = await verifyFile(entries.get(path), expected[index]);
+        } catch {
+          errors[index] = unreadable;
+        }
+        entries.delete(path);
+        if (++done % 16 === 0 || done === expected.length) {
+          show('busy', t('Checking files', 'Vérification des fichiers') + ' · ' + done + ' / ' + expected.length);
+        }
       }
-      entries.delete(item.path);
     }
+    await Promise.all(Array.from({length: Math.min(4, expected.length)}, worker));
+    errors.forEach((error, i) => { if (error) problem(expected[i].path, error); });
     const extra = entries.size ? t(' Additional files left unchecked · ', ' Fichiers supplémentaires non vérifiés · ') + entries.size + '.' : '';
     if (problems.childElementCount) {
       show('error', t('Check failed. Extract the ZIP again into an empty folder.',
@@ -245,7 +258,7 @@
   folder.addEventListener('change', async () => {
     const files = Array.from(folder.files);
     folder.value = '';
-    if (!files.length) return;
+    if (!files.length || folder.disabled) return;
     folder.disabled = true;
     if (problems.childElementCount) draft.value = general + '\n\n' + revision;
     problems.replaceChildren();

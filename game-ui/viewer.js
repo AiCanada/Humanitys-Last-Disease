@@ -214,6 +214,7 @@
   let updatingFit = false;
   let cage;
   let spinning = !motion.matches;
+  let rotationFrame;
   let payload = null;
   let ribbons;
   let frameIds = [];
@@ -317,7 +318,25 @@
       : picking.checked ? "Select an atom to toggle its highlight"
         : coarsePointer.matches ? "Drag to rotate · Pinch to zoom" : "Drag to rotate · Scroll to zoom · Arrow keys to rotate";
     displayStatus.textContent = live ? "" : "3D controls require WebGL. Showing the static cage.";
-    viewer?.spin(live && spinning && !document.hidden ? [0.17, 1, 0.09] : false, Number(speed.value));
+    if (rotationFrame !== undefined) cancelAnimationFrame(rotationFrame);
+    rotationFrame = undefined;
+    if (live && spinning && !document.hidden) startRotation();
+  }
+
+  // The viewer's spin speed is degrees per 25 ms. Combine steps that
+  // fall between paints into one draw, keeping the same rate and axis.
+  function startRotation() {
+    const axis = {x: 0.17, y: 1, z: 0.09};
+    const degrees = Number(speed.value);
+    let last = performance.now();
+    function turn(now) {
+      rotationFrame = requestAnimationFrame(turn);
+      const steps = Math.floor((now - last) / 25);
+      if (steps < 1) return;
+      last += steps * 25;
+      viewer.rotate(degrees * steps, axis);
+    }
+    rotationFrame = requestAnimationFrame(turn);
   }
 
   function setRotation(value) {
@@ -1033,8 +1052,17 @@
       gl.getExtension("WEBGL_lose_context")?.loseContext();
       cage = await reply.json();
       viewer = window.$3Dmol.createViewer(host, { backgroundAlpha: 0, antialias: true, disableFog: true });
+      let size = "", resizeFrame;
+      const resize = () => {
+        resizeFrame = undefined;
+        const { clientWidth, clientHeight } = host;
+        const next = [clientWidth, clientHeight, devicePixelRatio].join("/");
+        if (clientWidth && clientHeight && size !== next) viewer.resize();
+        size = next;
+      };
       new ResizeObserver(() => {
-        if (host.clientWidth && host.clientHeight) viewer.resize();
+        if (!size || movie.recording) resize();
+        else resizeFrame ??= requestAnimationFrame(resize);
       }).observe(host);
       viewer.setViewChangeCallback(view => {
         if (updatingFit) return;
@@ -1063,8 +1091,9 @@
 
   const ready = initialize();
 
-  async function load(text, format, name) {
+  async function load(text, format, name, current = () => true) {
     if (!await ready) throw new Error("The interactive viewer is unavailable.");
+    if (!current()) return;
     let model;
     try {
       const data = typeof text === "string" ? null : text;
@@ -1078,8 +1107,9 @@
 
   // The two frames are independent views. Preserve every supplied coordinate
   // and bond and never create a path, alignment or intermediate structure.
-  async function loadPair(start, end) {
+  async function loadPair(start, end, current = () => true) {
     if (!await ready) throw new Error("The interactive viewer is unavailable.");
+    if (!current()) return;
     let first, last;
     try {
       first = viewer.addModelsAsFrames(start.text, start.format);
@@ -1103,8 +1133,8 @@
     }
   }
 
-  async function showCage() {
-    if (!await ready) return;
+  async function showCage(current = () => true) {
+    if (!await ready || !current()) return;
     const model = viewer.addModel();
     model.addAtoms(cage);
     showModel(model, "Synthetic atomic cage");

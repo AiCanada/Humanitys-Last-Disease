@@ -58,6 +58,7 @@ if __package__:
     from .handoff_request import InvalidBriefError as InvalidBriefError
     from .handoff_submission import submission_note
     from .handoff_summary import GUIDE_NAME, NOTE_NAME, SUMMARY_NAME, modality_label, recorded_status, render_summary
+    from .library import ordered_reads
     from .report_export import _check_run, render_saved_pdf
 else:
     from handoff_guide import BLOCK_SIZE, render_guide
@@ -65,6 +66,7 @@ else:
     from handoff_request import InvalidBriefError as InvalidBriefError
     from handoff_submission import submission_note
     from handoff_summary import GUIDE_NAME, NOTE_NAME, SUMMARY_NAME, modality_label, recorded_status, render_summary
+    from library import ordered_reads
     from report_export import _check_run, render_saved_pdf
 
 
@@ -132,17 +134,26 @@ def _digest(data: bytes | memoryview) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _clean(value: object) -> object:
+def _clean(value: object, memo: dict[str, str] | None = None) -> object:
     """Keep recorded numbers and scientific names while scrubbing private text."""
+    # A preview repeats thousands of keys, labels and statuses. Never reuse
+    # redaction results between documents, or retain arbitrary large text.
+    if memo is None:
+        memo = {}
     if isinstance(value, dict):
         return {
-            scrub_for_upload(str(key)): "[redacted]" if _PRIVATE_KEY.search(str(key)) else _clean(item)
+            _clean(str(key), memo): "[redacted]" if _PRIVATE_KEY.search(str(key)) else _clean(item, memo)
             for key, item in value.items()
         }
     if isinstance(value, list | tuple):
-        return [_clean(item) for item in value]
+        return [_clean(item, memo) for item in value]
     if isinstance(value, str):
-        return scrub_for_upload(value)
+        if value in memo:
+            return memo[value]
+        cleaned = scrub_for_upload(value)
+        if len(value) <= 256 and len(memo) < 4096:
+            memo[value] = cleaned
+        return cleaned
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     return value
@@ -201,7 +212,6 @@ class FileState:
 
 def _snapshot(folder: Path) -> dict[Path, FileState]:
     """Hash every saved file, including evidence outside the viewer's index."""
-    files = {}
     try:
         if folder.resolve(strict=True) != folder or not folder.is_dir():
             raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
@@ -211,24 +221,32 @@ def _snapshot(folder: Path) -> dict[Path, FileState]:
     def changed(error: OSError) -> None:
         raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.") from error
 
-    for parent, dirs, names in folder.walk(on_error=changed):
-        for name in [*dirs, *names]:
-            path = parent / name
-            try:
-                before = path.lstat()
-                if path.is_junction() or path.resolve(strict=True) != path:
-                    raise InvalidSelectionError("An archived run contains a link or a special file.")
-                if stat.S_ISDIR(before.st_mode):
-                    continue
-                if not stat.S_ISREG(before.st_mode):
-                    raise InvalidSelectionError("An archived run contains a link or a special file.")
-                digest = file_sha256(path)
-                if file_version(before) != file_version(path.stat()):
+    def read(path: Path) -> tuple[Path, FileState] | None:
+        try:
+            before = path.lstat()
+            if path.is_junction() or path.resolve(strict=True) != path:
+                raise InvalidSelectionError("An archived run contains a link or a special file.")
+            if stat.S_ISDIR(before.st_mode):
+                return None
+            if not stat.S_ISREG(before.st_mode):
+                raise InvalidSelectionError("An archived run contains a link or a special file.")
+            digest = file_sha256(path)
+            if file_version(before) != file_version(path.stat()):
+                raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
+            return path, FileState(digest, before.st_size, file_version(before))
+        except OSError as exc:
+            raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.") from exc
+
+    def paths() -> Iterator[Path]:
+        for parent, dirs, names in folder.walk(on_error=changed):
+            # Refuse junctions before allowing walk() to descend.
+            for name in dirs:
+                if read(parent / name) is not None:
                     raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
-                files[path] = FileState(digest, before.st_size, file_version(before))
-            except OSError as exc:
-                raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.") from exc
-    return files
+            for name in names:
+                yield parent / name
+
+    return dict(result for result in ordered_reads(read, paths()) if result is not None)
 
 
 def _revision(runs: list[tuple[str, Path, dict[Path, FileState]]]) -> str:
@@ -810,9 +828,8 @@ def _component_row(run: ReviewedRun, candidate: Candidate, item: Component) -> d
     }
 
 
-def _candidate_row(run: ReviewedRun, candidate: Candidate) -> dict:
+def _candidate_row(run: ReviewedRun, candidate: Candidate, own: Sequence[Observation]) -> dict:
     prefix = f"runs/{run.id}/candidates/{candidate.id}"
-    own = [reading for reading in run.observations if reading.example == candidate.example]
     input_file = ""
     if run.conditioning_input:
         name = _source_name(run.folder, run.conditioning_input, _structure_suffix(run.conditioning_input))
@@ -935,6 +952,10 @@ def preview(review: Review) -> dict:
     run_files = {}
     for run in review.runs:
         run_files[run.id] = _run_files(run)
+        available_inputs = [p.relative_to(run.folder).as_posix() for p in run.readable_inputs]
+        readings = defaultdict(list)
+        for item in run.observations:
+            readings[item.example or ""].append(item)
         run_evidence[run.id] = [
             {
                 "method": item.method,
@@ -944,11 +965,11 @@ def preview(review: Review) -> dict:
                 "verification": "recorded_run_scope",
                 "context": item.context,
             }
-            for item in run.observations
-            if not item.example
+            for item in readings.get("", ())
         ]
         for candidate in run.candidates:
-            row = _candidate_row(run, candidate)
+            own = readings.get(candidate.example, ())
+            row = _candidate_row(run, candidate, own)
             files = _candidate_files(run, candidate)
             row.update(
                 components=[_component_row(run, candidate, item) for item in candidate.identity.components],
@@ -966,13 +987,12 @@ def preview(review: Review) -> dict:
                         else "recorded_unverified",
                         "context": reading.context,
                     }
-                    for reading in run.observations
-                    if reading.example == candidate.example
+                    for reading in own
                 ],
                 artifacts=files["artifacts"],
                 available_files=files["available"],
                 missing_files=files["missing"],
-                available_inputs=[p.relative_to(run.folder).as_posix() for p in run.readable_inputs],
+                available_inputs=available_inputs,
                 gaps=candidate.gaps,
             )
             candidates.append(row)
@@ -1686,13 +1706,20 @@ def _validate_zip(path: Path, artifacts: list[dict]) -> None:
             or set(names) != expected.keys()
         ):
             raise ValueError("The wet lab handoff archive could not be verified.")
-        for name, (checksum, size) in expected.items():
+
+        def verify(name: str) -> None:
+            checksum, size = expected[name]
             # Reading to EOF also checks the ZIP CRC, including for streamed binary members.
             if archive.getinfo(name).file_size != size:
                 raise ValueError("The wet lab handoff archive could not be verified.")
             with archive.open(name) as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != checksum or stream.tell() != size:
                     raise ValueError("The wet lab handoff archive could not be verified.")
+
+        # The first members can all be small even when large binaries follow.
+        large = sum(size >= BLOCK_SIZE for _, size in expected.values()) > 1
+        for _ in ordered_reads(verify, expected, large_files=large):
+            pass
 
 
 def create_package(
@@ -1735,9 +1762,11 @@ def create_package(
             shortlist = [item for item in run.candidates if item.id in selected]
             _export_run_files(package, run, shortlist)
             by_example = {item.example: item for item in shortlist}
+            readings = defaultdict(list)
             for reading in run.observations:
                 if reading.example and reading.example not in by_example:
                     continue
+                readings[reading.example].append(reading)
                 methods[reading.method].extend(_observation_rows(run, reading, by_example.get(reading.example)))
             experiments.extend(_experiment_rows(run, shortlist))
             bench = experimental(run.folder, "", {item.example for item in run.candidates}, snapshot=run.bench)
@@ -1747,7 +1776,7 @@ def create_package(
                 )
             for candidate in shortlist:
                 components.extend(_export_candidate(package, run, candidate))
-                candidates.append(_candidate_row(run, candidate))
+                candidates.append(_candidate_row(run, candidate, readings.get(candidate.example, ())))
                 statuses.append(
                     _status(run, candidate, "molecular_identity", candidate.identity_status, candidate.identity.blocker)
                 )

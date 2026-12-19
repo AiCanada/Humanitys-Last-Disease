@@ -9,6 +9,7 @@ import io
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -185,6 +186,33 @@ class HandoffTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+
+    def test_preview_indexes_each_run_once_and_preserves_repeated_records_in_order(self) -> None:
+        class ReadOnce(list):
+            reads = 0
+
+            def __iter__(self):
+                self.reads += 1
+                return super().__iter__()
+
+        for name in ("first", "second"):
+            archive_run(self.root, source_run(self.root, name), name)
+        review = handoff.review_runs(folders(self.root))
+        for run in review.runs:
+            original = run.candidates[0]
+            run.candidates = [replace(original, id=str(i), example=str(i)) for i in range(75)]
+            run.observations = ReadOnce(
+                handoff.Observation("demo", "example.csv", "", key, {"record": n, "run": run.id})
+                for key in ["", "0", "9", "74"] for n in [3, 1, 3]
+            )
+        preview = handoff.preview(review)
+        for run in review.runs:
+            self.assertEqual(run.observations.reads, 1)
+            self.assertEqual(len(preview["run_evidence"][run.id]), 3)
+        for row in preview["candidates"]:
+            expected = [3, 1, 3] if row["example_id"] in {"0", "9", "74"} else []
+            self.assertEqual([entry["record"]["record"] for entry in row["evidence"]], expected)
+            self.assertTrue(all(e["record"]["run"] == row["run_id"] for e in row["evidence"]))
 
     def test_new_archive_preserves_original_receipts_and_verified_refold_votes(self) -> None:
         live = source_run(self.root, "live")

@@ -139,6 +139,9 @@ class HandoffV4Test(unittest.TestCase):
                             self.assertNotIn("Request ID", note)
                         continue
                     self.assertIn('id="response-file"', text)
+                    for identifier in ("check-package", "check-identity", "check-fields", "check-extras",
+                                       "response-pages", "response-prev", "response-next"):
+                        self.assertIn(f'id="{identifier}"', text)
                     self.assertIn("=Review &lt;script&gt; &amp; notes", text)
                     self.assertIn(REQUEST["task"], intro)
                     self.assertIn(REQUEST["task"], note)

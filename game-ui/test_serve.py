@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 
 from library import RECORD_LIMIT
 from pypdf import PdfReader
-from serve import AI_SYSTEM_MESSAGE, BUNDLES, STATIC, STRUCTURE_EVIDENCE_SYSTEM, GameServer
+from serve import AI_SYSTEM_MESSAGE, BUNDLES, STATIC, STRUCTURE_EVIDENCE_SYSTEM, DisplayCache, GameServer
 from workflow import WorkflowError
 
 from rfproteina.disease.generation_report_controls import ReportForm
@@ -80,6 +80,7 @@ class SettingsTest(unittest.TestCase):
 
     def test_wet_lab_handoff_local_selection_revision_and_zip_download(self) -> None:
         from zipfile import ZipFile
+
         from test_wet_lab_handoff import archive_run, source_run
 
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -92,8 +93,10 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(self.request(route + "/preview", {"runs": ["unknown"]})[0], 404)
         status, preview = self.request(route + "/preview", {"runs": ids})
         self.assertEqual(status, 200)
-        body = {"runs": ids, "candidates": [preview["candidates"][0]["candidate_id"]],
-                "archive_revision": preview["archive_revision"], "review": False, "benchmarks": False, "language": "fr-CA"}
+        body = {
+            "runs": ids, "candidates": [preview["candidates"][0]["candidate_id"]],
+            "archive_revision": preview["archive_revision"], "review": False, "benchmarks": False, "language": "fr-CA",
+        }
         self.assertEqual(self.request(route, {**body, "candidates": ["unknown"]})[0], 400)
         request = Request(self.server.origin + route, data=json.dumps(body).encode(), headers={
             "Content-Type": "application/json", "Origin": self.server.origin, "X-Game-UI": "1"})
@@ -221,7 +224,8 @@ class SettingsTest(unittest.TestCase):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=4)
         self.addCleanup(connection.close)
         original = Path.read_bytes
-        def get(tag=None):
+
+        def get(tag: str | None = None) -> tuple[int, str | None, bytes]:
             connection.request("GET", "/bundles/test.js", headers={"If-None-Match": tag} if tag else {})
             response = connection.getresponse()
             return response.status, response.getheader("ETag"), response.read()
@@ -250,7 +254,7 @@ class SettingsTest(unittest.TestCase):
         tag = '"sample-viewer"'
 
         class Panel(BaseHTTPRequestHandler):
-            def do_GET(self):
+            def do_GET(self) -> None:
                 validator = self.headers.get("If-None-Match")
                 requests.append((self.path, validator))
                 viewer = self.path == "/viewer/3dmol.js"
@@ -266,7 +270,7 @@ class SettingsTest(unittest.TestCase):
                 if not unchanged:
                     self.wfile.write(body)
 
-            def log_message(self, *_):
+            def log_message(self, *_) -> None:
                 pass
 
         panel = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Panel))
@@ -532,6 +536,43 @@ class SettingsTest(unittest.TestCase):
         with urlopen(f"{self.server.origin}/api/structure/{specimen['id']}", timeout=4) as reply:
             self.assertIn(b"_atom_site.", reply.read())
         self.assertEqual(self.request("/api/structure/unlisted")[0], 404)
+
+    def test_catalog_reuses_bytes_but_display_revalidates_even_with_unchanged_timestamps(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("serve.REPOSITORY", root))
+        folder = root / "disease_runs/generations/example/test/run"
+        folder.mkdir(parents=True)
+        source = folder / "sample.cif"
+        source.write_bytes(b"first")
+        info = source.stat()
+        body = self.server.library_response()
+        url = "/api/view/" + json.loads(body)["structures"][0]["id"]
+        with patch("serve.secondary_structure_view", side_effect=lambda text: {"display": text.upper()}) as view:
+            self.assertEqual(self.request(url), (200, {"cif": "first", "display": "FIRST"}))
+            self.assertEqual(self.request(url)[1]["display"], "FIRST")
+            view.assert_called_once()
+            source.write_bytes(b"other")
+            os.utime(source, ns=(info.st_atime_ns, info.st_mtime_ns))
+            self.assertIs(self.server.library_response(), body)
+            self.assertEqual(self.request(url)[1]["display"], "OTHER")
+            self.assertEqual(view.call_count, 2)
+            source.unlink()
+            self.assertEqual(self.request(url)[0], 404)
+            self.assertIsNot(self.server.library_response(), body)
+
+    def test_display_cache_evicts_oldest_and_retries_failed_reads(self) -> None:
+        cache = DisplayCache(limit=24)
+        with patch("serve.secondary_structure_view", side_effect=[ValueError(), {}, {}, {}, {}]) as view:
+            with self.assertRaises(ValueError):
+                cache.response(b"a")
+            cache.response(b"a")
+            cache.response(b"b")
+            cache.response(b"a")
+            cache.response(b"c")
+            self.assertEqual(list(cache.entries), [b"a", b"c"])
+            cache.response(b"x" * 30)
+            self.assertEqual(view.call_count, 5)
+            self.assertLessEqual(cache.size, cache.limit)
 
     def test_catalog_groups_same_named_runs_and_reports_omitted_structures(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

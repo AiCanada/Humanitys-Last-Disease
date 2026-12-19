@@ -31,7 +31,7 @@ function element() {
   };
 }
 
-function openGuide(lang = 'en', crypto = webcrypto, sections = []) {
+function openGuide(lang = 'en', crypto = webcrypto, sections = [], paths = [payload]) {
   const nodes = new Map();
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, element());
@@ -49,7 +49,9 @@ function openGuide(lang = 'en', crypto = webcrypto, sections = []) {
   get('fallback').hidden = false;
   get('folder').webkitdirectory = true;
   get('inventory').dataset = {guide, prefix: digest(prefix), prefixSize: String(prefix.length), block: '4'};
-  get('inventory').children = [{dataset: {path: payload, size: '10', hashes: ['abcd','efgh','ij'].map(digest).join(' ')}}];
+  get('inventory').children = paths.map(path => ({
+    dataset: {path, size: '10', hashes: ['abcd','efgh','ij'].map(digest).join(' ')},
+  }));
   const window = {crypto, File: LocalFile, location: {hash: ''}, addEventListener() {}};
   runInNewContext(script, {document, window, ...window, TextDecoder});
   async function check(entries) {
@@ -115,6 +117,26 @@ test('offline verification distinguishes known gaps, missing files, extras and a
   assert.doesNotMatch(get('draft').value, /record\.csv/);
 });
 
+test('folder checks limit concurrent reads and show failures in inventory order', async () => {
+  let running = 0, peak = 0;
+  const crypto = {subtle: {async digest(algorithm, data) {
+    peak = Math.max(peak, ++running);
+    await new Promise(resolve => setTimeout(resolve, new Uint8Array(data)[0] === 88 ? 20 : 1));
+    running--;
+    return webcrypto.subtle.digest(algorithm, data);
+  }}};
+  const paths = Array.from({length: 12}, (_, i) => 'record-' + i);
+  const {check, get} = openGuide('en', crypto, [], paths);
+  const entries = Object.fromEntries(paths.map(path => [path, files[payload]]));
+  entries[paths[0]] = 'Xbcdefghij';
+  entries[paths[2]] = 'short';
+  delete entries[paths[7]];
+  assert.equal(await check({[guide]: script, [manifest]: csv, ...entries}), 'error');
+  assert.equal(peak, 4);
+  assert.equal(running, 0);
+  assert.deepEqual(get('problems').children.map(item => item.textContent.split(' ')[0]), [paths[0], paths[2], paths[7]]);
+});
+
 test('size, first and final blocks, manifest bytes and the guide must agree', async () => {
   const {check, get} = openGuide('fr-CA');
   for (const [key, value] of [[payload,'abcdefghi'], [payload,'Abcdefghij'], [payload,'abcdefghiJ'],
@@ -143,10 +165,96 @@ test('without Web Crypto the shortlist remains searchable and manual checking re
   assert.equal(get('found').textContent, '2 / 2');
 });
 
-const response = {document: {getElementById: () => null}};
+const response = {document: {getElementById: () => null, createElement: element}};
 runInNewContext(readFileSync(new URL('./handoff-response.js', import.meta.url), 'utf8'), response);
 const checkSheet = response.checkResponseSheet;
 const english = value => value;
+
+function reviewFixture({manual = false, french = false, extras = true} = {}) {
+  const nodes = new Map();
+  function get(id) {
+    if (!extras && id === 'extras-checked') return null;
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  }
+  get('verify').hidden = manual;
+  const folder = response.responseReview(get, french ? (en, fr) => fr : english, file => file.data);
+  async function check(data = {errors: [], filled: 3, total: 3, identity: true}) {
+    get('response-file').files = [{name: 'example.xlsx', data}];
+    await get('response-file').change();
+    return get('response-result').dataset.state;
+  }
+  function confirm() {
+    get('extras-checked').checked = true;
+    get('extras-checked').change();
+    return get('response-result').dataset.state;
+  }
+  return {folder, check, get, confirm};
+}
+
+test('only successful automatic verification can complete the overall review, in either order', async () => {
+  const {folder, check, get, confirm} = reviewFixture();
+  assert.equal(await check(), 'warning');
+  assert.equal(confirm(), 'warning');
+  folder('busy');
+  folder('ok');
+  assert.match(get('response-result').textContent, /Ready for your final review/);
+  assert.equal(await check(), 'warning');
+  assert.equal(get('extras-checked').checked, false);
+  assert.equal(confirm(), 'ok');
+  for (const state of ['warning', 'error']) {
+    folder('busy');
+    assert.equal(get('extras-checked').checked, false);
+    assert.equal(get('response-name').textContent, '');
+    folder(state);
+    assert.equal(await check(), 'warning');
+    assert.equal(confirm(), 'warning');
+  }
+  const manual = reviewFixture({manual: true, french: true, extras: false});
+  assert.equal(await manual.check(), 'warning');
+  assert.match(manual.get('response-result').textContent, /vérification manuelle/);
+  const automatic = reviewFixture({french: true, extras: false});
+  automatic.folder('busy');
+  automatic.folder('ok');
+  assert.equal(await automatic.check(), 'ok');
+  assert.match(automatic.get('response-result').textContent, /dernière lecture/);
+});
+
+test('replacing the folder during an outstanding workbook read discards its result', async () => {
+  const {folder, check, get} = reviewFixture({extras: false});
+  folder('busy');
+  folder('ok');
+  let resolve;
+  const pending = check(new Promise(done => { resolve = done; }));
+  folder('busy');
+  folder('ok');
+  resolve({errors: [], filled: 1, total: 1, identity: true});
+  assert.equal(await pending, 'unchecked');
+  assert.equal(get('response-name').textContent, '');
+  assert.equal(await check(), 'ok');
+});
+
+test('large workbooks keep every error accessible and clear old pages when replaced', async () => {
+  const {folder, check, get} = reviewFixture({extras: false});
+  folder('ok');
+  const errors = Array.from({length: 15001}, (_, i) => 'error ' + i);
+  assert.equal(await check({errors, filled: 1, total: 15002, identity: false}), 'error');
+  assert.match(get('check-identity').textContent, /Check IDs/);
+  assert.equal(get('check-fields').textContent, '1 / 15002');
+  const shown = [];
+  do {
+    get('response-errors').children.forEach(item => shown.push(item.textContent));
+    assert.ok(get('response-errors').children.length <= 50);
+    if (get('response-next').disabled) break;
+    get('response-next').click();
+  } while (shown.length <= errors.length);
+  assert.deepEqual(shown, errors);
+  get('response-prev').click();
+  assert.equal(get('response-page').textContent, '14951–15000 / 15001');
+  assert.equal(await check(), 'ok');
+  assert.equal(get('response-errors').children.length, 0);
+  assert.equal(get('response-pages').hidden, true);
+});
 const cellRow = (...values) => new Map(values.map((value, i) => [String.fromCharCode(65 + i), value]));
 const columns = ['Candidate ID', 'Component ID', 'Notes'];
 const sheet = {
