@@ -139,7 +139,17 @@ class LocaleTest(unittest.TestCase):
         # Only literals from the app belong in the catalog. Do not collect
         # exception details, request data or messages returned by providers.
         messages = set()
-        for name in ("serve", "workflow", "directories", "attached", "reports", "report_export", "wet_lab_handoff"):
+        for name in (
+            "serve",
+            "workflow",
+            "directories",
+            "attached",
+            "reports",
+            "report_export",
+            "wet_lab_handoff",
+            "handoff_request",
+            "handoff_workbook",
+        ):
             source = (UI / f"{name}.py").read_text(encoding="utf-8")
             for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
@@ -157,6 +167,11 @@ class LocaleTest(unittest.TestCase):
                             messages.add(value.value)
         self.assertIn("Invalid directory request.", messages)
         self.assertFalse(messages - self.phrases.keys(), messages - self.phrases.keys())
+
+    def test_legacy_launcher_recovery_is_available_in_french(self) -> None:
+        message = "Keep this session open. Use the Game UI desktop shortcut to open this tool in the updated version."
+        self.assertIn(message, (UI / "game.js").read_text(encoding="utf-8"))
+        self.assertIn("Gardez cette session ouverte", self.phrases[message])
 
     def test_action_names_agree_with_their_accessible_and_counted_labels(self) -> None:
         for caption, detail in (

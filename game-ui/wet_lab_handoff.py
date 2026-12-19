@@ -12,8 +12,10 @@ import stat
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from datetime import date
+from itertools import groupby
 from pathlib import Path, PurePosixPath
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import gemmi
 
@@ -22,6 +24,7 @@ from rfproteina.disease.archive_redaction import CIF_SUFFIXES, FILENAME, archive
 from rfproteina.disease.binder_refold_summary import CAMPAIGN_CRITERIA, METHODS
 from rfproteina.disease.campaign_receipts import parse_campaign_json
 from rfproteina.disease.generation_report_data import RunInput, _identity, _saved_study
+from rfproteina.disease.generation_report_locale import report_language, tr
 from rfproteina.disease.handoff_evidence import (
     MetricTable,
     Observation,
@@ -50,8 +53,18 @@ from rfproteina.disease.validation_checks import SYNTHESIS_REVIEW_RECEIPT, _cand
 from rfproteina.utils.metrics_files import RECEIPT, file_sha256, file_version
 
 if __package__:
+    from .handoff_guide import BLOCK_SIZE, render_guide
+    from .handoff_request import RESPONSE_FIELDS, Brief, parse_brief
+    from .handoff_request import InvalidBriefError as InvalidBriefError
+    from .handoff_submission import submission_note
+    from .handoff_summary import GUIDE_NAME, NOTE_NAME, SUMMARY_NAME, modality_label, recorded_status, render_summary
     from .report_export import _check_run, render_saved_pdf
 else:
+    from handoff_guide import BLOCK_SIZE, render_guide
+    from handoff_request import RESPONSE_FIELDS, Brief, parse_brief
+    from handoff_request import InvalidBriefError as InvalidBriefError
+    from handoff_submission import submission_note
+    from handoff_summary import GUIDE_NAME, NOTE_NAME, SUMMARY_NAME, modality_label, recorded_status, render_summary
     from report_export import _check_run, render_saved_pdf
 
 
@@ -115,7 +128,7 @@ _ARTIFACT_COLUMNS = (
 )
 
 
-def _digest(data: bytes) -> str:
+def _digest(data: bytes | memoryview) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
@@ -304,6 +317,7 @@ class ReviewedRun:
     observations: list[Observation]
     candidates: list[Candidate] = field(default_factory=list)
     conditioning_input: Path | None = None
+    readable_inputs: list[Path] = field(default_factory=list)
     prediction_claims: dict[Path, set[Path]] = field(default_factory=dict)
     traces: dict[str, list[tuple[Path, dict]]] = field(default_factory=dict)
     bench: tuple[dict | None, str, bool] = (None, "No attachment found.", False)
@@ -562,6 +576,14 @@ def _designs(folder: Path) -> list[tuple[str, Path, tuple[Path, ...]]]:
     return result
 
 
+def _missing_predictions(candidate: Candidate) -> Iterator[str]:
+    for reading in candidate.refolds:
+        if (candidate.refold_status != "not_applicable" or reading["recorded_status"]) and not any(
+            item.method == reading["method"] and item.files for item in candidate.artifacts
+        ):
+            yield f"{reading['method']}: {reading['blocker'] or 'attributable_prediction_unavailable'}"
+
+
 def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> ReviewedRun:
     _check_run(folder)
     record = _read_json(folder / "generation.json")
@@ -608,8 +630,8 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
     spec = _spec_path(folder)
     fixed = whole_fixed_chains(spec)
     _, source = _fixed_labels(spec) if spec else ([], None)
-    readable_inputs = [path for path in inputs if _input_available(path)]
-    if source in readable_inputs:
+    run.readable_inputs = [path for path in inputs if _input_available(path)]
+    if source in run.readable_inputs:
         run.conditioning_input = source
     for name, path, copies in inventory:
         digest = files[path].sha
@@ -664,7 +686,7 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
             gaps.append(identity.blocker)
         elif not identity.verified_roles:
             gaps.append(chain_reason or "chain_assignment_unverified")
-        if not readable_inputs or len(readable_inputs) != len(inputs):
+        if not run.readable_inputs or len(run.readable_inputs) != len(inputs):
             gaps.append("conditioning_input_missing_or_unreadable")
         elif not run.conditioning_input:
             gaps.append("conditioning_input_assignment_unresolved")
@@ -701,11 +723,7 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
                 gaps.append(f"{artifact.method}: {artifact.blocker}")
             elif not {"confidence", "summary", "pae"} & artifact.files.keys():
                 gaps.append(f"{artifact.method}: confidence_file_missing")
-        for reading in refolds:
-            if (refold_status != "not_applicable" or reading["recorded_status"]) and not any(
-                a.method == reading["method"] and a.files for a in candidate.artifacts
-            ):
-                gaps.append(f"{reading['method']}: {reading['blocker'] or 'attributable_prediction_unavailable'}")
+        gaps.extend(_missing_predictions(candidate))
         for item in identity.components:
             if item.role != "designed" and item.blocker:
                 gaps.append(f"{item.chain}: {item.blocker}")
@@ -851,10 +869,72 @@ def _candidate_row(run: ReviewedRun, candidate: Candidate) -> dict:
     }
 
 
+def _run_files(run: ReviewedRun) -> dict:
+    """Keep run-wide file availability separate from each candidate's evidence gaps."""
+    available, missing = [], []
+    if run.readable_inputs:
+        available.append("conditioning_input")
+    if not run.inputs:
+        missing.append("conditioning_input_missing")
+    elif len(run.readable_inputs) != len(run.inputs):
+        missing.append("conditioning_input_unreadable")
+    readable = sum(_optional_provenance(path) is not None for path in run.provenance)
+    if readable:
+        available.append("run_provenance")
+    if not run.provenance:
+        missing.append("run_provenance_missing")
+    elif readable != len(run.provenance):
+        missing.append("provenance_file_unreadable")
+    return {"name": run.folder.name, "target": run.target, "available": available, "missing": missing}
+
+
+def _candidate_files(run: ReviewedRun, candidate: Candidate) -> dict:
+    """Only count file categories that can be included. A missing observation alone isn't a missing file."""
+    if not candidate.selectable:
+        return {"available": [], "missing": [candidate.identity.blocker or "design_unavailable"], "artifacts": []}
+    available = {"generated_design"}
+    missing = []
+    if _trace_records(run, candidate):
+        available.add("research_trace")
+    else:
+        missing.append("candidate_research_trace_missing")
+    for component in candidate.identity.designed:
+        if component.sequence:
+            available.add("designed_sequence")
+        elif component.sequence_status != "not_applicable":
+            missing.append(component.sequence_status)
+        if component.mol:
+            available.add("chemistry")
+            if not component.nominations:
+                missing.append("separate_saved_nomination_absent")
+    artifacts = []
+    for item in candidate.artifacts:
+        roles = []
+        if item.blocker:
+            missing.append(f"{item.method}: {item.blocker}")
+        else:
+            available.add("refold_prediction")
+            for role, path in item.files.items():
+                if role != "prediction":
+                    _, reason = _confidence_file(path)
+                    if reason:
+                        missing.append(f"{item.method}: {reason}")
+                        continue
+                    available.add("refold_confidence")
+                roles.append(role)
+            if not {"confidence", "summary", "pae"} & item.files.keys():
+                missing.append(f"{item.method}: confidence_file_missing")
+        artifacts.append({"method": item.method, "available": roles, "blocker": item.blocker})
+    missing.extend(_missing_predictions(candidate))
+    return {"available": sorted(available), "missing": list(dict.fromkeys(missing)), "artifacts": artifacts}
+
+
 def preview(review: Review) -> dict:
     candidates = []
     run_evidence = {}
+    run_files = {}
     for run in review.runs:
+        run_files[run.id] = _run_files(run)
         run_evidence[run.id] = [
             {
                 "method": item.method,
@@ -869,6 +949,7 @@ def preview(review: Review) -> dict:
         ]
         for candidate in run.candidates:
             row = _candidate_row(run, candidate)
+            files = _candidate_files(run, candidate)
             row.update(
                 components=[_component_row(run, candidate, item) for item in candidate.identity.components],
                 metrics=candidate.metrics,
@@ -888,19 +969,20 @@ def preview(review: Review) -> dict:
                     for reading in run.observations
                     if reading.example == candidate.example
                 ],
-                artifacts=[
-                    {"method": item.method, "available": list(item.files), "blocker": item.blocker}
-                    for item in candidate.artifacts
-                ],
-                available_inputs=[p.relative_to(run.folder).as_posix() for p in run.inputs],
+                artifacts=files["artifacts"],
+                available_files=files["available"],
+                missing_files=files["missing"],
+                available_inputs=[p.relative_to(run.folder).as_posix() for p in run.readable_inputs],
                 gaps=candidate.gaps,
             )
             candidates.append(row)
     return _clean(
         {
             "archive_revision": review.revision,
+            "response_fields": RESPONSE_FIELDS,
             "runs": [run.id for run in review.runs],
             "candidates": candidates,
+            "run_files": run_files,
             "run_evidence": run_evidence,
             "counts": {
                 "total": len(candidates),
@@ -932,6 +1014,8 @@ def _safe_member(name: str) -> bool:
     return (
         not path.is_absolute()
         and path.as_posix() == name
+        # The manifest and printable guide must be able to show the exact member name safely.
+        and scrub_for_upload(name) == name
         and not any(part in {"", ".", ".."} for part in path.parts)
         and not re.search(r'[\\:<>"|?*\x00-\x1f]', name)
         and all(
@@ -948,6 +1032,8 @@ class Package:
     def __init__(self, archive: ZipFile):
         self.archive = archive
         self.artifacts: list[dict] = []
+        self.blocks: dict[str, list[str]] = {}
+        self.table_rows: dict[tuple[str, str], dict[str, list[str]]] = {}
         self.names: set[str] = set()
 
     def _claim(self, name: str) -> None:
@@ -992,7 +1078,11 @@ class Package:
     ) -> str:
         self._claim(name)
         info = self._source(run, source)
-        self.archive.writestr(name, data)
+        # The sender can view the exact note directly from the downloaded Blob.
+        self.archive.writestr(name, data, compress_type=ZIP_STORED if name == NOTE_NAME else None)
+        if len(data) > BLOCK_SIZE:
+            view = memoryview(data)
+            self.blocks[name] = [_digest(view[i : i + BLOCK_SIZE]) for i in range(0, len(data), BLOCK_SIZE)]
         self.artifacts.append(
             {
                 "path": name,
@@ -1007,17 +1097,32 @@ class Package:
         )
         return name
 
+    def table(self, path: str, rows: list[dict], columns: Sequence[str], kind: str) -> None:
+        """Index spreadsheet rows, including quoted fields with embedded newlines."""
+        self.add(path, _csv(rows, columns), kind)
+        start = 2  # Row 1 holds the column names.
+        for key, group in groupby(rows, key=lambda row: (row["run_id"], row["candidate_id"])):
+            end = start + sum(1 for _ in group) - 1
+            ranges = self.table_rows.setdefault(key, {}).setdefault(path, [])
+            ranges.append(str(start) if start == end else f"{start}-{end}")
+            start = end + 1
+
     def copy(self, name: str, source: Path, kind: str, *, run: ReviewedRun, candidate: Candidate | None = None) -> str:
         """Stream an unchanged binary artifact rather than buffering a potentially large confidence array."""
         self._claim(name)
         info = self._source(run, source)
         digest = hashlib.sha256()
+        blocks = []
         size = 0
         with source.open("rb") as stream, self.archive.open(name, "w", force_zip64=True) as output:
-            while chunk := stream.read(1024 * 1024):
+            while chunk := stream.read(BLOCK_SIZE):
                 digest.update(chunk)
+                if run.files[source].size > BLOCK_SIZE:
+                    blocks.append(_digest(chunk))
                 size += len(chunk)
                 output.write(chunk)
+        if blocks:
+            self.blocks[name] = blocks
         if digest.hexdigest() != info.get("archived_sha256"):
             raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
         self.artifacts.append(
@@ -1090,6 +1195,22 @@ def _provenance_bytes(path: Path) -> bytes:
     return raw if cleaned == text else cleaned.encode("utf-8")
 
 
+def _optional_provenance(path: Path) -> bytes | None:
+    try:
+        return _provenance_bytes(path)
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return None
+
+
+def _confidence_file(path: Path) -> tuple[bytes | None, str]:
+    if path.suffix == ".npz":
+        return None, ""  # Streamed directly from the archive.
+    if path.suffix != ".json":
+        return None, "unsupported_confidence_format"
+    data = _optional_provenance(path)
+    return data, "" if data is not None else "confidence_unreadable"
+
+
 def _trace_records(run: ReviewedRun, candidate: Candidate) -> list[tuple[Path, dict]]:
     return [
         (path, trace)
@@ -1113,9 +1234,8 @@ def _export_run_files(package: Package, run: ReviewedRun, selected: list[Candida
             f"{root}/inputs/{_source_name(run.folder, path, suffix)}", data, "conditioning_input", run=run, source=path
         )
     for path in run.provenance:
-        try:
-            data = _provenance_bytes(path)
-        except (OSError, ValueError, TypeError, RuntimeError):
+        data = _optional_provenance(path)
+        if data is None:
             package.gap("run_provenance", "provenance_file_unreadable", run, source=path)
             continue
         package.add(f"{root}/provenance/{_source_name(run.folder, path)}", data, "run_provenance", run=run, source=path)
@@ -1239,39 +1359,20 @@ def _export_candidate(package: Package, run: ReviewedRun, candidate: Candidate) 
                     candidate=candidate,
                     source=path,
                 )
-            elif path.suffix == ".json":
-                try:
-                    confidence = _provenance_bytes(path)
-                except (OSError, ValueError, TypeError, RuntimeError):
-                    package.gap(
-                        "refold_confidence", f"{artifact.method}: confidence_unreadable", run, candidate, source=path
-                    )
-                    continue
+                continue
+            confidence, reason = _confidence_file(path)
+            if reason:
+                package.gap("refold_confidence", f"{artifact.method}: {reason}", run, candidate, source=path)
+            elif confidence is not None:
                 package.add(
                     refold + f"/{role}.json", confidence, "refold_confidence", run=run, candidate=candidate, source=path
                 )
-            elif path.suffix == ".npz":
-                package.copy(refold + f"/{role}.npz", path, "refold_confidence", run=run, candidate=candidate)
             else:
-                package.gap(
-                    "refold_confidence",
-                    f"{artifact.method}: unsupported_confidence_format",
-                    run,
-                    candidate,
-                    source=path,
-                )
+                package.copy(refold + f"/{role}.npz", path, "refold_confidence", run=run, candidate=candidate)
         if not {"confidence", "summary", "pae"} & artifact.files.keys():
             package.gap("refold_confidence", f"{artifact.method}: confidence_file_missing", run, candidate)
-    for reading in candidate.refolds:
-        if (candidate.refold_status != "not_applicable" or reading["recorded_status"]) and not any(
-            item.method == reading["method"] and item.files for item in candidate.artifacts
-        ):
-            package.gap(
-                "refold_prediction",
-                f"{reading['method']}: {reading['blocker'] or 'attributable_prediction_unavailable'}",
-                run,
-                candidate,
-            )
+    for blocker in _missing_predictions(candidate):
+        package.gap("refold_prediction", blocker, run, candidate)
     return components
 
 
@@ -1412,68 +1513,160 @@ def _experiment_rows(run: ReviewedRun, selected: list[Candidate]) -> list[dict]:
     return rows
 
 
-def _readme(review: Review, candidates: list[dict]) -> bytes:
+def _readme(review: Review, candidates: list[dict], brief: Brief | None = None) -> bytes:
+    selected_runs = len({row["run_id"] for row in candidates})
+    suggested = sum(row["suggested"] for row in candidates)
+    instructions = []
+    if brief:
+        instructions = ["## " + tr("Recipient instructions", "Consignes au destinataire"), ""]
+        # Indented literal text keeps supplied instructions out of Markdown links and images.
+        instructions.extend(f"    {label} · {value}" for label, value in brief.details())
+        if brief.reply:
+            instructions.extend(
+                [
+                    "",
+                    tr(
+                        "Complete each requested field on every applicable row. Save a copy and check it in "
+                        "Start-Here.html before returning it. Check additional items yourself.",
+                        "Remplissez les champs requis des lignes applicables. Vérifiez la copie enregistrée dans "
+                        "Start-Here.html avant le retour. Vérifiez vous-même les pièces supplémentaires.",
+                    ),
+                ]
+            )
+        instructions.append("")
     lines = [
-        "# PROJECT H.U.M.A.N. Wet Lab Handoff",
+        "# PROJECT H.U.M.A.N. " + tr("Wet Lab Handoff", "Transfert au laboratoire"),
         "",
-        f"The shortlist contains {len(candidates)} candidates from {len(review.runs)} saved runs.",
-        f"The shortlist includes {sum(row['suggested'] for row in candidates)} verified structural passers.",
-        f"Archive revision `{review.revision}`.",
+        tr(
+            f"See `{NOTE_NAME}` for the submission message and record index.",
+            f"Consultez `{NOTE_NAME}` pour le message de transfert et l'index des dossiers.",
+        ),
         "",
-        "Open `Lab-Submission.xlsx` and review the candidate identities and evidence gaps. "
-        "Complete the blue laboratory fields, "
-        "then record experimental measurements and supporting raw data in the Assay Results sheet.",
+        *instructions,
+        tr(f"Shortlisted records · {len(candidates)}", f"Dossiers présélectionnés · {len(candidates)}"),
+        tr(
+            f"Runs represented · {selected_runs} of {len(review.runs)}",
+            f"Exécutions représentées · {selected_runs} sur {len(review.runs)}",
+        ),
+        tr(f"Verified structural passers · {suggested}", f"Critère structural vérifié et satisfait · {suggested}"),
+        tr("Archive revision", "Révision de l'archive") + f" `{review.revision}`.",
         "",
-        "## Selected molecules",
+        tr(
+            f"Extract the ZIP, then open `{GUIDE_NAME}` in a browser. Choose the extracted folder to check your copy "
+            "before editing. The offline guide maps each record to its files, spreadsheet rows and workbook cells. "
+            f"Use `{SUMMARY_NAME}` for a printable shortlist, recorded gaps and a guide to the files in this ZIP.",
+            f"Extrayez le ZIP et ouvrez `{GUIDE_NAME}` dans un navigateur. Choisissez le dossier extrait pour vérifier "
+            "les fichiers avant de les modifier. Ce guide hors ligne indique les fichiers, les lignes des tableaux "
+            f"et les cellules du classeur de chaque dossier. Imprimez `{SUMMARY_NAME}` pour consulter la présélection, "
+            "les lacunes et la liste des fichiers.",
+        ),
+        "",
+        tr("Keep the original workbook.", "Conservez le classeur original.")
+        if brief and not brief.reply
+        else tr(
+            "Keep the original `Lab-Submission.xlsx` unchanged. Open a working copy outside the extracted folder. "
+            "Match the full candidate ID across sheets. Use the blue cells in Review for comments. "
+            "Ask the sender about any unknowns before returning the file.",
+            "Conservez l'original de `Lab-Submission.xlsx`. Travaillez sur une copie hors du dossier extrait. "
+            "Utilisez l'ID complet du candidat pour le repérer dans chaque feuille. Inscrivez vos commentaires "
+            "dans les cellules bleues de la feuille Review. En cas de doute, demandez des précisions à l'expéditeur "
+            "avant de retourner le classeur.",
+        ),
+        "",
+        "## " + tr("Selected molecules", "Molécules sélectionnées"),
         "",
         *[
-            f"- `{row['candidate_id']}` | {row['example_id']} | {row['target'] or 'Target unavailable'} | "
-            f"{row['modality']} | {row['identity_status']} | two-of-three {row['refold_status']}"
+            f"- `{row['candidate_id']}` | {row['example_id']} | "
+            f"{row['target'] or tr('Target unavailable', 'Cible inconnue')} | "
+            f"{modality_label(row['modality'])} | {recorded_status(row['identity_status'], identity=True)} | "
+            f"{tr('two-of-three', 'deux sur trois')} {recorded_status(row['refold_status'])}"
             for row in candidates
         ],
         "",
-        "## Files",
+        "## " + tr("Files", "Fichiers"),
         "",
-        "- `Full-Run-Generation-Report.pdf` covers every selected saved run "
-        "and includes designs outside the shortlist.",
-        "- `candidates.csv` and `molecular_components.csv` identify the selected designs and each component, "
-        "with relative file references.",
-        "- `evidence/` contains literal recorded generation and evaluation metrics, individual screening methods, "
-        "experimental records and blockers.",
-        "- `runs/` contains available conditioning inputs and run provenance, "
-        "with molecular files for the selected candidates. "
-        "Refolds retain their saved orientation.",
-        "- `artifacts.csv` lists the delivered files and the available original, archived "
-        "and exported SHA-256 digests. The original digest identifies the pre-redaction source "
-        "when a matching receipt is present, or the saved archive "
-        "bytes otherwise. Its own checksum is omitted.",
+        tr(
+            "- `Full-Run-Generation-Report.pdf` covers every selected saved run "
+            "and includes designs outside the shortlist.\n"
+            "- `candidates.csv` and `molecular_components.csv` identify the selected designs and each component, "
+            "with relative file references.\n"
+            "- `evidence/` contains literal recorded generation and evaluation metrics, individual screening methods, "
+            "experimental records and blockers.\n"
+            "- `runs/` contains available conditioning inputs and run provenance, "
+            "with molecular files for the selected candidates. "
+            "Refolds retain their saved orientation.\n"
+            "- `artifacts.csv` lists the delivered files and the available original, archived "
+            "and exported SHA-256 digests. The original digest identifies the pre-redaction source "
+            "when a matching receipt is present, or the saved archive "
+            "bytes otherwise. Compare each file with `exported_sha256` and `size` in bytes. "
+            "Rows without a path describe gaps. The manifest omits its own checksum.",
+            "- `Full-Run-Generation-Report.pdf` couvre toutes les exécutions choisies, même les conceptions hors "
+            "présélection.\n"
+            "- `candidates.csv` et `molecular_components.csv` donnent les ID des candidats et des composants ainsi que "
+            "les chemins relatifs des fichiers.\n"
+            "- `evidence/` regroupe les mesures de génération et d'évaluation, les méthodes de criblage, "
+            "les données expérimentales et les obstacles consignés.\n"
+            "- `runs/` contient les entrées de conditionnement et la provenance disponibles, ainsi que les fichiers "
+            "moléculaires des candidats choisis. Les repliements conservent leur orientation d'origine.\n"
+            "- `artifacts.csv` liste les fichiers livrés et les sommes SHA-256 disponibles. La somme originale "
+            "correspond "
+            "au fichier avant caviardage si un reçu concorde, sinon au fichier archivé. Comparez les fichiers reçus "
+            "aux champs `exported_sha256` et `size` (octets). Une ligne sans chemin indique une lacune. "
+            "Le manifeste exclut sa propre somme de contrôle.",
+        ),
         "",
-        "## Evidence interpretation",
+        "## " + tr("Evidence interpretation", "Interprétation des données"),
         "",
-        "The structural suggestion uses at least two qualifying ESMFold2, Boltz2 MSA and OpenDDE measurements. "
-        "Each qualifying method requires minimum ipSAE ≥ 0.5, ipTM ≥ 0.5 and target-aligned binder Cα RMSD < 2.2 Å, "  # noqa: RUF001
-        "with verified identity and chain roles.",
-        "Method-specific values, verdicts and corpus provenance retain their own recorded scope and scale. "
-        "Run-level records are identified as such. Legacy, missing and mismatched observations are labelled with "
-        "their evidence status. A manual selection remains a user decision.",
-        "The original molecular representation is available in the CIF where a faithful FASTA cannot be established. "
-        "An available synthesis-review receipt records attachment availability. "
-        "Experimental records preserve their original scope.",
+        tr(
+            "The structural suggestion uses at least two qualifying ESMFold2, Boltz2 MSA and OpenDDE measurements. "
+            "Each qualifying method requires minimum ipSAE ≥ 0.5, ipTM ≥ 0.5 and "
+            "target-aligned binder Cα RMSD < 2.2 Å, "  # noqa: RUF001
+            "with verified identity and chain roles.\n"
+            "Method-specific values, verdicts and corpus provenance retain their own recorded scope and scale. "
+            "Run-level records are identified as such. Legacy, missing and mismatched observations are labelled with "
+            "their evidence status. A manual selection remains a user decision.\n"
+            "The original molecular representation is available in the CIF where a faithful FASTA "
+            "cannot be established. "
+            "An available synthesis-review receipt records attachment availability. "
+            "Experimental records preserve their original scope.",
+            "Une suggestion structurale exige au moins deux méthodes conformes parmi ESMFold2, Boltz2 MSA et OpenDDE. "
+            "Chaque méthode doit satisfaire aux critères ipSAE minimal ≥ 0,5, ipTM ≥ 0,5 et RMSD des Cα du liant après "  # noqa: RUF001
+            "alignement sur la cible < 2,2 Å. L'identité et les rôles des chaînes doivent être vérifiés.\n"
+            "Chaque méthode conserve ses valeurs, son verdict, la provenance du corpus, sa portée et son échelle. "
+            "Les données globales, antérieures, absentes ou discordantes sont indiquées comme telles. "
+            "La sélection manuelle relève de l'utilisateur.\n"
+            "Si le format FASTA est insuffisant, consultez le CIF pour la représentation originale. "
+            "Un reçu d'examen de synthèse indique la disponibilité de la pièce jointe. Les données expérimentales "
+            "conservent leur portée d'origine.",
+        ),
         "",
-        "## Recorded gaps",
+        "## " + tr("Recorded gaps", "Lacunes consignées"),
         "",
     ]
     lines.extend(
-        f"- `{row['candidate_id']}` — " + (row["gaps"].replace("\n", " | ") or "No recorded gaps.")
+        f"- `{row['candidate_id']}` — "
+        + (row["gaps"].replace("\n", " | ") or tr("No recorded gaps.", "Aucune lacune."))
         for row in candidates
     )
     return (scrub_for_upload("\n".join(lines)) + "\n").encode("utf-8")
 
 
 def _validate_zip(path: Path, artifacts: list[dict]) -> None:
-    expected = {row["path"]: row["exported_sha256"] for row in artifacts if row.get("path")}
+    expected = {}
+    for row in artifacts:
+        name = row["path"]
+        if bool(name) != (row["status"] == "available") or name in expected or name == "artifacts.csv":
+            raise ValueError("The wet lab handoff archive could not be verified.")
+        if name:
+            expected[name] = (row["exported_sha256"], row["size"])
+    # The manifest cannot list itself. Verify its exact contents against the export inventory too.
+    manifest = _csv(artifacts, _ARTIFACT_COLUMNS)
+    expected["artifacts.csv"] = (_digest(manifest), len(manifest))
     required = {
         "README.md",
+        GUIDE_NAME,
+        NOTE_NAME,
+        SUMMARY_NAME,
         "Lab-Submission.xlsx",
         "Full-Run-Generation-Report.pdf",
         "candidates.csv",
@@ -1490,20 +1683,30 @@ def _validate_zip(path: Path, artifacts: list[dict]) -> None:
             len({name.casefold() for name in names}) != len(names)
             or not all(_safe_member(name) for name in names)
             or not required <= set(names)
-            or set(names) != expected.keys() | {"artifacts.csv"}
-            or archive.testzip() is not None
+            or set(names) != expected.keys()
         ):
             raise ValueError("The wet lab handoff archive could not be verified.")
-        for name, checksum in expected.items():
+        for name, (checksum, size) in expected.items():
+            # Reading to EOF also checks the ZIP CRC, including for streamed binary members.
+            if archive.getinfo(name).file_size != size:
+                raise ValueError("The wet lab handoff archive could not be verified.")
             with archive.open(name) as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != checksum or stream.tell() != size:
                     raise ValueError("The wet lab handoff archive could not be verified.")
 
 
 def create_package(
-    review: Review, ids: list[str], output: Path, *, title: str, review_layout: bool, benchmarks: bool, language: str
-) -> None:
-    """Build, validate and recheck the full run snapshot before the ZIP is returned."""
+    review: Review,
+    ids: list[str],
+    output: Path,
+    *,
+    title: str,
+    review_layout: bool,
+    benchmarks: bool,
+    language: str,
+    brief: dict | None = None,
+) -> tuple[int, int, int]:
+    """Build and check the ZIP. Return the note offset, file size and cover size in bytes."""
     if __package__:
         from .handoff_workbook import build_workbook
     else:
@@ -1512,12 +1715,13 @@ def create_package(
     choices = {item.id: (run, item) for run in review.runs for item in run.candidates}
     if not ids or len(set(ids)) != len(ids) or any(key not in choices or not choices[key][1].selectable for key in ids):
         raise InvalidSelectionError("Choose one or more available handoff candidates.")
+    instructions = parse_brief(brief, review.revision, ids)
     review.unchanged()
     selected = set(ids)
     candidates, components, statuses, experiments = [], [], [], []
     metrics = {"generation": [], "evaluation": []}
     methods = defaultdict(list)
-    with ZipFile(output, "w", compression=ZIP_DEFLATED, allowZip64=True) as archive:
+    with output.open("w+b") as stream, ZipFile(stream, "w", compression=ZIP_DEFLATED, allowZip64=True) as archive:
         package = Package(archive)
         pdf = render_saved_pdf(
             [run.folder for run in review.runs],
@@ -1644,40 +1848,109 @@ def create_package(
                     package.gap("evidence_availability", gap, run, candidate)
         candidate_rows = [_clean(row) for row in candidates]
         component_rows = [_clean(row) for row in components]
-        package.add(
+        package.table(
             "candidates.csv",
-            _csv(candidate_rows, ("candidate_id", "run_id", "original_run_id", "example_id")),
+            candidate_rows,
+            ("candidate_id", "run_id", "original_run_id", "example_id"),
             "candidate_index",
         )
-        package.add(
+        package.table(
             "molecular_components.csv",
-            _csv(component_rows, ("candidate_id", "component_id", "chain", "role")),
+            component_rows,
+            ("candidate_id", "component_id", "chain", "role"),
             "component_index",
         )
-        package.add("evidence/evidence_status.csv", _csv(statuses, _STATUS_COLUMNS), "evidence_status")
+        package.table("evidence/evidence_status.csv", statuses, _STATUS_COLUMNS, "evidence_status")
         for stage, rows in metrics.items():
-            package.add(
+            package.table(
                 f"evidence/{stage}_metrics.csv",
-                _csv(
-                    rows,
-                    ("run_id", "candidate_id", "source", "status", "blocker", "metric", "value", "unit", "threshold"),
-                ),
+                rows,
+                ("run_id", "candidate_id", "source", "status", "blocker", "metric", "value", "unit", "threshold"),
                 "recorded_metrics",
             )
-        package.add(
+        package.table(
             "evidence/experimental_records.csv",
-            _csv(experiments, ("run_id", "candidate_id", "scope", "status", "source", "field", "value")),
+            experiments,
+            ("run_id", "candidate_id", "scope", "status", "source", "field", "value"),
             "experimental_records",
         )
         for method, rows in sorted(methods.items()):
             name = f"{_safe_name(method)}-{_digest(method.encode())[:10]}.csv"
-            package.add(f"evidence/methods/{name}", _csv(rows, _OBS_COLUMNS), "method_evidence")
+            package.table(f"evidence/methods/{name}", rows, _OBS_COLUMNS, "method_evidence")
+        locations = {}
+        checks = {}
+        columns = {}
+        exported_on = date.today().isoformat()
+        run_index = [(run.id, run.folder.name, run.target, run.disease) for run in review.runs]
+        with report_language(language):
+            workbook = build_workbook(
+                candidate_rows,
+                component_rows,
+                run_count=len(review.runs),
+                revision=review.revision,
+                locations=locations,
+                brief=instructions,
+                checks=checks,
+                columns=columns,
+            )
+            readme = _readme(review, candidate_rows, instructions)
+            note, cover_length = submission_note(
+                candidate_rows,
+                package.artifacts,
+                locations,
+                checks=checks,
+                runs=run_index,
+                title=title,
+                exported_on=exported_on,
+                revision=review.revision,
+                brief=instructions,
+            )
+        package.add("Lab-Submission.xlsx", workbook, "laboratory_workbook")
+        package.add("README.md", readme, "package_guide")
+        package.add(NOTE_NAME, note, "submission_note")
+        # Use the actual seekable stream position, independent of ZIP headers and UTF-8 lengths.
+        note_start = stream.tell() - len(note)
+        stream.seek(note_start)
+        if stream.read(len(note)) != note:
+            raise ValueError("The wet lab handoff archive could not be verified.")
         package.add(
-            "Lab-Submission.xlsx",
-            build_workbook(candidate_rows, component_rows, run_count=len(review.runs), revision=review.revision),
-            "laboratory_workbook",
+            SUMMARY_NAME,
+            render_summary(
+                candidate_rows,
+                [*package.artifacts, {"path": GUIDE_NAME, "kind": "recipient_guide"}],
+                title=title,
+                studies=[run.disease for run in review.runs],
+                revision=review.revision,
+                language=language,
+                locations=locations,
+                brief=instructions,
+                exported_on=exported_on,
+            ),
+            "handoff_summary",
         )
-        package.add("README.md", _readme(review, candidate_rows), "package_guide")
+        # The guide is the last manifest row. It can check all preceding bytes without hashing itself.
+        manifest_prefix = _csv(package.artifacts, _ARTIFACT_COLUMNS)
+        package.add(
+            GUIDE_NAME,
+            render_guide(
+                candidate_rows,
+                package.artifacts,
+                locations,
+                package.blocks,
+                table_rows=package.table_rows,
+                brief=instructions,
+                checks=checks,
+                columns=columns,
+                runs=run_index,
+                title=title,
+                revision=review.revision,
+                language=language,
+                exported_on=exported_on,
+                manifest_prefix=manifest_prefix,
+            ),
+            "recipient_guide",
+        )
         archive.writestr("artifacts.csv", _csv(package.artifacts, _ARTIFACT_COLUMNS))
     _validate_zip(output, package.artifacts)
     review.unchanged()
+    return note_start, len(note), cover_length

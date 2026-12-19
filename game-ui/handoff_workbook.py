@@ -6,13 +6,26 @@ import io
 import json
 import math
 from collections.abc import Mapping, Sequence
+from itertools import groupby
 
 from openpyxl import Workbook
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-from openpyxl.styles import Alignment, Font, PatternFill, Protection
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE, Cell
+from openpyxl.comments import Comment
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.hyperlink import Hyperlink
 from openpyxl.worksheet.worksheet import Worksheet
 
+from rfproteina.disease.generation_report_locale import french, tr
+
+if __package__:
+    from .handoff_request import EDITABLE_COLUMNS, RESPONSE_FIELDS, Brief, InvalidBriefError, workbook_label
+    from .handoff_summary import recorded_status
+else:
+    from handoff_request import EDITABLE_COLUMNS, RESPONSE_FIELDS, Brief, InvalidBriefError, workbook_label
+    from handoff_summary import recorded_status
+
+CellMap = dict[str, dict[str, list[str]]]
 _HEADER = "18394B"
 _EDITABLE = "E4F2FC"
 _RECORDED = "F1F5F5"
@@ -45,7 +58,11 @@ def _literal(value: object) -> object:
         # Excel has a fixed per-cell limit. The exact machine-readable record
         # is also delivered in the corresponding evidence CSV or molecular file.
         if len(value) > 32767:
-            value = value[:32720] + "\nSee the corresponding package file for the full value."
+            notice = tr(
+                "See the corresponding package file for the full value.",
+                "Consultez le fichier correspondant dans le dossier pour lire la valeur complète.",
+            )
+            value = value[: 32767 - len(notice) - 1] + "\n" + notice
     return value
 
 
@@ -60,6 +77,11 @@ def _sheet(
     sheet = book.create_sheet(name)
     sheet.append([caption for _, caption, _ in columns])
     for cell in sheet[1]:
+        if french() and name != "Start Here":
+            # Stable English headers are also the keys used to check returned copies.
+            cell.comment = Comment(workbook_label(cell.value), "PROJECT H.U.M.A.N.")
+            cell.comment.width = 250
+            cell.comment.height = 70
         cell.fill = _fill(_HEADER)
         cell.font = Font(bold=True, color="FFFFFF", size=11)
         cell.alignment = Alignment(vertical="center", wrap_text=True)
@@ -94,75 +116,265 @@ def _sheet(
     return sheet
 
 
-def build_workbook(candidates: list[dict], components: list[dict], *, run_count: int, revision: str) -> bytes:
+def _locations(book: Workbook) -> CellMap:
+    """Read actual row IDs and contiguous blue ranges, including multi-component records."""
+    locations: CellMap = {}
+    for sheet in book.worksheets[1:]:
+        for row in sheet.iter_rows(min_row=2):
+            places = locations.setdefault(row[0].value, {}).setdefault(sheet.title, [])
+            if sheet.title == "Candidates":
+                places.append(row[0].coordinate)
+                continue
+            for locked, group in groupby(row, key=lambda cell: cell.protection.locked):
+                if not locked:
+                    cells = list(group)
+                    places.append(f"{cells[0].coordinate}:{cells[-1].coordinate}")
+    return locations
+
+
+def _jump(cell: Cell, sheet: str, address: str) -> None:
+    """An internal workbook jump, with no filename or external target."""
+    cell.hyperlink = Hyperlink(ref=cell.coordinate, location=f"'{sheet}'!{address}")
+    cell.font = Font(size=11, color="006C5A", underline="single")
+
+
+def _french_index(start: Worksheet, columns: dict[str, dict[str, str]], checks: dict) -> None:
+    """Keep the glossary after the record links so a reader can search it without showing Excel notes."""
+    shortcut = next(cell for cell in start["A"] if cell.value == "Repères en français")
+    first = start.max_row + 1
+    _jump(shortcut, start.title, f"A{first}")
+    start.append(["Lexique des colonnes", "Retour aux repères en français"])
+    _jump(start[f"B{first}"], start.title, shortcut.coordinate)
+    start[f"A{first}"].fill = _fill(_HEADER)
+    start[f"A{first}"].font = Font(bold=True, color="FFFFFF", size=11)
+    start.row_dimensions[first].height = 26
+    row = first
+    for sheet, entries in columns.items():
+        requested = checks.get("sheets", {}).get(sheet, {}).get("required", {})
+        for letter, heading in entries.items():
+            text = f"{workbook_label(heading)} ({heading})"
+            if letter in requested:
+                text += " · Champ demandé"
+            start.append([f"{sheet}!{letter}1", text])
+            row += 1
+            _jump(start.cell(row, 1), sheet, letter + "1")
+            detail = start.cell(row, 2)
+            detail.fill = _fill("DDF4EA" if letter in requested else _RECORDED if row % 2 == 0 else "FFFFFF")
+            detail.alignment = Alignment(vertical="center", wrap_text=True)
+            start.row_dimensions[row].height = 34
+
+
+def _response_checks(book: Workbook, brief: Brief, revision: str) -> dict:
+    """Use the actual sheet layout and cell locks. Row order may change in the returned copy."""
+    sheets = {}
+    border = Border(bottom=Side(style="medium", color="006C5A"))
+    for sheet in book.worksheets[1:]:
+        headers = [cell.value for cell in sheet[1]]
+        fields = RESPONSE_FIELDS.get(sheet.title, {})
+        required = {headers.index(name) + 1: name for key, name in fields.items() if key in brief.fields}
+        identities, exceptions = [], {}
+        used = set()
+        for row in sheet.iter_rows(min_row=2):
+            identity = [row[0].value]
+            if sheet.title in ("Candidates", "Constructs"):
+                identity.append(row[1].value)
+            identities.append(identity)
+            for index in required:
+                cell = row[index - 1]
+                if cell.protection.locked:
+                    exceptions.setdefault(len(identities) - 1, []).append(cell.column_letter)
+                else:
+                    used.add(index)
+                    cell.border = border
+        if set(required) - used:
+            raise InvalidBriefError("A requested field has no editable cells in this shortlist. Choose another field.")
+        sheets[sheet.title] = {
+            "headers": headers,
+            "ids": identities,
+            "required": {get_column_letter(i): label for i, label in required.items()},
+            "except": exceptions,
+        }
+        if french() and required:
+            sheets[sheet.title]["field_labels"] = {label: workbook_label(label) for label in required.values()}
+    return {
+        "request": brief.request_id,
+        "revision": revision,
+        "start": {
+            tr("Request ID", "ID de la demande"): brief.request_id,
+            tr("Archive revision", "Révision de l'archive"): revision,
+        },
+        "sheets": sheets,
+    }
+
+
+def build_workbook(
+    candidates: list[dict],
+    components: list[dict],
+    *,
+    run_count: int,
+    revision: str,
+    locations: CellMap | None = None,
+    brief: Brief | None = None,
+    checks: dict | None = None,
+    columns: dict[str, dict[str, str]] | None = None,
+) -> bytes:
     """Create six working sheets. The blue cells are intentionally available for the lab."""
     book = Workbook()
     book.remove(book.active)
-    book.properties.title = "PROJECT H.U.M.A.N. Wet Lab Handoff"
+    book.properties.title = "PROJECT H.U.M.A.N. " + tr("Wet Lab Handoff", "Transfert au laboratoire")
     book.properties.creator = "PROJECT H.U.M.A.N."
-    book.properties.description = (
-        "Selected molecules, recorded computational evidence and editable laboratory submission."
+    book.properties.description = tr(
+        "Selected molecules, recorded computational evidence and editable laboratory submission.",
+        "Présélection, données de calcul consignées et formulaire de transfert au laboratoire.",
     )
     summary = [
         {
-            "item": "Purpose",
-            "detail": "Review the selected molecules, prepare an experimental request and record observed results.",
+            "item": tr("Start with the extracted folder", "Ouvrir le dossier extrait"),
+            "detail": tr(
+                "Open Start-Here.html to check the files and find each record. Keep this original and edit a copy.",
+                "Ouvrez Start-Here.html pour vérifier les fichiers et repérer les dossiers. Modifiez une copie.",
+            ),
         },
-        {"item": "Saved runs in full PDF", "detail": run_count},
-        {"item": "Selected candidates", "detail": len(candidates)},
-        {"item": "Selected verified passers", "detail": sum(row["suggested"] for row in candidates)},
-        {"item": "Selected records with evidence gaps", "detail": sum(bool(row["gaps"]) for row in candidates)},
-        {"item": "Archive revision", "detail": revision},
-        {"item": "Full generation report", "detail": "Full-Run-Generation-Report.pdf"},
+        {"item": tr("Saved runs in full PDF", "Exécutions du PDF complet"), "detail": run_count},
+        {"item": tr("Selected candidates", "Candidats sélectionnés"), "detail": len(candidates)},
         {
-            "item": "Molecular identity",
-            "detail": "candidates.csv and molecular_components.csv identify the exact CIFs, "
-            "sequences and saved chemistry.",
+            "item": tr("Selected verified passers", "Candidats conformes vérifiés"),
+            "detail": sum(row["suggested"] for row in candidates),
         },
         {
-            "item": "Computational evidence",
-            "detail": "evidence/generation_metrics.csv, evidence/evaluation_metrics.csv and evidence/methods/ "
-            "retain recorded values and method identity.",
+            "item": tr("Selected records with evidence gaps", "Dossiers avec lacunes"),
+            "detail": sum(bool(row["gaps"]) for row in candidates),
+        },
+        {"item": tr("Archive revision", "Révision de l'archive"), "detail": revision},
+        {
+            "item": tr("Full generation report", "Rapport de génération complet"),
+            "detail": "Full-Run-Generation-Report.pdf",
         },
         {
-            "item": "Integrity and gaps",
-            "detail": "evidence/evidence_status.csv and artifacts.csv give scope, missing evidence, "
-            "exported paths and checksums.",
+            "item": tr("Printable shortlist and file guide", "Présélection et guide à imprimer"),
+            "detail": "Handoff-Summary.pdf",
         },
         {
-            "item": "Experimental records",
-            "detail": "evidence/experimental_records.csv preserves existing bench records and their "
-            "candidate or run scope.",
+            "item": tr("Submission message and record index", "Message de transfert et index des dossiers"),
+            "detail": "Submission-Note.txt",
         },
         {
-            "item": "Review and submit",
-            "detail": "Review identity and blockers, complete the blue laboratory fields in Constructs "
-            "and Assay Requests, "
-            "then record measurements in Assay Results. Add rows for additional assays or replicates.",
+            "item": tr("Molecular identity", "Identité moléculaire"),
+            "detail": tr(
+                "candidates.csv and molecular_components.csv identify the exact CIFs, sequences and saved chemistry.",
+                "candidates.csv et molecular_components.csv indiquent les CIF, les séquences et la chimie enregistrée.",
+            ),
         },
         {
-            "item": "Computational criterion",
-            "detail": "Applicable protein complexes require at least two verified methods "
-            "(ESMFold2, Boltz2 MSA, OpenDDE). "
-            "Minimum ipSAE ≥ 0.5, ipTM ≥ 0.5, target-aligned binder Cα RMSD < 2.2 Å.",  # noqa: RUF001
+            "item": tr("Computational evidence", "Données de calcul"),
+            "detail": tr(
+                "evidence/generation_metrics.csv, evidence/evaluation_metrics.csv and evidence/methods/ "
+                "retain recorded values and method identity.",
+                "evidence/generation_metrics.csv, evidence/evaluation_metrics.csv et evidence/methods/ "
+                "conservent les valeurs et les méthodes.",
+            ),
         },
         {
-            "item": "Evidence scope",
-            "detail": "Each method retains its recorded scale, thresholds and provenance. "
-            "Run-level records apply to the run. "
-            "Blank laboratory cells await collaborator input.",
+            "item": tr("Integrity and gaps", "Intégrité et lacunes"),
+            "detail": tr(
+                "evidence/evidence_status.csv and artifacts.csv give scope, missing evidence, exported "
+                "paths and checksums.",
+                "evidence/evidence_status.csv et artifacts.csv précisent la portée, les lacunes, les "
+                "chemins et les sommes de contrôle.",
+            ),
+        },
+        {
+            "item": tr("Experimental records", "Données expérimentales"),
+            "detail": tr(
+                "evidence/experimental_records.csv preserves existing bench records and their candidate or run scope.",
+                "evidence/experimental_records.csv indique si les résultats concernent un candidat ou "
+                "toute une exécution.",
+            ),
+        },
+        {
+            "item": tr("Working copy", "Copie de travail"),
+            "detail": tr(
+                "Use blue cells for your entries. Preserve IDs and recorded values. Use Review for "
+                "questions or a decision. "
+                "Leave unknowns blank.",
+                "Utilisez les cellules bleues. Conservez les ID et les données. Inscrivez vos questions ou "
+                "votre décision "
+                "dans Review. Laissez les valeurs inconnues en blanc.",
+            ),
+        },
+        {
+            "item": tr("Computational criterion", "Critère de calcul"),
+            "detail": tr(
+                "Applicable protein complexes require at least two verified methods (ESMFold2, Boltz2 MSA, OpenDDE). "
+                "Minimum ipSAE ≥ 0.5, ipTM ≥ 0.5, target-aligned binder Cα RMSD < 2.2 Å.",  # noqa: RUF001
+                "Les complexes visés exigent deux méthodes vérifiées ou plus (ESMFold2, Boltz2 MSA, OpenDDE). "
+                "ipSAE minimal ≥ 0,5, ipTM ≥ 0,5, RMSD des Cα du liant après alignement sur la cible < 2,2 Å.",  # noqa: RUF001
+            ),
+        },
+        {
+            "item": tr("Evidence scope", "Portée des données"),
+            "detail": tr(
+                "Each method retains its recorded scale, thresholds and provenance. Run-level records "
+                "apply to the run.",
+                "Chaque méthode garde son échelle, ses seuils et sa provenance. Les données globales "
+                "concernent l'exécution.",
+            ),
+        },
+        {
+            "item": tr("Find a candidate", "Trouver un candidat"),
+            "detail": tr(
+                "Follow an ID below to Candidates. Match column A across sheets. Constructs can have "
+                "several rows per ID.",
+                "Cliquez sur un ID pour ouvrir Candidates. Repérez cet ID en colonne A. Constructs peut "
+                "avoir plusieurs lignes par ID.",
+            ),
         },
     ]
+    if brief:
+        instructions = [{"item": label, "detail": value} for label, value in brief.details()]
+        if brief.reply:
+            instructions.append(
+                {
+                    "item": tr("Before returning", "Avant le retour"),
+                    "detail": tr(
+                        "Complete the blue cells with a green underline on every applicable row. Save your copy and "
+                        "check it in Start-Here.html. Confirm extra attachments separately.",
+                        "Remplissez les cellules bleues soulignées en vert de chaque ligne applicable. Enregistrez "
+                        "la copie et vérifiez-la dans Start-Here.html. Vérifiez les pièces jointes séparément.",
+                    ),
+                }
+            )
+        else:
+            summary = [row for row in summary if row["item"] != tr("Working copy", "Copie de travail")]
+            summary[0]["detail"] = tr(
+                "Use Start-Here.html to check your files and find the records. Keep the original workbook.",
+                "Ouvrez Start-Here.html pour vérifier les fichiers et trouver les dossiers. Conservez le classeur.",
+            )
+        summary[1:1] = instructions
+    if french():
+        summary.insert(
+            1,
+            {
+                "item": "Repères en français",
+                "detail": "Cliquez sur Repères en français pour ouvrir le lexique. Chaque adresse mène à la "
+                "colonne du classeur. Les en-têtes anglais contiennent aussi une note en français.\n"
+                + " · ".join(f"{sheet} ({workbook_label(sheet)})" for sheet in ("Candidates", *RESPONSE_FIELDS)),
+            },
+        )
+    first_candidate = len(summary) + 2
     summary.extend(
         {
             "item": row["candidate_id"],
-            "detail": f"{row['example_id']} | {row['target']} | {row['identity_status']} | {row['refold_status']}",
+            "detail": f"{row['example_id']} | {row['target']} | "
+            f"{recorded_status(row['identity_status'], identity=True)} | {recorded_status(row['refold_status'])}",
         }
         for row in candidates
     )
-    start = _sheet(book, "Start Here", [("item", "Item", 37), ("detail", "Details", 108)], summary)
+    start = _sheet(
+        book, "Start Here", [("item", tr("Item", "Élément"), 37), ("detail", tr("Details", "Détails"), 108)], summary
+    )
     for index in range(2, start.max_row + 1):
-        start.row_dimensions[index].height = 40
+        start.row_dimensions[index].height = max(40, start.row_dimensions[index].height)
 
     common = [("candidate_id", "Candidate ID", 43)]
     _sheet(
@@ -193,18 +405,7 @@ def build_workbook(candidates: list[dict], components: list[dict], *, run_count:
         candidates,
     )
 
-    production = [
-        ("host", "Expression host", 28),
-        ("synthesis_route", "Synthesis route / production method", 32),
-        ("vector", "Vector", 22),
-        ("tags", "Tags / labels", 22),
-        ("modifications", "Requested modifications", 30),
-        ("quantity", "Requested quantity", 18),
-        ("quantity_unit", "Quantity unit", 17),
-        ("purity", "Requested purity", 19),
-        ("handling", "Handling / storage", 32),
-        ("production_notes", "Production notes", 45),
-    ]
+    production = EDITABLE_COLUMNS["Constructs"]
     _sheet(
         book,
         "Constructs",
@@ -229,14 +430,7 @@ def build_workbook(candidates: list[dict], components: list[dict], *, run_count:
         editable={key for key, _, _ in production},
     )
 
-    request = [
-        ("objective", "Experimental objective", 37),
-        ("reagent", "Target reagent / lot", 32),
-        ("measurement", "Proposed measurement", 30),
-        ("controls", "Controls", 40),
-        ("acceptance", "Acceptance criteria", 35),
-        ("request_notes", "Request notes", 40),
-    ]
+    request = EDITABLE_COLUMNS["Assay Requests"]
     _sheet(
         book,
         "Assay Requests",
@@ -245,18 +439,7 @@ def build_workbook(candidates: list[dict], components: list[dict], *, run_count:
         editable={key for key, _, _ in request},
     )
 
-    results = [
-        ("assay_id", "Assay / request ID", 24),
-        ("measurement", "Measured endpoint", 29),
-        ("value", "Measured value", 20),
-        ("unit", "Unit", 15),
-        ("replicates", "Replicate count", 15),
-        ("uncertainty", "Uncertainty / statistic", 28),
-        ("lot", "Material lot", 22),
-        ("conditions", "Experimental conditions", 45),
-        ("raw_data", "Raw-data reference", 38),
-        ("result_notes", "Result notes", 40),
-    ]
+    results = EDITABLE_COLUMNS["Assay Results"]
     _sheet(
         book,
         "Assay Results",
@@ -271,13 +454,7 @@ def build_workbook(candidates: list[dict], components: list[dict], *, run_count:
         editable={key for key, _, _ in results},
     )
 
-    review = [
-        ("lab_identity", "Lab identity verification", 30),
-        ("disposition", "Laboratory disposition", 26),
-        ("reviewer", "Reviewer", 25),
-        ("review_date", "Review date", 20),
-        ("review_notes", "Review notes", 42),
-    ]
+    review = EDITABLE_COLUMNS["Review"]
     _sheet(
         book,
         "Review",
@@ -294,6 +471,23 @@ def build_workbook(candidates: list[dict], components: list[dict], *, run_count:
         candidates,
         editable={key for key, _, _ in review},
     )
+    spec = {}
+    if brief and brief.reply:
+        spec = _response_checks(book, brief, revision)
+        if checks is not None:
+            checks.update(spec)
+    cells = _locations(book)
+    if locations is not None:
+        locations.update(cells)
+    for index in range(first_candidate, start.max_row + 1):
+        cell = start.cell(index, 1)
+        address = cells[cell.value]["Candidates"][0]
+        _jump(cell, "Candidates", address)
+    headers = {sheet.title: {cell.column_letter: cell.value for cell in sheet[1]} for sheet in book.worksheets[1:]}
+    if columns is not None:
+        columns.update(headers)
+    if french():
+        _french_index(start, headers, spec)
     buffer = io.BytesIO()
     book.save(buffer)
     return buffer.getvalue()

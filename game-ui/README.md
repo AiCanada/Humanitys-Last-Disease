@@ -275,14 +275,54 @@ In **Wet Lab Handoff / PDF reports**, **Select matching** and **Deselect matchin
 
 ### Wet Lab Handoff
 
-Use the saved-run selector and PDF settings in tab 12. Expand the handoff candidate review to inspect the actual generated structures and their recorded evidence, including candidates beyond the viewer's structure index.
+#### Transfert au laboratoire en français québécois
 
-1. Choose **Review handoff candidates** and inspect the identity, individual refold metrics, screening observations, experimental status and available files.
+Dans l’onglet 12, choisissez **FR**, puis **Examiner les candidats à transférer**. Sélectionnez les dossiers et vérifiez le **Sommaire du dossier**. Vous pouvez adapter les **Consignes suggérées** avant de créer le dossier de transfert. Vos propres consignes et les données enregistrées restent dans leur langue d’origine.
+
+Si vous demandez le retour du classeur, cherchez le nom d’une feuille ou d’un champ en français ou en anglais. Les accents sont facultatifs. Les noms entre parenthèses correspondent à ceux du classeur. **Champs sélectionnés seulement** affiche vos choix. Réinitialiser les filtres conserve les cases cochées.
+
+Après l’exportation, **Copier le message** copie le texte d’accompagnement. **Télécharger la note complète** fournit aussi la liste des dossiers, les lacunes et les cellules à remplir. Rien n’est envoyé automatiquement.
+
+Pour vérifier les fichiers, extrayez le fichier ZIP et ouvrez `Start-Here.html`. Dans le **Lexique des colonnes**, recherchez un terme ou une adresse comme `Review!L2`. Le lexique indique la cellule de l’en-tête à la ligne 1. Consultez le dossier du candidat pour trouver les cellules à remplir. Dans `Lab-Submission.xlsx`, ouvrez **Start Here** et cliquez sur **Repères en français** en A3. Le lexique bilingue contient des liens vers chaque colonne. Les autres feuilles conservent leurs noms et leurs en-têtes en anglais pour la vérification du classeur.
+
+#### Preparing a handoff
+
+Use the saved-run selector and PDF settings in tab 12. The handoff review includes candidates beyond the viewer's structure index.
+
+1. Choose **Review handoff candidates**. Search by candidate ID, saved run, target or recorded name. Narrow the list by run, selection status, incomplete records or unavailable files. The counts show how many records match across pages and how many selected candidates fall outside the filters.
 2. Choose **Select verified passers** to add the verified suggestions to your selection. The protein-complex criterion needs at least two of ESMFold2, Boltz2 MSA and OpenDDE with minimum ipSAE ≥ 0.5, ipTM ≥ 0.5 and target-aligned binder Cα RMSD < 2.2 Å, with verified structure checksums and chain assignments.
-3. Check or clear individual candidates. Failed and unresolved candidates with usable molecular identities remain available. Designs whose material cannot be identified or read are blocked. The review counts selected candidates, suggestions, incomplete records and blocked designs.
-4. Choose **Create Wet Lab Handoff package**, then **Download Wet Lab Handoff ZIP**. A changed run selection or saved archive requires a refreshed review. The PDF download remains a separate action.
+3. Check or clear individual candidates. Failed and unresolved candidates with usable molecular identities remain available. Designs whose material cannot be identified or read are blocked. Filters, pages and tab changes keep your selections. **Select verified passers** and **Clear candidate selection** apply across all reviewed runs.
+4. Check **Package Summary** for the complete shortlist, available file categories, missing files and evidence gaps. Files shared by run cover every selected run, even those without a shortlisted candidate.
+5. Set **Recipient instructions**. **Arrange separately** keeps return details outside the ZIP. **For information only** includes a purpose and explicitly requests no reply. **Return a completed workbook** asks for the work, recipient, return channel and destination, optional due date, any extra items and at least one required workbook field. A blank date means no fixed deadline. Search by sheet or field name and use **Selected fields only** to review your choices. Filtering preserves all selections. Each field applies across the shortlist wherever the cell is editable.
+6. Review **Suggested instructions**. The local draft considers all shortlisted records, including those outside the current filter. Gaps or unavailable files for these records or their runs prompt a request for questions in **Review notes**. Otherwise it suggests an information-only message. Your choice of response takes precedence. Repeated names prompt a reminder to use the full ID.
+7. Choose **Use suggestion** to apply the draft or write your own. Applying a suggestion leaves the return details, deadline and existing field selections in place. **Undo suggestion** restores the previous task and response. The suggested text follows the shortlist and language until you edit the task or change the **Review notes** selection. You supply any contact details and decide what work to request.
+8. Choose **Create Wet Lab Handoff package**, then **Download Wet Lab Handoff ZIP**. Review **Submission message** and choose **Copy message** for the short cover text or **Download full note** for the complete `Submission-Note.txt` from this ZIP. Nothing is sent automatically. The PDF download remains a separate action.
 
-The ZIP includes `Lab-Submission.xlsx`, `Full-Run-Generation-Report.pdf`, candidate and component indexes, an artifact checksum index, method-specific CSV evidence, and decoded CIFs, designed-chain FASTA sequences, available molecular chemistry, refolds and recorded provenance. The PDF uses the selected layout, benchmarks and interface language and covers every selected run, including designs outside the handoff shortlist. Candidate-specific files follow the shortlist. Run-level evidence and provenance retain their recorded scope. Refolds retain their saved orientation and recorded chain mapping.
+Editing the instructions or shortlist clears the previous message and downloads. Drafts stay in this tab while filtering or visiting another tab. Changing the saved runs or refreshing the archive clears the recipient details and requires a new review.
+
+Use only contact information intended for everyone receiving the ZIP. Sender instructions appear in the submission note, offline guide, printable summary, README and **Start Here** worksheet. The exporter rejects recognized credentials and private paths. The request ID ties the instructions to the selected IDs and archive revision. Exports without instructions still use the original request format.
+
+#### Receiving a handoff
+
+`Submission-Note.txt` contains the cover message and a plain-text index. It lists each selected record by its full ID, original run, recorded statuses, workbook references, requested cells, included file categories and known gaps. Shared files appear separately for every selected run. The note is included in the ZIP checksum checks.
+
+Use **Column index** in the extracted guide to find a worksheet, heading or cell address. For example, `Review!L2` finds the header in `Review!L1`. A bare cell address searches all sheets. **Requested fields only** shows the sender’s choices when a workbook is requested. The record itself lists the applicable cells. You can still browse the full index without JavaScript.
+
+1. Extract the whole ZIP into an empty folder and open **`Start-Here.html`** in a browser. The guide, README, workbook introduction and both PDFs use the export language. The guide works offline. `Handoff-Summary.pdf` is the printable shortlist and file inventory. `Full-Run-Generation-Report.pdf` uses the selected layout and benchmarks and covers every selected run, including designs outside the shortlist.
+2. Before changing anything, choose the folder containing the guide and `artifacts.csv`. The browser may ask about uploading the folder. The check reads the selected files locally and sends nothing. It names missing and changed files and counts extra files separately. If a check fails, extract the original ZIP again into an empty folder. A match establishes consistency with the export. It cannot authenticate the sender or validate scientific results.
+3. Search by full candidate ID, sample, target or saved run. Expand a record to see the files for that ID, known gaps, original workbook cells and CSV row numbers. Row 1 contains the column names. Files and CSV rows shared by the whole run appear separately. A gap already recorded at export does not mean a file was lost during transfer.
+4. Read **Recipient instructions** for the work and return arrangements. If none are included, confirm these separately with the sender. For an information-only handoff, no response is expected.
+5. For a requested workbook, save a working copy of `Lab-Submission.xlsx` outside the extracted folder. Follow an ID on **Start Here** to its **Candidates** row. After sorting, match the full ID in column A and the component ID in column B of **Constructs**. Blue cells are editable. A green underline marks a requested field. Ask the sender about unknowns.
+6. In **Check your response**, choose **Check saved workbook** and select the saved copy. This separate local check matches request, archive and record IDs, original column headings and required cells. Blank entries, formulas and errors in required fields need attention. The report names the affected sheet and cell. Save corrections and repeat. The check cannot assess the meaning of entries or verify attachments.
+7. Confirm any extra items, then return the saved copy to the person or team through the channel listed in the guide, by the stated date. Nothing is sent automatically. For questions about gaps or damaged files, the guide prepares text with the relevant IDs or path and revision.
+
+The workbook check requires an unencrypted standard `.xlsx` and a browser with built-in raw DEFLATE support. If it is unavailable or a workbook exceeds the reader's limits, compare the request ID, archive revision, record IDs and required cells manually against the original and the guide. An edited workbook will differ from its original checksum. Keep it outside the folder used for the first check.
+
+Without scripts, expand the records directly. The links, workbook locations and gap descriptions still work. If folder selection is unavailable, use the manual check below.
+
+The ZIP includes `Lab-Submission.xlsx`, candidate and component indexes, method-specific CSV evidence, decoded CIFs, designed-chain FASTA sequences, available molecular chemistry, refolds and recorded provenance. Candidate-specific files follow the shortlist. Run-level evidence and provenance retain their recorded scope. Refolds retain their saved orientation and recorded chain mapping.
+
+For a manual check, compare each extracted file's SHA-256 digest and byte count with `exported_sha256` and `size` for its path in `artifacts.csv`. Rows without paths describe gaps. The exporter checks the manifest separately because it omits its own entry. The guide checks large payloads in 4 MiB blocks and checks the manifest bytes preceding its own row, then compares that row to the extracted guide.
 
 Open the workbook's **Start Here**, **Candidates**, **Constructs**, **Assay Requests**, **Assay Results** and **Review** worksheets. Blue cells are provided for laboratory production, request, measurement and review fields. Existing experimental records include their candidate or run scope. Evidence gaps and missing files are listed in the workbook and CSV indexes. Modified residue chemistry remains in the CIF when a faithful FASTA is unavailable.
 
@@ -302,6 +342,7 @@ Run the server tests from the repository root. They use a temporary key store.
 
 ```bash
 .venv/bin/python -B -m unittest discover -s game-ui -p 'test_*.py' -v
+node --test game-ui/test_handoff_guide.mjs game-ui/test_handoff_suggestions.mjs game-ui/test_mark_groups.mjs
 ```
 
 With the launcher running, test desktop and phone navigation using Node 22 or later and an existing Chromium browser. The test uses a temporary profile and simulated settings, API keys, AI requests, directory browsing, machine discovery, the Windows picker, the embedded workflow and wet lab handoff requests. Only local GET requests can reach the launcher.
