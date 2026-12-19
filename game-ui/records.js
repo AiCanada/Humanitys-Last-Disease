@@ -17,6 +17,7 @@
     screening: "screening", refolding: "refolding or confidence", human: "HUMAN Protocol",
     generation: "generation", pdf: "PDF", dynamics: "dynamics",
   };
+  const printable = category => category === "screening" || category === "refolding";
   const sections = new Map();
   let runs = [];
   let runNames = [];
@@ -399,9 +400,9 @@
     }
   }
 
-  function printTools(category, documents) {
+  function printTools(documents) {
     const group = node("div", "", "record-print-tools");
-    group.id = category + "-print-options";
+    group.id = "results-print-options";
     group.tabIndex = -1;
     group.setAttribute("role", "group");
     group.setAttribute("aria-label", "Print saved previews");
@@ -409,7 +410,7 @@
     status.setAttribute("role", "status");
     const print = node("button", "Print selected / Save PDF", "action primary");
     const clear = node("button", "Clear", "action");
-    print.id = category + "-print";
+    print.id = "results-print";
     print.type = clear.type = "button";
     print.disabled = clear.disabled = true;
     print.onclick = printSelected;
@@ -451,7 +452,9 @@
       typeLabel.htmlFor = reportCategory.id = "report-category";
       reportCategory.append(new Option("All saved reports", "all"));
       for (const [id, name] of Object.entries(labels)) {
-        reportCategory.append(new Option(name.charAt(0).toUpperCase() + name.slice(1), id));
+        const option = new Option(name.charAt(0).toUpperCase() + name.slice(1), id);
+        option.id = "report-" + id;
+        reportCategory.append(option);
       }
       reportCategory.value = category;
       reportSearch.id = "report-search";
@@ -484,7 +487,7 @@
       section.append(open);
     }
     const tab = section.closest("[role=tabpanel]").id;
-    const tools = category === "screening" || category === "refolding" ? printTools(category, documents) : null;
+    const tools = category === "generation" ? printTools(documents) : null;
     sections.set(tab, { select, documents, note, tools, rows: new WeakMap(), get category() {
       return section.dataset.recordCategory || category;
     } });
@@ -541,7 +544,7 @@
     if (section.select.value !== activeId) section.select.value = activeId;
   }
 
-  async function show(tab) {
+  async function show(tab, reportType) {
     if (printing && currentTab !== tab) {
       printing.abort();
       printing = undefined;
@@ -552,6 +555,10 @@
     if (!section) return;
     if (tab === "pdf" && !pdfReady) populatePDF();
     const { documents, note, category } = section;
+    if (category === "generation" && reportType && reportType !== reportCategory.value) {
+      reportCategory.value = reportType;
+      reportSearch.value = "";
+    }
     showPicker(section);
     if (!activeId) {
       note.textContent = "No saved run selected.";
@@ -596,7 +603,7 @@
         button.type = "button";
         if (selected === "all") button.append(node("span", labels[file.category]));
         button.onclick = () => openReports(section.readable, section.readable.indexOf(file));
-        const row = section.tools ? printRow(file, button) : button;
+        const row = section.tools && printable(file.category) ? printRow(file, button) : button;
         section.rows.set(file, row);
         return row;
       });

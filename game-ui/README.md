@@ -57,7 +57,7 @@ notices, evidence summaries and validation captions update without changing
 the selected tools. The translations are local to Game UI.
 
 New PDFs use the language selected when you submit the report settings or
-export saved runs in tab 12. To read an existing report in the other language,
+export saved runs in tab 09. To read an existing report in the other language,
 switch languages and export the saved runs again. The command-line option
 `--report-language fr-CA` also selects Québec French for a new PDF.
 Existing files, notes, identifiers and citations retain their original text.
@@ -71,7 +71,7 @@ modifier votre sélection. Les traductions sont intégrées à l’application.
 
 Le nouveau PDF est rédigé dans la langue choisie au moment de confirmer
 les paramètres du rapport ou d’exporter les exécutions enregistrées à
-l’onglet 12. Pour obtenir un rapport dans l’autre langue, changez de langue
+l’onglet 09. Pour obtenir un rapport dans l’autre langue, changez de langue
 et exportez de nouveau les exécutions. En ligne de commande, l’option
 `--report-language fr-CA` permet aussi de créer un PDF en français québécois.
 Les fichiers existants, les notes, les identifiants et les références
@@ -83,7 +83,7 @@ dans leur langue d’origine.
 
 Home defaults to the dark game theme. The half-circle button beside the session indicator switches to the original application's light colors. The browser remembers this choice locally.
 
-Use **Browse by page** to list the controls for any of the 14 tool pages. **All controls** groups them by page. Type in **Find an option** to narrow the list. Some choices appear only when relevant, such as the frame selector for a file with multiple models.
+Use **Browse by page** to list the controls for any of the 11 tool pages. **All controls** groups them by page. Type in **Find an option** to narrow the list. Some choices appear only when relevant, such as the frame selector for a file with multiple models.
 
 Choose a tool by name to work directly on Home. Switch tools with the dropdown or return to the list with **← All** or Escape. Choose **↗** to open a dedicated tab. Both views share the same controls, selections, and unsaved form values. The header arrows revisit previous panels, including tools opened inside Home. Returning to a panel does not repeat an export or reopen a file picker.
 
@@ -96,7 +96,7 @@ The four quick actions sit above **Find an option** on Home at all screen sizes.
 - **Record MP4** starts a clip with the selected motion and duration. The default is a six-second turn.
 - **Create PDF** uses the existing report maker with the selected runs and layout. The number shows how many runs are selected. The newest saved run is selected initially.
 
-While an export is running, its shortcut shows progress when pressed. When the file is ready, the shortcut downloads it and returns to its original action. To adjust settings or download the last export again, open Dynamic Viewer or Wet Lab Handoff / PDF reports on Home.
+While an export is running, its shortcut shows progress when pressed. When the file is ready, the shortcut downloads it and returns to its original action. To adjust settings or download the last export again, open **Forward Simulation / iid / MP4** or **Wet Lab Handoff / PDF reports** on Home.
 
 Press `/` to find an option or provider. Use Shift+Enter for the first result on Home or Enter for its tab. With a tab focused, use Up, Down, Home or End. Each tab has a bookmarkable address and works with browser Back and Forward. On phones, use the double chevron to expand or shrink the panel.
 
@@ -112,26 +112,23 @@ Use the Workspace tabs on the left to open multiple windows. A yellow mark on th
 | Tab | Available options |
 | --- | --- |
 | [Home](http://127.0.0.1:4174/#home) | The same run controls as every other page, plus search, library counts, and the synthetic cage. |
-| [Disease](http://127.0.0.1:4174/#disease) | Open the disease workflow for a disease or biological condition, local catalog, PDB or CIF upload or structure-ID CSV. The saved-disease list remains below it. **Open in Longevity** moves the current setup to tab 10. |
-| [Structures](http://127.0.0.1:4174/#structures) | Set workflow directories and search output files. Under **View structures**, filter by source, open files or folders, or drop PDB and mmCIF files on the viewer. Use the arrows to step through local files. Clearing the browser list leaves the files on disk. |
-| [Atomic View](http://127.0.0.1:4174/#viewer) | Choose a representation or coordinate model. For annotated structures, show atoms, ribbons or both and switch ribbon colors. Adjust rotation, overlays and framing. |
-| [Dynamic Viewer](http://127.0.0.1:4174/#dynamics) | Play a saved frame range, view a pair of structures, export an MP4 or open the HUMAN and RBase results panels. |
-| [Manual Edits](http://127.0.0.1:4174/#edits) | Manage workflow hotspots or switch to visual highlights for the current viewer. |
-| [Screening](http://127.0.0.1:4174/#screening) | Inspect saved screening records and select previews for printing or saving as a PDF. |
-| [Refolding & Confidence](http://127.0.0.1:4174/#refolding) | Open saved refolding records and confidence tables. Include checked previews in the same printout. |
-| [HUMAN Protocol](http://127.0.0.1:4174/#human) | Review a saved protocol record, open a local report or switch to HUMAN in Dynamic Viewer. |
+| [Disease](http://127.0.0.1:4174/#disease) | Open the disease workflow for a disease or biological condition, local catalog, PDB or CIF upload or structure-ID CSV. The saved-disease list remains below it. **Open in Longevity** moves the current setup to tab 03. |
 | [Longevity / Anti-aging](http://127.0.0.1:4174/#longevity) | Open Life Extensions/Longevity Search and review matched studies. Search saved and local files, preview structures and keep a viewing shortlist. Collapse **Structures** to browse the 100 references and export selected citations. |
-| [Generation Results](http://127.0.0.1:4174/#results) | Browse a run’s saved reports by type or filename. Find runs by name, disease or target. Filter by binder kind, sort by date, name or disease, and use the filtered list for a PDF. |
+| [Atomic Viewer](http://127.0.0.1:4174/#viewer) | Choose a representation or coordinate model. For annotated structures, show atoms, ribbons or both and switch ribbon colors. Adjust rotation, overlays and framing. |
+| [Forward Simulation / iid / MP4](http://127.0.0.1:4174/#dynamics) | Play a saved frame range, view a pair of structures, export an MP4 or open the HUMAN and RBase results panels. |
+| [Manual Edits / Hotspots](http://127.0.0.1:4174/#edits) | Manage workflow hotspots or switch to visual highlights for the current viewer. |
+| [Structures](http://127.0.0.1:4174/#structures) | Set workflow directories and search output files. Under **View structures**, filter by source, open files or folders, or drop PDB and mmCIF files on the viewer. Use the arrows to step through local files. Clearing the browser list leaves the files on disk. |
+| [Generation Results](http://127.0.0.1:4174/#results) | Browse saved reports by type or filename. Print screening and refolding previews together. Find runs by name, disease or target. Filter by binder kind, sort by date, name or disease, and use the filtered list for a PDF. |
 | [Wet Lab Handoff / PDF reports](http://127.0.0.1:4174/#pdf) | Set up a generation PDF for Disease or Longevity, download reports from saved runs, and review a shortlist for laboratory delivery as a ZIP with an editable Excel submission. |
 | [Model](http://127.0.0.1:4174/#model) | Edit binder settings for Disease or Longevity, review the generation model and save research model defaults separately. |
 | [Power-Ups](http://127.0.0.1:4174/#power) | Manage encrypted API keys, assign keys to models and save the same model defaults shown in Model. |
 | [Machines](http://127.0.0.1:4174/#machines) | Set where the Disease workflow runs, choose worker limits, search known SSH hosts and view local system information. The separate local file explorer lists names, sizes and relative paths for a folder you choose. Close the folder to clear the list. |
 
-The main view starts with the project’s calmodulin example in **Alternate Display**. It uses the original viewer’s 3Dmol library, atomic colors, lighting and ribbon renderer. Archive structures use the program’s display annotations. Files selected in the browser use local 3Dmol parsing and atomic colors. The synthetic cage remains available in Atomic View.
+The main view starts with the project’s calmodulin example in **Alternate Display**. It uses the original viewer’s 3Dmol library, atomic colors, lighting and ribbon renderer. Archive structures use the program’s display annotations. Files selected in the browser use local 3Dmol parsing and atomic colors. The synthetic cage remains available in Atomic Viewer.
 
 ### Current workflow
 
-Start in **Disease · 02** or **Longevity · 10**. The workflow heading shows the
+Start in **Disease · 02** or **Longevity · 03**. The workflow heading shows the
 current step. Use **Jump to section** on long pages, or search for a live step
 from Home with **Find an option**. **Find a control** searches labels on the
 current page. Selecting a match moves keyboard focus without changing a choice
@@ -139,11 +136,11 @@ or submitting a form. Type a more specific label to narrow a long match list.
 
 | Tab | Live content when available |
 | --- | --- |
-| Disease · 02 and Longevity · 10 | Setup, choices, options, notices and confirmation |
-| Structures · 03 | Choose structures, review the selection, filters, search replies and comparison pages |
-| Screening · 07 | Current recommendations and earlier screen history |
-| Refolding · 08 | Validation recommendations |
-| Results · 11 | Result tools, downloads and the results board |
+| Disease · 02 and Longevity · 03 | Setup, choices, options, notices and confirmation |
+| Structures · 07 | Choose structures, review the selection, filters, search replies and comparison pages |
+| Generation Results · 08 | Result tools, downloads, the results board, screening history and recommendations, and validation recommendations |
+
+In **Generation Results**, use **Jump to section** to go directly to **Screening recommendations**, **Previous screens** or **Validation recommendations** when available.
 
 The tab links move the same form. They preserve text, file inputs and checked
 choices without submitting the page. The Disease or Longevity link returns to
@@ -161,7 +158,7 @@ paths, regression coverage and test limitations.
 
 ### Structures Directory
 
-Open **Structures** (tab 03) before starting the Disease workflow, or choose **Edit in Structures** on its first page. The tab keeps your choices as you switch panels. Choose **Disease workflow** to return to the form and check the directory summary. Later workflow steps lock the destination paths.
+Open **Structures** (tab 07) before starting the Disease workflow, or choose **Edit in Structures** on its first page. The tab keeps your choices as you switch panels. Choose **Disease workflow** to return to the form and check the directory summary. Later workflow steps lock the destination paths.
 
 - **Output directory** defaults to the project's `disease_runs` folder. Type a path or select a folder. The app shows complete paths and accepts Windows drive paths when running under WSL.
 - **Download directory** follows the output folder until you enter another location. Select **Same as output** to link them again.
@@ -169,25 +166,25 @@ Open **Structures** (tab 03) before starting the Disease workflow, or choose **E
 - **Search files** matches part of a file or folder name, including nested matches. Clear the search to list the current folder. The list shows up to 40 matches. Choose **..** to move up or a file to select its containing folder.
 - Expand **Saved results from previous runs** to read reports for that folder. Browsing does not create directories, move files or start a job. Collapse **Structures Directory** to go straight to the viewer and structure library.
 
-### Dynamic Viewer in tab 05
+### Forward Simulation / iid / MP4 in tab 05
 
-**Playback** shows existing coordinates. Set **Start frame** and **End frame** using positions in file order, starting at 1. Playback, stepping and frame-based MP4 capture include both endpoints. **All frames** resets the range. You can still inspect any frame with the slider or the Atomic View model list.
+**Playback** shows existing coordinates. Set **Start frame** and **End frame** using positions in file order, starting at 1. Playback, stepping and frame-based MP4 capture include both endpoints. **All frames** resets the range. You can still inspect any frame with the slider or the Atomic Viewer model list.
 
 For separate files, expand **Open start and end structures**. Choose a single-model PDB or mmCIF for each, then select **View two frames**. The files stay in the browser. The viewer keeps the supplied coordinates and adds no alignment or intermediate poses. Turn off **Repeat playback continuously** to stop at the end.
 
-**HUMAN** and **RBase** share the current Disease or Longevity results form. Their original controls appear when the open workflow provides them. Use the workflow link to return. Saved records and local reports are available separately. Tab 09 keeps its HUMAN archive shortcut. Older browsers that cannot move a live frame keep the controls on the original results page.
+**HUMAN** and **RBase** share the current Disease or Longevity results form. Their original controls appear when the open workflow provides them. Use the workflow link to return. Under **HUMAN**, expand **Saved HUMAN records** to browse a saved run or open local reports. Older browsers that cannot move a live frame keep the controls on the original results page.
 
 RBase offers distinct modes. `iid` describes independent snapshots, `forward` describes a trajectory and `interp` describes a path between two supplied states. Choosing two playback frames changes only what the viewer displays. It neither runs a simulation nor changes the RBase mode.
 
-### Manual Edits in tab 06
+### Manual Edits / Hotspots in tab 06
 
-Choose **Hotspots** in Manual Edits, or use the shortcut in Disease, Longevity or Model. During setup the optional manual entry belongs to the shared workflow draft. At final review, the same tab shows the existing review controls when available. Use the workflow link to return to the generation counts and **Continue**. Closing the workflow clears its draft.
+Choose **Hotspots** in this tab, or use the shortcut in Disease, Longevity or Model. During setup the optional manual entry belongs to the shared workflow draft. At final review, the same tab shows the existing review controls when available. Use the workflow link to return to the generation counts and **Continue**. Closing the workflow clears its draft.
 
 **Viewer highlights** keeps its own selection and undo history. These visual annotations have no effect on the workflow. Switching views preserves the live review. In browsers without support for moving a live frame, the review stays on its original page to protect unsaved changes.
 
 ### Life Extensions/Longevity Search
 
-Open **Longevity / Anti-aging** (tab 10) and choose **Open longevity workflow**. From an open Disease setup, choose **Open in Longevity**. Opening the workflow leaves the search idle.
+Open **Longevity / Anti-aging** (tab 03) and choose **Open longevity workflow**. From an open Disease setup, choose **Open in Longevity**. Opening the workflow leaves the search idle.
 
 1. Optionally add PDB or CIF files or an ID CSV. Review **More workflow settings** and use **Directories**, **API keys** or **Machines** to change the shared settings.
 2. Choose **Search structures**. The search uses the Longevity collection and any files you added. The Disease name and catalog stay out of this submission.
@@ -195,17 +192,19 @@ Open **Longevity / Anti-aging** (tab 10) and choose **Open longevity workflow**.
 
 Both tabs share one session. **Switch to Disease** restores the Disease draft during setup. Once a search is underway, the other tab links back to the active workflow. The viewing shortlist and citation selections below the workflow stay independent of search uploads.
 
-### Binder and model in tab 13
+### Binder and model in tab 10
 
-Open **Model** before starting a workflow, or choose **Edit in Model** from Disease or Longevity setup. The tab keeps the binder kind and modified checkpoint with the current draft. The **Hotspots** shortcut opens Manual Edits in tab 06. Use the workflow link to return and check the summary. Closing the workflow clears the draft.
+Open **Model** before starting a workflow, or choose **Edit in Model** from Disease or Longevity setup. The tab keeps the binder kind and modified checkpoint with the current draft. Choose **Manual Edits / Hotspots · 06** to set hotspots. Use the workflow link to return and check the summary. Closing the workflow clears the draft.
 
 At final review, choose **Review in Model**. The setup fields are locked and the workflow shows which checkpoint is available. Each run uses one model. If a modified checkpoint is available, you can choose between it and the original release.
 
 **Save defaults** applies only to the research providers. It leaves the workflow draft unchanged.
 
+Under **Research model defaults**, the OpenAI list includes **Astra 6.3**, **Sol 6.2** and **Astra 6.2**. **Grok 4.8** sends the model ID `grok-4.8` and requires access from the provider. You can also search Home by model name or ID. A running launcher loads new model choices on its next start.
+
 ### API keys in Power-Ups
 
-Open **Power-Ups** (tab 14) or use **Manage API keys in Power-Ups** from the Disease workflow. Select **Add API key** on the provider card, choose a model and save. Repeat for another model. Saved keys appear as `*****`. The app stores them encrypted on this computer and leaves them out of the workflow form, command, job file and research report.
+Open **Power-Ups** (tab 11) or use **Manage API keys in Power-Ups** from the Disease workflow. Select **Add API key** on the provider card, choose a model and save. Repeat for another model. Saved keys appear as `*****`. The app stores them encrypted on this computer and leaves them out of the workflow form, command, job file and research report.
 
 Choose **Edit / remove** beside a saved key to change its assignment, replace it or remove it. Leave the password field blank to keep the existing key when changing its model. A matching key takes priority. If none matches, the provider uses an **Any model** key or its first saved key.
 
@@ -213,7 +212,7 @@ Choose **Edit / remove** beside a saved key to change its assignment, replace it
 
 ### Machines for the Disease workflow
 
-Open **Machines** (tab 15) before starting the workflow, or choose **Edit in Machines** on the first Disease page. The tab keeps your edits as you switch pages. Choose **Disease workflow** to return. Check the summary and select **Continue** to apply the settings.
+Open **Machines** (tab 12) before starting the workflow, or choose **Edit in Machines** on the first Disease page. The tab keeps your edits as you switch pages. Choose **Disease workflow** to return. Check the summary and select **Continue** to apply the settings.
 
 - **Where generation runs** defaults to **This machine only**. For **Local and remote** or **Remote machines only**, enter comma-separated host names. Repeat a name to assign another worker to that machine. The dropdown adds the local machine when needed. **Remote directory** defaults to `disease_runs` on each remote machine.
 - **Search machines** matches part of a name in the launcher's SSH config and `known_hosts`. It does not probe the network. Check a name to add it, or use **Windows File Explorer** to select a computer under Network. You can also type a name that is absent from the list.
@@ -221,7 +220,7 @@ Open **Machines** (tab 15) before starting the workflow, or choose **Edit in Mac
 
 ### Batch highlights
 
-In **Manual Edits**, choose **Viewer highlights**. Check one or more structure types or open **Choose individual segments**. Each sheet entry represents one strand. With **Select segment** enabled, clicking an atom toggles its segment in the preview. **Whole model** includes atoms without a segment label.
+In **Manual Edits / Hotspots**, choose **Viewer highlights**. Check one or more structure types or open **Choose individual segments**. Each sheet entry represents one strand. With **Select segment** enabled, clicking an atom toggles its segment in the preview. **Whole model** includes atoms without a segment label.
 
 Filter by element, chain, inclusive residue numbers or comma-separated atom names. A blank count keeps every match. A count of 5 takes the first five matches in file order in each selected segment and skips segments with fewer than five. In **Whole model**, the count applies once across the model. Check the matching atom count and the numbers of segments, residues, chains and elements before applying.
 
@@ -229,13 +228,15 @@ Use **Customize by type** to combine different counts and elements in one batch.
 
 **Preview in 3D** shows the pending selection in blue. The panel counts new and already marked atoms separately. **Add highlights** keeps existing marks and avoids duplicates. **Remove selected** removes just the matches. **Undo** and **Redo** each cover one complete action. **Reset selection** clears the filters and choices without removing highlights. Marks are visual only and clear when changing the structure or frame.
 
-On desktop, select **Expand across page** (diagonal arrows beside **Full screen**) to draw the structure over the entire page while keeping the browser window and Home controls available. Zooming past the center column on Home also expands the viewer. Move the pointer to a panel to use it. Press **Escape** or select **Restore viewer size** to return. **Full screen** remains a separate control. Both enlarged views fit the structure to the window as it rotates.
+Zoom in until the structure crosses the outer ring of the reticle. Atomic Viewer automatically draws the structure across the page and hides the reticle. Press **Escape** or select **Restore viewer size** to return to the docked view. **Reset view** also restores the starting pose and reticle.
+
+On desktop, you can also select **Expand across page** (diagonal arrows beside **Full screen**) at any zoom level. Move the pointer to a panel to use its controls. **Full screen** remains a separate control. Both enlarged views fit the structure to the window as it rotates.
 
 The local file list lasts until you clear it or reload the page. You can add more files without replacing the list. The interface imposes no file count limit. Browser memory and the per-file size limit still apply.
 
-To make a video, choose a complete turn or frame playback in Dynamic Viewer. Frame playback uses a multi-model file or a pair of saved structures. The selected model stays in sync with Atomic View. Choose 1–4 cycles within a clip of 1–30 seconds. The preview can repeat indefinitely. Keep the tab visible during export. The browser encodes the MP4 locally at 720 × 720 and 24 frames per second. A browser with WebCodecs H.264 encoding support is required. Rendering can take longer than the finished clip.
+To make a video, choose a complete turn or frame playback in **Forward Simulation / iid / MP4**. Frame playback uses a multi-model file or a pair of saved structures. The selected model stays in sync with Atomic Viewer. Choose 1–4 cycles within a clip of 1–30 seconds. The preview can repeat indefinitely. Keep the tab visible during export. The browser encodes the MP4 locally at 720 × 720 and 24 frames per second. A browser with WebCodecs H.264 encoding support is required. Rendering can take longer than the finished clip.
 
-Manual highlights are temporary. They clear when changing models or frames and leave coordinates and model inputs unchanged. Analysis tabs read saved outputs. **Run from any page** is where a run starts, on every page. **Generation checkpoint** chooses Original RFD4 or, when a checkpoint file was given to the launcher, Modified Low Toxic. Select Proteina, refinement, diversification, sequence redesign, any screens, any refolds, any results action, and any validation check, then **Run selected**. **Generations per structure** is a positive whole number, default 1. Each selected structure is generated that many times. Proteina writes that many designs into `home-proteina` inside the selected saved run. Refinement and sequence redesign start from the one generated structure in that run. Each selected screen, refold, results action, or validation check runs that one method. The status stays on Running until each execution reports back. Saved text previews are limited to 96 KiB and CSV previews to 50 rows. Local text reports of up to 2 MiB can be opened in the browser.
+Manual highlights are temporary. They clear when changing models or frames and leave coordinates and model inputs unchanged. The report browser in **Generation Results** reads saved outputs. **Run from any page** is where a run starts, on every page. **Generation checkpoint** chooses Original RFD4 or, when a checkpoint file was given to the launcher, Modified Low Toxic. Select Proteina, refinement, diversification, sequence redesign, any screens, any refolds, any results action, and any validation check, then **Run selected**. **Generations per structure** is a positive whole number, default 1. Each selected structure is generated that many times. Proteina writes that many designs into `home-proteina` inside the selected saved run. Refinement and sequence redesign start from the one generated structure in that run. Each selected screen, refold, results action, or validation check runs that one method. The status stays on Running until each execution reports back. Saved text previews are limited to 96 KiB and CSV previews to 50 rows. Local text reports of up to 2 MiB can be opened in the browser.
 
 ### AI search
 
@@ -251,13 +252,15 @@ Drag the diagonal arrow at the top of the panel to resize, or focus it and press
 
 ### Reading reports
 
-In Generation Results, choose **All saved reports** to browse the selected run’s files across categories. A PDF downloads directly. Text reports open in the viewer. You can also open multiple local reports at once. The arrows and file selector switch between reports in the same list.
+In **Generation Results** (tab 08), choose a **Saved run** and use **Report type** to select **Screening**, **Refolding or confidence**, **HUMAN Protocol** or another category. Choose **All saved reports** to browse across categories. The Home shortcuts and existing bookmarks ending in `#screening`, `#refolding` and `#human` open the corresponding category.
+
+A PDF downloads directly. Text reports open in the viewer. Use **Open local reports** to read multiple files at once. The arrows and file selector switch between reports in the same list.
 
 The viewer shows regular CSV and TSV files as tables with 50 rows per page. The filter searches the entire available table, including rows on other pages. Switch to **View text** to read the original lines. Irregular tables and tables over 1,024 columns open as text. Archived CSV previews contain at most 50 rows. A notice identifies a limited preview when more rows exist on disk.
 
 ### Generation PDF for Disease and Longevity
 
-Open **Wet Lab Handoff / PDF reports** (tab 12) before starting a workflow, or choose **Edit in PDF** during setup or final review. Check **Create and export a generation PDF** to include saved screening results. The workflow saves the PDF under `generation-reports` in the output directory. The results page and tab 12 both offer a download while the workflow stays open.
+Open **Wet Lab Handoff / PDF reports** (tab 09) before starting a workflow, or choose **Edit in PDF** during setup or final review. Check **Create and export a generation PDF** to include saved screening results. The workflow saves the PDF under `generation-reports` in the output directory. The results page and tab 09 both offer a download while the workflow stays open.
 
 Expand **Comparison benchmarks** to edit the default reference or add your own. Each benchmark has a name, method, number of passes, total generated and source. Optional target rows use `label | passes | generated`, one per line. Their counts must match the benchmark totals. **Check benchmarks** validates the draft without creating a report. Remove all benchmarks to include only the current run. **Undo removal** restores the last row you removed.
 
@@ -265,7 +268,7 @@ These comparisons apply to the current workflow report only. They leave screenin
 
 ### PDF selection for saved runs
 
-For a list of saved previews, check individual files in Screening and Refolding for the same saved run. **Print selected / Save PDF** opens the browser print dialog. The document contains just those redacted previews, with the reader’s 96 KiB text and 50-row CSV limits. Refreshing the archive or changing the saved run clears these checkboxes. Use the **Wet Lab Handoff / PDF reports** tab for the original report builder.
+In **Generation Results**, check the screening and refolding files you want to print for the same saved run. You can switch between those report types or select both from **All saved reports**. **Print selected / Save PDF** opens the browser print dialog. The document contains just those redacted previews, with the reader’s 96 KiB text and 50-row CSV limits. Refreshing the archive or changing the saved run clears these checkboxes. Use the **Wet Lab Handoff / PDF reports** tab for the original report builder.
 
 **Use matches for PDF** in Generation Results replaces the PDF selection with all matching saved runs and opens the PDF form for review. It does not create a document automatically.
 
@@ -277,7 +280,7 @@ In **Wet Lab Handoff / PDF reports**, **Select matching** and **Deselect matchin
 
 #### Transfert au laboratoire en français québécois
 
-Dans l’onglet 12, choisissez **FR**, puis **Examiner les candidats à transférer**. Sélectionnez les dossiers et vérifiez le **Sommaire du dossier**. Vous pouvez adapter les **Consignes suggérées** avant de créer le dossier de transfert. Vos propres consignes et les données enregistrées restent dans leur langue d’origine.
+Dans l’onglet 09, choisissez **FR**, puis **Examiner les candidats à transférer**. Sélectionnez les dossiers et vérifiez le **Sommaire du dossier**. Vous pouvez adapter les **Consignes suggérées** avant de créer le dossier de transfert. Vos propres consignes et les données enregistrées restent dans leur langue d’origine.
 
 Si vous demandez le retour du classeur, cherchez le nom d’une feuille ou d’un champ en français ou en anglais. Les accents sont facultatifs. Les noms entre parenthèses correspondent à ceux du classeur. **Champs sélectionnés seulement** affiche vos choix. Réinitialiser les filtres conserve les cases cochées.
 
@@ -287,7 +290,7 @@ Pour vérifier les fichiers, extrayez le fichier ZIP et ouvrez `Start-Here.html`
 
 #### Preparing a handoff
 
-Use the saved-run selector and PDF settings in tab 12. The handoff review includes candidates beyond the viewer's structure index.
+Use the saved-run selector and PDF settings in tab 09. The handoff review includes candidates beyond the viewer's structure index.
 
 1. Choose **Review handoff candidates**. Search by candidate ID, saved run, target or recorded name. Narrow the list by run, selection status, incomplete records or unavailable files. The counts show how many records match across pages and how many selected candidates fall outside the filters.
 2. Choose **Select verified passers** to add the verified suggestions to your selection. The protein-complex criterion needs at least two of ESMFold2, Boltz2 MSA and OpenDDE with minimum ipSAE ≥ 0.5, ipTM ≥ 0.5 and target-aligned binder Cα RMSD < 2.2 Å, with verified structure checksums and chain assignments.
@@ -351,4 +354,4 @@ With the launcher running, test desktop and phone navigation using Node 22 or la
 node game-ui/smoke.mjs "$CHROME_BINARY" 4174
 ```
 
-Append `--movie` to check Alternate Display, PNG capture, multi-file navigation, paired files, forward playback ranges and MP4 frame order across cycles. This extra check requires WebGL and H.264 encoding support. The browser test blocks file downloads.
+Append `--models` to test the running launcher's model choices in Model, Power-Ups and Home search with simulated keys. Append `--movie` to check automatic zoom expansion and restore from Machines, Alternate Display, PNG capture, multi-file navigation, paired files, forward playback ranges and MP4 frame order across cycles. The movie check requires WebGL and H.264 encoding support. The browser test blocks file downloads.

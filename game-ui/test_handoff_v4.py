@@ -79,7 +79,7 @@ class HandoffV4Test(unittest.TestCase):
                     )
                     book = load_workbook(io.BytesIO(archive.read("Lab-Submission.xlsx")))
                     intro = [cell.value for cell in book["Start Here"]["B"]]
-                    glossary = Path(__file__).with_name("locales") / "workbook.fr-CA.json"
+                    glossary = Path(__file__).with_name("locales") / "handoff.fr-CA.json"
                     terms = json.loads(glossary.read_text(encoding="utf-8"))
                     headings = set(book.sheetnames)
                     directory = text.split('<div id="column-list"', 1)[1].split("</details>", 1)[0]

@@ -4234,12 +4234,16 @@ def test_the_option_panel_uses_dropdowns_and_tick_boxes():
         "claude-fable-5-1",
         "claude-opus-5-5",
         "claude-opus-5",
+        "grok-4.8",
         "grok-4.7",
         "grok-4.6",
         "grok-4.5",
         "gpt-6.1-terra",
         "gpt-6-luna",
         "gpt-6.1-sol",
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
         "nvidia/nemotron-3.5-super-vl",
     ):
         assert f'value="{model_id}"' in html
@@ -9282,6 +9286,23 @@ def test_a_reasoning_id_is_sent_the_documented_sampling_and_allowance(monkeypatc
     assert body["top_p"] == 0.95
     assert body["max_tokens"] == REASONING_MAX_OUTPUT > CHAT_MAX_OUTPUT
     assert body["stream"] is True
+
+
+@pytest.mark.parametrize("model", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "grok-4.8"])
+def test_new_model_ids_and_provider_token_limits_reach_chat(monkeypatch, model):
+    provider = "openai" if model.startswith("gpt-") else "grok"
+
+    def fake(request, timeout=0):
+        body = json.loads(request.data)
+        assert body["model"] == model
+        limit = "max_completion_tokens" if provider == "openai" else "max_tokens"
+        assert body[limit] == CHAT_MAX_OUTPUT
+        assert ("max_tokens" in body) != ("max_completion_tokens" in body)
+        assert "temperature" not in body and "top_p" not in body
+        return _StreamResponse([_delta(content="ok", finish="stop"), "[DONE]"])
+
+    monkeypatch.setattr("rfproteina.disease.research.urlopen", fake)
+    assert complete_chat(provider, "system", "user", {provider: "test-key"}, {provider: model}) == "ok"
 
 
 def test_a_plain_chat_id_keeps_the_small_allowance_and_no_sampling(monkeypatch):

@@ -63,7 +63,7 @@ RESPONSE_FIELDS = {
 @cache
 def _workbook_french() -> dict[str, str]:
     """The browser and offline documents use the same local glossary."""
-    return json.loads((Path(__file__).parent / "locales" / "workbook.fr-CA.json").read_text(encoding="utf-8"))
+    return json.loads((Path(__file__).parent / "locales" / "handoff.fr-CA.json").read_text(encoding="utf-8"))
 
 
 def workbook_label(name: str) -> str:

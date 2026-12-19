@@ -146,7 +146,19 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(labels["Choose structures"], "Choisir des structures")
         self.assertEqual(labels["File checksums"], "Sommes de contrôle des fichiers")
         self.assertEqual(labels["Download PDF"], "Télécharger le PDF")
+        self.assertEqual(labels["Review notes"], "Notes de révision")
         self.assertEqual(self.request("/api/locale/unknown")[0], 404)
+
+    def test_running_launcher_serves_the_full_workbook_glossary(self) -> None:
+        # A long-running server still has the list it loaded before the workbook update.
+        from handoff_request import _workbook_french
+
+        with patch("serve.LANGUAGE_CATALOGS", ("forms", "handoff")):
+            status, labels = self.request("/api/locale/fr-CA")
+        self.assertEqual(status, 200)
+        self.assertEqual(labels["Wet Lab Handoff"], "Transfert au laboratoire")
+        for heading, translation in _workbook_french().items():
+            self.assertEqual(labels[heading], translation)
 
     def test_only_unchanged_static_resources_reuse_bytes(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -340,6 +352,27 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(load_model_choices(), update)
         _, after = self.request("/api/settings")
         self.assertEqual(after["providers"][0]["selected"], chosen)
+
+    def test_model_tab_offers_and_saves_added_models_without_changing_defaults(self) -> None:
+        self.enterContext(patch.dict(os.environ, {"RFD4_OPENAI_MODEL": "", "RFD4_GROK_MODEL": ""}))
+        _, settings = self.request("/api/settings")
+        providers = {provider["id"]: provider for provider in settings["providers"]}
+        self.assertEqual(providers["openai"]["selected"], "gpt-6.1-terra")
+        self.assertEqual(providers["grok"]["selected"], "grok-4.7")
+        for provider, model, label in (
+            ("openai", "gpt-6.3-astra", "Astra 6.3"),
+            ("openai", "gpt-6.2-sol", "Sol 6.2"),
+            ("openai", "gpt-6.2-astra", "Astra 6.2"),
+            ("grok", "grok-4.8", "Grok 4.8"),
+        ):
+            with self.subTest(model=model):
+                self.assertIn({"id": model, "label": label}, providers[provider]["choices"])
+                self.assertEqual(self.request("/api/models", {provider: model})[0], 200)
+                _, saved = self.request("/api/settings")
+                selected = {item["id"]: item["selected"] for item in saved["providers"]}
+                self.assertEqual(selected[provider], model)
+        self.assertEqual(load_model_choices(), {"openai": "gpt-6.2-astra", "grok": "grok-4.8"})
+        self.assertEqual(self.request("/api/models", {"grok": "gpt-6.3-astra"})[0], 400)
 
     def test_ai_lists_configured_defaults_and_sends_with_the_matching_key(self) -> None:
         settings = {"RFD4_KEY_DIR": str(key_directory()), "OPENAI_API_KEY": "test-env-only"}

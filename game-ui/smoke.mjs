@@ -11,7 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 const chrome = process.argv[2] ?? process.env.CHROME_BINARY;
 const port = Number(process.argv[3] ?? 4174);
 if (!chrome || chrome === '--help') {
-  console.log('Usage: node game-ui/smoke.mjs <chromium executable> [port] [--movie] [--edits] [--performance]');
+  console.log('Usage: node game-ui/smoke.mjs <chromium executable> [port] [--movie] [--edits] [--models] [--performance]');
   if (!chrome) process.exitCode = 2;
 } else {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Expected a local port number');
@@ -285,7 +285,12 @@ async function smoke(binary, url) {
             {id: 'a', category: 'generation', name: 'Résumé.txt'},
             {id: 'b', category: 'generation', name: 'Another.txt'},
             {id: 'c', category: 'pdf', name: 'Résumé.pdf'},
+            {id: 'd', category: 'screening', name: 'Screen.txt'},
+            {id: 'e', category: 'refolding', name: 'Confidence.txt'},
+            {id: 'f', category: 'human', name: 'Protocol.txt'},
           ]});
+        } else if (testLanguage && target.origin === url.origin && /^\/api\/reports\/fixture\/[de]$/.test(target.pathname)) {
+          stub({preview: target.pathname.endsWith('/d') ? 'First preview' : 'Second preview'});
         } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/pdf' && request.method === 'POST') {
           const payload = JSON.parse(request.postData);
           assert.deepEqual(payload.runs, ['fixture']);
@@ -506,7 +511,7 @@ async function smoke(binary, url) {
         expression: `(${checkDynamicViews})(${selectWindow})`, returnByValue: true, awaitPromise: true,
       });
       assert.equal(dynamicCheck.result.value, 'ok', dynamicCheck.result.value);
-      assert.deepEqual(workflowRequests.slice(4), ['open', 'close'], 'Reuse the single Dynamic Viewer document');
+      assert.deepEqual(workflowRequests.slice(4), ['open', 'close'], 'Reuse the single document in tab 05');
       console.log(width + 'px HUMAN and RBase view switching passed');
       await load('about:blank');
       await load(url.href + '#disease');
@@ -558,6 +563,15 @@ async function smoke(binary, url) {
         assert.equal(result.value, 'ok', result.value);
         console.log('Manual Edits segment selection, preview, highlights, undo and reset passed');
       }
+      if (process.argv.includes('--movie')) {
+        await load('about:blank');
+        await load(url.href + '#machines');
+        const {result} = await call('Runtime.evaluate', {
+          expression: `(${checkMachinesZoom})()`, returnByValue: true, awaitPromise: true,
+        });
+        assert.equal(result.value, 'ok', result.value);
+        console.log(width + 'px Atomic Viewer wheel zoom and restore from Machines passed');
+      }
       if (width === 1366 && process.argv.includes('--movie')) {
         await load('about:blank');
         await load(url.href);
@@ -591,6 +605,24 @@ async function smoke(binary, url) {
         assert.equal(workflowRequests.length, before, 'Reconnect without posting or ending a workflow');
         legacy = false;
         console.log('Original launcher icons, right-hand controls and existing form passed');
+      }
+      if (process.argv.includes('--models')) {
+        // Use only the launcher's public choices. Saved keys and changes stay simulated.
+        const response = await fetch(new URL('/api/settings', url), {redirect: 'error'});
+        assert.ok(response.ok, 'Read the launcher model list');
+        settings = testSettings();
+        for (const {id, choices} of (await response.json()).providers) {
+          const provider = settings.providers.find(item => item.id === id);
+          provider.choices = choices;
+          provider.selected = choices[0].id;
+        }
+        await load('about:blank');
+        await load(url.href + '#model');
+        const {result} = await call('Runtime.evaluate', {
+          expression: `(${checkModelChoices})(${selectWindow})`, returnByValue: true, awaitPromise: true,
+        });
+        assert.equal(result.value, 'ok', result.value);
+        console.log(width + 'px launcher model choices, shared defaults and search passed');
       }
       assert.equal(errors, 0, 'Unexpected script error or blocked request');
       console.log(`${width} × ${height} navigation, report browsing and PDF controls passed`);
@@ -811,7 +843,7 @@ async function checkLanguage(selectWindow, reload) {
   if (!await waitFor(() => !el('quick-pdf').disabled && el('quick-pdf').textContent.includes('1')))
     return 'quick PDF follows the active run before opening the archive';
   const pickers = [...document.querySelectorAll('[data-records] select[translate=no]')];
-  if (pickers.length !== 6 || pickers.some(p => p.length !== 1 || p.value !== 'fixture') ||
+  if (pickers.length !== 3 || pickers.some(p => p.length !== 1 || p.value !== 'fixture') ||
       ['run-results', 'structure-results', 'longevity-structure-list', 'longevity-list', 'pdf-runs'].some(id => el(id).childElementCount) ||
       window.createWetLabHandoff || window.createLongevityReferences || document.querySelectorAll('script[src]').length > 4)
     return 'startup should keep only saved captions and defer unopened lists';
@@ -857,6 +889,17 @@ async function checkLanguage(selectWindow, reload) {
       !inside('[name=structures_csv]').closest('.upload-picker')?.textContent.includes('Aucun fichier sélectionné'))
     return 'localize native picker captions but preserve file names';
   const catalog = await (await fetch('/api/locale/fr-CA')).json();
+  if (el('viewer-title').textContent !== catalog['Atomic Viewer'] || el('tab-viewer').ariaLabel !== catalog['Atomic Viewer'])
+    return 'French Atomic Viewer title and tab';
+  if (el('tab-dynamics').ariaLabel !== catalog['Forward Simulation / iid / MP4'] ||
+      el('tab-edits').ariaLabel !== catalog['Manual Edits / Hotspots'] ||
+      el('binder-edits').textContent !== catalog['Manual Edits / Hotspots · 06'] ||
+      el('workflow-longevity').textContent !== catalog['Longevity · 03']) return 'French workflow navigation';
+  for (const name of ['longevity', 'dynamics', 'edits', 'structures']) {
+    const tab = el('tab-' + name);
+    if (tab.innerText.trim() !== tab.ariaLabel || tab.scrollWidth > tab.clientWidth + 1 ||
+        tab.scrollHeight > tab.clientHeight + 1) return 'clipped French Workspace label for ' + name;
+  }
   const card = page.createElement('section');
   card.innerHTML = '<label><input type="checkbox" name="screen_method" value="example" checked>' +
     '<strong>ChEMBL structure checker</strong></label><small>Stored evidence review</small>' +
@@ -988,24 +1031,63 @@ async function checkLanguage(selectWindow, reload) {
     return 'use the latest report query';
   observer.disconnect();
   if (draws !== 1) return 'draw only once when pending searches share an index';
-  el('report-category').value = 'all';
-  el('report-category').dispatchEvent(new Event('change'));
+  const chooseReport = category => {
+    el('report-category').value = category;
+    el('report-category').dispatchEvent(new Event('change'));
+  };
+  chooseReport('all');
   if (!await waitFor(() => reports.childElementCount === 2 && reports.lastElementChild.download === 'Résumé.pdf'))
     return 'include a matching downloadable report';
-  selectWindow(el('tab-human'));
-  if (el('human-run').length !== 3 || el('generation-run').value !== 'fixture' ||
+  filterArchive('report-search', '');
+  for (const [category, filename] of [['screening', 'Screen.txt'], ['refolding', 'Confidence.txt']]) {
+    chooseReport(category);
+    if (!await waitFor(() => reports.childElementCount === 1 && reports.querySelector('.record-print-row button')?.textContent === filename))
+      return 'printable saved report for ' + category;
+    reports.querySelector('input').click();
+  }
+  chooseReport('all');
+  if (!await waitFor(() => reports.childElementCount === 6 && reports.querySelectorAll('input').length === 2 &&
+      reports.querySelectorAll('input:checked').length === 2 && !el('results-print').disabled))
+    return 'preserve both print selections and exclude other report types';
+  const originalPrint = window.print;
+  let printed;
+  window.print = () => { printed = el('record-print-document')?.textContent; };
+  try {
+    el('results-print').click();
+    if (!await waitFor(() => printed) || !printed.includes(catalog.Screening + ' · Screen.txt') ||
+        !printed.includes(catalog['Refolding & Confidence'] + ' · Confidence.txt') ||
+        !printed.includes('First preview') || !printed.includes('Second preview') || el('record-print-document'))
+      return 'print both localized report previews and clean up';
+  } finally {
+    window.print = originalPrint;
+  }
+  for (const [category, filename] of [['screening', 'Screen.txt'], ['refolding', 'Confidence.txt'], ['human', 'Protocol.txt']]) {
+    selectWindow(el('tab-home'));
+    location.hash = category;
+    if (!await waitFor(() => el('tab-results').ariaSelected === 'true' && el('report-category').value === category &&
+        reports.childElementCount === 1 && reports.querySelector('button')?.textContent === filename))
+      return 'saved reports from legacy bookmark #' + category;
+  }
+  if (!el('results-human').checkVisibility()) return 'visible HUMAN shortcut in Results';
+  el('results-human').click();
+  if (el('tab-dynamics').ariaSelected !== 'true' || el('dynamic-human').ariaPressed !== 'true')
+    return 'open HUMAN in tab 05 from saved reports';
+  if (el('dynamics-run').length !== 3 || el('generation-run').value !== 'fixture' ||
       pickers.filter(p => p.length === 3).length !== 1) return 'keep one full run picker and the preview caption';
-  if (el('human-run').options[2] !== savedChoice || pickers.some(select =>
+  if (el('dynamics-run').options[2] !== savedChoice || pickers.some(select =>
       select.closest('[data-records]').querySelector('label[for]').control !== select))
     return 'reuse the run options with the correct label in each window';
   selectWindow(el('tab-results'));
-  if (el('generation-run').options[2] !== savedChoice || el('human-run').value !== 'fixture')
+  if (el('generation-run').options[2] !== savedChoice || el('dynamics-run').value !== 'fixture')
     return 'restore the picker and preserve the background caption';
-  selectWindow(el('tab-human'));
+  selectWindow(el('tab-dynamics'));
+  if (!await waitFor(() => el('saved-dynamics').open &&
+      el('saved-dynamics').querySelector('.results button')?.textContent === 'Protocol.txt'))
+    return 'saved HUMAN records in tab 05';
   const files = new DataTransfer();
   files.items.add(new File(['Home\nÉté'], 'Home.txt'));
   files.items.add(new File(['{'], 'not-json.json'));
-  const picker = el('local-human');
+  const picker = el('local-dynamics');
   picker.files = files.files;
   picker.dispatchEvent(new Event('change'));
   const record = el('record-body');
@@ -1333,6 +1415,7 @@ async function checkWorkflowPages(selectWindow) {
   editDrafts();
   if (!retained()) return 'edit workflow drafts';
   if (!await step('choose') || !visible(route('structures'))) return 'structure chooser missing';
+  if (route('structures').textContent !== 'Structures · 07') return 'Structures workflow link number';
   // Exercise the fallback against detached controls. Never replace a method
   // on the page or the live workflow frame.
   const copy = el('workflow-session').cloneNode(true);
@@ -1426,24 +1509,41 @@ async function checkWorkflowPages(selectWindow) {
   if (live()) return 'Home retained a stale workflow search result';
   selectWindow(el('tab-disease'));
   route('structures').click();
-  if (!await step('checks') || !el('disease').contains(frame) || !route('screening') || !route('refolding') ||
-      route('structures')) return 'move to recommendations after selection review';
+  if (!await step('checks') || !el('disease').contains(frame) || !route('results') ||
+      route('structures') || route('screening') || route('refolding')) return 'move to recommendations after selection review';
   const checks = current();
   if (inside('.screen-board-page > h2').textContent !== 'Results board') return 'misleading closed panel heading';
   selectWindow(el('tab-home'));
-  for (const [term, id] of [['Downloads', 'results'], ['Previous screens', 'screening'], ['Validation', 'refolding']]) {
+  for (const [term, anchor] of [['Downloads', 'workflow-current'], ['Previous screens', 'workflow-history'],
+                               ['Validation', 'workflow-validation']]) {
     search.value = term;
     search.dispatchEvent(new Event('input'));
-    if (!document.querySelector('#option-list [data-open="' + id + '"][data-jump="workflow-current"]'))
+    if (!document.querySelector('#option-list [data-open="results"][data-jump="' + anchor + '"]'))
       return 'Home omitted ' + term;
   }
+  document.querySelector('#option-list [data-open="results"][data-jump="workflow-validation"]').click();
+  if (!el('results').contains(frame) || current().activeElement !== inside('[data-validation-checks]'))
+    return 'Home did not reveal validation recommendations';
   selectWindow(el('tab-disease'));
-  route('screening').click();
-  if (!el('screening').contains(frame)) return 'screening recommendation host';
-  inside('[name=sample]').click();
-  route('refolding').click();
-  if (checks !== current() || !el('refolding').contains(frame) || !inside('[name=sample]').checked)
-    return 'check states lost between recommendation panels';
+  const screeningLink = [...el('workflow-destinations').children].find(link => link.textContent === 'Screening recommendations');
+  if (!visible(screeningLink)) return 'missing direct screening recommendation shortcut';
+  screeningLink.click();
+  if (current() !== checks || current().activeElement !== inside('[data-screening-methods]'))
+    return 'direct screening shortcut lost the live section';
+  el('workflow-owner').click();
+  route('results').click();
+  if (!el('results').contains(frame)) return 'recommendations in Generation Results';
+  for (const [title, selector] of [['Screening recommendations', '[data-screening-methods]'],
+                                   ['Previous screens', '[data-retired-screen-history]'],
+                                   ['Validation recommendations', '[data-validation-checks]']]) {
+    if (!label(title)) return 'missing workflow section ' + title;
+    jump.value = label(title).value;
+    jump.dispatchEvent(new Event('change'));
+    if (current().activeElement !== inside(selector)) return 'section keyboard focus for ' + title;
+    if (selector === '[data-screening-methods]') inside('[name=sample]').click();
+  }
+  if (checks !== current() || !el('results').contains(frame) || !inside('[name=sample]').checked)
+    return 'check states lost between recommendation sections';
   if (!await step('options') || !el('disease').contains(frame) || visible(el('workflow-destinations')))
     return 'optional page route cleanup';
   const form = inside('form');
@@ -1507,9 +1607,9 @@ async function checkDynamicViews(selectWindow) {
   if (!await waitFor(() => find('#longevity-list').childElementCount === 100)) return 'direct Longevity reading list';
   find('#longevity-open').click();
   if (!await waitFor(() => embedded('[data-open-longevity]') && visible(find('#longevity-start'))))
-    return 'open workflow for Dynamic Viewer';
+    return 'open workflow for tab 05';
   frame.contentWindow.location.replace('/workflow/live/step/finished');
-  if (!await waitFor(() => find('#generation-downloads a'))) return 'load Dynamic Viewer fixture';
+  if (!await waitFor(() => find('#generation-downloads a'))) return 'load tab 05 fixture';
   const dynamics = find('#tab-dynamics');
   const finished = frame.contentDocument;
   const resultsRoute = find('[data-workflow-tab="results"]');
@@ -1517,13 +1617,15 @@ async function checkDynamicViews(selectWindow) {
   resultsRoute.click();
   if (!find('#results').contains(frame) || frame.contentDocument !== finished || !visible(embedded('a[download]')))
     return 'Results tab did not preserve the live document';
+  if (find('#workflow-owner').textContent !== 'Longevity · 03') return 'Longevity return link number';
   find('#workflow-owner').click();
   const resultsArchive = find('#saved-dynamics [data-records]');
   if (tabs[4] !== dynamics || !visible(find('#workflow-dynamics')) ||
-      !embedded('[data-dynamic-view="human"]')) return 'Dynamic Viewer result shortcuts';
+      !embedded('[data-dynamic-view="human"]')) return 'tab 05 result shortcuts';
   embedded('[data-dynamic-view="human"]').click();
   const textDraft = embedded('[name="human_names"]');
-  if (!active(dynamics) || !visible(textDraft) || resultsArchive.dataset.recordCategory !== 'human' ||
+  if (!active(dynamics) || find('#panel-title').textContent !== 'Forward Simulation / iid / MP4' ||
+      !visible(textDraft) || resultsArchive.dataset.recordCategory !== 'human' ||
       !find('#dynamic-live').contains(frame) || !await waitFor(() => !visible(embedded('a[download]'))))
     return 'HUMAN in tab 05';
   textDraft.value = 'Sample draft';
@@ -1546,7 +1648,7 @@ async function checkDynamicViews(selectWindow) {
   if (textDraft.value !== 'Sample draft' || !visible(textDraft)) return 'retain HUMAN draft';
   find('#dynamic-return').click();
   if (!active(find('#tab-longevity')) || !find('#longevity').contains(frame) || frame.contentDocument !== finished || !visible(embedded('a[download]')))
-    return 'Dynamic Viewer restores original result document';
+    return 'tab 05 restores original result document';
   find('#workflow-dynamics').click();
   if (!find('#dynamic-live').contains(frame)) return 'reopen the borrowed view';
   frame.contentWindow.location.replace('/workflow/live/step/unavailable');
@@ -1674,6 +1776,54 @@ async function checkEdits(selectWindow) {
   el('frame-next').click();
   if (el('frame-index').value !== '1' || marked() || !el('undo-mark').disabled || el('mark-add').disabled)
     return 'mark reset on frame change';
+  return 'ok';
+}
+
+async function checkModelChoices(selectWindow) {
+  const el = id => document.getElementById(id);
+  for (let i = 0; !el('model-openai') && i < 100; i++) await new Promise(done => setTimeout(done, 25));
+  if (el('tab-model').ariaSelected !== 'true') return 'Model bookmark';
+  for (const [provider, value, label] of [
+    ['openai', 'gpt-6.3-astra', 'Astra 6.3'], ['openai', 'gpt-6.2-sol', 'Sol 6.2'],
+    ['openai', 'gpt-6.2-astra', 'Astra 6.2'], ['grok', 'grok-4.8', 'Grok 4.8'],
+  ]) {
+    const picker = el('model-' + provider);
+    if (!picker?.offsetWidth || picker.disabled) return 'missing model picker for ' + provider;
+    picker.value = value;
+    picker.dispatchEvent(new Event('change', {bubbles: true}));
+    if (picker.selectedOptions[0]?.text !== label || el('power-model-' + provider).value !== value)
+      return 'Model and Power-Ups must offer ' + label;
+  }
+  selectWindow(el('tab-home'));
+  const search = el('option-search');
+  search.value = 'Astra 6.3';
+  search.dispatchEvent(new Event('input', {bubbles: true}));
+  if (!el('option-list').querySelector('[data-open="model"][data-jump="model-openai"]'))
+    return 'find an OpenAI model by name in Model';
+  return 'ok';
+}
+
+async function checkMachinesZoom() {
+  const el = id => document.getElementById(id);
+  await document.fonts.ready;
+  await window.gameViewer.showCage();
+  const canvas = el('molecule').querySelector('canvas');
+  if (!canvas || el('reset').disabled) return 'live viewer required for zoom test';
+  el('reset').click();
+  const restore = el('scene-page');
+  const ring = el('reticle');
+  if (ring.hidden || restore.ariaPressed !== 'false') return 'Machines starts with the reticle';
+  for (let i = 0; i < 10 && !ring.hidden; i++) {
+    canvas.dispatchEvent(new WheelEvent('wheel', {detail: 1, bubbles: true, cancelable: true}));
+  }
+  const {x, y, width, height} = restore.getBoundingClientRect();
+  if (!ring.hidden || restore.ariaPressed !== 'true' || document.fullscreenElement ||
+      el('molecule').clientWidth !== innerWidth || el('molecule').clientHeight !== innerHeight ||
+      !restore.contains(document.elementFromPoint(x + width / 2, y + height / 2)))
+    return 'wheel zoom expands across Machines with a reachable restore button';
+  restore.click();
+  if (ring.hidden || restore.ariaPressed !== 'false' || location.hash !== '#machines' ||
+      el('tab-machines').ariaSelected !== 'true') return 'restore keeps Machines selected';
   return 'ok';
 }
 
@@ -1970,7 +2120,7 @@ function checkArtwork() {
   if (!document.fonts.check('14px "IBM Plex Mono"')) return 'workspace font';
   const tabs = [...document.querySelectorAll('#tabs [role="tab"]')];
   const options = [...document.querySelectorAll('#option-list .option-row')];
-  if (tabs.length !== 15 || options.length < 17 ||
+  if (tabs.length !== 12 || options.length < 17 ||
       ![...tabs, ...options].every(row => painted(row.querySelector('canvas'))) ||
       !painted(document.getElementById('panel-icon'))) return 'cyan workspace and option icons';
   return 'ok';
@@ -2158,9 +2308,20 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     if (bounds.left < other.right && bounds.right > other.left &&
         bounds.top < other.bottom && bounds.bottom > other.top) return 'workspace title overlap';
   }
-  for (const name of ['home', 'model', 'power', 'viewer', 'results', 'machines', 'disease', 'structures',
-    'screening', 'refolding', 'human', 'pdf', 'edits', 'dynamics', 'longevity']) {
-    if (!tabs.some(tab => id(tab) === name)) return 'missing ' + name;
+  const order = ['home', 'disease', 'longevity', 'viewer', 'dynamics', 'edits',
+    'structures', 'results', 'pdf', 'model', 'power', 'machines'];
+  if (tabs.length !== order.length || tabs.some((tab, index) => id(tab) !== order[index]))
+    return 'unexpected Workspace tabs or order';
+  if (['screening', 'refolding', 'human'].some(name => find('#' + name + '[role="tabpanel"]')))
+    return 'retired Workspace panels';
+  if (find('#viewer-title').textContent !== 'Atomic Viewer') return 'Atomic Viewer title';
+  for (const [name, title] of [['longevity', 'Longevity / Anti-aging'], ['viewer', 'Atomic Viewer'],
+                               ['dynamics', 'Forward Simulation / iid / MP4'],
+                               ['edits', 'Manual Edits / Hotspots'], ['structures', 'Structures']]) {
+    const tab = find('#tab-' + name);
+    if (tab.ariaLabel !== title || tab.dataset.title !== title || tab.innerText.trim() !== title ||
+        tab.scrollWidth > tab.clientWidth + 1 || tab.scrollHeight > tab.clientHeight + 1)
+      return 'missing or clipped Workspace label for ' + name;
   }
   const model = tabs.find(tab => id(tab) === 'model');
   const input = (field, value) => {
@@ -2287,7 +2448,26 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   selectWindow(find('#tab-viewer'));
   if (!await waitFor(() => viewerWidth() < homeWidth - 8)) return 'Home gives the normal viewer more room';
   const dockedCanvas = find('#molecule').getBoundingClientRect();
-  if (Math.abs(dockedCanvas.width - dockedCanvas.height) > 1) return 'docked Atomic View keeps its square framing';
+  if (find('#panel-title').textContent !== 'Atomic Viewer') return 'Atomic Viewer panel title';
+  if (Math.abs(dockedCanvas.width - dockedCanvas.height) > 1) return 'docked Atomic Viewer keeps its square framing';
+  if (!find('#zoom-in').disabled) {
+    const widen = find('#scene-page');
+    const ring = find('#reticle');
+    const key = key => find('#stage').dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
+    find('#reset').click();
+    key('-');
+    key('-');
+    key('+');
+    if (ring.hidden || widen.ariaPressed !== 'false') return 'zoom inside the reticle stays docked';
+    for (let i = 0; i < 7 && !ring.hidden; i++) find('#zoom-in').click();
+    if (!coversWindow() || !ring.hidden || !find('#reticle-toggle').checked || !visible(widen) ||
+        widen.ariaPressed !== 'true' || document.fullscreenElement || !active(find('#tab-viewer')))
+      return 'zoom beyond the reticle fills the page and preserves Atomic Viewer controls';
+    key('Escape');
+    if (ring.hidden || widen.ariaPressed !== 'false' || Math.abs(viewerWidth() - dockedCanvas.width) > 1)
+      return 'Escape restores the Atomic Viewer reticle and frame';
+    find('#reset').click();
+  }
   selectWindow(home);
   if (!await waitFor(() => Math.abs(viewerWidth() - homeWidth) < 1)) return 'normal viewer size returns on Home';
   const normalSize = scene.getBoundingClientRect();
@@ -2305,22 +2485,19 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       find('#reticle').hidden || document.activeElement !== expandViewer) return 'restore Home after fullscreen';
   if (document.body.innerText.includes('Resource unavailable.')) return 'unexplained server error on Home';
   input(search, 'saved');
-  for (const [name, destination] of [
-    ['results', '[data-records="generation"]'],
-    ['screening', '[data-records="screening"]'],
-    ['refolding', '[data-records="refolding"]'],
-    ['model', '#checkpoint'],
-  ]) {
-    const shortcut = find(`#home-review [data-tool="${name}"]`);
+  for (const name of ['generation', 'screening', 'refolding', 'human', 'model']) {
+    const shortcut = name === 'model' ? find('#home-review [data-tool="model"]') :
+      find(`#home-review [data-tool="results"][data-jump="report-${name}"]`);
     if (!visible(shortcut)) return 'missing Home review shortcut ' + name;
     shortcut.focus();
     shortcut.click();
-    const target = find(`#home-controls #${name} ${destination}`);
+    const target = find(name === 'model' ? '#home-controls #model #checkpoint' :
+      '#home-controls #results [data-records="generation"] #report-category');
     if (!active(home) || !target) return 'Home review ' + name;
     if (name === 'model') {
       await waitFor(() => !target.hidden);
       if (!find('#checkpoint-name').textContent.trim()) return 'configured checkpoint name';
-    }
+    } else if (target.value !== name || !visible(find('#local-results'))) return 'inline report category ' + name;
     if (!visible(target)) return 'hidden Home review ' + name;
     find('#home-back').click();
     if (document.activeElement !== shortcut || search.value !== 'saved') return 'return to Home review ' + name;
@@ -2365,9 +2542,9 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   const modelFields = [binderKind, checkpointDraft];
   const setupFields = [...modelFields, sitesDraft];
   const editable = field => !field.matches(':disabled') && !field.readOnly;
-  if (tabs[12] !== model || !active(model) || !modelFields.every(visible) || find('#model').contains(sitesDraft) ||
+  if (tabs[9] !== model || !active(model) || !modelFields.every(visible) || find('#model').contains(sitesDraft) ||
       !setupFields.every(editable) || binderKind.value !== 'protein' || !visible(modelReturn))
-    return 'Model tab 13 setup controls';
+    return 'Model tab 10 setup controls';
   if (setupFields.some(field => field.form === find('#model-form'))) return 'Model draft in provider settings form';
   const alternative = [...binderKind.options].find(option => option.value && option.value !== binderKind.value);
   if (!alternative) return 'missing alternative in Model kind selection';
@@ -2377,8 +2554,10 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   };
   pickModelOption(binderKind, alternative.value);
   input(checkpointDraft, 'Before opening');
+  if (find('#binder-edits').textContent !== 'Manual Edits / Hotspots · 06') return 'Manual Edits / Hotspots link number';
   find('#binder-edits').click();
   if (tabs[5] !== edits || !active(edits) || !visible(sitesDraft) || document.activeElement !== sitesDraft ||
+      find('#panel-title').textContent !== 'Manual Edits / Hotspots' ||
       find('#pick-enable').checked || !visible(find('#edits-longevity'))) return 'tab 06 edits from Model';
   input(sitesDraft, 'Before opening');
   find('#edits-model').click();
@@ -2395,7 +2574,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   const root = 'D:/disease_runs', batch = root + '/Batch 1';
   const pathsMatch = (out, downloads = out) =>
     output.value === out && download.value === downloads && archive.value === out + '/generations';
-  if (tabs[2] !== structures || !active(structures) || !visible(output) || !archive.readOnly ||
+  if (tabs[6] !== structures || !active(structures) || !visible(output) || !archive.readOnly ||
       !followOutput.checked || !await waitFor(() => pathsMatch(root) && !searchOutput.disabled))
     return 'Structures directory defaults';
   if (!entry('dir')) searchOutput.click();
@@ -2422,9 +2601,9 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       return values.length === rows.length && rows.every((row, i) => values[i] === row[name]);
     });
   find('#workflow-pdf').click();
-  if (tabs[11] !== pdf || !active(pdf) || !visible(generationPDF) ||
+  if (tabs[8] !== pdf || !active(pdf) || !visible(generationPDF) ||
       !await waitFor(() => !generationPDF.matches(':disabled') && benchmarkMatches(benchmarks.initial)) ||
-      generationPDF.checked || !savedBenchmarks.checked) return 'generation PDF defaults in tab 12';
+      generationPDF.checked || !savedBenchmarks.checked) return 'generation PDF defaults in tab 09';
   generationPDF.click();
   savedBenchmarks.click();
   if (!generationPDF.checked || savedBenchmarks.checked) return 'saved PDF comparison settings are independent';
@@ -2458,7 +2637,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     input(control, value);
     control.dispatchEvent(new Event('change', {bubbles: true}));
   };
-  if (tabs[14] !== machines || !active(machines) || settings.where.value !== 'local' ||
+  if (tabs[11] !== machines || !active(machines) || settings.where.value !== 'local' ||
       settings.remote_dir.value !== 'disease_runs' || settings.hosts.value) return 'Machines defaults';
   find('#theme-switch').click();
   if (getComputedStyle(settings.hosts).backgroundColor !== getComputedStyle(settings.remote_dir).backgroundColor)
@@ -2534,7 +2713,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   editsReturn.click();
   if (!workflowIn(disease)) return 'Manual Edits return to Disease setup';
   if (!reportMatches(setup, true, benchmarks.edited) || !embedded('[data-report-summary]').textContent.trim())
-    return 'workflow receives the generation PDF draft from tab 12';
+    return 'workflow receives the generation PDF draft from tab 09';
   embedded('[data-open-pdf]').click();
   if (!active(pdf) || document.activeElement !== generationPDF || !visible(find('#report-return')) ||
       !generationPDF.checked || savedBenchmarks.checked) return 'edit generation PDF from setup';
@@ -2617,7 +2796,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
 
   embedded('[data-open-power]').click();
   const power = find('#tab-power');
-  if (tabs[13] !== power || !active(power) || !visible(find('#power-return'))) return 'Power-Ups from Disease';
+  if (tabs[10] !== power || !active(power) || !visible(find('#power-return'))) return 'Power-Ups from Disease';
   for (const id of ['grok', 'claude', 'openai', 'nvidia', 'openrouter']) {
     const dropdown = find('#power-model-' + id);
     if (!visible(find('#add-' + id)) || !visible(dropdown) || dropdown.value !== id + '-1' ||
@@ -2790,9 +2969,10 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     return 'closing a workflow resets only the generation PDF draft';
   savedBenchmarks.click();
 
-  // Opening tab 10 alone is navigation. Search must be a separate, explicit action.
+  // Opening tab 03 alone is navigation. Search must be a separate, explicit action.
+  if (find('#workflow-longevity').textContent !== 'Longevity · 03') return 'Longevity workflow link number';
   find('#workflow-longevity').click();
-  if (tabs[9] !== longevity || !active(longevity) || !visible(longevityOpen) || !frame.hidden ||
+  if (tabs[2] !== longevity || !active(longevity) || !visible(longevityOpen) || !frame.hidden ||
       (visible(longevityStart) && !longevityStart.disabled)) return 'Longevity shortcut must not start a session';
   longevityOpen.click();
   if (!await waitFor(() => workflowIn(longevity) && embedded('[data-open-longevity]') &&
@@ -2874,7 +3054,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   find('#workflow-pdf').click();
   const reportsForRun = document.querySelectorAll('#generation-downloads a');
   if (!active(pdf) || reportsForRun.length !== 1 || reportsForRun[0].download !== 'sample.pdf' ||
-      !visible(reportsForRun[0]) || !generationPDF.matches(':disabled')) return 'offer only the completed PDF in tab 12';
+      !visible(reportsForRun[0]) || !generationPDF.matches(':disabled')) return 'offer only the completed PDF in tab 09';
   find('#report-return').click();
   if (!workflowIn(longevity)) return 'return to completed workflow';
   find('#workflow-close').click();
@@ -2884,7 +3064,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!find('#longevity-evidence').hidden || find('#longevity-evidence').childElementCount)
     return 'clear previous Longevity results on close';
   if (find('#generation-downloads a')) return 'drop expired workflow downloads on close';
-  if (!find('#workflow-dynamics').hidden || find('#dynamic-live iframe')) return 'drop closed Dynamic Viewer panels';
+  if (!find('#workflow-dynamics').hidden || find('#dynamic-live iframe')) return 'drop closed tab 05 panels';
 
   selectWindow(home);
   filterPage('all');
@@ -2971,6 +3151,18 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!active(home) || !visible(search) || browse.value !== 'dynamics') return 'inline history back';
   await navigate('forward');
   if (!active(home) || !visible(find('#movie-cycles')) || !find('#panel-forward').disabled) return 'inline history forward';
+  find('#home-back').click();
+  for (const category of ['screening', 'refolding']) {
+    find('#home-review [data-jump="report-' + category + '"]').click();
+    find('#home-back').click();
+  }
+  await navigate('back');
+  if (!active(home) || !visible(find('#results-print-options')) || find('#report-category').value !== 'refolding')
+    return 'restore inline Refolding and print controls';
+  await navigate('back');
+  await navigate('back');
+  if (!active(home) || !visible(find('#report-category')) || find('#report-category').value !== 'screening')
+    return 'restore inline Screening from history';
   find('#home-back').click();
   filterPage('all');
   const theme = find('#theme-switch');
@@ -3104,10 +3296,11 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       follow.click();
     }
   }
-  selectWindow(find('#tab-human'));
+  selectWindow(find('#tab-results'));
+  choose(find('#report-category'), 'human');
   const transfer = new DataTransfer();
   for (const text of ['first', 'second']) transfer.items.add(new File([text], text + '.txt'));
-  const picker = find('#local-human');
+  const picker = find('#local-results');
   picker.files = transfer.files;
   picker.dispatchEvent(new Event('change'));
   if (!find('#record-dialog').open || find('#record-file').length !== 2) return 'report picker';

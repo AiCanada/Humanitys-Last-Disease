@@ -84,7 +84,8 @@ _CHAT_ENDPOINTS: dict[str, tuple[str, str, str]] = {
         "openai/gpt-4.1-mini",
     ),
 }
-#: Landing-page model lists. The label is shown; the id is sent.
+#: The first entry is the fallback when no saved or environment choice exists.
+#: The label is shown and the id is sent.
 #: OpenRouter's Nemotron 3.5 id is ``nvidia/nemotron-3.5-super-vl``.
 #: ``nvidia/nemotron-3.5-super-vl-120b-a12b`` is the NVIDIA NIM id.
 MODEL_CHOICES: dict[str, tuple[tuple[str, str], ...]] = {
@@ -92,6 +93,7 @@ MODEL_CHOICES: dict[str, tuple[tuple[str, str], ...]] = {
         ("grok-4.7", "Grok 4.7"),
         ("grok-4.6", "Grok 4.6"),
         ("grok-4.5", "Grok 4.5"),
+        ("grok-4.8", "Grok 4.8"),
     ),
     "claude": (
         ("claude-fable-5-1", "Fable 5.1"),
@@ -102,6 +104,9 @@ MODEL_CHOICES: dict[str, tuple[tuple[str, str], ...]] = {
         ("gpt-6.1-terra", "Terra"),
         ("gpt-6-luna", "Luna"),
         ("gpt-6.1-sol", "Sol"),
+        ("gpt-6.3-astra", "Astra 6.3"),
+        ("gpt-6.2-sol", "Sol 6.2"),
+        ("gpt-6.2-astra", "Astra 6.2"),
     ),
     "nvidia": (
         ("nvidia/nemotron-3.5-super-vl-120b-a12b", "Nemotron 3.5 Super VL 120B"),
@@ -2760,7 +2765,9 @@ def _request_completion(
         "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
     }
-    if is_reasoning_model(model):
+    if provider == "openai" and model.startswith("gpt-6"):
+        body["max_completion_tokens"] = CHAT_MAX_OUTPUT
+    elif is_reasoning_model(model):
         body["max_tokens"] = REASONING_MAX_OUTPUT
         body.update(REASONING_SAMPLING)
         body["seed"] = chat_seed()
@@ -2903,7 +2910,7 @@ def _post_chat(
 
 
 def _spent_budget(provider: str, payload: dict[str, object]) -> str:
-    allowance = payload.get("max_tokens")
+    allowance = payload.get("max_completion_tokens", payload.get("max_tokens"))
     return (
         f"{provider} spent its whole {allowance}-token output allowance before answering. "
         "Raise RFD4_CHAT_TIMEOUT and the allowance, or choose a model that does not reason first."

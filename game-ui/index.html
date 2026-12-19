@@ -54,14 +54,11 @@
       <div class="tabs" id="tabs" role="tablist" aria-label="Workspace tabs" aria-orientation="vertical">
         <button type="button" role="tab" id="tab-home" aria-selected="true" aria-controls="home" data-icon-name="atom" data-title="All options" aria-label="Home" title="Home"><canvas class="icon" data-icon="atom" aria-hidden="true"></canvas><span>Home</span></button>
         <button type="button" role="tab" id="tab-disease" aria-selected="false" aria-controls="disease" data-icon-name="search" data-title="Disease archive" aria-label="Disease" title="Disease" tabindex="-1"><canvas class="icon" data-icon="search" aria-hidden="true"></canvas><span>Disease</span></button>
+        <button type="button" role="tab" id="tab-longevity" aria-selected="false" aria-controls="longevity" data-icon-name="longevity" data-title="Longevity / Anti-aging" aria-label="Longevity / Anti-aging" title="Longevity / Anti-aging" tabindex="-1"><canvas class="icon" data-icon="longevity" aria-hidden="true"></canvas><span>Longevity / Anti-aging</span></button>
+        <button type="button" role="tab" id="tab-viewer" aria-selected="false" aria-controls="viewer" data-icon-name="viewer" data-title="Atomic Viewer" aria-label="Atomic Viewer" title="Atomic Viewer" tabindex="-1"><canvas class="icon" data-icon="viewer" aria-hidden="true"></canvas><span>Atomic Viewer</span></button>
+        <button type="button" role="tab" id="tab-dynamics" aria-selected="false" aria-controls="dynamics" data-icon-name="movie" data-title="Forward Simulation / iid / MP4" aria-label="Forward Simulation / iid / MP4" title="Forward Simulation / iid / MP4" tabindex="-1"><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas><span>Forward Simulation / iid / MP4</span></button>
+        <button type="button" role="tab" id="tab-edits" aria-selected="false" aria-controls="edits" data-icon-name="pin" data-title="Manual Edits / Hotspots" aria-label="Manual Edits / Hotspots" title="Manual Edits / Hotspots" tabindex="-1"><canvas class="icon" data-icon="pin" aria-hidden="true"></canvas><span>Manual Edits / Hotspots</span></button>
         <button type="button" role="tab" id="tab-structures" aria-selected="false" aria-controls="structures" data-icon-name="folder" data-title="Structures" aria-label="Structures" title="Structures" tabindex="-1"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas><span>Structures</span></button>
-        <button type="button" role="tab" id="tab-viewer" aria-selected="false" aria-controls="viewer" data-icon-name="viewer" data-title="Atomic View" aria-label="Atomic View" title="Atomic View" tabindex="-1"><canvas class="icon" data-icon="viewer" aria-hidden="true"></canvas><span>Atomic View</span><span class="short-label" aria-hidden="true">Atomic</span></button>
-        <button type="button" role="tab" id="tab-dynamics" aria-selected="false" aria-controls="dynamics" data-icon-name="movie" data-title="Dynamic Viewer & MP4" aria-label="Dynamic Viewer" title="Dynamic Viewer" tabindex="-1"><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas><span>Dynamic Viewer</span><span class="short-label" aria-hidden="true">Dynamics</span></button>
-        <button type="button" role="tab" id="tab-edits" aria-selected="false" aria-controls="edits" data-icon-name="pin" data-title="Manual Edits" aria-label="Manual Edits" title="Manual Edits" tabindex="-1"><canvas class="icon" data-icon="pin" aria-hidden="true"></canvas><span>Manual Edits</span><span class="short-label" aria-hidden="true">Edits</span></button>
-        <button type="button" role="tab" id="tab-screening" aria-selected="false" aria-controls="screening" data-icon-name="screen" data-title="Screening" aria-label="Screening" title="Screening" tabindex="-1"><canvas class="icon" data-icon="screen" aria-hidden="true"></canvas><span>Screening</span></button>
-        <button type="button" role="tab" id="tab-refolding" aria-selected="false" aria-controls="refolding" data-icon-name="refold" data-title="Refolding & Confidence" aria-label="Refolding & Confidence" title="Refolding & Confidence" tabindex="-1"><canvas class="icon" data-icon="refold" aria-hidden="true"></canvas><span>Refolding & Confidence</span><span class="short-label" aria-hidden="true">Refolding</span></button>
-        <button type="button" role="tab" id="tab-human" aria-selected="false" aria-controls="human" data-icon-name="human" data-title="HUMAN Protocol" aria-label="HUMAN Protocol" title="HUMAN Protocol" tabindex="-1"><canvas class="icon" data-icon="human" aria-hidden="true"></canvas><span>HUMAN Protocol</span><span class="short-label" aria-hidden="true">HUMAN</span></button>
-        <button type="button" role="tab" id="tab-longevity" aria-selected="false" aria-controls="longevity" data-icon-name="longevity" data-title="Longevity / Anti-aging" aria-label="Longevity / Anti-aging" title="Longevity / Anti-aging" tabindex="-1"><canvas class="icon" data-icon="longevity" aria-hidden="true"></canvas><span>Longevity / Anti-aging</span><span class="short-label" aria-hidden="true">Longevity</span></button>
         <button type="button" role="tab" id="tab-results" aria-selected="false" aria-controls="results" data-icon-name="results" data-title="Generation Results" aria-label="Generation Results" title="Generation Results" tabindex="-1"><canvas class="icon" data-icon="results" aria-hidden="true"></canvas><span>Generation Results</span><span class="short-label" aria-hidden="true">Results</span></button>
         <button type="button" role="tab" id="tab-pdf" aria-selected="false" aria-controls="pdf" data-icon-name="document" data-title="Wet Lab Handoff / PDF reports" aria-label="Wet Lab Handoff / PDF reports" title="Wet Lab Handoff / PDF reports" tabindex="-1"><canvas class="icon" data-icon="document" aria-hidden="true"></canvas><span>Wet Lab Handoff / PDF reports</span><span class="short-label" aria-hidden="true">Handoff / PDF</span></button>
         <button type="button" role="tab" id="tab-model" aria-selected="false" aria-controls="model" data-icon-name="layers" data-title="Model settings" aria-label="Model" title="Model" tabindex="-1"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas><span>Model</span></button>
@@ -141,9 +138,10 @@
             <section aria-labelledby="home-review-title">
               <h3 class="field" id="home-review-title">Results and checkpoint</h3>
               <div class="quick-actions" id="home-review">
-                <button type="button" class="action" data-tool="results"><canvas class="icon" data-icon="results" aria-hidden="true"></canvas>Generation results</button>
-                <button type="button" class="action" data-tool="screening"><canvas class="icon" data-icon="screen" aria-hidden="true"></canvas>Screening results</button>
-                <button type="button" class="action" data-tool="refolding"><canvas class="icon" data-icon="refold" aria-hidden="true"></canvas>Refolding results</button>
+                <button type="button" class="action" data-tool="results" data-jump="report-generation"><canvas class="icon" data-icon="results" aria-hidden="true"></canvas>Generation results</button>
+                <button type="button" class="action" data-tool="results" data-jump="report-screening"><canvas class="icon" data-icon="screen" aria-hidden="true"></canvas>Screening results</button>
+                <button type="button" class="action" data-tool="results" data-jump="report-refolding"><canvas class="icon" data-icon="refold" aria-hidden="true"></canvas>Refolding results</button>
+                <button type="button" class="action" data-tool="results" data-jump="report-human"><canvas class="icon" data-icon="human" aria-hidden="true"></canvas>HUMAN Protocol</button>
                 <button type="button" class="action" data-tool="model"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>Research models</button>
                 <button type="button" class="action" data-tool="model" data-jump="checkpoint"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>View checkpoint</button>
               </div>
@@ -184,7 +182,7 @@
             <p class="input-help">Enter a disease or biological condition to review pathways and choose a mechanism of action. You can also use a local catalog JSON file, structure files or IDs.</p>
             <div class="field-head">
               <button type="button" class="action primary" id="workflow-open">Open disease workflow</button>
-              <button type="button" class="text-button" id="workflow-longevity" data-open="longevity" data-jump="longevity-open">Longevity · 10</button>
+              <button type="button" class="text-button" id="workflow-longevity" data-open="longevity" data-jump="longevity-open">Longevity · 03</button>
             </div>
             <div id="workflow-session">
               <div id="workflow-stage" hidden>
@@ -197,7 +195,7 @@
               <div class="workflow-tools">
                 <button type="button" class="action" id="workflow-model" data-open="model" data-jump="binder-kind"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>Model</button>
                 <button type="button" class="action" id="workflow-edits" data-open="edits" data-jump="target-hotspots"><canvas class="icon" data-icon="pin" aria-hidden="true"></canvas>Hotspots</button>
-                <button type="button" class="action" id="workflow-dynamics" data-open="dynamics" data-jump="dynamic-rbase" hidden><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas>Dynamic Viewer</button>
+                <button type="button" class="action" id="workflow-dynamics" data-open="dynamics" data-jump="dynamic-rbase" hidden><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas>Forward Simulation / iid / MP4</button>
                 <button type="button" class="action" id="workflow-directories" data-open="structures" data-jump="output-directory"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas>Directories</button>
                 <button type="button" class="action" id="workflow-power" data-open="power"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas>API keys</button>
                 <button type="button" class="action" id="workflow-machines" data-open="machines" data-jump="machine-where"><canvas class="icon" data-icon="chip" aria-hidden="true"></canvas>Machines</button>
@@ -232,18 +230,6 @@
           <div class="results" id="disease-results"></div>
         </section>
 
-        <section class="panel-content" id="screening" role="tabpanel" aria-labelledby="tab-screening" tabindex="0" hidden>
-          <div class="workflow workflow-host" id="screening-workflow" hidden></div>
-          <div data-records="screening"></div>
-        </section>
-        <section class="panel-content" id="refolding" role="tabpanel" aria-labelledby="tab-refolding" tabindex="0" hidden>
-          <div class="workflow workflow-host" id="refolding-workflow" hidden></div>
-          <div data-records="refolding"></div>
-        </section>
-        <section class="panel-content" id="human" role="tabpanel" aria-labelledby="tab-human" tabindex="0" hidden>
-          <button type="button" class="text-button" data-open="dynamics" data-jump="dynamic-human">HUMAN in Dynamic Viewer · 05</button>
-          <div data-records="human"></div>
-        </section>
         <section class="panel-content" id="longevity" role="tabpanel" aria-labelledby="tab-longevity" tabindex="0" hidden>
           <section id="longevity-workflow" class="workflow" aria-labelledby="longevity-heading">
             <h2 id="longevity-heading">Life Extensions/Longevity Search</h2>
@@ -519,7 +505,10 @@
         </section>
         <section class="panel-content" id="results" role="tabpanel" aria-labelledby="tab-results" tabindex="0" hidden>
           <div class="workflow workflow-host" id="results-workflow" hidden></div>
-          <div data-records="generation"></div>
+          <div id="saved-reports">
+            <button type="button" class="text-button" id="results-human" data-open="dynamics" data-jump="dynamic-human">HUMAN in Forward Simulation / iid / MP4 · 05</button>
+            <div data-records="generation"></div>
+          </div>
           <button type="button" class="action primary" data-open="pdf" data-jump="pdf-title">Create PDF report</button>
           <div class="field-head section-label"><label class="field" for="run-search">Find a saved run</label>
             <button type="button" class="square-button" data-refresh aria-label="Refresh archive" title="Refresh archive"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
@@ -583,7 +572,7 @@
               </fieldset>
             </form>
             <div class="model-links">
-              <button type="button" class="text-button" id="binder-edits" data-open="edits" data-jump="target-hotspots">Hotspots · Manual Edits 06</button>
+              <button type="button" class="text-button" id="binder-edits" data-open="edits" data-jump="target-hotspots">Manual Edits / Hotspots · 06</button>
               <button type="button" class="text-button" id="model-return" data-open="disease" data-jump="workflow-open">Disease workflow</button>
               <button type="button" class="text-button" id="model-longevity" data-open="longevity" data-jump="longevity-open">Longevity workflow</button>
             </div>
@@ -795,7 +784,7 @@
         </section>
 
         <section class="panel-content" id="edits" role="tabpanel" aria-labelledby="tab-edits" tabindex="0" hidden>
-          <div class="edit-views" role="group" aria-label="Manual edits">
+          <div class="edit-views" role="group" aria-label="Manual Edits / Hotspots">
             <button type="button" id="hotspot-mode" aria-pressed="false" aria-controls="edit-hotspots">Hotspots</button>
             <button type="button" id="highlight-mode" aria-pressed="true" aria-controls="edit-highlights">Viewer highlights</button>
           </div>
@@ -814,7 +803,7 @@
             <div class="model-links">
               <button type="button" class="text-button" id="edits-return" data-open="disease" data-jump="workflow-open">Disease workflow</button>
               <button type="button" class="text-button" id="edits-longevity" data-open="longevity" data-jump="longevity-open">Longevity workflow</button>
-              <button type="button" class="text-button" id="edits-model" data-open="model" data-jump="binder-kind">Model · 13</button>
+              <button type="button" class="text-button" id="edits-model" data-open="model" data-jump="binder-kind">Model · 10</button>
             </div>
             <div id="hotspot-review"></div>
           </section>
@@ -904,7 +893,7 @@
           </div>
         </section>
         <section class="panel-content" id="dynamics" role="tabpanel" aria-labelledby="tab-dynamics" tabindex="0" hidden>
-          <div class="edit-views" role="group" aria-label="Dynamic Viewer">
+          <div class="edit-views" role="group" aria-label="Forward Simulation / iid / MP4">
             <button type="button" id="dynamic-playback" aria-pressed="true" aria-controls="dynamic-motion">Playback</button>
             <button type="button" id="dynamic-human" aria-pressed="false" aria-controls="dynamic-results">HUMAN</button>
             <button type="button" id="dynamic-rbase" aria-pressed="false" aria-controls="dynamic-results">RBase</button>
@@ -1024,8 +1013,8 @@
             </select>
           </div>
           <div class="form-actions">
-            <button type="button" class="action" data-open="dynamics">Dynamics &amp; MP4</button>
-            <button type="button" class="action" data-open="edits">Manual edits</button>
+            <button type="button" class="action" data-open="dynamics">Forward Simulation / iid / MP4</button>
+            <button type="button" class="action" data-open="edits">Manual Edits / Hotspots</button>
           </div>
           <label class="field section-label" for="speed">Rotation speed</label>
           <select id="speed" disabled>
@@ -1068,7 +1057,7 @@
 
     <section class="scene" aria-labelledby="viewer-title">
       <div class="scene-header">
-        <div class="scene-title"><h2 id="viewer-title">Molecular viewer</h2><p id="viewer-caption">Synthetic atomic cage</p></div>
+        <div class="scene-title"><h2 id="viewer-title">Atomic Viewer</h2><p id="viewer-caption">Synthetic atomic cage</p></div>
         <div class="orbit-controls" role="group" aria-label="Viewer controls">
           <button type="button" class="circle-button" id="spin" disabled aria-label="Pause rotation" title="Pause rotation"><canvas class="icon" data-icon="pause" aria-hidden="true"></canvas></button>
           <button type="button" class="circle-button" id="zoom-out" disabled aria-label="Zoom out" title="Zoom out"><canvas class="icon" data-icon="minus" aria-hidden="true"></canvas></button>

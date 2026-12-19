@@ -109,9 +109,13 @@
     }
   }
 
+  function reticleRadius(width, height) {
+    return 0.437 * Math.min(width, height);
+  }
+
   function drawReticle(canvas) {
     const { context, width, height } = prepareCanvas(canvas);
-    const radius = 0.437 * Math.min(width, height);
+    const radius = reticleRadius(width, height);
     if (radius < 10) return;
     const tau = Math.PI * 2;
     context.translate(width / 2, height / 2);
@@ -218,5 +222,5 @@
   });
   artSize.observe(stars);
   artSize.observe(reticle);
-  window.previewArt = { drawIcon, drawAxes };
+  window.previewArt = { drawIcon, drawAxes, reticleRadius };
 })();

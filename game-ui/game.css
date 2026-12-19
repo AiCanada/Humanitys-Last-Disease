@@ -231,7 +231,7 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
   display: flex;
   align-items: center;
   gap: 11px;
-  min-height: clamp(34px, calc((100dvh - 246px) / 15), 54px);
+  min-height: clamp(34px, calc((100dvh - 246px) / 12), 54px);
   padding: 0 12px;
   overflow: hidden;
   border: 1px solid #29424d;
@@ -245,7 +245,7 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 }
 
 .tabs button::after { content: counter(tab, decimal-leading-zero); margin-left: auto; color: #6a8c98; font-size: 10px; }
-#tab-refolding, #tab-results, #tab-longevity, #tab-pdf { white-space: normal; text-wrap: balance; }
+#tab-longevity, #tab-dynamics, #tab-edits, #tab-results, #tab-pdf { white-space: normal; text-wrap: balance; }
 .tabs .short-label, .workspace[data-rail="compact"] .tabs button:has(.short-label) span:first-of-type { display: none; }
 .workspace[data-rail="compact"] .tabs button .short-label { display: block; }
 .tabs button[aria-selected="true"]::after { color: var(--mint); }
@@ -257,10 +257,16 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 .workspace[data-rail="compact"] {
   .rail-head { justify-content: center; padding-inline: 0; }
   .rail-head > span, .tabs button::after { display: none; }
+  :is(#tab-longevity, #tab-viewer, #tab-dynamics, #tab-edits) span {
+    padding-inline: 4px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.1;
+  }
   .tabs button {
     flex-direction: column;
     justify-content: center;
-    min-height: clamp(39px, calc((100dvh - 248px) / 15), 54px);
+    min-height: clamp(39px, calc((100dvh - 248px) / 12), 54px);
     padding: 2px 0;
     gap: 2px;
     font-size: 10px;
@@ -1208,7 +1214,7 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   aspect-ratio: auto;
   transform: none;
 }
-.workspace[data-viewer-wide] .orbit-controls:is(:hover, :has(:focus-visible)),
+.workspace[data-viewer-wide] .orbit-controls,
 .workspace[data-viewer-expanded] .orbit-controls,
 .scene:fullscreen .orbit-controls { position: relative; z-index: 8; }
 .workspace[data-viewer-wide] .scene-foot, .workspace[data-viewer-wide] .stage[data-pass-through] { pointer-events: none; }

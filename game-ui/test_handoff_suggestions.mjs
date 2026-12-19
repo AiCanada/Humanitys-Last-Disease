@@ -8,7 +8,7 @@ const source = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const context = {window: {}};
 runInNewContext(source('./wet-lab-handoff.js'), context);
 const suggest = context.suggestHandoffInstructions;
-const fr = JSON.parse(source('./locales/handoff.fr-CA.json'));
+const fr = JSON.parse(source('./locales/forms.fr-CA.json'));
 const english = text => text;
 const french = text => {
   assert.ok(fr[text], 'Missing translation for ' + text);

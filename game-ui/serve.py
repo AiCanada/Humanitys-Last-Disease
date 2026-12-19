@@ -166,8 +166,9 @@ LANGUAGE_CATALOGS = (
     "screening",
     "screening-availability",
     "screening-evidence",
+    # Keep the workbook glossary in the handoff catalog already loaded by
+    # running launchers. Their file contents refresh, their file list does not.
     "handoff",
-    "workbook",
 )
 
 _JS = "application/javascript; charset=utf-8"

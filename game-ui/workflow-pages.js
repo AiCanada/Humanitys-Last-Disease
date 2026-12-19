@@ -9,11 +9,15 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
   const locale = window.gameLocale;
   const sourceText = el => locale?.original(el) ?? el.textContent;
   const fold = locale?.fold ?? (text => text.toLowerCase());
+  const resultTools = ".atom-views, #original-structure-folding, .results-save, .screen-board-page";
+  const recommendations = [
+    ["[data-screening-methods]", "Screening recommendations", "workflow-screening"],
+    ["[data-retired-screen-history]", "Previous screens", "workflow-history"],
+    ["[data-validation-checks]", "Validation recommendations", "workflow-validation"],
+  ];
   const hosts = [
-    ["structures", "Structures · 03", ".structure-rows, [name=all_targets]"],
-    ["screening", "Screening · 07", "[data-screening-methods], [data-retired-screen-history]"],
-    ["refolding", "Refolding · 08", "[data-validation-checks]"],
-    ["results", "Results · 11", ".atom-views, #original-structure-folding, .results-save, .screen-board-page"],
+    ["structures", "Structures · 07", ".structure-rows, [name=all_targets]"],
+    ["results", "Results · 08", [resultTools, ...recommendations.map(([selector]) => selector)].join(", ")],
   ];
   const sections = [
     [".notice, [role=alert]", "Notices"],
@@ -37,9 +41,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     [".atom-views", "Structure views"],
     ["#original-structure-folding", "Result tools"],
     [".screen-board-page", "Results board"],
-    ["[data-screening-methods]", "Screening recommendations"],
-    ["[data-retired-screen-history]", "Previous screens"],
-    ["[data-validation-checks]", "Validation recommendations"],
+    ...recommendations,
   ];
   let owner = "disease";
   let active = "";
@@ -194,9 +196,9 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
   function indexSections() {
     targets = [];
     if (form) {
-      for (const [selector, label] of sections) {
+      for (const [selector, label, anchor] of sections) {
         const target = firstAvailable(selector);
-        if (target) targets.push({ target, label });
+        if (target) targets.push({ target, label, anchor });
       }
       // Include unmarked sections, even when an alert precedes the heading.
       for (const heading of form.querySelectorAll(":scope > h2, :scope > section > h2")) {
@@ -208,7 +210,11 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     }
     const options = document.createDocumentFragment();
     options.append(new Option("Jump to section…", ""));
-    targets.forEach(({ label }, i) => options.append(new Option(label, String(i))));
+    targets.forEach(({ label, anchor }, i) => {
+      const option = new Option(label, String(i));
+      if (anchor) option.id = anchor;
+      options.append(option);
+    });
     jump.replaceChildren(options);
     ui("outline").hidden = !form;
     jump.hidden = !targets.length;
@@ -226,7 +232,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     const label = heading && sourceText(heading).trim();
     if (label) return label;
     if (form.querySelector('[data-binder-settings="review"]')) return "Final review";
-    if (routes.some(([id]) => id === "results")) return "Workflow results";
+    if (firstAvailable(resultTools)) return "Workflow results";
     if (form.querySelector("[data-screening-methods]")) return "Screening recommendations";
     if (form.querySelector("[data-validation-checks]")) return "Validation recommendations";
     return "Workflow results";
@@ -238,19 +244,20 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     if (!canMove || !routes.length) {
       return [["Workflow", sourceText(current), owner, current.id, targets.map(entry => entry.label).join(" · ")]];
     }
-    const labels = {
-      screening: "Screening recommendations", refolding: "Validation recommendations",
-      results: "Current results", structures: sourceText(current),
-    };
-    // Keep shared headings searchable everywhere, and tab-specific sections
-    // such as previous screens or downloads on their own tab.
+    const labels = { results: "Current results", structures: sourceText(current) };
+    // Direct matches open the live section in Results, alongside the saved report shortcuts.
+    const links = [];
     const keywords = new Map(routes.map(([id]) => [id, ["current step"]]));
-    for (const { target, label } of targets) {
+    for (const { target, label, anchor } of targets) {
+      if (anchor) {
+        links.push(["Workflow", label, "results", anchor, "current step"]);
+        continue;
+      }
       const route = routes.find(([, , selector]) => target.closest(selector));
       if (route) keywords.get(route[0]).push(label);
       else for (const words of keywords.values()) words.push(label);
     }
-    return routes.map(([id]) => ["Workflow", labels[id], id, current.id, keywords.get(id).join(" · ")]);
+    return routes.map(([id]) => ["Workflow", labels[id], id, current.id, keywords.get(id).join(" · ")]).concat(links);
   }
 
   // On older browsers, appending an ancestor of an iframe unloads its page.
@@ -276,13 +283,18 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     shownDestination = destination;
     for (const [id] of hosts) element(id + "-workflow").hidden = destination !== id;
     back.hidden = !here;
-    back.textContent = owner === "longevity" ? "Longevity · 10" : "Disease · 02";
+    back.textContent = owner === "longevity" ? "Longevity · 03" : "Disease · 02";
     destinations.replaceChildren();
     for (const [id, label] of routes) {
       if (id === destination || !canMove) continue;
       const link = button(label, () => navigate(id, current.id), "action");
       link.dataset.workflowTab = id;
       destinations.append(link);
+      if (id === "results") {
+        for (const { label, anchor } of targets) {
+          if (anchor) destinations.append(button(label, () => navigate(id, anchor), "action"));
+        }
+      }
     }
     destinations.hidden = !destinations.childElementCount;
   }

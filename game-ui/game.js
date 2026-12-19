@@ -30,22 +30,27 @@
   let lastStep = 0;
   const session = crypto.randomUUID();
 
-  // History stores panel names only. Replaying an entry never replays a click,
-  // file picker, export, or form submission.
+  // Only remember navigation and report filters. Never replay an action or file picker.
+  function reportOption(jump) {
+    const target = jump && element(jump);
+    return target?.parentElement?.id === "report-category" ? target : null;
+  }
+
   function syncHistory() {
     const state = history.state;
     if (state?.session !== session) {
       lastStep = 0;
-      history.replaceState({ session, step: 0, tool: state?.tool || "" }, "");
+      history.replaceState({ session, step: 0, tool: state?.tool || "", report: state?.report || "" }, "");
     }
     panelBack.disabled = history.state.step === 0;
     panelForward.disabled = history.state.step >= lastStep;
   }
-  function remember(id, tool = "") {
+  function remember(id, tool = "", jump = "") {
     const hash = "#" + id;
-    if (location.hash === hash && history.state?.tool === tool) return;
+    const report = reportOption(jump)?.id || "";
+    if (location.hash === hash && history.state?.tool === tool && history.state.report === report) return;
     lastStep = history.state.step + 1;
-    history.pushState({ session, step: lastStep, tool }, "", hash);
+    history.pushState({ session, step: lastStep, tool, report }, "", hash);
     syncHistory();
   }
   panelBack.onclick = () => history.back();
@@ -78,7 +83,7 @@
     // Dedicated tabs can reveal or hide actions while Home is out of view.
     if (tab === tabs[0] && activeTab !== tab && (optionPage.value || optionSearch.value)) renderOptions();
     if (!panel.inert) scrollPositions.set(activeTab, panelScroll.scrollTop);
-    if (push) remember(id);
+    if (push) remember(id, "", jump);
     activeTab.setAttribute("aria-selected", "false");
     activeTab.tabIndex = -1;
     // Open desktop windows move directly into a preview. Hiding one first
@@ -108,7 +113,7 @@
   function activate(content, jump) {
     const id = content.id;
     const hotspots = workflow?.activate(id, jump);
-    void window.gameRecords.show(id);
+    void window.gameRecords.show(id, reportOption(jump)?.value);
     activateOptional(id);
     const resultView = id === "dynamics" && !element("dynamic-results").hidden;
     if ((hotspots || resultView) && !desktop.matches) setExpanded(true);
@@ -121,7 +126,16 @@
 
   function focusPanel(content, focus, jump) {
     if (focus) content.focus({ preventScroll: true });
-    const destination = jump ? element(jump) : null;
+    let destination = jump ? element(jump) : null;
+    if (destination?.parentElement?.id === "workflow-jump" && content.contains(destination)) {
+      destination.selected = true;
+      destination.parentElement.dispatchEvent(new Event("change"));
+      return;
+    }
+    if (destination?.parentElement?.id === "report-category") {
+      destination = destination.parentElement;
+      if (!element("results-workflow").hidden) element("saved-reports").scrollIntoView({ block: "start" });
+    }
     const sharedControls = destination?.closest("#home-start");
     if (sharedControls && !sharedControls.hidden) {
       const summary = sharedControls.querySelector("summary");
@@ -174,7 +188,7 @@
       return;
     }
     if (activeTab !== tabs[0] || panel.inert) openPanel(tabs[0], { top: true, push: false });
-    if (push) remember("home", id);
+    if (push) remember("home", id, jump);
     if (!inlineSection) {
       menuOrigin = homeMenu.contains(document.activeElement) ? document.activeElement : optionSearch;
       menuScroll = panelScroll.scrollTop;
@@ -267,11 +281,17 @@
   function restoreTab() {
     syncHistory();
     const name = location.hash.slice(1);
-    const tab = tabs.find((item) => item.getAttribute("aria-controls") === name) || tabs[0];
-    openPanel(tab, { push: false, focus: panel.contains(document.activeElement) });
-    const tool = history.state.tool;
+    // Old bookmarks and inline Home entries now select a saved report type.
+    const inline = !name || name === "home";
+    const previous = inline ? history.state.tool : name;
+    const legacy = ["screening", "refolding", "human"].includes(previous);
+    const id = legacy && !inline ? "results" : name;
+    const tab = tabs.find(item => item.getAttribute("aria-controls") === id) || tabs[0];
+    const jump = legacy ? "report-" + previous : reportOption(history.state.report)?.id;
+    openPanel(tab, { push: false, focus: panel.contains(document.activeElement), jump: inline ? "" : jump });
+    const tool = legacy ? "results" : history.state.tool;
     if (tab === tabs[0] && Array.from(homeTool.options).some(item => item.value === tool)) {
-      useTool(tool, "", false);
+      useTool(tool, jump, false);
     }
     if (tabList.contains(document.activeElement)) tab.focus();
   }
@@ -605,14 +625,14 @@
 
   // Home actions share the same panels and inputs as the persistent tab rail.
   const shortcuts = [
-    ["Viewer", "Atomic view", "viewer", "", "alternate display rotation zoom controls"],
-    ["Viewer", "Dynamic viewer & MP4 maker", "dynamics", "", "movie clip playback animation frames video"],
-    ["Viewer", "Manual edits", "edits", "", "highlight mark pick atoms hotspot selection annotations helices sheets coils"],
-    ["Saved results", "Screening", "screening", "", "screen review"],
-    ["Saved results", "Refolding & confidence", "refolding", "", "refold records"],
-    ["Saved results", "HUMAN Protocol", "human", "", "H.U.M.A.N. records"],
+    ["Viewer", "Atomic Viewer", "viewer", "", "alternate display rotation zoom controls molecular viewer"],
+    ["Viewer", "Forward Simulation / iid / MP4", "dynamics", "", "dynamic viewer MP4 maker movie clip playback animation frames video"],
+    ["Viewer", "Manual Edits / Hotspots", "edits", "", "highlight mark pick atoms hotspot selection annotations helices sheets coils"],
+    ["Saved results", "Generation results", "results", "report-generation", "binder filter saved runs history kind", "runs"],
+    ["Saved results", "Screening", "results", "report-screening", "screen review records", "", "screen"],
+    ["Saved results", "Refolding & confidence", "results", "report-refolding", "refold records", "", "refold"],
+    ["Saved results", "HUMAN Protocol", "results", "report-human", "H.U.M.A.N. records", "", "human"],
     ["Saved results", "Longevity / Anti-aging", "longevity", "", "aging antiaging citations studies bibliography library structures"],
-    ["Saved results", "Generation results", "results", "", "binder filter saved runs history kind", "runs"],
     ["Saved results", "Wet Lab Handoff / PDF reports", "pdf", "", "laboratory delivery handoff shortlist ZIP Excel create export PDF print maker benchmarks review classic layout"],
     ["Library", "Disease workflow", "disease", "workflow-open", "condition catalog pathway mechanism generation PDB CIF structure IDs"],
     ["Library", "Disease archive", "disease", "disease-search", "search target condition", "diseases"],
@@ -653,8 +673,8 @@
     ["Saved results", "Select visible studies", "longevity", "longevity-select", "multiple matching"],
     ["Saved results", "Clear study selection", "longevity", "longevity-clear", "unselect all"],
     ["Saved results", "Export citations", "longevity", "longevity-export", "reading list download"],
-    ["Saved results", "Print screening records", "screening", "screening-print-options", "select saved previews PDF"],
-    ["Saved results", "Print refolding records", "refolding", "refolding-print-options", "select saved previews PDF"],
+    ["Saved results", "Print screening records", "results", "report-screening", "select saved previews PDF"],
+    ["Saved results", "Print refolding records", "results", "report-refolding", "select saved previews PDF"],
     ["Settings", "Where generation runs", "machines", "machine-where", "disease workflow local remote"],
     ["Settings", "Local workers", "machines", "machine-local-workers", "custom limit structures to bind locally"],
     ["Settings", "Remote workers", "machines", "machine-remote-workers", "custom limit structures to bind remotely"],
@@ -715,7 +735,7 @@
     ["Viewer", "Reticle", "viewer", "reticle-toggle", "overlay rings"],
     ["Viewer", "Orientation axes", "viewer", "axis-toggle", "axis overlay"],
     ["Viewer", "Reset view", "viewer", "reset-view", "zoom center"],
-    ["Viewer", "Expand across page", "viewer", "page-view", "fit window enlarge molecular viewer"],
+    ["Viewer", "Expand across page", "viewer", "page-view", "fit window enlarge atomic viewer"],
     ["Viewer", "Full screen", "viewer", "fullscreen", "fullscreen"],
     ["Viewer", "Save PNG", "viewer", "viewer-png", "download snapshot image export"],
     ["Viewer", "Camera angle", "dynamics", "turn-angle", "rotate degrees"],
@@ -723,8 +743,8 @@
     ["Viewer", "Start frame", "dynamics", "frame-start", "forward playback start structure range"],
     ["Viewer", "Start and end structures", "dynamics", "frame-pair", "two saved files endpoints playback frames"],
     ["Viewer", "End frame", "dynamics", "frame-end", "forward playback end structure range"],
-    ["Viewer", "HUMAN in Dynamic Viewer", "dynamics", "dynamic-human", "H.U.M.A.N. protocol results"],
-    ["Viewer", "RBase in Dynamic Viewer", "dynamics", "dynamic-rbase", "ConfRover dynamics results iid forward"],
+    ["Viewer", "HUMAN in Forward Simulation / iid / MP4", "dynamics", "dynamic-human", "H.U.M.A.N. protocol results dynamic viewer"],
+    ["Viewer", "RBase in Forward Simulation / iid / MP4", "dynamics", "dynamic-rbase", "ConfRover dynamics results dynamic viewer"],
     ["Viewer", "Frame number", "dynamics", "frame-index", "scrub coordinates"],
     ["Viewer", "Playback speed", "dynamics", "frame-rate", "fps frames"],
     ["Viewer", "MP4 motion", "dynamics", "movie-mode", "turn frame playback movie"],
@@ -786,11 +806,12 @@
   for (const section of document.querySelectorAll("[data-records]")) {
     const id = section.closest("[role=tabpanel]").id;
     const title = tabLabel(element("tab-" + id));
-    searchTargets.push(["Saved results", "Saved run · " + title, id, section.querySelector("select").id, "open report"]);
+    const types = id === "results" ? " screening refolding confidence HUMAN protocol" : "";
+    searchTargets.push(["Saved results", "Saved run · " + title, id, section.querySelector("select").id, "open report" + types]);
     const local = section.querySelector('input[type="file"]');
     if (local) {
       local.id = "local-" + id;
-      searchTargets.push(["Saved results", "Local report · " + title, id, local.id, "open import CSV JSON TSV TXT"]);
+      searchTargets.push(["Saved results", "Local report · " + title, id, local.id, "open import CSV JSON TSV TXT" + types]);
     }
   }
 
@@ -956,10 +977,11 @@
     providerOptions = [];
     for (const provider of providers) {
       const { label, id, choices } = provider;
+      const modelTerms = choices.map(choice => choice.label + " " + choice.id).join(" ");
       providerOptions.push(
-        ["Providers", label + " model", "model", "model-" + id, "research default"],
+        ["Providers", label + " model", "model", "model-" + id, "research default " + modelTerms],
         ["Providers", label + " keys", "power", "add-" + id, "api power-ups add edit remove"],
-        ["Providers", label + " default model", "power", "power-model-" + id, choices.map(c => c.label).join(" ")],
+        ["Providers", label + " default model", "power", "power-model-" + id, modelTerms],
       );
       const card = element("provider-card").content.firstElementChild.cloneNode(true);
       card.id = "provider-" + provider.id;

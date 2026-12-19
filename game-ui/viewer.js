@@ -209,6 +209,7 @@
   let initialSlab;
   let viewScale = 1;
   let fitDistance = 0;
+  let lastViewZ;
   let fitPadding;
   let fitPoints;
   let updatingFit = false;
@@ -443,7 +444,7 @@
     return i === points.length ? points : points.subarray(0, i);
   }
 
-  function viewportFitDistance(view) {
+  function viewportFitDistance(view, circular = false) {
     const width = host.clientWidth;
     const height = host.clientHeight;
     if (!width || !height) return 0;
@@ -452,8 +453,10 @@
     const points = fitPoints ??= measureFitPoints();
     const rotation = new Matrix4().setRotationFromQuaternion(new Quaternion(...view.slice(4))).elements;
     // 3Dmol uses a vertical 20° field of view. Reserve space at all four edges.
-    const vertical = 0.94 * Math.tan(Math.PI / 18);
+    const halfFov = Math.tan(Math.PI / 18);
+    const vertical = 0.94 * halfFov;
     const horizontal = vertical * width / height;
+    const radial = circular ? 2 * halfFov * window.previewArt.reticleRadius(width, height) / height : 0;
     const paddingX = fitPadding * Math.hypot(1, 1 / horizontal);
     const paddingY = fitPadding * Math.hypot(1, 1 / vertical);
     const dx = view[0] - initialView[0];
@@ -470,6 +473,12 @@
       const px = x * rotation[0] + y * rotation[4] + z * rotation[8];
       const py = x * rotation[1] + y * rotation[5] + z * rotation[9];
       const pz = x * rotation[2] + y * rotation[6] + z * rotation[10];
+      // The outer ring is circular. A diagonal can cross it well before the
+      // canvas edge. Use projected atom positions, reserving padding for the viewport.
+      if (circular) {
+        distance = Math.max(distance, pz + Math.sqrt(px * px + py * py) / radial);
+        continue;
+      }
       distance = Math.max(distance, pz + Math.abs(px) / horizontal + paddingX,
         pz + Math.abs(py) / vertical + paddingY);
     }
@@ -537,6 +546,7 @@
     viewer.zoom(defaultFit);
     const view = viewer.getView();
     initialView = [...view.slice(0, 4), ...pose];
+    lastViewZ = initialView[3];
     fitDistance = 0;
     viewScale = 1;
     viewer.setView(initialView);
@@ -999,6 +1009,7 @@
   angle.oninput = () => {
     el("angle-label").value = angle.value + "°";
     setRotation(false);
+    lastViewZ = initialView[3];
     viewer.setView(initialView);
     viewer.rotate(Number(angle.value), "y");
   };
@@ -1065,11 +1076,13 @@
         else resizeFrame ??= requestAnimationFrame(resize);
       }).observe(host);
       viewer.setViewChangeCallback(view => {
+        const zoomingIn = view[3] > lastViewZ + 0.001;
+        lastViewZ = view[3];
         if (updatingFit) return;
-        // Compare against the previous orientation's fit. Rotating or
-        // resizing the window alone must never open the page overlay.
-        if (!wideView && inHomeView() && desktopPointer.matches && fitDistance &&
-            cameraZ - view[3] < fitDistance - 0.001 && !movie.recording) {
+        // Only a zoom gesture can expand the page. Rotation, resize and
+        // fitting a new structure must leave the workspace in place.
+        if (zoomingIn && initialView && !expandedView && !wideView && !movie.recording &&
+            cameraZ - view[3] < Math.max(fitDistance, viewportFitDistance(view, true))) {
           setWideView(true);
         } else if (expandedView || wideView || (inHomeView() && desktopPointer.matches)) {
           syncZoom(view);
@@ -1149,7 +1162,9 @@
     if (!expandedView && wideView) setWideView(false);
     viewer.setSlab(initialSlab.near, initialSlab.far);
     syncZoom();
-    viewer.setView(scaleView(initialView, viewScale));
+    const view = scaleView(initialView, viewScale);
+    lastViewZ = view[3];
+    viewer.setView(view);
   }
 
   spin.addEventListener("click", () => setRotation(!spinning));
@@ -1178,16 +1193,16 @@
   }
 
   function setWideView(value) {
-    wideView = value && desktopPointer.matches;
+    wideView = value;
     const overlay = wideView && !expandedView;
     // Keep the button clickable even if the mouse stays still after expanding.
-    const overButton = overlay && document.querySelector(".orbit-controls:hover, #page-view:hover");
+    const overButton = overlay && desktopPointer.matches && document.querySelector(".orbit-controls:hover, #page-view:hover");
     workspace.toggleAttribute("data-viewer-wide", overlay);
     stage.toggleAttribute("data-pass-through", Boolean(overButton));
-    if (overlay) document.addEventListener("pointermove", passThroughControls);
+    if (overlay && desktopPointer.matches) document.addEventListener("pointermove", passThroughControls);
     else document.removeEventListener("pointermove", passThroughControls);
     const label = wideView ? "Restore viewer size" : "Expand across page";
-    pageView.hidden = scenePage.hidden = !desktopPointer.matches;
+    pageView.hidden = scenePage.hidden = !desktopPointer.matches && !wideView;
     pageView.textContent = scenePage.title = label;
     scenePage.setAttribute("aria-label", label);
     for (const button of [pageView, scenePage]) button.setAttribute("aria-pressed", String(wideView));
