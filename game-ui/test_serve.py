@@ -105,6 +105,34 @@ class SettingsTest(unittest.TestCase):
                 self.assertIsNone(archive.testzip())
                 pdf = PdfReader(BytesIO(archive.read("Full-Run-Generation-Report.pdf")))
                 self.assertEqual(pdf.root_object["/Lang"], "fr-CA")
+        brief = {"mode": "workbook", "task": "Check records", "return_to": "Review team",
+                 "channel": "Team inbox", "fields": ["Review.review_notes"]}
+        bad = {**brief, "channel": "/home/fixture-private/notes"}
+        code, error = self.request(route, {**body, "brief": bad})
+        self.assertEqual(code, 400)
+        self.assertNotIn("fixture-private", error["error"])
+        self.assertEqual(self.request(route + "/preview", {"runs": ids, "brief": brief})[0], 400)
+        request = Request(self.server.origin + route, data=json.dumps({**body, "brief": brief}).encode(), headers={
+            "Content-Type": "application/json", "Origin": self.server.origin, "X-Game-UI": "1"})
+        with urlopen(request, timeout=60) as reply:
+            offset, length, cover = map(int, reply.headers["X-Handoff-Note"].split(","))
+            data = reply.read()
+        with ZipFile(BytesIO(data)) as archive:
+            note = archive.read("Submission-Note.txt")
+            self.assertEqual(data[offset:offset + length], note)
+            message = note[:cover].decode("utf-8")
+            self.assertTrue(message.startswith("PROJECT H.U.M.A.N."))
+            self.assertIn("Travail demandé · Check records", message)
+            self.assertIn("Team inbox", message)
+            self.assertIn("Champs requis · Review · Review notes", message)
+            self.assertNotIn(body["candidates"][0], message)
+            self.assertTrue(note[cover:].decode("utf-8").startswith("\nPRÉSÉLECTION\n"))
+            self.assertIn(body["candidates"][0], note[cover:].decode("utf-8"))
+            guide = archive.read("Start-Here.html").decode("utf-8")
+            self.assertIn('href="./Submission-Note.txt"', guide)
+            self.assertIn("Team inbox", guide)
+            self.assertIn("Vérifier le classeur enregistré", guide)
+            self.assertNotIn("Team inbox", archive.read("candidates.csv").decode("utf-8"))
         (run / "experimental_validation.json").write_text('{"status":"changed"}', encoding="utf-8")
         self.assertEqual(self.request(route, body)[0], 409)
 

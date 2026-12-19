@@ -166,6 +166,7 @@ LANGUAGE_CATALOGS = (
     "screening-availability",
     "screening-evidence",
     "handoff",
+    "workbook",
 )
 
 _JS = "application/javascript; charset=utf-8"
@@ -737,7 +738,8 @@ class Handler(BaseHTTPRequestHandler):
                 not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
                 or not isinstance(candidates, list) or not candidates or not all(isinstance(item, str) for item in candidates)
                 or len(set(candidates)) != len(candidates)
-                or data.keys() - {"runs", "candidates", "archive_revision", "title", "review", "benchmarks", "language"}
+                or ("brief" in data and not isinstance(data["brief"], dict))
+                or data.keys() - {"runs", "candidates", "archive_revision", "title", "review", "benchmarks", "language", "brief"}
             ):
                 raise RequestError(HTTPStatus.BAD_REQUEST, "Choose one or more available handoff candidates.")
         try:
@@ -754,12 +756,12 @@ class Handler(BaseHTTPRequestHandler):
             with tempfile.TemporaryDirectory(prefix="wet-lab-handoff-") as temporary:
                 output = Path(temporary) / "Wet-Lab-Handoff.zip"
                 with self.server.pdf_lock:
-                    handoff.create_package(reviewed, candidates, output, title=title, review_layout=review_layout,
-                                           benchmarks=benchmarks, language=language)
-                self._send_file(output, "application/zip")
+                    note = handoff.create_package(reviewed, candidates, output, title=title, review_layout=review_layout,
+                                                 benchmarks=benchmarks, language=language, brief=data.get("brief"))
+                self._send_file(output, "application/zip", note=note)
         except handoff.ArchiveChangedError as error:
             raise RequestError(HTTPStatus.CONFLICT, str(error)) from None
-        except handoff.InvalidSelectionError as error:
+        except (handoff.InvalidSelectionError, handoff.InvalidBriefError) as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
         except Exception as error:
             if reviewed is not None:
@@ -969,7 +971,8 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, value: object, status: HTTPStatus = HTTPStatus.OK) -> None:
         self._send(json.dumps(value, separators=(",", ":")).encode(), _JSON, status)
 
-    def _response_headers(self, size: int, mime: str, status: HTTPStatus, *, etag: str = "") -> None:
+    def _response_headers(self, size: int, mime: str, status: HTTPStatus, *, etag: str = "",
+                          note: tuple[int, int, int] | None = None) -> None:
         self.send_response(status)
         self.send_header("X-Game-UI-Protocol", GAME_UI_PROTOCOL)
         self.send_header("Content-Type", mime)
@@ -977,6 +980,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", 'attachment; filename="generation-report.pdf"')
         elif mime == "application/zip":
             self.send_header("Content-Disposition", 'attachment; filename="Wet-Lab-Handoff.zip"')
+            if note:
+                self.send_header("X-Handoff-Note", ",".join(map(str, note)))
         if status != HTTPStatus.NOT_MODIFIED:
             self.send_header("Content-Length", str(size))
         if etag:
@@ -1003,9 +1008,9 @@ class Handler(BaseHTTPRequestHandler):
         with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.wfile.write(data)
 
-    def _send_file(self, path: Path, mime: str) -> None:
+    def _send_file(self, path: Path, mime: str, *, note: tuple[int, int, int] | None = None) -> None:
         with path.open("rb") as stream:
-            self._response_headers(path.stat().st_size, mime, HTTPStatus.OK)
+            self._response_headers(path.stat().st_size, mime, HTTPStatus.OK, note=note)
             with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 shutil.copyfileobj(stream, self.wfile, length=1024 * 1024)
 

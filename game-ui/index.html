@@ -392,7 +392,38 @@
               <button type="button" class="action" id="handoff-passers" disabled>Select verified passers</button>
               <button type="button" class="text-button" id="handoff-clear" disabled>Clear candidate selection</button>
             </div>
+            <div id="handoff-filters" hidden>
+              <div class="field-head">
+                <label class="field" for="handoff-search">Find a candidate</label>
+                <button type="button" class="text-button" id="handoff-reset">Clear filters</button>
+              </div>
+              <input type="search" id="handoff-search" placeholder="ID, run, target or name" autocomplete="off">
+              <div class="handoff-choices">
+                <label class="field">Saved run
+                  <select id="handoff-run"><option value="">All selected runs</option></select>
+                </label>
+                <label class="field">Selection status
+                  <select id="handoff-selection">
+                    <option value="">All candidates</option>
+                    <option value="selected">Selected only</option>
+                    <option value="unselected">Unselected only</option>
+                    <option value="blocked">Blocked only</option>
+                  </select>
+                </label>
+              </div>
+              <div class="handoff-actions">
+                <label class="check-line"><input type="checkbox" id="handoff-incomplete">Incomplete records</label>
+                <label class="check-line"><input type="checkbox" id="handoff-missing">Missing or unavailable files</label>
+              </div>
+              <p class="input-help">Filters keep your choices. Both selection buttons apply to all reviewed runs.</p>
+            </div>
             <div id="handoff-count" class="handoff-count" role="status" aria-live="polite"></div>
+            <p id="handoff-no-match" class="input-help" hidden>No candidates match these filters.</p>
+            <div id="handoff-pages" class="handoff-actions" hidden>
+              <button type="button" id="handoff-prev" class="action" aria-controls="handoff-table">Previous</button>
+              <span id="handoff-page"></span>
+              <button type="button" id="handoff-next" class="action" aria-controls="handoff-table">Next</button>
+            </div>
             <div class="handoff-table-scroll" id="handoff-table-wrap" tabindex="0" aria-label="Handoff candidate evidence" hidden>
               <table class="handoff-table" id="handoff-table">
                 <thead><tr><th scope="col">Include</th><th scope="col">Candidate</th><th scope="col">Target</th><th scope="col">Molecule</th><th scope="col">Identity</th><th scope="col">Evaluation</th><th scope="col">Refolding</th><th scope="col">Screening</th><th scope="col">Experimental evidence</th><th scope="col">Package completeness</th></tr></thead>
@@ -400,10 +431,89 @@
               </table>
             </div>
             <p class="input-help">Verified suggestions require two qualifying structural refolding methods and verified molecular identity and chain assignments. Other readable candidates can be selected for review.</p>
-            <p class="input-help">The ZIP contains the laboratory submission workbook, CSV evidence, selected molecular files and the complete generation PDF for all selected runs.</p>
+            <section id="handoff-summary" aria-labelledby="handoff-summary-title">
+              <h4 class="field" id="handoff-summary-title">Package Summary</h4>
+              <p class="input-help">The workbook and candidate files cover your shortlist. The full generation PDF covers all selected runs.</p>
+              <p id="handoff-empty" class="input-help">No candidates selected.</p>
+              <div id="handoff-contents" hidden>
+                <h5 class="field">Shortlist</h5>
+                <ul id="handoff-shortlist" tabindex="0"></ul>
+                <h5 class="field">Files shared by run</h5>
+                <ul id="handoff-run-files" tabindex="0"></ul>
+              </div>
+              <p class="input-help">The ZIP includes Submission-Note.txt with your instructions, the selected records, available files and gaps. Open Start-Here.html to check the files or Handoff-Summary.pdf to print the shortlist.</p>
+            </section>
+            <fieldset id="handoff-instructions" hidden>
+              <legend class="field">Recipient instructions</legend>
+              <label class="field">Expected response
+                <select id="handoff-mode">
+                  <option value="">Arrange separately</option>
+                  <option value="workbook">Return a completed workbook</option>
+                  <option value="reference">For information only</option>
+                </select>
+              </label>
+              <section id="handoff-suggestion" aria-labelledby="handoff-suggestion-title" hidden>
+                <h5 id="handoff-suggestion-title">Suggested instructions</h5>
+                <div aria-live="polite" aria-atomic="true">
+                  <strong id="handoff-suggested-mode"></strong>
+                  <p id="handoff-reason" class="input-help"></p>
+                </div>
+                <p id="handoff-draft" translate="no"></p>
+                <p id="handoff-suggested-fields" class="input-help"></p>
+                <div class="handoff-actions">
+                  <button type="button" class="action" id="handoff-apply">Use suggestion</button>
+                  <button type="button" class="text-button" id="handoff-undo" hidden>Undo suggestion</button>
+                </div>
+                <p id="handoff-following" class="input-help" hidden>The suggested text follows the shortlist and language until you edit it.</p>
+              </section>
+              <p id="handoff-separate" class="input-help">Tell recipients what to return, where and by when. No instructions will be added to the ZIP.</p>
+              <div id="handoff-brief" hidden>
+                <label class="field">Purpose and requested work
+                  <textarea id="handoff-task" rows="3" maxlength="400" autocomplete="off"></textarea>
+                </label>
+                <p class="input-help">These details appear in the ZIP. Use a shareable contact and avoid passwords, private paths and access links.</p>
+                <div id="handoff-return" hidden>
+                  <label class="field">Return to (person or team)
+                    <input id="handoff-to" type="text" maxlength="100" autocomplete="off">
+                  </label>
+                  <label class="field">Return channel and destination
+                    <input id="handoff-channel" type="text" maxlength="180" autocomplete="off">
+                  </label>
+                  <label class="field">Due date (leave blank for no fixed deadline)
+                    <input id="handoff-deadline" type="date" min="0001-01-01" max="9999-12-31" autocomplete="off">
+                  </label>
+                  <label class="field">Additional items to return (optional)
+                    <input id="handoff-extras" type="text" maxlength="200" autocomplete="off">
+                  </label>
+                  <h5 class="field">Required workbook fields</h5>
+                  <p class="input-help">Choose at least one field. Each choice applies to every editable row in the shortlist. Names match the workbook.</p>
+                  <label class="field">Find a workbook field
+                    <input id="handoff-field-search" type="search" placeholder="Sheet or field name" autocomplete="off" aria-controls="handoff-fields">
+                  </label>
+                  <div class="handoff-actions">
+                    <label class="check-line"><input id="handoff-chosen" type="checkbox" aria-controls="handoff-fields">Selected fields only</label>
+                    <button type="button" id="handoff-field-reset" class="text-button">Reset field filters</button>
+                  </div>
+                  <div id="handoff-field-count" class="input-help" role="status" aria-atomic="true"></div>
+                  <div id="handoff-fields"></div>
+                  <p id="handoff-required" class="input-help" translate="no"></p>
+                </div>
+                <p id="handoff-brief-status" class="feedback" role="status"></p>
+              </div>
+            </fieldset>
             <button type="button" class="action primary" id="handoff-create" disabled>Create Wet Lab Handoff package</button>
             <p class="feedback" role="status" id="handoff-status"></p>
             <a class="action" id="handoff-download" download="Wet-Lab-Handoff.zip" hidden>Download Wet Lab Handoff ZIP</a>
+            <section id="handoff-note" aria-labelledby="handoff-note-title" hidden>
+              <h4 class="field" id="handoff-note-title">Submission message</h4>
+              <p class="input-help">Review this message before sharing the ZIP. The full note also includes the record index and known gaps.</p>
+              <textarea id="handoff-message" aria-labelledby="handoff-note-title" readonly rows="8" translate="no"></textarea>
+              <div class="handoff-actions">
+                <button type="button" class="action" id="handoff-copy">Copy message</button>
+                <a class="action" id="handoff-note-download" download="Submission-Note.txt">Download full note</a>
+              </div>
+              <p class="feedback" id="handoff-copy-status" role="status"></p>
+            </section>
           </section>
           <details class="shortcuts" id="saved-pdf"><summary>Archived PDFs</summary><div data-records="pdf"></div></details>
         </section>

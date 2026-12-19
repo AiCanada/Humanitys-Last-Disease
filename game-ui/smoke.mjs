@@ -18,6 +18,32 @@ if (!chrome || chrome === '--help') {
   await smoke(resolve(chrome), new URL(`http://127.0.0.1:${port}/`));
 }
 
+function handoffV2Fixture() {
+  const runs = ['fixture', 'one', 'two'];
+  const run_files = Object.fromEntries(runs.map(id => [id, {
+    name: 'Même nom', target: id === 'one' ? 'T-50' : 'T-1', available: ['run_provenance'],
+    missing: id === 'two' ? ['conditioning_input_missing'] : [],
+  }]));
+  const candidates = Array.from({length: 103}, (_, i) => {
+    const id = i === 101 ? 'one' : i === 102 ? 'two' : 'fixture';
+    return {
+      candidate_id: id + '-id-' + i, run_id: id, example_id: [0, 101].includes(i) ? 'Été' : 'Sample ' + i,
+      original_run_name: run_files[id].name, original_run_id: 'saved-' + id, target: run_files[id].target,
+      disease: 'Étude', entry_id: 'TEST', target_chain: 'A', modality: 'protein', designed_chains: 'B',
+      identity_status: i === 1 ? 'blocked' : 'verified', identity_blocker: i === 1 ? 'unreadable' : '',
+      selectable: i !== 1, suggested: i === 0, components: [], metrics: [], refolds: [], refold_status: 'unresolved',
+      screen_status: 'unverified', evidence: [], experimental: {scope: 'none', status: 'not_recorded'},
+      completeness: i === 0 || i === 1 || i >= 101 ? 'incomplete' : 'complete',
+      gaps: i === 0 || i === 1 || i >= 101 ? ['fixture_gap'] : [], available_inputs: [], artifacts: [],
+      available_files: i === 1 ? [] : ['generated_design'], design_file: 'design.cif',
+      missing_files: i === 1 || i === 101 ? ['fixture_file_missing'] : [],
+    };
+  });
+  return {runs, run_files, candidates, archive_revision: 'b'.repeat(64),
+    response_fields: {Review: {'Review.review_notes': 'Review notes', 'Review.reviewer': 'Reviewer'}},
+    counts: {total: candidates.length, suggested: 1, incomplete: 4, blocked: 1}};
+}
+
 // Match the shared setup and review pages without starting a workflow or submitting a job.
 function workflowPage(path, report) {
   if (path.endsWith('/step/unavailable')) return '<!doctype html><p>Temporarily unavailable</p>';
@@ -198,6 +224,8 @@ async function smoke(binary, url) {
     let legacy = false;
     let failLocale = false;
     let testLanguage = false;
+    let testHandoffV2 = false;
+    const handoffModes = [];
     const validationRequests = [];
     const benchmarks = {
       initial: {name: 'Sample comparison', method: 'Original method', passed: '2', total: '7',
@@ -254,6 +282,36 @@ async function smoke(binary, url) {
           assert.deepEqual(payload.runs, ['fixture']);
           assert.equal(payload.language, 'fr-CA');
           stub('preview', 200, 'application/pdf');
+        } else if (testHandoffV2 && target.origin === url.origin && target.pathname === '/api/wet-lab-handoff/preview' && request.method === 'POST') {
+          const data = handoffV2Fixture();
+          assert.deepEqual(JSON.parse(request.postData), {runs: data.runs});
+          stub(data);
+        } else if (testHandoffV2 && target.origin === url.origin && target.pathname === '/api/wet-lab-handoff' && request.method === 'POST') {
+          const {runs, archive_revision} = handoffV2Fixture();
+          const payload = JSON.parse(request.postData);
+          handoffModes.push(payload.brief?.mode);
+          if (payload.brief) {
+            const task = handoffModes.length === 4 ? payload.brief.task : 'Review the records';
+            if (handoffModes.length === 4) {
+              assert.match(task, /^Vérifiez chaque dossier/);
+              assert.match(task, /ID complet/);
+              assert.match(task, /Review notes/);
+              assert.match(task, /inventaire/);
+            }
+            assert.deepEqual(payload.brief, payload.brief.mode === 'reference' ?
+              {mode: 'reference', task: 'Review the records'} :
+              {mode: 'workbook', task, return_to: 'Project desk', channel: 'Team inbox',
+               deadline: '2027-02-27', extras: 'Memo', fields: ['Review.review_notes']});
+            delete payload.brief;
+          }
+          assert.deepEqual(payload, {runs, archive_revision, candidates: ['fixture-id-0', 'one-id-101'],
+            language: 'fr-CA', review: true, benchmarks: true, title: ''});
+          const cover = Buffer.from('PROJECT H.U.M.A.N.\nÉtude témoin\n');
+          const note = Buffer.concat([cover, Buffer.from('Record index')]);
+          send('Fetch.fulfillRequest', {requestId, responseCode: 200, responseHeaders: [
+            {name: 'Content-Type', value: 'application/zip'},
+            {name: 'X-Handoff-Note', value: [2, note.length, cover.length].join(',')},
+          ], body: Buffer.concat([Buffer.from('PK'), note]).toString('base64')});
         } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/wet-lab-handoff/preview' && request.method === 'POST') {
           assert.deepEqual(JSON.parse(request.postData), {runs: ['fixture']});
           const candidate = (id, suggested, selectable) => ({candidate_id: id, example_id: id, original_run_name: 'Example',
@@ -446,6 +504,14 @@ async function smoke(binary, url) {
         });
         assert.equal(result.value, 'ok', result.value);
       }
+      testHandoffV2 = true;
+      const handoff = await call('Runtime.evaluate', {
+        expression: `(${checkHandoffV2})(${selectWindow})`, returnByValue: true, awaitPromise: true,
+      });
+      assert.equal(handoff.result.value, 'ok', handoff.result.value);
+      assert.deepEqual(handoffModes.splice(0), [undefined, 'workbook', 'reference', 'workbook']);
+      testHandoffV2 = false;
+      console.log(width + 'px bilingual handoff search, pagination, selection and ZIP review passed');
       assert.deepEqual(workflowRequests.slice(10), ['open', 'close'], 'Language changes must reuse the same session');
       testLanguage = false;
       assert.equal(aiRequests.length, 5, 'Language selection must stay local');
@@ -821,6 +887,189 @@ async function checkLanguage(selectWindow, reload) {
   if (!link.hidden || link.hasAttribute('href') || el('pdf-runs').querySelector(':checked')?.value !== 'fixture')
     return 'editing the title invalidates the download without changing the selection';
   choose('fr-CA');
+  return 'ok';
+}
+
+async function checkHandoffV2(selectWindow) {
+  const el = id => document.getElementById(id);
+  const waitFor = async test => {
+    for (let i = 0; i < 160; i++) {
+      if (test()) return true;
+      await new Promise(done => setTimeout(done, 25));
+    }
+    return false;
+  };
+  const set = (id, value) => {
+    const field = el('handoff-' + id);
+    field.value = value;
+    field.dispatchEvent(new Event(id === 'search' ? 'input' : 'change', {bubbles: true}));
+  };
+  const box = id => el('handoff-candidates').querySelector(`input[value="${id}"]`);
+  const rows = () => el('handoff-candidates').childElementCount;
+  const summary = el('handoff-shortlist');
+  const first = 'fixture-id-0', last = 'one-id-101';
+  selectWindow(el('tab-pdf'));
+  if (!await waitFor(() => el('pdf-runs').childElementCount === 3 && !el('handoff-preview').disabled))
+    return 'missing saved runs';
+  el('pdf-all').click();
+  el('handoff-preview').click();
+  if (!await waitFor(() => rows() === 50 && !el('handoff-preview').disabled)) return 'bounded review page';
+  if (el('handoff-empty').hidden || !el('handoff-create').disabled || el('handoff-run').length !== 4 ||
+      !el('handoff-count').textContent.includes('103 visible records') ||
+      !el('handoff-count').textContent.includes('4 incomplete records') ||
+      !el('handoff-count').textContent.includes('1 blocked design')) return 'review totals or empty selection';
+  box(first).click();
+  el('handoff-next').click();
+  el('handoff-next').click();
+  if (rows() !== 3 || !el('handoff-next').disabled || !box(last)) return 'last handoff page';
+  box(last).click();
+  if (summary.children.length !== 2 || !summary.textContent.includes(first) || !summary.textContent.includes(last) ||
+      !summary.textContent.includes('Design coordinates') || el('handoff-run-files').children.length !== 3)
+    return 'full shortlist and run-wide files';
+  summary.querySelector('summary').click();
+  if (!await waitFor(() => summary.textContent.includes('fixture_gap'))) return 'recorded gaps';
+  set('search', 'ETE meme nom');
+  if (rows() !== 2 || !box(first)?.checked || !box(last)?.checked) return 'accent-insensitive duplicate sample search';
+  set('run', 'one');
+  if (rows() !== 1 || !box(last)?.checked || !el('handoff-count').textContent.includes('1 selected outside the filter'))
+    return 'duplicate display names need distinct run filters';
+  set('search', 'T-50 SAVED-one id-101');
+  if (rows() !== 1 || !box(last)?.checked) return 'target, recorded run and candidate ID';
+  set('selection', 'unselected');
+  if (rows() || el('handoff-no-match').hidden || el('handoff-create').disabled) return 'zero matches retain selections';
+  el('handoff-reset').click();
+  el('handoff-incomplete').click();
+  if (rows() !== 4) return 'incomplete filter';
+  el('handoff-missing').click();
+  if (rows() !== 3 || box(first) || !box('two-id-102')) return 'missing file vs missing evidence';
+  set('selection', 'blocked');
+  if (rows() !== 1 || !box('fixture-id-1')?.disabled) return 'blocked filter';
+  set('selection', 'selected');
+  selectWindow(el('tab-results'));
+  selectWindow(el('tab-pdf'));
+  if (rows() !== 1 || !box(last)?.checked || !el('handoff-missing').checked || summary.children.length !== 2)
+    return 'handoff filters and selections across tabs';
+  document.querySelector('[data-language="fr-CA"]').click();
+  if (!await waitFor(() => el('handoff-summary-title').textContent === 'Sommaire du dossier') ||
+      !summary.textContent.includes('Coordonnées de la conception') || !summary.textContent.includes('Été') ||
+      !el('handoff-count').textContent.includes('2 candidats sélectionnés') ||
+      el('handoff-search').placeholder !== 'ID, exécution, cible ou nom') return 'Québec French handoff';
+  if (!el('handoff-candidates').textContent.includes('Identité vérifiée')) return 'French identity status';
+  set('search', 'missing-id');
+  if (!await waitFor(() => el('handoff-count').textContent.includes('0 dossier visible')))
+    return 'French count with no results';
+  set('search', '');
+  if (!box(last)?.checked) return 'selection after clearing French search';
+  for (const id of ['handoff-filters', 'handoff-summary', 'wet-lab-handoff']) {
+    if (el(id).scrollWidth > el(id).clientWidth + 1) return 'handoff overflow in ' + id;
+  }
+  el('handoff-create').click();
+  const link = el('handoff-download');
+  if (!await waitFor(() => !link.hidden && link.hreflang === 'fr-CA')) return 'export includes hidden selections';
+  const href = link.href;
+  const message = el('handoff-message'), note = el('handoff-note'), full = el('handoff-note-download');
+  if (note.hidden || message.value !== 'PROJECT H.U.M.A.N.\nÉtude témoin\n' || !full.href.startsWith('blob:') ||
+      full.hreflang !== 'fr-CA' || full.download !== 'Submission-Note.txt' || note.scrollWidth > note.clientWidth + 1)
+    return 'short message and full note';
+  const noteHref = full.href;
+  el('handoff-reset').click();
+  if (!await waitFor(() => el('handoff-page').textContent === 'Page 1 sur 3') ||
+      !box(first)?.checked || link.hidden || link.href !== href) return 'filters preserve ZIP';
+  const mode = el('handoff-mode'), create = el('handoff-create');
+  if (mode.options[1].textContent !== 'Retourner le classeur rempli') return 'localized response controls';
+  const task = el('handoff-task'), apply = el('handoff-apply'), undo = el('handoff-undo');
+  const notes = el('handoff-fields').querySelector('input[value="Review.review_notes"]');
+  const draft = el('handoff-draft').textContent, reason = el('handoff-reason').textContent;
+  if (!notes.closest('label').textContent.includes('Notes de révision (Review notes)') ||
+      !el('handoff-fields').textContent.includes('Révision (Review)') ||
+      !el('handoff-suggested-fields').textContent.includes('Notes de révision (Review notes)') ||
+      !draft.includes('« Review notes »') || draft.length > 400) return 'French workbook glossary';
+  if (mode.value || task.value || notes.checked || apply.hidden || !undo.hidden || full.href !== noteHref ||
+      !draft.includes('ID complet') || !draft.includes('inventaire') || !reason.includes('2 / 2') ||
+      reason.includes('Exécutions avec fichiers')) return 'suggestion follows shortlist, not filter';
+  apply.click();
+  if (!link.hidden || !note.hidden || message.value || full.hasAttribute('href') || !notes.checked ||
+      mode.value !== 'workbook' || task.value !== draft || undo.hidden || !create.disabled ||
+      el('handoff-to').value || el('handoff-channel').value) return 'applying the suggested request';
+  undo.click();
+  if (mode.value || task.value || notes.checked || create.disabled) return 'undo draft and suggested field';
+  set('mode', 'workbook');
+  if (!link.hidden || !create.disabled || el('handoff-return').hidden) return 'brief invalidation and validation';
+  set('task', 'Review the records');
+  set('to', 'Project desk');
+  set('channel', 'Team inbox');
+  set('deadline', '2027-02-27');
+  set('extras', 'Memo');
+  if (!create.disabled) return 'missing required fields';
+  el('handoff-fields').querySelector('input').click();
+  if (create.disabled || !el('handoff-required').textContent.includes('Review notes')) return 'field selection';
+  if (!el('handoff-required').textContent.includes('Notes de révision (Review notes)'))
+    return 'translated required field summary';
+  apply.click();
+  if (task.value !== draft || create.disabled) return 'replace a manual task';
+  undo.click();
+  if (task.value !== 'Review the records' || !notes.checked || create.disabled) return 'restore existing task and notes';
+  selectWindow(el('tab-results'));
+  selectWindow(el('tab-pdf'));
+  if (mode.value !== 'workbook' || el('handoff-channel').value !== 'Team inbox') return 'retain response draft';
+  if (el('handoff-instructions').scrollWidth > el('handoff-instructions').clientWidth + 1) return 'brief overflow';
+  create.click();
+  if (!await waitFor(() => !link.hidden && link.href !== href))
+    return 'workbook instructions missing from export';
+  const workbookUrl = link.href, fullUrl = full.href;
+  const visibleFields = () => el('handoff-fields').querySelectorAll('details[open]:not([hidden]) label:not([hidden])');
+  const countLabels = el('handoff-field-count');
+  const fieldSearch = el('handoff-field-search');
+  const searchFields = query => {
+    fieldSearch.value = query;
+    fieldSearch.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  el('handoff-fields').querySelector('details').open = false;
+  searchFields('revision NOTES');
+  if (!await waitFor(() => countLabels.textContent.includes('1 sur 2')) || visibleFields().length !== 1 ||
+      !visibleFields()[0].contains(notes)) return 'accent-insensitive French field search';
+  searchFields('reviewer');
+  if (visibleFields().length !== 1 || visibleFields()[0].contains(notes) || !notes.checked)
+    return 'English heading lookup while in French';
+  el('handoff-chosen').click();
+  if (visibleFields().length || !await waitFor(() => countLabels.textContent.includes('Aucune correspondance')) ||
+      !countLabels.textContent.includes('Champs sélectionnés · 1')) return 'selected fields filter';
+  searchFields('');
+  if (visibleFields().length !== 1 || !visibleFields()[0].contains(notes)) return 'find selected workbook field';
+  el('handoff-field-reset').click();
+  if (el('handoff-fields').querySelector('details').open || el('handoff-chosen').checked || !notes.checked ||
+      link.hidden || link.href !== workbookUrl || full.href !== fullUrl || task.value !== 'Review the records')
+    return 'field filters preserve the ZIP, draft and previous sheet visibility';
+  set('channel', 'Updated inbox');
+  if (!link.hidden || create.disabled) return 'editing destination invalidates the ZIP';
+  set('mode', 'reference');
+  if (!el('handoff-return').hidden || create.disabled) return 'information only';
+  create.click();
+  if (!await waitFor(() => !link.hidden))
+    return 'reference export';
+  set('mode', 'workbook');
+  set('channel', 'Team inbox');
+  apply.click();
+  create.click();
+  if (!await waitFor(() => !link.hidden && !note.hidden && full.href !== noteHref))
+    return 'export applied suggestion';
+  document.querySelector('[data-language="en"]').click();
+  if (!await waitFor(() => task.value.includes('full candidate ID'))) return 'applied suggestion follows language';
+  if (!notes.checked || notes.closest('label').textContent !== 'Review notes' ||
+      el('handoff-required').textContent !== 'Review · Review notes') return 'workbook language round trip';
+  set('selection', 'selected');
+  box(last).click();
+  if (!link.hidden || !note.hidden || rows() !== 1 || !box(first)?.checked || summary.children.length !== 1)
+    return 'removing a selected candidate updates the filtered view and clears the ZIP';
+  if (task.value.includes('full candidate ID') || task.value.includes('export inventory') ||
+      !task.value.includes('Review notes')) return 'applied suggestion follows selected records';
+  set('task', 'My own request');
+  set('selection', '');
+  box('fixture-id-2').click();
+  if (task.value !== 'My own request' || !undo.hidden) return 'sender edits take precedence';
+  el('pdf-all').click();
+  if (rows() || summary.children.length || !el('handoff-create').disabled) return 'changed runs require review';
+  if (mode.value || el('handoff-channel').value || el('handoff-task').value) return 'stale return instructions';
   return 'ok';
 }
 

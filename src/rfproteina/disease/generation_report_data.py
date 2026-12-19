@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rfproteina.disease.binder_refold_summary import METHODS, from_screen
 from rfproteina.disease.archive_redaction import digest_matches
+from rfproteina.disease.binder_refold_summary import METHODS, from_screen
 from rfproteina.disease.generation_report_locale import tr
 from rfproteina.disease.generation_run_status import generation_run_status
 from rfproteina.disease.generation_screen_results import ScreenReading, screen_readings
@@ -227,7 +227,8 @@ def _checked_screen(
             except (OSError, ValueError):
                 digest = None
             invalid = {
-                method for method, row in rows.items()
+                method
+                for method, row in rows.items()
                 if digest is None or not digest_matches(directory, files[name], row["design_sha256"], digest)
             }
         for method in invalid:
@@ -531,11 +532,10 @@ def _saved_study(directory: Path | None) -> str | None:
     return names.pop() if len(names) == 1 else None
 
 
-def build_generation_report(disease: str | None, runs: Iterable[RunInput]) -> GenerationReport:
-    """Keep every request in caller order, including failed requests with no files."""
+def generation_report_title(disease: str | None, studies: Iterable[str | None]) -> str:
+    """Use the same redacted study title in the generation report and its handoff."""
     if disease is None:
-        runs = tuple(runs)
-        names = {_saved_study(run.directory) for run in runs}
+        names = set(studies)
         disease = (
             names.pop()
             if len(names) == 1 and None not in names
@@ -548,4 +548,12 @@ def build_generation_report(disease: str | None, runs: Iterable[RunInput]) -> Ge
     checked = re.sub(r"(?<![\w.-])[A-Z][A-Z0-9]*/[A-Z][A-Z0-9]*(?![\w.-])", "", checked)
     if not name or "/" in checked or "\\" in name or "<home>" in name or "[redacted]" in name:
         name = tr("Local study", "Étude locale")
+    return name
+
+
+def build_generation_report(disease: str | None, runs: Iterable[RunInput]) -> GenerationReport:
+    """Keep every request in caller order, including failed requests with no files."""
+    if disease is None:
+        runs = tuple(runs)
+    name = generation_report_title(disease, (_saved_study(run.directory) for run in runs))
     return GenerationReport(name, tuple(_run_report(run) for run in runs))
