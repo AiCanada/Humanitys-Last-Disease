@@ -1871,6 +1871,7 @@ class OptionPanel:
         search_context: str = "",
         longevity_targets: Mapping[str, LongevityTarget] | None = None,
         reviewing: set[StructureOption] | None = None,
+        checked: set[StructureOption] | None = None,
     ) -> tuple[str, bool, str | None, list[str]]:
         """Structure ticks, plus the model ticks and the question box.
 
@@ -1898,6 +1899,7 @@ class OptionPanel:
                 search_context=search_context,
                 longevity_targets=longevity_targets,
                 reviewing=reviewing,
+                checked=checked,
             ),
             review_forward=reviewing is not None,
         )
@@ -3960,8 +3962,9 @@ def render_options(
 {uploaded}</div>
 <div><label class="field">Upload structure IDs (CSV)
 <input type="file" name="structures_csv" accept=".csv,.CSV,text/csv">
-<span>First column only, one PDB ID, AlphaFold ID or UniProt accession per row. A header is optional.
-UniProt accessions request the published AlphaFold F1 model.</span></label>
+<span>First column only, one PDB ID, AlphaFold ID, UniProt accession, or gene symbol per row.
+Use a Gene ID header for symbols made up of letters only. UniProt accessions request the published AlphaFold F1 model.
+Gene symbols such as IL17A or IL-17A are looked up before you select structures to download.</span></label>
 {csv_upload}</div>
 <div class="ticks wide">
 <label><input type="checkbox" name="confirm_inference" value="yes"{_on(form.confirm_inference)}>
@@ -5375,6 +5378,7 @@ def render_structures(
     search_context: str = "",
     longevity_targets: Mapping[str, LongevityTarget] | None = None,
     reviewing: set[StructureOption] | None = None,
+    checked: set[StructureOption] | None = None,
 ) -> str:
     """Structure ticks, campaign counts, and the model ticks at the top.
 
@@ -5428,6 +5432,7 @@ def render_structures(
         numbered += [(number, row) for number, row in enumerate(rows, start=1) if number not in placed]
     elif focus is not None:
         numbered = display_rank(rows, focus)
+    selected_rows = reviewing if reviewing is not None else checked or set()
     ticks = [
         """<label><input type="checkbox" name="all" value="yes">
 All Structure</label>"""
@@ -5485,7 +5490,8 @@ All Structure</label>"""
             f'data-rankings="{_esc(rankings_attr)}" '
             f'data-models="{_esc("|".join(row_models.get(number, ())))}" '
             f'data-number="{number}" data-campaigns="{_esc(classes)}">'
-            f'<input type="checkbox" name="pick" value="{number}"{_on(reviewing is not None and row in reviewing)}>'
+            f'<input type="checkbox" name="pick" value="{number}"'
+            f'{_on(row in selected_rows)}>'
             f'\n{_esc(label)}{mark}</label>'
         )
     joined = "\n".join(ticks)
@@ -5561,7 +5567,10 @@ find structures the program search missed</button>
 {context}
 {('<p class="hint">' + _esc(focus_summary(focus)) + "</p>") if focus is not None else ""}
 <p class="hint">You can initiate a binding design campaign against the following targets:
-Click a class to select its structures.</p>
+Click a class to select its structures. Download Structures fetches the checked rows.
+The next page lets you set the number of generations per structure.</p>
+{('<p class="hint">Imported structures are preselected. You can change the selection before downloading.</p>'
+  if checked else '')}
 <ul class="campaign">
 {campaign}
 </ul>

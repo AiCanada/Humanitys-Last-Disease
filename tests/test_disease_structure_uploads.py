@@ -1,5 +1,6 @@
 """Exercise file selection and the browser's import handoff without live services."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -79,12 +80,14 @@ def test_csv_requests_deduplicate_aliases_and_preserve_explicit_fragments(tmp_pa
     assert rows[-1].accession == "P00533-4"
 
 
-def test_invalid_csv_can_be_replaced_without_losing_other_uploads(tmp_path):
+@pytest.mark.parametrize("invalid", [b"invalid", b"???"])
+def test_invalid_csv_can_be_replaced_without_losing_other_uploads(tmp_path, invalid):
+    rejected = b"ID\n1YCR\n" + invalid + b"\n"
     fields = _post(
         tmp_path,
         [
             ("target_structure", "local.cif", b"data_A\n"),
-            ("structures_csv", "list.csv", b"ID\n1YCR\ninvalid\n"),
+            ("structures_csv", "list.csv", rejected),
         ],
     )
     with pytest.raises(ValueError, match="row 3"):
@@ -102,8 +105,42 @@ def test_invalid_csv_can_be_replaced_without_losing_other_uploads(tmp_path):
     corrected = ui.form_from_fields(updated)
     assert corrected.target_structures == draft.target_structures
     assert corrected.structures_csv != draft.structures_csv
-    assert Path(draft.structures_csv).read_bytes() == b"ID\n1YCR\ninvalid\n"
+    assert Path(draft.structures_csv).read_bytes() == rejected
     assert Path(corrected.structures_csv).read_bytes() == b"ID\n1YCR\n"
+
+
+def test_imported_selection_survives_a_form_retry_without_rechecking_cleared_rows(tmp_path, monkeypatch):
+    monkeypatch.setenv("RFD4_KEY_DIR", str(tmp_path / "keys"))
+    monkeypatch.setattr(cli.HotspotPreview, "start", lambda self: None)
+    fields = _post(tmp_path / "incoming", [("structures_csv", "list.csv", b"Gene ID\nIL17A\n1YCR\n")])
+    selections = []
+
+    def exchange(page):
+        if 'name="binder_kind"' in page:
+            return {**fields, "out_dir": [str(tmp_path / "out")], "binder_kind": ["protein"]}
+        assert 'name="pick"' in page and "1ABC" in page and "1YCR" in page
+        selections.append(re.findall(r'name="pick" value="(\d+)" checked', page))
+        if len(selections) == 1:
+            return {"pick": ["2"], "next": ["ask"]}
+        if len(selections) == 2:
+            return {"next": ["download"]}
+        raise cli.DesktopClosedError()
+
+    def unused(*args, **kwargs):
+        pytest.fail("Unexpected lookup, download, prompt or job")
+
+    result = cli.main(
+        ["--ui"],
+        exchange=exchange,
+        post=lambda url, query: {"result_set": [{"identifier": "1ABC_A"}]},
+        get=lambda url: {"struct": {"title": "Example"}},
+        read_json=unused,
+        read_line=unused,
+        fetch=unused,
+        runner=unused,
+    )
+    assert result == 0
+    assert selections == [["1", "2"], ["2"], []]
 
 
 def test_local_name_cannot_shadow_a_csv_download(tmp_path):

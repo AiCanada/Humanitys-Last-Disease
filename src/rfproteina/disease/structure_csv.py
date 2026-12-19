@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import csv
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from rfproteina.disease.hotspot_sources import public_entry_id
-from rfproteina.disease.sources import _UNIPROT_ACCESSION, alphafold_uniprot, is_alphafold_id
+from rfproteina.disease.sources import (
+    _UNIPROT_ACCESSION,
+    alphafold_uniprot,
+    is_alphafold_id,
+    is_gene_symbol,
+)
 from rfproteina.disease.structures import StructureOption
 
 _UNIPROT = re.compile(rf"{_UNIPROT_ACCESSION}(?:-[0-9]+)?")
+_GENE_HEADERS = {"GENE", "GENEID", "GENESYMBOL", "HGNC"}
 _HEADERS = {
     "ID",
     "IDENTIFIER",
@@ -31,7 +38,25 @@ _HEADERS = {
     "UNIPROT",
     "UNIPROTID",
     "UNIPROTACCESSION",
+    *_GENE_HEADERS,
 }
+
+
+def _identifier(value: str, *, gene_column: bool) -> str | None:
+    """Recognize archive identifiers first and avoid treating free text as a gene."""
+    if not value.isascii():
+        return None
+    entry = value.upper()
+    if pdb := public_entry_id(entry):
+        return pdb
+    if is_alphafold_id(entry) or _UNIPROT.fullmatch(entry):
+        return entry
+    # Allow a space between a symbol and its numeric part, never join words,
+    # quoted lines, or fragments of an otherwise malformed archive identifier.
+    symbol = re.sub(r"(?<=[A-Z]) +(?=[0-9])", "", entry)
+    if not is_gene_symbol(symbol) or (not gene_column and not any(c.isdigit() for c in symbol)):
+        return None
+    return symbol
 
 
 def read_structure_ids(path: Path) -> tuple[str, ...]:
@@ -41,6 +66,7 @@ def read_structure_ids(path: Path) -> tuple[str, ...]:
 
     identifiers: dict[str, None] = {}
     first = True
+    gene_column = False
     try:
         with path.open(encoding="utf-8-sig", newline="") as stream:
             reader = csv.reader(stream, strict=True, skipinitialspace=True)
@@ -55,18 +81,20 @@ def read_structure_ids(path: Path) -> tuple[str, ...]:
                 value = row[0].strip()
                 if not value:
                     raise ValueError(f"CSV row {row_number} is missing a structure ID in the first column.")
-                entry = value.upper()
+                header = re.sub(r"[ _-]+", "", value.upper())
+                is_header = value.isascii() and value[0].isalpha() and header in _HEADERS
                 if first:
                     first = False
-                    if entry[0].isalpha() and re.sub(r"[ _-]+", "", entry) in _HEADERS:
+                    if is_header:
+                        gene_column = header in _GENE_HEADERS
                         continue
-                pdb = public_entry_id(entry)
-                if not value.isascii() or not (pdb or is_alphafold_id(entry) or _UNIPROT.fullmatch(entry)):
+                entry = None if is_header else _identifier(value, gene_column=gene_column)
+                if not entry:
                     raise ValueError(
-                        f"Invalid structure ID on CSV row {row_number}. "
-                        "The first column must contain a PDB ID, AlphaFold ID or UniProt accession."
+                        f"Invalid structure ID on CSV row {row_number}. Use a PDB ID, AlphaFold ID, "
+                        "UniProt accession, or gene symbol. For letters only, use a Gene ID header."
                     )
-                identifiers[pdb or entry] = None
+                identifiers[entry] = None
     except csv.Error as exc:
         raise ValueError(f"Malformed CSV row {row_number}. Check the field lengths and quotation marks.") from exc
     except UnicodeDecodeError as exc:
@@ -83,6 +111,20 @@ def csv_structure_options(path: Path) -> list[StructureOption]:
     """List requests locally. The regular downloader checks the selected archive entries."""
     options: dict[str, StructureOption] = {}
     for value in read_structure_ids(path):
+        if not (public_entry_id(value) or is_alphafold_id(value) or _UNIPROT.fullmatch(value)):
+            # Reading the file stays offline. The caller resolves validated
+            # symbols before presenting the list of available records.
+            options[value] = StructureOption(
+                group="gene",
+                accession=value,
+                entry_id=value,
+                chain="",
+                title=f"Gene {value}",
+                predicted=False,
+                source="gene",
+                methodology_known=False,
+            )
+            continue
         # Use the first AlphaFold fragment for a bare accession. Preserve explicit
         # isoforms and fragment numbers, including other fragments of the same protein.
         entry_id = f"AF-{value}-F1" if _UNIPROT.fullmatch(value) else value
@@ -102,3 +144,47 @@ def csv_structure_options(path: Path) -> list[StructureOption]:
             methodology_known=predicted,
         )
     return list(options.values())
+
+
+def expand_gene_options(
+    rows: list[StructureOption],
+    resolve: Callable[[str], list[StructureOption]],
+) -> list[StructureOption]:
+    """Replace each gene ID with the deposited structures ``resolve`` returns.
+
+    PDB, AlphaFold, and UniProt rows pass through. A gene with no deposited
+    structure is an error, not an empty download.
+    """
+    expanded: list[StructureOption] = []
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        batch = resolve(row.entry_id) if row.source == "gene" else [row]
+        if not batch:
+            raise ValueError(f"No deposited structures found for gene {row.entry_id}.")
+        for item in batch:
+            if item.source == "gene":
+                raise ValueError(f"Gene {item.entry_id} was not resolved to a deposited structure.")
+            key = (item.entry_id.upper(), item.chain)
+            if key in seen:
+                continue
+            seen.add(key)
+            expanded.append(item)
+    return expanded
+
+
+def merge_imported_options(
+    records: list[StructureOption], imported: list[StructureOption]
+) -> tuple[list[StructureOption], set[StructureOption]]:
+    """Keep existing metadata and preselect one row per imported entry and chain."""
+    existing = {}
+    for row in records:
+        existing.setdefault((row.entry_id.upper(), row.chain), row)
+    added = []
+    checked = set()
+    for row in imported:
+        key = (row.entry_id.upper(), row.chain)
+        if key not in existing:
+            existing[key] = row
+            added.append(row)
+        checked.add(existing[key])
+    return added + records, checked

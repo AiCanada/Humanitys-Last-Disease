@@ -152,8 +152,9 @@ from rfproteina.disease.sources import (
     query_parts,
     reactome_pathway_list,
     search_diseases,
+    structures_for_gene,
 )
-from rfproteina.disease.structure_csv import csv_structure_options
+from rfproteina.disease.structure_csv import csv_structure_options, expand_gene_options, merge_imported_options
 from rfproteina.disease.structure_view import StructureTrio, structure_trios
 from rfproteina.disease.structures import (
     GROUPS,
@@ -767,7 +768,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--structures-csv",
         type=Path,
-        help="CSV with PDB IDs, AlphaFold IDs or UniProt accessions in the first column.",
+        help=(
+            "CSV with PDB IDs, AlphaFold IDs, UniProt accessions, or gene symbols in the first column. "
+            "Use a Gene ID header for symbols made up of letters only. "
+            "Gene symbols are looked up before you select structures to download."
+        ),
     )
     parser.add_argument(
         "--log-file",
@@ -1321,14 +1326,17 @@ def _run(
         except (OSError, ValueError) as exc:
             _fail(f"Structure lookup failed: {exc}")
             return 2
+    checked_rows: set[StructureOption] | None = None
     if args.structures_csv:
         try:
-            imported = csv_structure_options(args.structures_csv)
-        except ValueError as exc:
+            imported = expand_gene_options(
+                csv_structure_options(args.structures_csv),
+                lambda symbol: structures_for_gene(symbol, post=post, get=get),
+            )
+        except (OSError, ValueError) as exc:
             _fail(f"Structure CSV: {exc}")
             return 2
-        existing = {row.entry_id.casefold() for row in records}
-        records = [row for row in imported if row.entry_id.casefold() not in existing] + records
+        records, checked_rows = merge_imported_options(records, imported)
     if not records and not args.target_structure:
         print(f"No atomic structures found for {disease.name}.")
         if args.preview_hotspots:
@@ -1435,7 +1443,12 @@ def _run(
                 focus=focus,
                 search_context=search_context,
                 longevity_targets=longevity_targets,
+                checked=checked_rows,
             )
+            if checked_rows is not None and action != "download":
+                # Keep the submitted rows across a search or question, including
+                # an explicit choice to clear every imported row.
+                checked_rows = set(_choose(grouped, flat, take_all=take_all, picks=picks))
             notice = ""
             # A ticked earlier reply is part of the message. The typed question
             # stays at the end. Other buttons leave the box as it was posted.
@@ -1523,6 +1536,8 @@ def _run(
                 picks=picks,
                 selectors=args.select_structure,
             )
+            if checked_rows is not None:
+                checked_rows = set(program_selected)
             if hotspots and len(program_selected) > 1:
                 notice = _ONE_HOTSPOT_TARGET
                 program_selected = []

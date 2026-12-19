@@ -179,7 +179,7 @@
         <section class="panel-content" id="disease" role="tabpanel" aria-labelledby="tab-disease" tabindex="0" hidden>
           <div id="disease-workflow" class="workflow">
             <h2>Disease</h2>
-            <p class="input-help">Enter a disease or biological condition to review pathways and choose a mechanism of action. You can also use a local catalog JSON file, structure files or IDs.</p>
+            <p class="input-help">Enter a disease or biological condition to review pathways and choose a mechanism of action. You can also use a local catalog JSON file, structure files, or a CSV with PDB IDs, AlphaFold IDs, UniProt accessions, or gene symbols. Use a Gene ID header for symbols made up of letters only. Gene symbols are looked up before you select structures to download.</p>
             <div class="field-head">
               <button type="button" class="action primary" id="workflow-open">Open disease workflow</button>
               <button type="button" class="text-button" id="workflow-longevity" data-open="longevity" data-jump="longevity-open">Longevity · 03</button>
@@ -240,7 +240,7 @@
                 <button type="button" class="action" id="longevity-add-structures">Add PDB or CIF</button>
                 <button type="button" class="action" id="longevity-add-csv">Add ID CSV</button>
               </div>
-              <p class="input-help">Choose one or more structures, or a CSV with one PDB ID, AlphaFold ID or UniProt accession per row in the first column.</p>
+              <p class="input-help">Choose one or more structures, or a CSV with one PDB ID, AlphaFold ID, UniProt accession, or gene symbol per row in the first column. Use a Gene ID header for symbols made up of letters only. Gene symbols such as IL17A or IL-17A are looked up before you select structures to download. You can set the number of generations per structure.</p>
               <div id="longevity-attachments" aria-live="polite"></div>
             </div>
             <div class="field-head">

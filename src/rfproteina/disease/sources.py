@@ -407,9 +407,46 @@ def rcsb_accession_query(accession: str, *, rows: int = MAX_STRUCTURE_ROWS) -> d
     return _rcsb_query(UNIPROT_ATTRIBUTE, accession, rows=rows)
 
 
+def is_gene_symbol(value: str) -> bool:
+    """True for a gene symbol such as ``IL17A`` or ``IL-17A``.
+
+    A broken UniProt or AlphaFold id is not a gene symbol. ``P00533-`` and
+    ``AF-P00533-F`` stay invalid so a mistyped accession is not sent to RCSB
+    as a gene name.
+    """
+    text = value.strip().upper()
+    if not value.isascii() or not _GENE_SYMBOL.fullmatch(text):
+        return False
+    if text.endswith("-") or "--" in text or text.startswith("AF-"):
+        return False
+    return re.search(_UNIPROT_ACCESSION, text) is None
+
+
+def gene_search_names(symbol: str) -> tuple[str, ...]:
+    """Names to try for one gene ID. ``IL-17A`` is also asked as ``IL17A``."""
+    if not is_gene_symbol(symbol):
+        return ()
+    text = symbol.strip().upper()
+    compact = text.replace("-", "")
+    return (text, compact) if compact != text and is_gene_symbol(compact) else (text,)
+
+
 def rcsb_gene_query(symbol: str, *, rows: int = MAX_STRUCTURE_ROWS) -> dict:
     """Search polymer entities annotated with this gene symbol."""
     return _rcsb_query(GENE_ATTRIBUTE, symbol, rows=rows)
+
+
+def structures_for_gene(
+    symbol: str,
+    *,
+    post: PostJson,
+    get: GetJson,
+    row_limit: int = MAX_STRUCTURE_ROWS,
+) -> list[StructureOption]:
+    """Deposited structures for a gene ID. Each name is an exact RCSB gene match."""
+    # Share the existing metadata cache and duplicate checks across aliases.
+    queries = ((name, "gene", rcsb_gene_query(name, rows=row_limit)) for name in gene_search_names(symbol))
+    return collect_rcsb_options(queries, post=post, get=get, row_limit=row_limit, include_companions=False)
 
 
 def collect_structure_options(
