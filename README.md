@@ -2,9 +2,14 @@
 
 ![Game UI with Workspace tabs and a rotating structure in the molecular viewer](assets/readme/game-ui.webp)
 
-The [Game UI](game-ui/README.md) is the default desktop interface. The standalone
-desktop client is deprecated. See the [workflow review](game-ui/WORKFLOW_REVIEW.md)
-for compatibility and testing details.
+## Main installers and launchers
+
+| Operating system | Installation or startup file | Purpose |
+|---|---|---|
+| 🪟 Windows | Install of Humanity's Last Disease.cmd | Full installation through WSL |
+| 🐧 Linux | Install of Humanity's Last Disease.sh | Full native installation |
+| 🍎 macOS | Install of Humanity's Last Disease.command | Game UI and local viewing tools |
+| 📱 Android / iOS | Cell/Start-Cell.ps1 | Cell startup launcher for remote mobile access and control |
 
 **Windows full install** — Extract the complete project and double-click
 [Install of Humanity's Last Disease.cmd](Install%20of%20Humanity%27s%20Last%20Disease.cmd)
@@ -17,47 +22,28 @@ the desktop or Start menu to launch the Game UI.
 `--dry-run` to preview the setup. The [Linux launcher](Install%20of%20Humanity%27s%20Last%20Disease.sh)
 uses the same setup script that Windows calls under WSL.
 
-**Existing Windows and Linux installations** — Use the same installer to check
-or update the Python packages. Close the Game UI before switching environments.
+**MacOS install** — Extract the complete project and run
+bash "Install of Humanity's Last Disease.command" in Terminal from the top-level folder. The [Mac launcher](Install%20of%20Humanity%27s%20Last%20Disease.command) 
+supports Apple Silicon and Intel Macs. Double-click Human.command on your desktop to launch the User Interface
 
-| Action | Windows (`.cmd` or PowerShell) | Linux (`.sh`) |
-| --- | --- | --- |
-| Check the installation offline | `-Check` | `--check` |
-| Preview an upgrade | `-Upgrade -WhatIf` | `--upgrade --dry-run` |
-| Update packages in a separate copy | `-Upgrade` | `--upgrade` |
-| Restore the previous environment | `-Rollback` | `--rollback` |
+**Android / iOS remote access** — Install Tailscale on your Windows computer and phone, then sign in using the same account. Run Cell/Start-Cell.ps1 (Cell/Start-Cell.ps1) on Windows and open the address displayed by the launcher in your phone's browser. Cell provides remote program access, control and live output. See the Cell setup guide (Cell/README.md).
 
-Allow space for an additional copy of your Python environment. See the
-[maintenance guide](docs/installation.rst#updating-windows-and-linux-installations)
-for storage and recovery details.
+**Existing installations** — Use the same installer to check
+or update the Python packages. Close the program before updating.
 
-**macOS Game UI install** — On Apple silicon or Intel, extract the full project
-and run `bash "Install of Humanity's Last Disease.command"` in Terminal from the
-top-level folder. The [Mac installer](Install%20of%20Humanity%27s%20Last%20Disease.command)
-adds **Human.command** to your desktop. Double-click it to open the Game UI.
-For an existing install, add `--upgrade` to prepare and verify updated packages
-before switching. Use `--check` for an offline check or `--rollback` to return
-to the previous package environment. The Mac install includes the file viewer
-and PDF tools. Intel Macs skip the optional RDKit package. Local CUDA
+Intel Macs skip the optional RDKit package. Local CUDA
 generation requires the Windows or Linux setup.
+
+https://huggingface.co/datasets/AICanada/humanitys_last_disease/tree/main (datasets, weights)
 
 See [installation options and prerequisites](docs/installation.rst).
 
 DRAFT - Experimental
 
-Generative protein design with rich conditioning.
-
 Goal: e/acc Simplified... Computation to Wet Lab. Help Guide Norms.
 
 - Looking for Ideas or Feedback.
 - Generation only takes 5-10 Min on laptop 4060. depending on residue size.
-
-Prepping program for entry into Drug Discovery and Development Benchmark
-https://dddbench.insilico.com/?tab=core
-
-https://huggingface.co/datasets/AICanada/humanitys_last_disease/tree/main (datasets, weights)
-
-https://github.com/AiCanada/Humanitys-Last-Disease (Code)
 
 Not Medically Verified. No warranties, No liability, Use at own Risk
 
@@ -115,31 +101,6 @@ For better results across all frontier models mount Via Terminal: XAI, Claude, o
 
 Mirror/Control Access to Program from android or I Phone phone
 
-Program Architecture:
-- A. AI Interface
-- OpenAI
-- Claude
-- xAI
-- Other compatible models
-- B. MCP Integration Layer
-- Database retrieval.
-- Protein structure retrieval.
-- Sequence processing.
-- Program option and structure-selection discovery.
-- Generative design execution.
-- Screening pipeline execution.
-- Results retrieval.
-- Bounded output-artifact listing and reading.
-- C. Computational Backend
-- Modified RFD4.
-- GPU processing.
-- Structural prediction.
-- Docking.
-- Binding assessment.
-- Candidate ranking.
-
-- RFD4 as base details below: (modified version out by year end)
-
 
 ## System requirements
 
@@ -157,13 +118,6 @@ Program Architecture:
 - **Scoring and refolding:** run `rfd4-evaluate` on generated structures; see [Scoring and refolding](https://rfd4-proteina.org/latest/how-to/evaluate-with-metrics.html).
 - **Inference backends:** `native` (default, compiled or eager) or `bioir` via `inference_backend=`; see [Inference backends](https://rfd4-proteina.org/latest/how-to/advanced/backends.html).
 
-## Tutorials
-
-- [Python API tutorial](https://github.com/RosettaCommons/RFD4-Proteina/blob/main/docs/examples/python_api_tutorial.ipynb): build and validate conditioned structure inputs.
-- [Enzyme design tutorial](https://github.com/RosettaCommons/RFD4-Proteina/blob/main/docs/examples/enzyme_design_tutorial.ipynb): motif scaffolding and catalytic-site metrics, end to end.
-- [PPI specificity tutorial](https://github.com/RosettaCommons/RFD4-Proteina/blob/main/docs/examples/ppi_specificity_tutorial.ipynb): protein-binder design and specificity checks.
-- [Antibody campaign examples](https://github.com/RosettaCommons/RFD4-Proteina/blob/main/examples/antibody_design/README.md): cropped PMVK/MZB1 VHH inputs, hotspot sampling, high-early recycling, and partial refinement.
-- [Agent skills](https://github.com/RosettaCommons/RFD4-Proteina/blob/main/skills/README.md): task-specific guides for setup, generation, search, and evaluation.
 
 ## Screening tools: licences and citations
 
@@ -414,9 +368,6 @@ See the [project page](https://rfd4-proteina.org/#citations) for citation update
 
 [Documentation](https://rfd4-proteina.org/latest/) · [Contributing](https://rfd4-proteina.org/latest/contributing/index.html) · [BSD 3-Clause license](https://github.com/RosettaCommons/RFD4-Proteina/blob/main/LICENSE)
 
-<p align="center">
-  <img src="assets/readme/dna-binder-generation.webp" width="360" alt="Protein-binder generation conditioned on a DNA duplex.">
-</p>
 
 # Contributor Covenant 3.0 Code of Conduct
 
