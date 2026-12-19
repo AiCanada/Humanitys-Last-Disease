@@ -1,3 +1,5 @@
+**[Français québécois](README.fr-CA.md)**
+
 ![PROJECT H.U.M.A.N   V0.8888. High Utility Molecular Affinity Nexus. Humanity's Last Disease.](docs/_static/program-name.png)
 
 ![Game UI with Workspace tabs and a rotating structure in the molecular viewer](assets/readme/game-ui.webp)
