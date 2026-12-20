@@ -222,6 +222,18 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review, .longevity-setup)
   }
 }
 
+/* The workspace has its own progress bars and file pickers. */
+.game-workflow #run-status,
+.game-workflow .panel-disease input[name="disease"] + span,
+.game-workflow .panel-disease .uploads > div:has(input[type="file"]) { display: none; }
+/* The embedded form still carries the setup and retry data on this button. */
+.game-workflow p:has(> [data-open-longevity]) { display: none; }
+/* Keep the form values and any validation messages in both setup forms.
+   Final review has its own controls. */
+.game-workflow [data-binder-settings="setup"] {
+  display: contents;
+  & > :is(h2, [data-binder-summary], [data-open-model], [data-open-edits]) { display: none; }
+}
 .longevity-setup {
   main { margin: 0; padding: 10px; }
   .title-row > :not(nav), form > .notice, .panel-disease > h2,
@@ -349,6 +361,40 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review)) {
     margin: 0;
   }
   form.landing > .page-actions-top { grid-row: 2; margin-bottom: 10px; }
+  form.landing .step-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  form.landing > .workflow-options {
+    display: grid;
+    grid-row: 2;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  form.landing > .workflow-options:has(.ticks + [data-report-settings]) {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+  .workflow-options .ticks { grid-column: auto; margin: 0; grid-template-columns: minmax(0, 1fr); }
+  .workflow-options .ticks label { min-width: 0; overflow-wrap: anywhere; }
+  .workflow-options [data-report-settings].ticks { border: 0; padding: 0; background: transparent; }
+  .workflow-options [data-report-fields] { display: none; }
+  @media (max-width: 480px) {
+    .workflow-options .ticks label {
+      display: block;
+      font-size: 11px;
+      padding: 6px;
+      line-height: 1.45;
+    }
+    .workflow-options .ticks label > input { margin: 0 5px 0 0; vertical-align: middle; }
+  }
+  @media (min-width: 720px) {
+    /* Keep the two text inputs directly above the file and ID inputs. */
+    .panel-disease:has([data-open-longevity]) { padding-block: 8px; }
+  }
+  form.landing > .workflow-options ~ .page-actions-top { grid-row: 3; }
+  form.landing > .page-actions-top:not(:has(> :not([hidden]))) { display: none; }
   :is(.step-nav, .page-actions-top) > button {
     flex: 1 1 0;
     box-sizing: border-box;
@@ -365,7 +411,7 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review)) {
     overflow-wrap: anywhere;
     padding: 6px 8px;
   }
-  form .page-actions-top > button[type=submit]:last-child:not(.nav) {
+  form .page-actions-top > :is(button[type=submit]:last-child:not(.nav), [data-longevity-continue]) {
     flex-basis: 100%;
     border-color: var(--mint);
     background: color-mix(in srgb, var(--mint) 13%, var(--surface));
@@ -382,12 +428,70 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review)) {
     :is(.step-nav, .page-actions-top) > button { min-height: 42px; }
   }
   @media (min-width: 520px) {
+    form.landing .step-nav:has(> :nth-child(4)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     form .page-actions-top > button[type=submit]:last-child:not(.nav) { flex-basis: 32%; }
     form .page-actions-top > button.nav { flex-basis: auto; }
   }
   @media (min-width: 760px) {
-    form.landing { grid-template-columns: minmax(0, 1fr) minmax(0, 2.3fr); }
+    form.landing { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
     form.landing > .title-row { grid-column: 1; margin-bottom: 10px; }
     form.landing > .page-actions-top { grid-column: 2; grid-row: 1; }
+    form.landing:has(> .workflow-options) { grid-template-columns: minmax(0, 1fr); }
+    form.landing > .workflow-options ~ .page-actions-top { grid-column: 1; }
+  }
+
+  /* The native primary action stays last in the form. Only Continue shares
+     the top row. Downloads and other page-specific actions keep their labels. */
+  form:not(.workflow-toolbar) .step-nav > :is([data-workflow-open], [data-workflow-close]) { display: none; }
+  .step-nav > [data-workflow-open] { color: var(--mint); }
+  .step-nav > [data-workflow-close] { color: var(--muted); }
+  .step-nav svg { display: none; }
+  form.landing.workflow-toolbar {
+    column-gap: 5px;
+    > .title-row { container-type: inline-size; }
+    .step-nav { display: flex; flex-wrap: nowrap; gap: 5px; }
+    .step-nav > button { flex: 1 1 auto; white-space: nowrap; }
+    .step-nav > button, > .workflow-continue > button {
+      min-height: 31px;
+      font-size: 11px;
+      padding: 4px 7px;
+    }
+    &:has(> .workflow-continue) {
+      grid-template-columns: minmax(0, 1fr) auto;
+      > .title-row { grid-column: 1; margin-bottom: 8px; }
+      > .workflow-continue { grid-area: 1 / 2; align-self: stretch; margin: 0 0 8px; }
+      > .workflow-continue > button { white-space: nowrap; padding-inline: 12px; }
+      /* Fields below the toolbar must not set the width of Continue. */
+      > :not(.title-row, .workflow-continue) { grid-column: 1 / -1; }
+    }
+    @media (pointer: coarse) {
+      .step-nav > button, > .workflow-continue > button { min-height: 38px; }
+    }
+    /* Use the space left by the primary action, including on review pages. */
+    @container (max-width: 760px) {
+      .step-nav { --nav-label: 0px; --nav-icon: block; }
+    }
+    @container (max-width: 940px) {
+      .step-nav:lang(fr) { --nav-label: 0px; --nav-icon: block; }
+    }
+    .step-nav > button:has(svg) {
+      padding-inline: .6em;
+      font-size: var(--nav-label, 11px);
+    }
+    .step-nav svg {
+      display: var(--nav-icon, none);
+      width: 17px;
+      height: 17px;
+      margin: auto;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    @media (max-width: 379px) {
+      &, .step-nav { gap: 3px; }
+      &:has(> .workflow-continue) > .workflow-continue > button { padding-inline: 4px; }
+    }
   }
 }

@@ -361,11 +361,15 @@
       }
       applySize(current);
 
-      stack.hidden = !current || large || openTabs.size < 2;
-      workspace.style.setProperty("--layers", stack.hidden ? 0 : openTabs.size - 1);
+      // Keep the viewport of a live workflow behind a maximized window.
+      // Removing the stack from layout can reset a scrolled iframe to the top.
+      stack.hidden = !current || openTabs.size < 2;
+      stack.inert = large;
+      workspace.style.setProperty("--layers", stack.hidden || large ? 0 : openTabs.size - 1);
       const order = [...openTabs], previews = [];
       const coversWorkflow = current && !current.width && !current.height &&
         (current.content.id === "disease" || current.content.id === "longevity");
+      const workflowFrame = element("workflow-frame");
       for (const tab of tabs) {
         const open = openTabs.has(tab);
         const expanded = desktop.matches ? String(open) : null;
@@ -382,10 +386,10 @@
         if (!layer.hidden) {
           layer.style.setProperty("--level", order.indexOf(tab));
           applySize(state, layer);
-          // With both workflow windows at their default sizes only the
-          // title of the lower one is exposed. Leave its long lists out of
-          // layout until it comes forward or a resize exposes its preview.
-          preview.hidden = coversWorkflow && !state.width && (content.id === "disease" || content.id === "longevity");
+          // Before the second workflow opens, the first live form still
+          // belongs to its preview. Collapsing it would lose its scroll position.
+          preview.hidden = coversWorkflow && !state.width && (content.id === "disease" || content.id === "longevity") &&
+            (workflowFrame.hidden || !content.contains(workflowFrame));
           if (content.parentElement !== preview) moveSection(preview, content);
           content.hidden = false;
           if (!preview.hidden) previews.push([preview, scrollPositions.get(tab) || 0]);
@@ -838,6 +842,7 @@
   let searchText = new WeakMap();
   let optionRows = new WeakMap();
   let fileRows = new WeakMap();
+  const diseaseRows = new WeakMap();
   const runRows = new WeakMap();
   let choiceRows = new WeakMap();
   let iconScale = devicePixelRatio;
@@ -1453,24 +1458,45 @@
     if (library || localFiles.length) render();
   }
 
+  // Keep archive names and their buttons until the library is replaced.
+  // A disease name match shows every target. Otherwise filter each target
+  // against the combined disease and target name.
+  function diseaseRow(disease) {
+    const card = node("details", "", "disease-card");
+    const heading = node("summary", disease.name);
+    const targets = disease.targets.map(target => ({
+      text: fold(disease.name + " " + target),
+      item: button(target, () => browseScope({ disease: disease.name, target }), "result-button"),
+    }));
+    const all = [heading, ...targets.map(target => target.item)];
+    card.append(...all);
+    return { card, heading, name: fold(disease.name), targets, all };
+  }
+
+  function diseaseGroupHeight(cards) {
+    // Estimate a summary and each expanded target without forcing layout.
+    return cards.reduce((height, card) => height + 50 + (card.open ? (card.childElementCount - 1) * 43 : 0), 0);
+  }
+
   function renderDiseases() {
     pendingLists.delete("disease");
     if (!library) return;
     const match = matcher(diseaseSearch.value);
     const rows = [];
     for (const disease of library.diseases) {
-      const targets = !match || match(fold(disease.name)) ? disease.targets :
-        disease.targets.filter(target => match(fold(disease.name + " " + target)));
-      if (!targets.length && match && !match(fold(disease.name))) continue;
-      const card = node("details", "", "disease-card");
-      card.open = Boolean(match);
-      card.append(node("summary", disease.name));
-      for (const target of targets) {
-        card.append(button(target, () => browseScope({ disease: disease.name, target }), "result-button"));
+      if (!diseaseRows.has(disease)) diseaseRows.set(disease, diseaseRow(disease));
+      const { card, heading, name, targets, all } = diseaseRows.get(disease);
+      if (match && !match(name)) {
+        const found = targets.filter(target => match(target.text));
+        if (!found.length) continue;
+        showRows(card, [heading, ...found.map(target => target.item)]);
+      } else if (card.childElementCount !== all.length) {
+        showRows(card, all);
       }
+      if (card.open !== Boolean(match)) card.open = Boolean(match);
       rows.push(card);
     }
-    element("disease-results").replaceChildren(...rows);
+    showRows(element("disease-results"), rows, diseaseGroupHeight);
     feedback("disease-status", rows.length ? `${rows.length} archived ${rows.length === 1 ? "disease" : "diseases"}` : "No matching disease folders.");
   }
 
@@ -1534,7 +1560,7 @@
       matchesForPDF.push(run.id);
       rows.push(runRow(run, kind, language));
     }
-    showRows(runResults, rows);
+    showRows(runResults, rows, 84);
     window.gameRecords.setMatches(matchesForPDF);
     const label = rows.length ? `${rows.length} saved ${rows.length === 1 ? "run" : "runs"}` : "No matching runs.";
     feedback("run-status", label + (library.truncated ? " · Structure index limited" : ""));
@@ -1590,7 +1616,7 @@
       if (!fileRows.has(file)) fileRows.set(file, fileRow(file));
       results.push(fileRows.get(file));
     }
-    showRows(element("structure-results"), results);
+    showRows(element("structure-results"), results, 65);
     if (!reportCount) return;
     const label = results.length ? `${results.length} ${results.length === 1 ? "structure" : "structures"} listed` : "No matching structures.";
     feedback("structure-status", label + (library?.truncated ? " · Structure index limited" : ""));
@@ -1678,13 +1704,14 @@
       if (match && !match(file.choiceSearch ??= fold(file.entry.name + " " + file.source))) continue;
       if (!choiceRows.has(file)) choiceRows.set(file, choiceRow(file));
       const {row, check, view} = choiceRows.get(file);
-      check.checked = shortlist.has(key);
-      if (key === viewedKey) view.setAttribute("aria-current", "true");
-      else view.removeAttribute("aria-current");
+      const selected = shortlist.has(key);
+      if (check.checked !== selected) check.checked = selected;
+      const current = key === viewedKey ? "true" : null;
+      if (view.ariaCurrent !== current) view.ariaCurrent = current;
       viewButtons.set(key, view);
       rows.push(row);
     }
-    showRows(longevityList, rows);
+    showRows(longevityList, rows, 60);
     updateShortlist();
   }
   longevitySearch.oninput = () => {

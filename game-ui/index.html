@@ -80,6 +80,10 @@
         <button class="square-button" id="expand-panel" type="button" aria-label="Expand panel" title="Expand panel" aria-pressed="false"><canvas class="icon" data-icon="expand" aria-hidden="true"></canvas></button>
         <button class="square-button" id="close-panel" type="button" aria-label="Close panel" title="Close window"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
       </header>
+      <div id="workflow-progress">
+        <label id="disease-progress" hidden><strong>Disease</strong><span role="status"></span><progress></progress></label>
+        <label id="longevity-progress" hidden><strong>Longevity</strong><span role="status"></span><progress></progress></label>
+      </div>
       <div class="panel-scroll" id="panel-scroll">
         <section class="run-availability" id="run-availability" aria-labelledby="run-availability-title">
           <h3 class="overline" id="run-availability-title">Runs</h3>
@@ -178,12 +182,12 @@
         <section class="panel-content" id="disease" role="tabpanel" aria-labelledby="tab-disease" tabindex="0" hidden>
           <div id="disease-workflow" class="workflow">
             <h2>Disease</h2>
-            <p class="input-help">Enter a disease or biological condition to review pathways and choose a mechanism of action. You can also use a local catalog JSON file, structure files, or a CSV with PDB IDs, AlphaFold IDs, UniProt accessions, or gene symbols. Use a Gene ID header for symbols made up of letters only. Gene symbols are looked up before you select structures to download.</p>
-            <div class="field-head">
+            <div class="workflow-actions">
               <button type="button" class="action primary" id="workflow-open">Open disease workflow</button>
-              <button type="button" class="text-button" id="workflow-longevity" data-open="longevity" data-jump="longevity-open">Longevity · 03</button>
+              <button type="button" class="action" id="workflow-close" hidden>Close workflow</button>
             </div>
-            <div id="workflow-session">
+            <p class="input-help">Enter a disease or biological condition, or use a local catalog JSON file. To search only by file or ID, leave the disease and catalog fields blank.</p>
+            <div id="workflow-session" data-disease>
               <div id="workflow-stage" hidden>
                 <div class="field-head">
                   <h3 id="workflow-current" tabindex="-1" aria-live="polite"></h3>
@@ -199,10 +203,12 @@
                 <button type="button" class="action" id="workflow-power" data-open="power" data-jump="provider-title"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas>API keys</button>
                 <button type="button" class="action" id="workflow-machines" data-open="machines" data-jump="machine-where"><canvas class="icon" data-icon="chip" aria-hidden="true"></canvas>Machines</button>
                 <button type="button" class="action" id="workflow-pdf" data-open="pdf" data-jump="generation-pdf"><canvas class="icon" data-icon="document" aria-hidden="true"></canvas>PDF report</button>
-                <button type="button" class="action" id="workflow-close" hidden>Close workflow</button>
               </div>
               <p class="feedback" id="workflow-status" role="status"></p>
               <button type="button" class="action" id="workflow-recover" hidden>Reload current step</button>
+              <div id="disease-uploads" class="workflow-uploads" hidden>
+                <button type="button" class="action primary" id="disease-start" disabled><canvas class="icon" data-icon="search" aria-hidden="true"></canvas>Search structures</button>
+              </div>
               <nav id="workflow-outline" aria-label="Current workflow page" hidden>
                 <select id="workflow-jump" aria-label="Jump to a workflow section"></select>
                 <button type="button" class="action" id="workflow-top">Back to top</button>
@@ -232,18 +238,25 @@
         <section class="panel-content" id="longevity" role="tabpanel" aria-labelledby="tab-longevity" tabindex="0" hidden>
           <section id="longevity-workflow" class="workflow" aria-labelledby="longevity-heading">
             <h2 id="longevity-heading">Life Extensions/Longevity Search</h2>
+            <div class="workflow-actions">
+              <button type="button" class="action primary" id="longevity-open">Open longevity workflow</button>
+            </div>
             <p class="input-help">Search for experimental structures linked to aging research. Review matched studies and recommendations here.</p>
-            <div id="longevity-uploads" hidden>
-              <h3 class="field">Include files in the search <span>(optional)</span></h3>
-              <div class="file-options">
-                <button type="button" class="action" id="longevity-add-structures">Add PDB or CIF</button>
-                <button type="button" class="action" id="longevity-add-csv">Add ID CSV</button>
+            <div id="longevity-uploads" class="workflow-uploads" hidden>
+              <div id="workflow-imports">
+                <h3 class="field">Include files in the search <span>(optional)</span></h3>
+                <div class="file-options">
+                  <button type="button" class="action" id="longevity-add-structures">Add PDB or CIF</button>
+                  <button type="button" class="action" id="longevity-add-csv">Add ID CSV</button>
+                </div>
+                <div id="longevity-attachments" aria-live="polite"></div>
+                <label class="field" for="workflow-ids">Enter structure IDs</label>
+                <textarea id="workflow-ids" rows="2" autocomplete="off" spellcheck="false" autocapitalize="off"
+                          placeholder="Paste IDs separated by commas or new lines" aria-describedby="workflow-ids-help"></textarea>
+                <p class="input-help" id="workflow-ids-help">Use PDB IDs, AlphaFold IDs, UniProt accessions or gene symbols. For CSV files, put one ID per row in the first column. Use a Gene ID header for symbols made up of letters only. Select matches to download after the search.</p>
               </div>
-              <p class="input-help">Choose one or more structures, or a CSV with one PDB ID, AlphaFold ID, UniProt accession, or gene symbol per row in the first column. Use a Gene ID header for symbols made up of letters only. Gene symbols such as IL17A or IL-17A are looked up before you select structures to download. You can set the number of generations per structure.</p>
-              <div id="longevity-attachments" aria-live="polite"></div>
             </div>
             <div class="field-head">
-              <button type="button" class="action primary" id="longevity-open">Open longevity workflow</button>
               <button type="button" class="action primary" id="longevity-start" hidden><canvas class="icon" data-icon="search" aria-hidden="true"></canvas>Search structures</button>
               <button type="button" class="text-button" id="longevity-switch-disease" hidden>Switch to Disease</button>
             </div>

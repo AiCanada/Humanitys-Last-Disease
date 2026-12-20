@@ -2,7 +2,7 @@
 // Keep one form and one set of native submit buttons, uploaded files and drafts.
 window.createWorkflowPages = ({ element, button, navigate, refreshOptions, search }) => {
   const ui = name => element("workflow-" + name);
-  const session = ui("session"), current = ui("current");
+  const session = ui("session"), current = ui("current"), close = ui("close");
   let frame = ui("frame");
   const destinations = ui("destinations"), back = ui("owner"), jump = ui("jump");
   const finder = ui("finder"), find = ui("find"), matches = ui("matches"), status = ui("match-status");
@@ -48,7 +48,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
   let parked = false;
   let active = "";
   let form = null;
-  let longevitySetup = false;
+  let setup = false;
   let routes = [];
   let targets = [];
   let menu = [];
@@ -58,8 +58,9 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
 
   function available(target) {
     if (!target || target.closest("[hidden], [inert], [aria-hidden=true]")) return false;
-    // The outline can be built before the Longevity stylesheet finishes loading.
-    return !longevitySetup || !target.closest(
+    // The outline can be built before the workflow stylesheet finishes loading.
+    if (target.matches('[data-binder-settings="setup"]')) return false;
+    return !setup || owner !== "longevity" || !target.closest(
       "[data-machine-settings], [data-structure-directories], [data-open-power], form > .notice"
     );
   }
@@ -90,7 +91,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
     for (let box = target.closest("details"); box; box = box.parentElement?.closest("details")) box.open = true;
     if (!target.hasAttribute("tabindex") && target.tabIndex < 0) target.tabIndex = -1;
     target.focus({ preventScroll: true });
-    if (center || longevitySetup) {
+    if (center || setup) {
       target.scrollIntoView({ block: center ? "center" : "start" });
       return;
     }
@@ -250,7 +251,8 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
   function buildOptions() {
     if (!form) return [];
     if (!canMove || !routes.length) {
-      return [["Workflow", sourceText(current), owner, current.id, targets.map(entry => entry.label).join(" · ")]];
+      const anchor = ui("stage").hidden ? frame.id : current.id;
+      return [["Workflow", sourceText(current), owner, anchor, targets.map(entry => entry.label).join(" · ")]];
     }
     const labels = { results: "Current results", structures: sourceText(current) };
     // Direct matches open the live section in Results, alongside the saved report shortcuts.
@@ -280,8 +282,11 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
     const here = canMove && open && routes.find(([id]) => id === active);
     const destination = here ? active : owner;
     const parent = element(destination + "-workflow");
-    if (session.parentElement !== parent) {
-      if (canMove) parent.moveBefore(session, null);
+    // Keep the live form just below its tab heading, ahead of imports and
+    // reading lists. Moving the existing session keeps both documents alive.
+    const before = open && !here ? parent.querySelector(":scope > .input-help") : null;
+    if (session.parentElement !== parent || session.nextElementSibling !== before) {
+      if (canMove) parent.moveBefore(session, before);
       else if (!open && !parked) parent.append(session);
     }
     const hidden = !canMove && open && active !== owner;
@@ -289,9 +294,16 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
     // Switching between unrelated tabs leaves the workflow's routes intact.
     if (shownDestination === destination) return;
     shownDestination = destination;
+    // One close handler follows the active session, including borrowed steps.
+    const actions = parent.querySelector(".workflow-actions") || session.querySelector(".workflow-tools");
+    if (close.parentElement !== actions) actions.append(close);
+    const toolbar = !here && Boolean(form?.querySelector(".step-nav [data-workflow-open]"));
+    form?.classList.toggle("workflow-toolbar", toolbar);
+    session.toggleAttribute("data-toolbar", toolbar);
     search?.place(destination);
     session.toggleAttribute("data-longevity", destination === "longevity");
-    finder.hidden = !form || destination === "longevity";
+    session.toggleAttribute("data-disease", destination === "disease");
+    finder.hidden = !form || destination === "longevity" || destination === "disease";
     for (const [id] of hosts) element(id + "-workflow").hidden = destination !== id;
     back.hidden = !here;
     back.textContent = owner === "longevity" ? "Longevity · 03" : "Disease · 02";
@@ -321,9 +333,15 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
     }
     form = next;
     owner = state.owner;
-    longevitySetup = owner === "longevity" && Boolean(form?.querySelector("[data-open-longevity]"));
-    ui("stage").hidden = !form;
+    setup = Boolean(form?.querySelector("[data-open-longevity]"));
+    ui("stage").hidden = !form || setup;
     if (changed) {
+      // Setup starts with the form controls. Later steps need the links to
+      // the current Structures or Results page ahead of a long document.
+      const steps = ui("steps");
+      if (canMove && (session.firstElementChild === steps) !== setup) {
+        session.moveBefore(steps, setup ? session.firstElementChild : null);
+      }
       find.value = "";
       finder.open = false;
       findControls();

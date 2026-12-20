@@ -310,6 +310,18 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 .panel-head h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 17px; font-weight: 400; letter-spacing: -0.035em; }
 .panel-head .square-button { border-color: transparent; background: transparent; }
 .panel .panel-head { gap: 6px; padding-inline: 12px 8px; }
+#workflow-progress { flex: none; }
+#workflow-progress label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 9px;
+  padding: 6px 12px;
+  font-size: 11px;
+  border-bottom: 1px solid var(--line);
+}
+#workflow-progress strong { color: var(--mint); }
+#workflow-progress span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#workflow-progress progress { grid-column: 1 / -1; width: 100%; height: 9px; accent-color: var(--mint); }
 .page-nav { display: flex; gap: 2px; }
 .page-nav .square-button { width: 29px; height: 32px; font-size: 16px; }
 #expand-panel { display: none; }
@@ -386,7 +398,7 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
   border: 0;
   min-width: 0;
 }
-#hotspot-draft .field span, .mark-metrics dt, #mark-pages, #longevity-uploads h3 span { color: var(--muted); font-size: 11px; }
+#hotspot-draft .field span, .mark-metrics dt, #mark-pages, .workflow-uploads h3 span { color: var(--muted); font-size: 11px; }
 #binder-setup:disabled :is(.field, input, select, textarea) { color: var(--muted); }
 #binder-setup:disabled .input-help { display: none; }
 #clear-checkpoint { padding: 0; font-size: 11px; }
@@ -405,7 +417,7 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 #checkpoint h3 { font-size: 12px; line-height: 1.45; }
 #checkpoint-revision, .model-links .text-button, #frame-pair .input-help, #frame-range-reset,
 .benchmark-rate, #generation-report .text-button, #machines .overline,
-#longevity-uploads .input-help { font-size: 11px; }
+.workflow-uploads .input-help { font-size: 11px; }
 #checkpoint-revision:empty, .feedback:empty { display: none; }
 #model-review { margin-top: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--soft); }
 #binder-status, #hotspot-status, #angle-label, #file-status, #pdf-count,
@@ -1307,6 +1319,12 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
     height: var(--work-height);
     padding-bottom: 0;
   }
+  /* The viewer is already hidden. Let the browser scroll the workflow
+     independently without blurring the entire area behind it. */
+  &:has(:is(#tab-disease, #tab-longevity)[aria-selected="true"]) .panel[data-maximized] {
+    backdrop-filter: none;
+    .panel-scroll { will-change: scroll-position; }
+  }
   .panel-scroll { flex: 1; }
   .panel-head { gap: 3px; padding: 8px 7px 8px 11px; }
   .emblem { margin-right: 6px; }
@@ -1355,6 +1373,7 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   height: var(--work-height);
   pointer-events: none;
 }
+#window-stack[inert] { visibility: hidden; content-visibility: hidden; }
 .window-layer {
   --shift: calc(var(--peek) * var(--level));
   display: flex;
@@ -1373,6 +1392,9 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   box-shadow: 0 -3px 13px #0003;
 }
 .window-preview { min-height: 0; overflow: hidden; opacity: .56; }
+/* Match the scrolling panel's gutter when a live form moves behind another
+   window. A change of even one scrollbar width reflows every result row. */
+.window-preview:has(#workflow-frame:not([hidden])) { scrollbar-width: thin; scrollbar-gutter: stable; }
 .window-pick {
   display: flex;
   flex: none;
@@ -1635,6 +1657,8 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   position: fixed;
   inset: 0 auto auto 0;
   visibility: hidden;
+  /* Keep the live form and its viewport, but skip painting a covered result list. */
+  content-visibility: hidden;
   pointer-events: none;
   box-sizing: content-box;
   width: var(--parked-width);
@@ -1646,13 +1670,54 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
 .workflow .field-head { flex-wrap: wrap; justify-content: flex-start; gap: 2px 14px; margin-block: 11px 0; }
 .workflow .field-head:has(> :not([hidden])) { margin-bottom: 10px; }
 .workflow .action { width: auto; min-height: 34px; }
+.workflow-actions { display: flex; align-items: stretch; gap: 6px; }
+.workflow-actions .action { min-width: 0; padding-inline: 8px; overflow-wrap: anywhere; }
+/* Keep the shell actions available when the embedded toolbar is folded or absent. */
+.workflow:has(> #workflow-session[data-toolbar] > #workflow-steps[open]) > .workflow-actions { display: none; }
 .workflow-tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .workflow-tools .action { flex: 1 1 auto; max-width: 165px; font-size: 11px; padding-inline: 7px; gap: 5px; }
-#workflow-session[data-longevity] .workflow-tools > :not(#workflow-dynamics) { display: none; }
+#workflow-session:is([data-disease], [data-longevity]) .workflow-tools > :not(#workflow-dynamics) { display: none; }
 #workflow-close { color: var(--muted); }
 #workflow-steps summary { font-size: 12px; padding-block: 10px 0; cursor: pointer; }
-#longevity-uploads { margin-top: 14px; }
-#longevity-uploads .action { flex: 1 0 auto; max-width: 216px; font-size: 12px; }
+.workflow-uploads { margin-top: 14px; }
+.workflow-uploads .file-options .action { flex: 1 0 auto; max-width: 216px; font-size: 12px; }
+#workflow-imports label { margin-top: 12px; }
+#workflow-ids-help { margin: 6px 0 10px; }
+#workflow-ids { display: block; resize: vertical; font-size: 12px; line-height: 1.5; }
+#workflow-ids:disabled { opacity: .7; }
+#disease-uploads {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  container-type: inline-size;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#disease-uploads #workflow-imports { grid-column: 1 / -1; }
+#disease-start { justify-self: start; }
+#disease-uploads h3 { margin-top: 0; }
+@container (min-width: 630px) {
+  #disease-uploads #workflow-imports {
+    display: grid;
+    grid-template-columns: minmax(306px, 2fr) minmax(0, 3fr);
+    column-gap: 14px;
+    align-items: start;
+  }
+  #disease-uploads .file-options { grid-area: 2 / 1; }
+  #disease-uploads .file-options .action { flex: 1 1 0; min-width: 0; padding-inline: 6px; }
+  #disease-uploads #longevity-attachments { grid-area: 3 / 1; }
+  #disease-uploads label { grid-area: 1 / 2; margin-top: 0; }
+  #disease-uploads #workflow-ids { grid-area: 2 / 2 / 4; }
+  #disease-uploads #workflow-ids-help { grid-column: 1 / -1; }
+}
+@container (min-width: 840px) {
+  #disease-uploads #workflow-imports {
+    grid-area: 1 / 1 / 5;
+    grid-template-rows: subgrid;
+  }
+  #disease-start { grid-area: 2 / 2; align-self: start; margin-left: 12px; }
+}
 .attachment { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
 .attachment span { overflow-wrap: anywhere; }
 #longevity-evidence {

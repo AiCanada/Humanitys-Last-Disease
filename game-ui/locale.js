@@ -223,9 +223,15 @@
     }
   }
 
+  // Opening a window moves an existing panel between the workspace, Home
+  // and a preview. Its edits have their own mutation records in every host.
+  const panels = new Set(document.querySelectorAll("#panel-scroll > .panel-content"));
   function observe(page) {
     const root = page.documentElement;
+    let rendered = root.lang === "fr-CA" ? null : "en";
     const changes = new MutationObserver(records => {
+      // A background workflow can receive fresh content after a language switch.
+      if (rendered !== language) return render();
       const roots = new Set();
       for (const {target, type, attributeName, addedNodes} of records) {
         if (!target.isConnected) continue;
@@ -236,10 +242,10 @@
         } else if (type === "characterData") {
           if (textSources.get(target)?.display !== target.data) roots.add(target);
         } else if (!target.matches("[translate=no]")) {
-          for (const node of addedNodes) if (node.isConnected) roots.add(node);
+          for (const node of addedNodes) if (node.isConnected && !panels.has(node)) roots.add(node);
         }
       }
-      // Moving a panel and populating it can report both the panel and all of its rows.
+      // Populating a new container can report both the container and all its rows.
       for (const node of roots) {
         let parent = node.parentNode;
         while (parent && !roots.has(parent)) parent = parent.parentNode;
@@ -247,23 +253,27 @@
       }
     });
     function render() {
+      if (rendered === language) return;
+      rendered = language;
       changes.disconnect();
-      root.lang = language;
+      if (root.lang !== language) root.lang = language;
       updateTree(root);
       if (language !== "en") changes.observe(root, {
         subtree: true, childList: true, characterData: true, attributeFilter: attributes,
       });
     }
-    return { page, render, disconnect: () => changes.disconnect() };
+    return { page, render };
   }
 
   const main = observe(document);
+  // Each live document keeps translating its own edits while parked. Reusing
+  // its observer avoids walking and restyling the whole page on every switch.
+  const workflows = new WeakMap();
   function attach(page) {
     if (embedded?.page === page) return;
-    embedded?.disconnect();
-    embedded = page?.documentElement ? observe(page) : null;
-    // A parked workflow can still be displaying the previous language.
-    if (language !== "en" || page?.documentElement?.lang === "fr-CA") embedded?.render();
+    if (page?.documentElement && !workflows.has(page)) workflows.set(page, observe(page));
+    embedded = workflows.get(page);
+    embedded?.render();
   }
 
   function loadFrench() {

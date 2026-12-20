@@ -51,19 +51,20 @@
 
   // Keep every row in the light DOM for find, keyboard navigation, translation
   // and form submission. Let the browser skip layout for offscreen groups.
-  function groupRows(list, rows) {
+  function groupRows(list, rows, rowHeight, assign = true) {
     if (rows.length < 256 && !list.shadowRoot) return;
     if (!window.HTMLSlotElement?.prototype.assign || !CSS.supports("content-visibility", "auto")) return;
     const root = list.shadowRoot || list.attachShadow({ mode: "open", slotAssignment: "manual" });
     const chunk = 64;
     const count = Math.ceil(rows.length / chunk);
+    const measureEnd = list.matches("#disease-results, #structure-results, #longevity-structure-list");
     while (root.childElementCount > count) root.lastElementChild.remove();
     for (let i = 0; i < count; ++i) {
       let group = root.children[i];
       if (!group) {
         group = document.createElement("div");
         group.style.contentVisibility = "auto";
-        if (list !== selection) {
+        if (list.classList.contains("results")) {
           group.style.display = "grid";
           group.style.gridTemplateColumns = "minmax(0, 1fr)";
           group.style.gap = "8px";
@@ -72,13 +73,21 @@
         root.append(group);
       }
       const page = rows.slice(i * chunk, (i + 1) * chunk);
-      group.style.containIntrinsicBlockSize = "auto " + page.length * (list === selection ? 32 : 84) + "px";
-      group.firstChild.assign(...page);
+      const height = typeof rowHeight === "function" ? rowHeight(page) : page.length * rowHeight;
+      group.style.containIntrinsicBlockSize = "auto " + height + "px";
+      // Measure the last screen up front so dragging to the bottom reaches
+      // the final item even when the last group contains just one row.
+      if (measureEnd) group.style.contentVisibility = i >= count - 2 ? "visible" : "auto";
+      if (assign) group.firstChild.assign(...page);
     }
   }
 
-  function showRows(list, rows) {
-    if (rows.length === list.childElementCount && rows.every((row, i) => list.children[i] === row)) return;
+  function showRows(list, rows, rowHeight) {
+    if (rows.length === list.childElementCount && rows.every((row, i) => list.children[i] === row)) {
+      // Filtering can expand cards without changing which cards are listed.
+      if (list.shadowRoot && typeof rowHeight === "function") groupRows(list, rows, rowHeight, false);
+      return;
+    }
     // A major filter or sort change is cheaper as one fragment. Preserve a
     // focused row and avoid removing neighbours for incremental changes.
     const oldCount = list.childElementCount;
@@ -98,7 +107,7 @@
         else list.insertBefore(row, at);
       }
     }
-    if (list.id === "run-results") groupRows(list, rows);
+    if (rowHeight) groupRows(list, rows, rowHeight);
   }
 
   // Local delimited files can contain quoted separators, newlines and doubled
@@ -664,7 +673,7 @@
       matches++;
       if (selected) selectedMatches++;
     }
-    if (regroup) groupRows(selection, visible);
+    if (regroup) groupRows(selection, visible, 32);
     const filtered = Boolean(query);
     const outside = count - selectedMatches;
     const summary = [count + " of " + runs.length + " selected"];

@@ -149,6 +149,7 @@
   const stage = el("stage");
   const scene = stage.closest(".scene");
   const workspace = scene.parentElement;
+  const panel = el("workspace-panel");
   const host = el("molecule"), axes = el("axes");
   const spin = el("spin"), autoSpin = el("auto-spin");
   const zoomIn = el("zoom-in"), zoomOut = el("zoom-out");
@@ -216,6 +217,7 @@
   let cage;
   let spinning = !motion.matches;
   let rotationFrame;
+  let resumeRotation;
   let payload = null;
   let ribbons;
   let frameIds = [];
@@ -319,29 +321,66 @@
       : picking.checked ? "Select an atom to toggle its highlight"
         : coarsePointer.matches ? "Drag to rotate · Pinch to zoom" : "Drag to rotate · Scroll to zoom · Arrow keys to rotate";
     displayStatus.textContent = live ? "" : "3D controls require WebGL. Showing the static cage.";
-    if (rotationFrame !== undefined) cancelAnimationFrame(rotationFrame);
-    rotationFrame = undefined;
-    if (live && spinning && !document.hidden) startRotation();
+    syncRotation();
   }
 
-  // The viewer's spin speed is degrees per 25 ms. Combine steps that
-  // fall between paints into one draw, keeping the same rate and axis.
-  function startRotation() {
+  // Suspend only automatic rotation. The user's spin preference, playback,
+  // manual camera controls and the MP4 recorder keep their own state.
+  function stopRotationFrame() {
+    if (rotationFrame !== undefined) cancelAnimationFrame(rotationFrame);
+    rotationFrame = undefined;
+  }
+
+  function syncRotation() {
+    stopRotationFrame();
+    if (!activeModel || !spinning || document.hidden || resumeRotation !== undefined) return;
     const axis = {x: 0.17, y: 1, z: 0.09};
     const degrees = Number(speed.value);
     let last = performance.now();
     function turn(now) {
       rotationFrame = requestAnimationFrame(turn);
+      // Combine 25 ms steps between paints, without catching up after a pause.
       const steps = Math.floor((now - last) / 25);
       if (steps < 1) return;
       last += steps * 25;
       viewer.rotate(degrees * steps, axis);
     }
-    rotationFrame = requestAnimationFrame(turn);
+    // Check the finished desktop or mobile layout once, outside the draw loop.
+    rotationFrame = requestAnimationFrame(now => {
+      rotationFrame = undefined;
+      if (getComputedStyle(scene).visibility === "visible") turn(now);
+    });
   }
+
+  const layout = new MutationObserver(syncRotation);
+  layout.observe(panel, {attributeFilter: ["data-maximized"]});
+  layout.observe(workspace, {attributeFilter: ["data-panel", "class", "data-viewer-expanded"]});
+  window.addEventListener("resize", syncRotation);
+  document.addEventListener("fullscreenchange", syncRotation);
+
+  function yieldToScroll() {
+    if (rotationFrame === undefined && resumeRotation === undefined) return;
+    if (el("workflow-frame")?.hidden) return;
+    stopRotationFrame();
+    clearTimeout(resumeRotation);
+    resumeRotation = setTimeout(() => {
+      resumeRotation = undefined;
+      syncRotation();
+    }, 180);
+  }
+
+  // Nested lists and scrollbar drags fire scroll events without a wheel event.
+  // Workflow documents need their own listeners across the iframe boundary.
+  function watchWorkflowScroll(target) {
+    target.addEventListener("wheel", yieldToScroll, {capture: true, passive: true});
+    target.addEventListener("scroll", yieldToScroll, {capture: true, passive: true});
+  }
+  watchWorkflowScroll(panel);
 
   function setRotation(value) {
     if (value === spinning) return;
+    clearTimeout(resumeRotation);
+    resumeRotation = undefined;
     spinning = value;
     updateControls();
   }
@@ -1335,5 +1374,5 @@
     if (capture) capture.spinning = false;
     setRotation(false);
   });
-  window.gameViewer = { load, loadPair, showCage, editing, setLoading };
+  window.gameViewer = { load, loadPair, showCage, editing, setLoading, watchWorkflowScroll };
 })();

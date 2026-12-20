@@ -130,14 +130,21 @@ function workflowPage(path, report) {
     <a href="/other" download="other.txt">Another file</a></form>`;
   const review = path.endsWith('/step/1') || path.endsWith('/step/2');
   const retry = path.endsWith('/step/retry');
-  const setup = review ? '' : `<div data-disease-only>
+  const setup = review ? '' : `<div class="title-row"><nav class="step-nav">
+    <button type="button" class="nav" disabled>Back</button>
+    <button type="submit" class="nav" name="__nav" value="forward" formnovalidate>Forward</button>
+    </nav></div><div data-disease-only>
     <input name="disease" required><input name="catalog"></div>
-    <p data-disease-only><button type="button" class="nav" data-open-longevity
+    <p class="hint" data-disease-only>For aging research <button type="button" class="nav" data-open-longevity
       data-longevity-action="longevity-search" ${retry ? 'data-longevity-retry' : ''}>Open in Longevity</button></p>
     ${retry ? '<p class="notice">Check your files.</p><input type="hidden" name="longevity_search" value="yes">' : ''}
     <div class="uploads"><label class="field">Structures<input type="file" name="target_structure" multiple></label>
-    <label class="field">CSV<input type="file" name="structures_csv"></label></div>
+    <label class="field">CSV<input type="file" name="structures_csv"></label>
+    <div class="ticks wide"><label><input type="checkbox" name="confirm_inference" value="yes">
+      Confirm inference without another prompt (useful for uploaded targets)</label></div></div>
     <button type="button" class="nav" data-open-power>Manage API keys in Power-Ups / Models</button>`;
+  const navigation = review ? '' : `<button type="submit" class="nav" name="__nav" value="start" formnovalidate>Return to start page</button>
+    <button type="submit" class="nav" name="__nav" value="fresh" formnovalidate>Restart Server</button>`;
   const evidence = path.endsWith('/step/2') ? `<template data-longevity-evidence>
     <details class="longevity-studies" open><summary>Reviews</summary>
       <select data-longevity-question><option value="first">First</option><option value="second">Second</option></select>
@@ -158,13 +165,15 @@ function workflowPage(path, report) {
     : `<input type="hidden" name="binder_kind" value="protein">
       <input type="hidden" name="modified_ckpt" value="">
       <input type="hidden" name="hotspots" value="">`;
+  const editLink = '<button type="button" data-open-edits>Hotspots in Manual Edits</button>';
   const binderSettings = `<section data-binder-settings="${review ? 'review' : 'setup'}"
     ${review ? 'data-modified-available="true"' : ''}>
+    ${review ? '' : '<h2>Binder and model</h2>'}
     ${binderFields}<p data-binder-summary></p>
-    <button type="button" class="nav" data-open-model>Edit in Power-Ups / Models</button></section>`;
-  const edits = `<div ${review ? 'data-edit-summary data-manual-entry=""' : ''}>
-    <button type="button" data-open-edits>Hotspots in Manual Edits</button></div>
-    ${review ? '<section data-hotspot-preview="example"><details><summary>Review</summary>Sample</details></section>' : ''}`;
+    <button type="button" class="nav" data-open-model>Edit in Power-Ups / Models</button>
+    ${review ? '' : editLink}</section>`;
+  const edits = review ? `<div data-edit-summary data-manual-entry="">${editLink}</div>
+    <section data-hotspot-preview="example"><details><summary>Review</summary>Sample</details></section>` : '';
   const directories = review ? '' : `<section data-structure-directories>
     <input type="hidden" name="out_dir" value="D:/disease_runs">
     <input type="hidden" name="download_dir" value="D:/disease_runs">
@@ -177,11 +186,13 @@ function workflowPage(path, report) {
     ${report.enabled ? '<input type="hidden" name="generation_pdf" value="yes">' : ''}${benchmarks}</div>
     <p data-report-summary></p>
     <button type="button" class="nav" data-open-pdf>Edit in PDF Report</button></section>`;
-  return `<!doctype html><form class="landing" method="post" action="/workflow/live/">
+  return `<!doctype html><body style="margin:0"><form class="landing" method="post" action="/workflow/live/">
     ${setup}${binderSettings}${edits}${reportSettings}
     <section data-machine-settings="${review ? 'workers' : 'setup'}">${hidden}
     <p data-machine-summary></p><button type="button" class="nav">Edit in Machines</button></section>
-    ${directories}${evidence}<div class="page-actions-top"><button type="submit">Continue</button></div></form>`;
+    ${directories}${evidence}<div class="page-actions-top">${navigation}<button type="submit">Continue</button></div>
+    <div id="run-status" hidden><p id="run-status-label"></p>
+      <progress id="run-progress" value="0" max="1"></progress></div></form>`;
 }
 
 // A folder and a nested file. No directory request reaches the filesystem.
@@ -302,7 +313,11 @@ async function smoke(binary, url) {
             id: 'id' + i, name: 'Example ' + i, disease: 'group' + i % 10,
             target: 'X', binder: 'sample', savedAt: '2026-01-01',
           }));
-          stub({runs, structures: [], diseases: [], revision: String(archiveSize)});
+          const diseases = runs.map(({disease}, i) => ({name: disease + ' folder ' + i, targets: ['First', 'Second']}));
+          const structures = diseases.map(({name}, i) => ({
+            id: 'file' + i, disease: name, target: 'Second', name: 'Sample ' + i + '.cif',
+          }));
+          stub({runs, structures, diseases, revision: String(archiveSize)});
         } else if (archiveSize && target.origin === url.origin && target.pathname.startsWith('/api/reports/')) {
           stub({reports: []});
         } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/library') {
@@ -637,12 +652,13 @@ async function smoke(binary, url) {
       const beforeSwitch = workflowRequests.length;
       await load(url.href + '#longevity');
       const separate = await call('Runtime.evaluate', {
-        expression: `(${checkIndependentWorkflows})(${selectWindow})`, returnByValue: true, awaitPromise: true,
+        expression: `(${checkIndependentWorkflows})(${selectWindow}, ${process.argv.includes('--movie')})`,
+        returnByValue: true, awaitPromise: true,
       });
       assert.equal(separate.result.value, 'ok', separate.result.value);
       assert.deepEqual(workflowRequests.slice(beforeSwitch), ['longevity', 'disease', 'close disease', 'close longevity']);
       independent = false;
-      console.log(width + 'px independent Disease and Longevity forms, drafts and close controls passed');
+      console.log(width + 'px independent workflows, scrolling, drafts and close controls passed');
       if (width === 1366 && process.argv.includes('--edits')) {
         await load('about:blank');
         await load(url.href);
@@ -896,7 +912,67 @@ async function archivePerformance(size) {
     checkCaption(results.lastElementChild, 'Example 4999', 'No indexed files');
     if (!box.checked || el('generation-run').value !== box.value) throw Error('Language change lost the selection');
   }
-  return {startup, firstResults, firstPDF, tabs: summary(tabs), search: summary(search), same: summary(same),
+  // Exercise both sides of the grouping threshold, including a partial last group.
+  const lists = {};
+  for (const [tab, list, query] of [
+    ['longevity', 'longevity-structure-list', 'longevity-structure-search'],
+    ['structures', 'structure-results', 'structure-search'],
+    ['disease', 'disease-results', 'disease-search'],
+  ]) {
+    const rows = el(list);
+    const show = await time(() => el('tab-' + tab).click(), () => rows.childElementCount === size);
+    const end = rows.lastElementChild;
+    if (tab === 'disease') {
+      const panel = el('panel-scroll');
+      const reachEnd = async () => {
+        panel.scrollTop = panel.scrollHeight;
+        await frame();
+        await frame();
+        await wait(() => end.checkVisibility({contentVisibilityAuto: true}) &&
+          end.getBoundingClientRect().bottom <= panel.getBoundingClientRect().bottom + 1);
+      };
+      await reachEnd();
+      panel.scrollTop = 0;
+      filter(query, 'group');
+      await frame();
+      if (!end.open) throw Error('Matching the full archive should expand every card');
+      await reachEnd();
+    }
+    const control = end.querySelector('input, summary') || end;
+    control.focus();
+    await wait(() => document.activeElement === control && control.checkVisibility({contentVisibilityAuto: true}));
+    if (tab === 'longevity') control.click();
+    const narrow = await time(() => filter(query, 'group7'), () => rows.childElementCount === size / 10);
+    const first = rows.firstElementChild;
+    filter(query, 'GROUP7 ');
+    if (first !== rows.firstElementChild) throw Error('Rebuilt unchanged rows in ' + tab);
+    if (tab === 'longevity') {
+      el('longevity-structure-only').click();
+      if (rows.childElementCount) throw Error('Hidden selection included in filtered choices');
+      filter(query, '');
+      if (rows.childElementCount !== 1 || rows.firstElementChild !== end || !control.checked)
+        throw Error('Lost the last selection while filtering');
+      el('longevity-structure-only').click();
+      filter(query, 'group7');
+    } else if (tab === 'disease') {
+      filter(query, 'group7 second');
+      if (!first.open || first.querySelectorAll('button').length !== 1 || first.lastElementChild.textContent !== 'Second')
+        throw Error('Target filter included a sibling');
+    }
+    const restore = await time(() => filter(query, ''), () => rows.childElementCount === size);
+    if (rows.lastElementChild !== end || (rows.shadowRoot && !end.assignedSlot))
+      throw Error('Last row was not restored in ' + tab);
+    if (tab === 'disease') {
+      if (first.open || first.querySelectorAll('button').length !== 2) throw Error('Target list was not restored');
+      first.open = true;
+      first.lastElementChild.click();
+      const files = el('structure-results');
+      if (files.childElementCount !== 1 || files.firstElementChild.firstChild.data !== 'Sample 7.cif')
+        throw Error('Wrong scope after restoring targets');
+    }
+    lists[tab] = {show, narrow, restore};
+  }
+  return {startup, firstResults, firstPDF, tabs: summary(tabs), search: summary(search), same: summary(same), lists,
     toggles: summary(toggles), pdfFilter: summary(pdfFilter), firstHandlers, french,
     tabHandlers: summary(tabHandlers), toggleHandlers: summary(toggleHandlers)};
 }
@@ -944,7 +1020,9 @@ async function checkLanguage(selectWindow, reload) {
   const frame = el('workflow-frame');
   const inside = selector => frame.contentDocument?.querySelector(selector);
   el('workflow-open').click();
-  if (!await waitFor(() => inside('[data-open-longevity]') && !el('workflow-stage').hidden)) return 'open draft';
+  if (!await waitFor(() => inside('[data-open-longevity]') && !el('workflow-outline').hidden &&
+      el('workflow-stage').hidden && inside('[data-workflow-close]')?.checkVisibility() &&
+      !el('workflow-close').checkVisibility())) return 'open draft';
   const page = frame.contentDocument;
   const form = inside('form');
   const field = inside('[name=disease]');
@@ -975,6 +1053,8 @@ async function checkLanguage(selectWindow, reload) {
   if (!await waitFor(() => active('fr-CA') && page.documentElement.lang === 'fr-CA')) return 'retry French';
   if (!el('language-error').hidden || el('tab-home').ariaLabel !== 'Accueil' ||
       el('workflow-open').textContent !== 'Ouvrir le flux de travail Maladie' ||
+      inside('[data-workflow-open]').title !== el('workflow-open').textContent ||
+      inside('[data-workflow-close]').title !== el('workflow-close').textContent ||
       inside('[data-open-model]').textContent !== 'Modifier dans Clés d’API / Modèles' ||
       option.textContent !== 'Accueil' || select.value !== 'Home') return 'French controls and values';
   if (saved.text !== 'Home' || el('ai-reply').textContent !== 'Home') return 'user text was translated';
@@ -988,7 +1068,8 @@ async function checkLanguage(selectWindow, reload) {
   if (el('tab-dynamics').ariaLabel !== catalog['Forward Simulation / iid / MP4'] ||
       el('tab-edits').ariaLabel !== catalog['Manual Edits / Hotspots'] ||
       el('binder-edits').textContent !== catalog['Manual Edits / Hotspots · 06'] ||
-      el('workflow-longevity').textContent !== catalog['Longevity · 03']) return 'French workflow navigation';
+      el('workflow-longevity') || el('workflow-close').textContent !== catalog['Close workflow'] ||
+      el('longevity-open').textContent !== catalog['Open longevity workflow']) return 'French workflow navigation';
   for (const name of ['longevity', 'dynamics', 'edits', 'structures']) {
     const tab = el('tab-' + name);
     if (tab.innerText.trim() !== tab.ariaLabel || tab.scrollWidth > tab.clientWidth + 1 ||
@@ -1058,23 +1139,33 @@ async function checkLanguage(selectWindow, reload) {
       button.textContent.includes('Liant et modèle')))) return 'accent-insensitive French search';
   search.value = '';
   search.dispatchEvent(new Event('input'));
+  const freshCaption = document.createElement('span');
+  freshCaption.textContent = 'Home';
+  el('disease').append(freshCaption);
   selectWindow(el('tab-disease'));
+  if (!await waitFor(() => freshCaption.textContent === 'Accueil')) return 'translate new text during a panel move';
+  freshCaption.remove();
   if (frame.contentDocument !== page || original !== payload() || upload.files[0]?.name !== 'Model 1.pdb' ||
       field.value !== 'Home <Québec>') return 'language switch changed the draft';
   const pdf = el('generation-pdf');
+  const inlinePDF = inside('#workflow-generation-pdf');
   const reportLanguage = () => new FormData(form).getAll('report_language').join(',');
-  if (pdf.checked || reportLanguage()) return 'unsolicited report language';
-  pdf.click();
-  if (reportLanguage() !== 'fr-CA') return 'French PDF selection';
+  if (pdf.checked || inlinePDF.checked || reportLanguage()) return 'unsolicited report language';
+  if (inlinePDF.labels[0].textContent !== catalog['Create and export a generation PDF']) return 'French PDF label';
+  inlinePDF.click();
+  if (reportLanguage() !== 'fr-CA' || !pdf.checked) return 'French PDF selection';
   choose('en');
   if (reportLanguage() !== 'en' || !pdf.checked) return 'English PDF selection';
   choose('fr-CA');
   if (reportLanguage() !== 'fr-CA') return 'stale report language';
   pdf.click();
-  if (reportLanguage()) return 'unexpected language after disabling PDF';
+  if (reportLanguage() || inlinePDF.checked) return 'unexpected language after disabling PDF';
   frame.contentWindow.location.replace('/workflow/live/step/choose');
   if (!await waitFor(() => frame.contentDocument !== page && frame.contentDocument?.documentElement?.lang === 'fr-CA' &&
       el('workflow-current').textContent === 'Choisir des structures')) return 'French next page';
+  if (!el('workflow-finder').hidden) return 'unexpected Disease control finder';
+  selectWindow(el('tab-structures'));
+  if (!el('workflow-finder').checkVisibility()) return 'missing Structures control finder';
   el('workflow-finder').open = true;
   el('workflow-find').value = 'continuer';
   el('workflow-find').dispatchEvent(new Event('input'));
@@ -1456,7 +1547,7 @@ async function checkHandoffV2(selectWindow) {
   return 'ok';
 }
 
-async function checkIndependentWorkflows(selectWindow) {
+async function checkIndependentWorkflows(selectWindow, checkViewer) {
   const el = id => document.getElementById(id);
   const current = () => el('workflow-frame').contentDocument;
   const select = id => selectWindow(el('tab-' + id));
@@ -1473,14 +1564,160 @@ async function checkIndependentWorkflows(selectWindow) {
   const study = el('longevity-evidence').querySelector('select');
   study.value = 'second';
   study.dispatchEvent(new Event('change'));
+  // Keep a long list at its current position when another panel covers it.
+  const results = longevity.scrollingElement;
+  longevity.querySelector('form').style.minHeight = '2400px';
+  if (!await wait(() => results.scrollHeight > 2300 && longevity.querySelector('link[href="/workflow.css"]')?.sheet))
+    return 'Longevity results not ready';
+  results.scrollTop = 540;
+  const width = results.clientWidth;
+  if (el('maximize-panel').checkVisibility()) {
+    select('machines');
+    if (results.clientWidth !== width) return 'preview reflowed the result list';
+    el('maximize-panel').click();
+    await new Promise(requestAnimationFrame);
+    if (el('window-stack').checkVisibility({visibilityProperty: true})) return 'preview visible behind maximized tab';
+    el('maximize-panel').click();
+    select('longevity');
+    if (results.scrollTop !== 540 || results.clientWidth !== width) return 'restore lost workflow position';
+  }
   select('disease');
   if (el('workflow-open').textContent !== 'Open disease workflow') return 'Disease offered only a return link';
   el('workflow-open').click();
-  if (!await wait(() => current()?.documentElement.classList.contains('game-workflow') &&
+  if (!await wait(() => current()?.documentElement?.classList.contains('game-workflow') &&
       current().querySelector('[name=disease]')?.checkVisibility() && !el('binder-setup').disabled) ||
       el('tab-disease').ariaSelected !== 'true') return 'Disease opened Longevity instead';
   const disease = current();
   const field = disease.querySelector('[name=disease]');
+  const diseasePDF = disease.getElementById('workflow-generation-pdf');
+  const longevityPDF = longevity.getElementById('workflow-generation-pdf');
+  const originalPDF = longevityPDF.checked;
+  if (diseasePDF.checked === originalPDF) diseasePDF.click();
+  if (el('generation-pdf').checked !== diseasePDF.checked || longevityPDF.checked !== originalPDF)
+    return 'changing Disease PDF altered the Longevity draft';
+  // A growing setup should scroll in the outer panel, even after a resize.
+  const inner = disease.scrollingElement;
+  field.form.style.minHeight = '1200px';
+  if (!await wait(() => inner.clientHeight >= 1200 && inner.scrollHeight === inner.clientHeight))
+    return 'Disease setup has a competing scrollbar';
+  field.form.style.removeProperty('min-height');
+  if (!await wait(() => inner.clientHeight < 1200 && inner.scrollHeight === inner.clientHeight))
+    return 'Disease setup failed to shrink';
+  if (checkViewer) {
+    const spin = el('spin'), enabled = () => el('auto-spin').checked;
+    if (!await wait(() => !spin.disabled)) return 'viewer not ready for workflow scrolling';
+    const original = enabled(), draw = window.previewArt.drawAxes;
+    const size = el('maximize-panel').checkVisibility() ? el('maximize-panel') : el('expand-panel');
+    let paints = 0;
+    const moving = () => {
+      const before = paints;
+      return wait(() => paints > before);
+    };
+    const still = async ms => {
+      const before = paints;
+      await new Promise(done => setTimeout(done, ms));
+      return paints === before;
+    };
+    window.previewArt.drawAxes = (...args) => { paints++; draw(...args); };
+    try {
+      if (!original) spin.click();
+      if (!await moving()) return 'visible viewer did not rotate';
+      el('panel-scroll').dispatchEvent(new Event('scroll'));
+      if (!await still(100) || !enabled() || !await moving()) return 'scroll must yield and resume auto-rotation';
+      if (!field.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true})) ||
+          !await still(100) || !enabled()) return 'workflow wheel should scroll without camera work';
+      spin.click();
+      if (!await still(250) || enabled()) return 'scroll resume overrode manual pause';
+      spin.click();
+      size.click();
+      if (!await wait(() => getComputedStyle(document.querySelector('.scene')).visibility === 'hidden') ||
+          !await still(250) || !enabled()) return 'covered viewer rotation';
+      size.click();
+      if (!await moving()) return 'restore did not resume rotation';
+    } finally {
+      window.previewArt.drawAxes = draw;
+      if (original !== enabled()) spin.click();
+    }
+  }
+  const report = (page, done) => {
+    page.getElementById('run-status-label').textContent = 'Downloading ' + done + ' of 5';
+    const bar = page.getElementById('run-progress');
+    bar.max = 5;
+    bar.value = done;
+    page.getElementById('run-status').hidden = done === 5;
+  };
+  const progress = (id, done) => {
+    const row = el(id + '-progress'), bar = row.querySelector('progress');
+    return row.checkVisibility() && bar.max === 5 && bar.value === done &&
+      row.textContent.includes('Downloading ' + done + ' of 5');
+  };
+  if (el('workflow-progress').offsetHeight) return 'idle workflows should not reserve progress space';
+  report(disease, 1);
+  report(longevity, 3);
+  if (!await wait(() => progress('disease', 1) && progress('longevity', 3) &&
+      !disease.getElementById('run-status').checkVisibility())) return 'both workflows need progress at the top only';
+  const scroll = el('panel-scroll'), top = el('workflow-progress').getBoundingClientRect();
+  scroll.scrollTop = 200;
+  if (top.top < document.querySelector('.panel-head').getBoundingClientRect().bottom - 1 ||
+      top.bottom > scroll.getBoundingClientRect().top + 1 || el('workflow-progress').getBoundingClientRect().top !== top.top)
+    return 'progress should stay above the scrolling work area';
+  scroll.scrollTop = 0;
+  report(longevity, 4);
+  report(disease, 5);
+  if (!await wait(() => el('disease-progress').hidden && progress('longevity', 4)))
+    return 'completed progress should clear independently of the background workflow';
+  const updates = new MutationObserver(() => {});
+  updates.observe(el('workflow-progress'), {subtree: true, attributes: true, childList: true});
+  report(longevity, 4);
+  await Promise.resolve();
+  if (updates.takeRecords().length) return 'unchanged progress should not rewrite either bar';
+  updates.disconnect();
+  const ids = el('workflow-ids');
+  const setIds = value => {
+    ids.value = value;
+    ids.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  const submissions = [];
+  const capture = event => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    submissions.push(new FormData(event.currentTarget, event.submitter));
+  };
+  const form = field.form;
+  form.addEventListener('submit', capture, true);
+  const search = el('disease-start');
+  if (!el('disease-uploads').contains(ids) || !ids.checkVisibility() || !search.disabled ||
+      !el('longevity-add-csv').checkVisibility() || !el('longevity-add-structures').checkVisibility())
+    return 'Disease setup needs CSV and manual ID entry together';
+  setIds(' 1ABC, Q12345\nAF-Q12345-F1\tDEMO ');
+  if (submissions.length || field.required || search.disabled) return 'ID entry must wait for an explicit search';
+  search.click();
+  if (submissions.length !== 1 || submissions[0].has('__action') ||
+      await submissions[0].get('structures_csv').text() !== 'Gene ID\r\n"1ABC"\r\n"Q12345"\r\n"AF-Q12345-F1"\r\n"DEMO"\r\n')
+    return 'manual Disease IDs must follow the CSV submission route';
+  setIds(' ,\n ');
+  if (!field.required || !search.disabled) return 'clearing IDs must restore Disease validation';
+  const source = new File(['Gene ID,Note\n1ABC,Sample'], 'input.csv', {type: 'text/csv'});
+  form.elements.structures_csv.addEventListener('click', event => {
+    event.preventDefault();
+    const list = new DataTransfer();
+    list.items.add(source);
+    event.target.files = list.files;
+    event.target.dispatchEvent(new Event('change', {bubbles: true}));
+  }, {once: true});
+  el('longevity-add-csv').click();
+  search.click();
+  if (submissions.length !== 2 || await submissions[1].get('structures_csv').text() !== await source.text())
+    return 'Disease CSV search must keep the file intact';
+  setIds('Q12345');
+  search.click();
+  if (submissions.length !== 3 || await submissions[2].get('structures_csv').text() !==
+      'Gene ID,Note\n1ABC,Sample\r\n"Q12345"\r\n' || await source.text() !== 'Gene ID,Note\n1ABC,Sample')
+    return 'combine CSV and manually entered IDs once';
+  el('longevity-attachments').querySelector('button').click();
+  if (form.elements.structures_csv.files.length || search.disabled || ids.value !== 'Q12345')
+    return 'clearing the CSV discarded typed IDs';
+  form.removeEventListener('submit', capture, true);
   if (el('tab-disease').ariaExpanded === 'true') {
     const preview = el('longevity').closest('.window-preview');
     if (!preview?.hidden) return 'covered workflow still being laid out';
@@ -1498,21 +1735,52 @@ async function checkIndependentWorkflows(selectWindow) {
   checkpoint.value = 'Disease only';
   checkpoint.dispatchEvent(new Event('input', {bubbles: true}));
   for (let i = 0; i < 4; i++) {
-    if (i) disease.querySelector('[data-open-longevity]').click();
-    else select('longevity');
-    if (current() !== longevity || study.value !== 'second' || !study.isConnected || !study.checkVisibility() ||
+    select('longevity');
+    if (results.scrollTop !== 540) return 'opening Disease or switching workflows reset the results list';
+    if (el('generation-pdf').checked !== originalPDF || longevityPDF.checked !== originalPDF)
+      return 'returning to Longevity lost the PDF setting';
+    if (current() !== longevity || !progress('longevity', 4) || study.value !== 'second' || !study.isConnected || !study.checkVisibility() ||
         checkpoint.value === 'Disease only') return 'Longevity results lost or settings mixed';
     const background = disease.defaultView.frameElement;
     if (!background.inert || background.checkVisibility({visibilityProperty: true}) ||
         el('workflow-frame').inert) return 'background workflow must be inert and invisible';
+    if (CSS.supports('content-visibility', 'hidden') &&
+        (getComputedStyle(background).contentVisibility !== 'hidden' ||
+         getComputedStyle(el('workflow-frame')).contentVisibility === 'hidden'))
+      return 'only the background workflow should skip rendering';
     select('disease');
-    if (current() !== disease || field.value !== 'Unsent draft' || !field.checkVisibility() ||
+    if (el('generation-pdf').checked === originalPDF || diseasePDF.checked === originalPDF)
+      return 'returning to Disease lost the PDF setting';
+    if (current() !== disease || field.value !== 'Unsent draft' || !field.checkVisibility() || ids.value !== 'Q12345' ||
         disease.querySelector('[name=structures_csv]').files[0]?.name !== 'draft.csv' ||
         checkpoint.value !== 'Disease only') return 'Disease form or settings lost';
   }
+  const chooseLanguage = lang => document.querySelector('[data-language="' + lang + '"]').click();
+  const action = page => page.querySelector('.page-actions-top button:not([hidden])').textContent;
+  chooseLanguage('fr-CA');
+  if (!await wait(() => action(disease) === 'Continuer')) return 'translate active Disease form';
+  select('longevity');
+  if (action(longevity) !== 'Continuer') return 'translate Longevity on first return';
+  const langWrites = new MutationObserver(() => {});
+  for (const page of [disease, longevity]) langWrites.observe(page.documentElement, {attributeFilter: ['lang']});
+  select('disease');
+  select('longevity');
+  if (langWrites.takeRecords().length) return 'switching workflows restyled a translated page';
+  langWrites.disconnect();
+  // A background response must still be translated, even if its form was cached.
+  const note = disease.createElement('span');
+  note.textContent = 'Back';
+  field.form.append(note);
+  if (!await wait(() => note.textContent === 'Retour')) return 'missed background translation';
+  chooseLanguage('en');
+  if (!await wait(() => action(longevity) === 'Continue')) return 'restore active Longevity form';
+  select('disease');
+  if (action(disease) !== 'Continue' || note.textContent !== 'Back' || field.value !== 'Unsent draft' ||
+      ids.value !== 'Q12345') return 'restore background Disease form and drafts';
   select('longevity');
   el('workflow-frame').contentWindow.location.replace('/workflow/live/step/llm');
   if (!await wait(() => !el('power-llm').hidden)) return 'Longevity picker unavailable';
+  if (el('workflow-progress').offsetHeight) return 'a new page kept stale progress';
   const question = current().querySelector('.llm-question');
   question.value = 'Question draft';
   question.dispatchEvent(new Event('input'));
@@ -1520,13 +1788,13 @@ async function checkIndependentWorkflows(selectWindow) {
   const checked = el('ai-llm-models').querySelector('[name=model]:checked');
   select('disease');
   if (!el('power-llm').hidden || current() !== disease) return 'Longevity controls leaked into Disease';
-  el('workflow-close').click();
+  current().querySelector('[data-workflow-close]').click();
   if (!await wait(() => el('workflow-frame').hidden)) return 'close Disease';
   select('longevity');
   if (current() !== question.ownerDocument || el('ai-question').value !== 'Question draft' ||
       !checked?.isConnected || !checked.checked || el('ai-llm-models').querySelectorAll('[name=model]:checked').length !== 1 ||
       current().querySelectorAll('.llm-ask-actions button.nav').length !== 1) return 'Longevity draft lost on Disease close';
-  el('workflow-close').click();
+  current().querySelector('[data-workflow-close]').click();
   return await wait(() => el('workflow-frame').hidden) ? 'ok' : 'close Longevity';
 }
 
@@ -1569,7 +1837,8 @@ async function checkWorkflowPages(selectWindow) {
       !visible(inside('.title-row h1')) && visible(inside('.page-actions-top button:last-child')));
   }
   el('workflow-open').click();
-  if (!await waitFor(() => inside('[data-open-longevity]') && !el('workflow-stage').hidden) ||
+  if (!await waitFor(() => inside('[data-open-longevity]') && !el('workflow-outline').hidden &&
+      el('workflow-stage').hidden && !visible(el('workflow-current'))) ||
       new URL(frame.src).searchParams.get('session') !== 'a'.repeat(32)) return 'session-bound workflow setup';
   const drafts = ['output-directory', 'modified-checkpoint', 'machine-remote-dir'].map(el);
   const pdf = el('generation-pdf');
@@ -2997,7 +3266,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   runSummary.click();
 
   // Model's session draft must be independent of provider defaults.
-  find('#workflow-model').click();
+  selectWindow(power);
   const binderKind = find('#binder-kind');
   const checkpointDraft = find('#modified-checkpoint');
   const sitesDraft = find('#target-hotspots');
@@ -3031,8 +3300,13 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   modelReturn.click();
   if (!active(disease)) return 'return from Model before starting a workflow';
 
-  find('#workflow-directories').click();
   const structures = find('#tab-structures');
+  const openDirectories = () => {
+    selectWindow(structures);
+    const panel = find('#structure-directories');
+    if (!panel.open) panel.querySelector('summary').click();
+  };
+  openDirectories();
   const output = find('#output-directory'), download = find('#download-directory');
   const followOutput = find('#follow-output'), archive = find('#generation-archive');
   const searchOutput = find('#search-output');
@@ -3062,11 +3336,12 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   const benchmarkMatches = row => Object.entries(row).every(([name, value]) => benchmarkField(name)?.value === value);
   const reportMatches = (fields, enabled, ...rows) =>
     fields.get('report_editor') === 'yes' && fields.get('generation_pdf') === (enabled ? 'yes' : null) &&
+    fields.getAll('generation_pdf').length === Number(enabled) &&
     Object.keys(benchmarks.initial).every(name => {
       const values = fields.getAll('benchmark_' + name);
       return values.length === rows.length && rows.every((row, i) => values[i] === row[name]);
     });
-  find('#workflow-pdf').click();
+  selectWindow(pdf);
   if (tabs[8] !== pdf || !active(pdf) || !visible(generationPDF) ||
       !await waitFor(() => !generationPDF.matches(':disabled') && benchmarkMatches(benchmarks.initial)) ||
       generationPDF.checked || !savedBenchmarks.checked) return 'generation PDF defaults in tab 09';
@@ -3096,8 +3371,8 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   find('#report-return').click();
   if (!active(disease)) return 'return from PDF settings before starting a workflow';
 
-  find('#workflow-machines').click();
   const machines = find('#tab-machines');
+  selectWindow(machines);
   const settings = find('#machine-settings').elements;
   const setMachine = (control, value) => {
     input(control, value);
@@ -3146,7 +3421,12 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   const longevityStart = find('#longevity-start');
   const workflowIn = tab => active(tab) && ['frame', 'close', 'machines', 'directories', 'power', 'pdf', 'model', 'edits', 'finder'].every(name => {
     const control = find('#workflow-' + name);
-    return document.getElementById(id(tab)).contains(control) && visible(control) === (name === 'frame' || tab !== longevity);
+    if (name === 'close' && embedded('[data-workflow-close]')) {
+      return document.getElementById(id(tab)).contains(control) && !visible(control) &&
+        visible(embedded('[data-workflow-close]'));
+    }
+    const expected = name === 'frame' || name === 'close';
+    return document.getElementById(id(tab)).contains(control) && visible(control) === expected;
   });
   const submissions = [];
   const interceptSearch = event => {
@@ -3156,21 +3436,72 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     submissions.push({name: button?.name, value: button?.value, bypass: button?.formNoValidate,
       fields: new FormData(event.currentTarget, button)});
   };
-  find('#workflow-open').click();
+  const openDisease = find('#workflow-open'), closeWorkflow = find('#workflow-close');
+  if (!visible(openDisease) || visible(closeWorkflow) || find('#workflow-longevity') ||
+      openDisease.getBoundingClientRect().bottom > find('#disease-workflow .input-help').getBoundingClientRect().top)
+    return 'Disease should start with Open and no Longevity shortcut';
+  openDisease.click();
   if (!await waitFor(() => embedded('[data-machine-settings="setup"]') && posted().get('where') === 'local-and-remote'))
     return 'disease workflow opens with Machines settings';
+  const confirm = embedded('[name=confirm_inference]');
+  const report = embedded('[data-report-settings]');
+  const inlinePDF = embedded('#workflow-generation-pdf');
+  const reportInView = () => {
+    const panel = find('#panel-scroll').getBoundingClientRect();
+    const top = frame.getBoundingClientRect().top + report.getBoundingClientRect().top;
+    return top >= panel.top - 1 && top < panel.bottom;
+  };
+  const headerReady = () => {
+    const nav = embedded('.step-nav');
+    const [open, close, ...buttons] = nav.querySelectorAll('button');
+    const next = embedded('.workflow-continue button:not([hidden])');
+    const agingHint = embedded('[data-open-longevity]').closest('p');
+    const rect = el => el.getBoundingClientRect();
+    const row = [open, close, ...buttons, next];
+    return frame.contentDocument.querySelector('link[href="/workflow.css"]')?.sheet &&
+      !visible(closeWorkflow) && !visible(active(disease) ? openDisease : longevityOpen) &&
+      row.every(visible) && open.title === (active(disease) ? 'Open disease workflow' : 'Open longevity workflow') &&
+      close.title === 'Close workflow' && next.textContent === 'Continue' &&
+      !visible(agingHint) && !visible(embedded('[data-open-longevity]')) &&
+      row.every((button, i) => Math.abs(rect(button).top - rect(open).top) < 1 &&
+        (!i || rect(row[i - 1]).right <= rect(button).left) && button.scrollWidth <= button.clientWidth + 1) &&
+      rect(next).right <= frame.clientWidth && rect(next).width < frame.clientWidth / 2 &&
+      !visible(find('#workflow-current')) && !visible(embedded('[data-binder-settings]')) &&
+      ['[data-binder-settings] h2', '[data-binder-summary]', '[data-open-model]', '[data-open-edits]']
+        .every(selector => embedded(selector) && !visible(embedded(selector))) &&
+      [nav, ...buttons, confirm, report, inlinePDF].every(visible) &&
+      !embedded('[data-open-pdf], [data-report-summary]') &&
+      inlinePDF.type === 'checkbox' && inlinePDF.form === confirm.form &&
+      inlinePDF.labels[0].textContent === 'Create and export a generation PDF' &&
+      Math.abs(rect(confirm).top - rect(inlinePDF).top) < 2 && rect(confirm).right < rect(inlinePDF).left &&
+      buttons.map(button => button.textContent.trim()).join('|') === 'Back|Forward|Restart Server|Return to start page' &&
+      buttons[0].disabled && buttons.slice(1).every(button => button.formNoValidate && button.form === confirm.form) &&
+      confirm === embedded('[name=confirm_inference]') && report === embedded('[data-report-settings]') &&
+      rect(frame).top < rect(find('#workflow-imports')).top && rect(frame).top < rect(find('#workflow-outline')).top &&
+      rect(nav).bottom <= rect(confirm).top && rect(nav).bottom <= rect(report).top &&
+      (!visible(embedded('[name=disease]')) || (rect(report).bottom <= rect(embedded('[name=disease]')).top &&
+        rect(frame).bottom <= rect(find('#disease-uploads')).top &&
+        rect(find('#disease-start')).bottom <= rect(find('#workflow-outline')).top));
+  };
+  if (!await waitFor(headerReady) || confirm.checked || posted().has('confirm_inference'))
+    return 'Disease navigation and settings should lead the form without changing defaults';
+  confirm.click();
+  if (posted().getAll('confirm_inference').join() !== 'yes') return 'confirmation is not bound to the live form';
+  for (const selector of ['[data-open-power]', '[data-machine-settings]', '[data-structure-directories]']) {
+    if (!embedded(selector) || visible(embedded(selector))) return 'Disease should hide ' + selector;
+  }
   const setup = posted();
   if (setup.get('binder_kind') !== alternative.value || setup.get('modified_ckpt') !== 'Before opening' ||
       setup.get('hotspots') !== 'Before opening' || setup.has('generate_with') ||
       !embedded('[data-binder-summary]')?.textContent.trim())
     return 'workflow receives Model draft without review fields';
-  embedded('[data-open-model]').click();
+  selectWindow(power);
   if (!active(power) || !visible(binderKind) || binderKind.value !== alternative.value ||
       checkpointDraft.value !== 'Before opening') return 'edit existing draft from Disease';
   pickModelOption(binderKind, 'protein');
   modelReturn.click();
   if (!workflowIn(disease)) return 'Model return to Disease setup';
-  embedded('[data-open-edits]').click();
+  selectWindow(edits);
   if (!active(edits) || !visible(sitesDraft) || !editable(sitesDraft) || sitesDraft.value !== 'Before opening')
     return 'edit the original draft in Manual Edits';
   input(sitesDraft, 'Draft text');
@@ -3178,16 +3509,20 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     return 'Model and Manual Edits update the open setup';
   editsReturn.click();
   if (!workflowIn(disease)) return 'Manual Edits return to Disease setup';
-  if (!reportMatches(setup, true, benchmarks.edited) || !embedded('[data-report-summary]').textContent.trim())
+  if (!reportMatches(setup, true, benchmarks.edited) || !inlinePDF.checked)
     return 'workflow receives the generation PDF draft from tab 09';
-  embedded('[data-open-pdf]').click();
-  if (!active(pdf) || document.activeElement !== generationPDF || !visible(find('#report-return')) ||
+  inlinePDF.click();
+  if (generationPDF.checked || !reportMatches(posted(), false, benchmarks.edited) || !confirm.checked)
+    return 'turning off PDF in Disease changed another option';
+  inlinePDF.click();
+  selectWindow(pdf);
+  if (!active(pdf) || !visible(generationPDF) || !visible(find('#report-return')) ||
       !generationPDF.checked || savedBenchmarks.checked) return 'edit generation PDF from setup';
   expandComparisons();
   generationPDF.click();
-  if (posted().has('generation_pdf') || savedBenchmarks.checked) return 'turn off only the generation PDF';
+  if (posted().has('generation_pdf') || inlinePDF.checked || savedBenchmarks.checked) return 'turn off only the generation PDF';
   generationPDF.click();
-  if (savedBenchmarks.checked) return 'turning on generation PDF must not change saved runs';
+  if (savedBenchmarks.checked || !inlinePDF.checked) return 'turning on generation PDF must not change saved runs';
   find('#add-benchmark').click();
   const removeButtons = () => document.querySelectorAll('#benchmark-list [data-remove-benchmark]');
   if (removeButtons().length !== 2) return 'add another comparison in the open workflow';
@@ -3208,6 +3543,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   removeButtons()[1].click();
   find('#report-return').click();
   if (!active(disease) || !reportMatches(posted(), true, benchmarks.edited)) return 'return PDF draft to Disease';
+  if (!await waitFor(reportInView)) return 'return to the PDF settings at the top of Disease';
   if (names(setup.get('hosts')) !== selected + ',picker-node' || setup.get('remote_dir') !== 'test runs' ||
       setup.get('local_workers') !== 'custom' || setup.get('local_workers_custom') !== '3' ||
       setup.get('remote_workers') !== 'custom' || setup.get('remote_workers_custom') !== '5')
@@ -3215,7 +3551,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
 
   if (setup.get('out_dir') !== batch || setup.get('download_dir') !== batch ||
       !embedded('[data-directory-summary]').textContent.includes(batch)) return 'workflow uses the Structures draft';
-  embedded('[data-open-directories]').click();
+  openDirectories();
   if (!active(structures) || !visible(output) || !pathsMatch(batch)) return 'edit in Structures';
   if (!entry('parent')) searchOutput.click();
   if (!await waitFor(() => entry('parent'))) return 'parent folder listing';
@@ -3260,7 +3596,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!active(disease) || changed.get('out_dir') !== batch || changed.get('download_dir') !== separate ||
       changed.has('generation_archive') || changed.has('out_file_search')) return 'live directory fields';
 
-  embedded('[data-open-power]').click();
+  selectWindow(power);
   if (power !== find('#tab-power')) return 'one shared Power-Ups / Models tab';
   if (tabs[9] !== power || !active(power) || !visible(find('#power-return'))) return 'Power-Ups from Disease';
   for (const id of ['grok', 'claude', 'openai', 'nvidia', 'openrouter']) {
@@ -3303,7 +3639,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!active(disease) || !visible(frame) || [...posted()].some(([name, value]) =>
       name.endsWith('_key') || value === '*****' || value === 'smoke-test-value')) return 'keys stay out of the workflow form';
 
-  embedded('[data-machine-settings] button').click();
+  selectWindow(machines);
   if (!active(machines) || settings.where.disabled) return 'edit in Machines';
   setMachine(settings.remote_workers, '4');
   if (visible(settings.remote_workers_custom) || posted().get('remote_workers') !== '4') return 'live worker limit';
@@ -3320,12 +3656,12 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   draft.addEventListener('submit', interceptSearch, true);
   input(draft.elements.disease, 'Example draft');
   input(draft.elements.catalog, 'catalog.json');
-  embedded('[data-open-model]').click();
+  selectWindow(power);
   if (!active(power) || sitesDraft.value !== 'Draft text' || checkpointDraft.value !== 'Before opening' ||
       find('#model-openrouter').value !== 'openrouter-2') return 'Model draft survives provider changes';
   input(checkpointDraft, 'Draft checkpoint');
   modelReturn.click();
-  find('#workflow-edits').click();
+  selectWindow(edits);
   if (!visible(sitesDraft) || sitesDraft.value !== 'Draft text') return 'Manual Edits survives provider changes';
   input(sitesDraft, '');
   editsReturn.click();
@@ -3336,6 +3672,20 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       embedded('form') !== draft || visible(draft.elements.disease) || visible(draft.elements.catalog) ||
       posted().get('modified_ckpt') !== 'Draft checkpoint' || submissions.length)
     return 'switch to Longevity without submitting or replacing the Disease draft';
+  if (!await waitFor(headerReady) || !confirm.checked) return 'Longevity must retain the same top controls and draft';
+  const steps = find('#workflow-steps');
+  steps.open = false;
+  if (!visible(closeWorkflow) || !visible(longevityOpen)) return 'folding hid the session controls';
+  steps.open = true;
+  if (!await waitFor(headerReady)) return 'unfolding duplicated the session controls';
+  confirm.click();
+  if (posted().has('confirm_inference')) return 'unchecking the confirmation must clear it from the form';
+  inlinePDF.click();
+  if (generationPDF.checked || !reportMatches(posted(), false, benchmarks.edited) || confirm.checked)
+    return 'changing the Longevity PDF altered confirmation or benchmarks';
+  inlinePDF.click();
+  if (!reportMatches(posted(), true, benchmarks.edited) || submissions.length)
+    return 'checking the Longevity PDF submitted a form or duplicated a field';
   for (const [control, tab, back] of [
     ['workflow-machines', machines, 'machine-return'],
     ['workflow-directories', structures, 'directory-return'],
@@ -3358,6 +3708,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     }
     find('#' + back).click();
     if (!workflowIn(longevity) || embedded('form') !== draft) return 'return to Longevity from ' + control;
+    if (tab === pdf && !await waitFor(reportInView)) return 'return to the PDF settings at the top of Longevity';
   }
   find('#longevity-switch-disease').click();
   if (!await waitFor(() => workflowIn(disease)) || embedded('form') !== draft || !visible(draft.elements.disease) ||
@@ -3365,8 +3716,9 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       posted().get('modified_ckpt') !== 'Draft checkpoint' || submissions.length)
     return 'return from Longevity restores the same Disease draft';
   const restored = Array.from(find('#workflow-jump').options, option => option.text);
-  if (!['Machines', 'Directories'].every(label => restored.includes(label)))
-    return 'return from Longevity restores the Disease section menu';
+  if (['Machines', 'Directories', 'Model and manual edits'].some(label => restored.includes(label)) ||
+      !restored.includes('PDF report'))
+    return 'Disease section menu must include only available sections after returning from Longevity';
   draft.removeEventListener('submit', interceptSearch, true);
   frame.contentWindow.location.replace('/workflow/live/step/1');
   if (!await waitFor(() => embedded('[data-machine-settings="workers"]') && settings.where.disabled))
@@ -3407,7 +3759,13 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   };
   const diseaseEditIssue = await reviewEdits(disease);
   if (diseaseEditIssue) return diseaseEditIssue;
-  embedded('[data-open-pdf]').click();
+  const reviewPDF = embedded('#workflow-generation-pdf');
+  if (!visible(reviewPDF) || !reviewPDF.checked || embedded('[data-open-pdf], [data-report-summary]'))
+    return 'review should have the same PDF checkbox';
+  reviewPDF.click();
+  if (generationPDF.checked || posted().has('generation_pdf')) return 'review PDF checkbox not linked';
+  reviewPDF.click();
+  selectWindow(pdf);
   if (!active(pdf) || !generationPDF.checked || !benchmarkMatches(benchmarks.edited)) return 'edit PDF at review';
   expandComparisons();
   input(benchmarkField('name'), 'Review only');
@@ -3417,7 +3775,8 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!reportMatches(posted(), true)) return 'review can request a PDF without comparisons';
   find('#report-return').click();
   if (!active(disease) || !visible(frame)) return 'return to review after editing PDF';
-  embedded('[data-machine-settings] button').click();
+  if (visible(embedded('[data-machine-settings]'))) return 'Disease review should hide the inline machine summary';
+  selectWindow(machines);
   if (!active(machines) || !settings.hosts.matches(':disabled') || !settings.remote_dir.matches(':disabled') ||
       settings.local_workers_custom.disabled) return 'review allows only worker changes';
   input(settings.local_workers_custom, '7');
@@ -3437,10 +3796,10 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   savedBenchmarks.click();
 
   // Opening tab 03 alone is navigation. Search must be a separate, explicit action.
-  if (find('#workflow-longevity').textContent !== 'Longevity · 03') return 'Longevity workflow link number';
-  find('#workflow-longevity').click();
+  if (find('#workflow-longevity') || visible(closeWorkflow)) return 'unexpected shortcut or close button after closing';
+  selectWindow(longevity);
   if (tabs[2] !== longevity || !active(longevity) || !visible(longevityOpen) || !frame.hidden ||
-      (visible(longevityStart) && !longevityStart.disabled)) return 'Longevity shortcut must not start a session';
+      (visible(longevityStart) && !longevityStart.disabled)) return 'opening the Longevity tab must not start a session';
   longevityOpen.click();
   if (!await waitFor(() => workflowIn(longevity) && embedded('[data-open-longevity]') &&
       visible(longevityStart) && !longevityStart.disabled) || visible(embedded('[name="disease"]')))
@@ -3448,6 +3807,22 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   const direct = embedded('form');
   if (!reportMatches(posted(), false, benchmarks.initial)) return 'new Longevity session starts with a fresh report';
   direct.addEventListener('submit', interceptSearch, true);
+  const manualIds = find('#workflow-ids');
+  if (!visible(manualIds) || !find('#longevity-uploads').contains(manualIds) || manualIds.value)
+    return 'Longevity ID input must start empty beside its CSV picker';
+  input(manualIds, '1ABC, DEMO');
+  if (submissions.length) return 'entering Longevity IDs submitted a search';
+  embedded('[data-longevity-continue]').click();
+  if (submissions.length !== 1 || submissions[0].fields.get('__action') !== 'longevity-search' ||
+      submissions[0].fields.has('disease')) return 'Continue must use only the active Longevity action';
+  submissions.length = 0;
+  longevityStart.click();
+  if (submissions.length !== 1 || submissions[0].fields.get('__action') !== 'longevity-search' ||
+      submissions[0].fields.has('disease') ||
+      await submissions[0].fields.get('structures_csv').text() !== 'Gene ID\r\n"1ABC"\r\n"DEMO"\r\n')
+    return 'manual Longevity IDs must accompany the Longevity action';
+  submissions.length = 0;
+  input(manualIds, '');
   const attach = (name, picker, filename) => {
     const field = direct.querySelector('input[type="file"][name="' + name + '"]');
     field.addEventListener('click', event => {

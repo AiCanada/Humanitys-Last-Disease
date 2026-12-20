@@ -112,7 +112,7 @@ Use the Workspace tabs on the left to open multiple windows. A yellow mark on th
 | Tab | Available options |
 | --- | --- |
 | [Home](http://127.0.0.1:4174/#home) | The same run controls as every other page, plus search, library counts, and the synthetic cage. |
-| [Disease](http://127.0.0.1:4174/#disease) | Open the disease workflow for a disease or biological condition, local catalog, PDB or CIF upload or structure-ID CSV. The saved-disease list remains below it. **Open in Longevity** moves the current setup to tab 03. |
+| [Disease](http://127.0.0.1:4174/#disease) | Open the disease workflow for a disease or biological condition, local catalog, PDB or CIF upload or structure-ID CSV. The saved-disease list remains below it. |
 | [Longevity / Anti-aging](http://127.0.0.1:4174/#longevity) | Open Life Extensions/Longevity Search and review matched studies. Search saved and local files, preview structures and keep a viewing shortlist. Collapse **Structures** to browse the 100 references and export selected citations. |
 | [Atomic Viewer](http://127.0.0.1:4174/#viewer) | Choose a representation or coordinate model. For annotated structures, show atoms, ribbons or both and switch ribbon colors. Adjust rotation, overlays and framing. |
 | [Forward Simulation / iid / MP4](http://127.0.0.1:4174/#dynamics) | Work with the simulation controls, play a saved frame range or a pair of structures, and export one MP4 from many files. |
@@ -129,8 +129,9 @@ The main view starts with the project’s calmodulin example in **Alternate Disp
 
 Start in **Disease · 02** or **Longevity · 03**. The workflow heading shows the
 current step. Use **Jump to section** on long pages, or search for a live step
-from Home with **Find an option**. **Find a control** searches labels on the
-current page. Selecting a match moves keyboard focus without changing a choice
+from Home with **Find an option**. In Structures and Generation Results,
+**Find a control** searches labels on the current workflow page.
+Selecting a match moves keyboard focus without changing a choice
 or submitting a form. Type a more specific label to narrow a long match list.
 
 | Tab | Live content when available |
@@ -140,6 +141,10 @@ or submitting a form. Type a more specific label to narrow a long match list.
 | Generation Results · 08 | Result tools, downloads, the results board, screening history and recommendations, and validation recommendations |
 
 In **Generation Results**, use **Jump to section** to go directly to **Screening recommendations**, **Previous screens** or **Validation recommendations** when available.
+
+Progress bars stay just below the window title as you scroll. If Disease and Longevity are both working, each has its own labeled bar.
+
+Both setup forms use the panel scrollbar. The Atomic Viewer pauses automatic rotation while you scroll a workflow or cover the viewer with a maximized window. Rotation resumes when the viewer is visible and scrolling stops, unless you paused it yourself.
 
 The tab links move the same form. They preserve text, file inputs and checked
 choices without submitting the page. The Disease or Longevity link returns to
@@ -157,7 +162,7 @@ paths, regression coverage and test limitations.
 
 ### Structures Directory
 
-Open **Structures** (tab 07) before starting the Disease workflow, or choose **Edit in Structures** on its first page. The tab keeps your choices as you switch panels. Choose **Disease workflow** to return to the form and check the directory summary. Later workflow steps lock the destination paths.
+Open **Structures** (tab 07) before starting the Disease workflow or while on its first page. The tab keeps your choices as you switch panels. Choose **Disease workflow** to return to the form. Later workflow steps lock the destination paths.
 
 - **Output directory** defaults to the project's `disease_runs` folder. Type a path or select a folder. The app shows complete paths and accepts Windows drive paths when running under WSL.
 - **Download directory** follows the output folder until you enter another location. Select **Same as output** to link them again.
@@ -181,21 +186,27 @@ The `iid` mode describes independent snapshots, `forward` describes a trajectory
 
 ### Manual Edits / Hotspots in tab 06
 
-Choose **Hotspots** in this tab, or use the shortcut in Disease, Longevity or Power-Ups / Models. During setup the optional manual entry belongs to the shared workflow draft. At final review, the same tab shows the existing review controls when available. Use the workflow link to return to the generation counts and **Continue**. Closing the workflow clears its draft.
+Choose **Hotspots** in this tab, or use the shortcut in Power-Ups / Models. During setup the optional manual entry belongs to the shared workflow draft. At final review, the same tab shows the existing review controls when available. Use the workflow link to return to the generation counts and **Continue**. Closing the workflow clears its draft.
 
 **Viewer highlights** keeps its own selection and undo history. These visual annotations have no effect on the workflow. Switching views preserves the live review. In browsers without support for moving a live frame, the review stays on its original page to protect unsaved changes.
 
+### Search by ID in Disease and Longevity
+
+Open either workflow. Choose **Add ID CSV** or type or paste IDs in **Enter structure IDs**. Separate entries with commas or line breaks. You can add typed IDs to a newly selected CSV. The original file stays unchanged.
+
+Use PDB IDs, AlphaFold IDs, UniProt accessions or gene symbols. A CSV uses the first column, one ID per row. Use a **Gene ID** header for symbols made up of letters only. For a Disease search using only the IDs, leave the disease and catalog fields blank. Choose **Search structures**, review the matches, then choose **Download Structures** for your selection.
+
 ### Life Extensions/Longevity Search
 
-Open **Longevity / Anti-aging** (tab 03) and choose **Open longevity workflow**. From an open Disease setup, choose **Open in Longevity**. Opening the workflow leaves the search idle.
+Open **Longevity / Anti-aging** (tab 03) and choose **Open longevity workflow**. Opening the workflow leaves the search idle.
 
-1. Optionally add PDB or CIF files or an ID CSV. Review **More workflow settings** and use **Directories**, **API keys** or **Machines** to change the shared settings.
+1. Optionally add PDB or CIF files, upload an ID CSV or enter IDs. Review **More workflow settings** and use the **Structures**, **Power-Ups / Models** or **Machines** tabs to change the shared settings.
 2. Choose **Search structures**. The search uses the Longevity collection and any files you added. The Disease name and catalog stay out of this submission.
 3. Expand the recommendations and matched studies above the results. Change the research question to filter the reviews. A study link opens the relevant paper in the same tab.
 
 Use **Open disease workflow** in tab 02 and **Open longevity workflow** in tab 03 to work in both at once. Switching tabs preserves each open form, including unsent entries and file selections. Shared tools follow the active workflow. Closing one workflow leaves the other open.
 
-During initial setup, **Open in Longevity** and **Switch to Disease** move the current draft if the destination is unused. If the other workflow is already open, these shortcuts return to its existing form. A Longevity retry stays with its search. The viewing shortlist and citation selections below the workflow stay independent of search uploads.
+During initial setup, **Switch to Disease** moves the current Longevity draft to Disease if that workflow is unused. If Disease is already open, the shortcut returns to its existing form. A Longevity retry stays with its search. The viewing shortlist and citation selections below the workflow stay independent of search uploads.
 
 ### Power-Ups / Models in tab 10
 
@@ -209,7 +220,7 @@ Under **Research model defaults**, the OpenAI list includes **Astra 6.3**, **Sol
 
 ### API keys in Power-Ups / Models
 
-Open **Power-Ups / Models → API keys** or use **Manage API keys in Power-Ups / Models** from the Disease workflow. Select **Add API key** on the provider card, choose a model and save. Repeat for another model. Saved keys appear as `*****`. The app stores them encrypted on this computer and leaves them out of the workflow form, command, job file and research report.
+Open **Power-Ups / Models → API keys**. Select **Add API key** on the provider card, choose a model and save. Repeat for another model. Saved keys appear as `*****`. The app stores them encrypted on this computer and leaves them out of the workflow form, command, job file and research report.
 
 Choose **Edit / remove** beside a saved key to change its assignment, replace it or remove it. Leave the password field blank to keep the existing key when changing its model. A matching key takes priority. If none matches, the provider uses an **Any model** key or its first saved key.
 
@@ -225,7 +236,7 @@ The launcher stores these connections in a separate encrypted file. A custom ser
 
 ### Machines for the Disease workflow
 
-Open **Machines** (tab 11) before starting the workflow, or choose **Edit in Machines** on the first Disease page. The tab keeps your edits as you switch pages. Choose **Disease workflow** to return. Check the summary and select **Continue** to apply the settings.
+Open **Machines** (tab 11) before starting the workflow or while on the first Disease page. The tab keeps your edits as you switch pages. Choose **Disease workflow** to return and select **Continue** to apply the settings.
 
 - **Where generation runs** defaults to **This machine only**. For **Local and remote** or **Remote machines only**, enter comma-separated host names. Repeat a name to assign another worker to that machine. The dropdown adds the local machine when needed. **Remote directory** defaults to `disease_runs` on each remote machine.
 - **Search machines** matches part of a name in the launcher's SSH config and `known_hosts`. It does not probe the network. Check a name to add it, or use **Windows File Explorer** to select a computer under Network. You can also type a name that is absent from the list.
@@ -273,7 +284,7 @@ The viewer shows regular CSV and TSV files as tables with 50 rows per page. The 
 
 ### Generation PDF for Disease and Longevity
 
-Open **Wet Lab Handoff / PDF reports** (tab 09) before starting a workflow, or choose **Edit in PDF** during setup or final review. Check **Create and export a generation PDF** to include saved screening results. The workflow saves the PDF under `generation-reports` in the output directory. The results page and tab 09 both offer a download while the workflow stays open.
+In Disease and Longevity, **Create and export a generation PDF** sits beside **Confirm inference**. You can also change the same setting in **Wet Lab Handoff / PDF reports** (tab 09) and at final review. The report includes saved screening results. The workflow saves the PDF under `generation-reports` in the output directory. The results page and tab 09 both offer a download while the workflow stays open.
 
 Expand **Comparison benchmarks** to edit the default reference or add your own. Each benchmark has a name, method, number of passes, total generated and source. Optional target rows use `label | passes | generated`, one per line. Their counts must match the benchmark totals. **Check benchmarks** validates the draft without creating a report. Remove all benchmarks to include only the current run. **Undo removal** restores the last row you removed.
 

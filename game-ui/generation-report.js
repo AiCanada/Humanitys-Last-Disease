@@ -26,9 +26,25 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
   let mirrors = new WeakMap();
   const linked = new WeakSet();
 
-  function bindLanguage(workflow) {
+  function bindReport(workflow) {
     if (linked.has(workflow)) return;
     linked.add(workflow);
+    // Only the hidden report fields are submitted. The inline checkbox
+    // edits the same setting as the PDF tab without posting a second value.
+    const panel = section;
+    const label = panel.ownerDocument.createElement("label");
+    const toggle = panel.ownerDocument.createElement("input");
+    toggle.type = "checkbox";
+    toggle.id = "workflow-generation-pdf";
+    label.append(toggle, "Create and export a generation PDF");
+    panel.classList.add("ticks");
+    panel.querySelector("[data-report-summary]").replaceWith(label);
+    panel.querySelector("[data-open-pdf]").remove();
+    toggle.oninput = () => {
+      if (panel !== section || locked) return;
+      enabled.checked = toggle.checked;
+      changed(enabled);
+    };
     // Capture the current interface language at submission. Merely changing
     // languages must never edit the saved benchmark rows or trigger a POST.
     workflow.addEventListener("formdata", event => {
@@ -166,10 +182,7 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
       }
     }
     container.replaceChildren(values);
-    const count = list.childElementCount;
-    section.querySelector("[data-report-summary]").textContent = enabled.checked
-      ? "Generation PDF enabled · " + (count ? count + (count === 1 ? " benchmark" : " benchmarks") : "No comparisons")
-      : "Generation PDF off";
+    section.querySelector("#workflow-generation-pdf").checked = enabled.checked;
   }
 
   function changed(field) {
@@ -292,9 +305,11 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
         ? "Report settings are editable at setup and final review." : "Download the report before closing the workflow.");
       return;
     }
-    bindLanguage(workflow);
-    if (!edited) populate();
-    else sync();
+    bindReport(workflow);
+    if (!edited) {
+      populate();
+      section.querySelector("#workflow-generation-pdf").checked = enabled.checked;
+    } else sync();
     feedback("generation-report-status", "");
     const notice = section.querySelector("[data-report-error]");
     const error = (window.gameLocale?.original(notice) ?? notice?.textContent)?.trim();
@@ -302,7 +317,6 @@ window.createGenerationReport = ({ element, node, request, feedback }) => {
       comparison.open = true;
       feedback("benchmark-status", error, true);
     }
-    section.querySelector("[data-open-pdf]").onclick = () => shortcut.click();
   }
 
   return { activate, connect, resetDraft, preload };

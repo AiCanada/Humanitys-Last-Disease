@@ -9,6 +9,8 @@ window.createGameWorkflow = ({
   let frame = ui("frame");
   const diseaseOpen = ui("open"), longevityOpen = element("longevity-open");
   const switchBack = element("longevity-switch-disease"), start = element("longevity-start");
+  const diseaseStart = element("disease-start"), imports = ui("imports"), ids = ui("ids");
+  const idsPlaceholder = ids.placeholder;
   const evidence = element("longevity-evidence"), attachments = element("longevity-attachments");
   const returns = ["directory", "machine", "power", "report", "model", "edits", "dynamic"].map(id => element(id + "-return"));
   const search = createLongevitySearch({ element, button, request, aiSearch, customModels });
@@ -36,11 +38,49 @@ window.createGameWorkflow = ({
     if (entry.target === frame && width && height) live.size = { width, height };
   });
   measureFrame.observe(frame);
+  // Let the panel handle scrolling through setup. Keep long result pages
+  // in their own viewport so switching tabs doesn't lay out the entire list.
   const fitSettings = new ResizeObserver(([entry]) => {
-    if (owner === "longevity" && shortcut && entry.target === form.ownerDocument.body && entry.contentRect.height) {
-      frame.style.height = Math.ceil(entry.contentRect.height) + 2 + "px";
+    if (shortcut && entry.target === form.ownerDocument.body && entry.contentRect.height) {
+      const height = Math.ceil(entry.contentRect.height) + 2 + "px";
+      if (frame.style.height !== height) frame.style.height = height;
     }
   });
+
+  // The embedded pages already poll for progress. Keep both live readings
+  // above the scrolling work area, including the one in a background tab.
+  const progressChanges = new MutationObserver(showProgress);
+  function watchProgress() {
+    progressChanges.disconnect();
+    for (const entry of [live, parked]) {
+      if (!entry?.url) continue;
+      entry.status = entry.frame.contentDocument?.getElementById("run-status");
+      if (entry.status) progressChanges.observe(entry.status, {
+        subtree: true, childList: true, characterData: true, attributeFilter: ["hidden", "value", "max"],
+      });
+    }
+    showProgress();
+  }
+
+  function showProgress() {
+    for (const id of ["disease", "longevity"]) {
+      const entry = owner === id ? live : parked?.owner === id ? parked : null;
+      const source = entry?.status;
+      const bar = source?.querySelector("#run-progress");
+      const row = element(id + "-progress");
+      row.toggleAttribute("hidden", !bar || source.hidden);
+      if (row.hidden) continue;
+      const caption = source.querySelector("#run-status-label");
+      const text = window.gameLocale?.original(caption) ?? caption.textContent;
+      const label = row.querySelector("span");
+      if ((window.gameLocale?.original(label) ?? label.textContent) !== text) {
+        label.textContent = label.title = text;
+      }
+      const display = row.querySelector("progress");
+      if (display.max !== bar.max) display.max = bar.max;
+      if (!display.hasAttribute("value") || display.value !== bar.value) display.value = bar.value;
+    }
+  }
 
   // The remaining shared settings live in a separate document. Give them
   // the same palette as the current tab without changing the standalone UI.
@@ -76,9 +116,68 @@ window.createGameWorkflow = ({
   }
   for (const [name, choose] of uploads) choose.onclick = () => fileInput(name)?.click();
 
+  function updateSearch() {
+    if (!shortcut) return;
+    const hasIds = /[^\s,;]/.test(live.ids);
+    const hasFiles = attachments.childElementCount > 0;
+    // The embedded page normally requires a disease name. As with a CSV
+    // import, a list of IDs can stand alone. A catalog still needs a name.
+    const { disease, catalog } = form.elements;
+    if (owner === "disease") {
+      disease.toggleAttribute("required", Boolean(catalog.value.trim()) || !(hasIds || hasFiles));
+    }
+    diseaseStart.toggleAttribute("disabled", live.submitting || !(hasIds || hasFiles));
+  }
+
+  ids.oninput = () => {
+    if (!shortcut || live.submitting) return;
+    live.ids = ids.value;
+    updateSearch();
+  };
+
+  // Keep typed IDs on the same validated CSV path as file uploads. Compose
+  // the file only at submission so typing and switching never read a file.
+  function bindIds(entry) {
+    const csv = fileInput("structures_csv");
+    const saved = form.querySelector('input[type="hidden"][name="structures_csv"]');
+    const previous = entry.postedIds;
+    entry.ids = "";
+    const savedName = saved?.value.split(/[\\/]/).pop();
+    if (previous && (savedName === previous.name ||
+        (previous.name === "entered-ids.csv" && /^entered-ids-\d+\.csv$/.test(savedName)))) {
+      // A validation retry has retained the combined upload. Restore its
+      // editable sources, without appending the same IDs a second time.
+      form.elements.clear_structures_csv.checked = true;
+      entry.ids = previous.text;
+      if (previous.file) {
+        const files = new DataTransfer();
+        files.items.add(previous.file);
+        csv.files = files.files;
+      }
+    }
+    entry.postedIds = null;
+    form.elements.catalog.addEventListener("input", () => {
+      if (live === entry) updateSearch();
+    });
+    form.addEventListener("formdata", event => {
+      entry.postedIds = null;
+      const rows = entry.ids.split(/[\r\n,;\t]+/).map(id => id.trim()).filter(Boolean);
+      if (!rows.length) return;
+      const file = csv.files[0];
+      // The server sanitizes filenames and numbers repeats. Give the new
+      // combined CSV a stable name, preserving invalid extensions for validation.
+      const name = file && !/\.csv$/i.test(file.name) ? file.name : "entered-ids.csv";
+      const lines = rows.map(id => '"' + id.replaceAll('"', '""') + '"').join("\r\n");
+      const parts = [file?.size ? file : "Gene ID", "\r\n", lines, "\r\n"];
+      event.formData.set("structures_csv", new File(parts, name, { type: "text/csv" }));
+      entry.postedIds = { name, file, text: entry.ids };
+    });
+  }
+
   function renderFiles() {
     const { submitting } = live;
     attachments.replaceChildren();
+    let savedCsv = false;
     for (const [name, choose] of uploads) {
       const field = fileInput(name);
       choose.disabled = !field || submitting;
@@ -87,12 +186,14 @@ window.createGameWorkflow = ({
       if (!names.length && !retained?.checked) {
         const saved = form.querySelectorAll('input[type="hidden"][name="' + name + '"]');
         for (const input of saved) names.push(input.value.split(/[\\/]/).pop());
+        if (name === "structures_csv" && saved.length) savedCsv = true;
       }
       if (!names.length) continue;
       const row = node("div", "", "attachment");
       const remove = button("Clear", () => {
         if (field.files.length) {
           field.value = "";
+          if (retained) retained.checked = true;
           field.dispatchEvent(new Event("change", { bubbles: true }));
         } else if (retained) retained.click();
       }, "text-button");
@@ -101,9 +202,13 @@ window.createGameWorkflow = ({
       row.append(node("span", names.join(", ")), remove);
       attachments.append(row);
     }
+    ids.disabled = Boolean(submitting || savedCsv);
+    ids.placeholder = savedCsv ? "Clear the saved CSV to enter IDs" : idsPlaceholder;
+    updateSearch();
   }
 
   function configurePage() {
+    watchProgress();
     const { submitting = false } = live;
     const longevity = owner === "longevity";
     const setup = longevity && Boolean(shortcut);
@@ -112,24 +217,35 @@ window.createGameWorkflow = ({
     const state = { open, owner, submitting, parked: Boolean(parked) };
     for (const panel of [binderSettings, edits, dynamics, search]) panel?.connect(form, state);
     fitSettings.disconnect();
-    if (setup) fitSettings.observe(form.ownerDocument.body);
+    if (shortcut) fitSettings.observe(form.ownerDocument.body);
     else frame.style.removeProperty("height");
     close.hidden = steps.hidden = !open;
     steps.querySelector("summary").hidden = !setup;
     steps.open = true;
     element("longevity-uploads").hidden = !setup;
-    if (!setup) attachments.replaceChildren();
-    longevityOpen.hidden = open && longevity;
-    element("workflow-longevity").dataset.jump = setup ? "longevity-start" :
-      open && longevity ? "workflow-frame" : "longevity-open";
+    element("disease-uploads").hidden = longevity || !shortcut;
+    if (shortcut) {
+      const host = element(owner + "-uploads");
+      if (imports.parentElement !== host) host.prepend(imports);
+      if (ids.value !== live.ids) ids.value = live.ids;
+    } else {
+      ids.value = "";
+      attachments.replaceChildren();
+    }
     const single = attached && open && !canSwitch;
     diseaseOpen.textContent = single && longevity ? "Return to longevity workflow" : "Open disease workflow";
     longevityOpen.textContent = single && !longevity ? "Return to disease workflow" : "Open longevity workflow";
+    const opener = form?.querySelector("[data-workflow-open]");
+    if (opener) {
+      const label = longevity ? "Open longevity workflow" : "Open disease workflow";
+      opener.title = opener.lastChild.textContent = label;
+    }
     switchBack.hidden = !setup || submitting;
     start.hidden = !setup;
     start.disabled = submitting;
     const destination = open ? owner : "disease";
-    const jump = !open ? "workflow-open" : setup ? "longevity-start" : "workflow-frame";
+    // Return to the settings at the top, even when the search button is below the fold.
+    const jump = open ? "workflow-frame" : "workflow-open";
     for (const link of returns) {
       if (link.dataset.open !== destination) {
         link.dataset.open = destination;
@@ -143,10 +259,19 @@ window.createGameWorkflow = ({
   }
 
   function configureSetup(longevity) {
-    for (const block of form.querySelectorAll("[data-disease-only]")) block.hidden = longevity;
+    // Once confirmation and PDF settings move out, only Disease fields
+    // remain in this section. Keep it out of Longevity's section menu too.
+    for (const block of form.querySelectorAll("[data-disease-only], .workflow-options ~ .stack > .panel-disease")) {
+      block.hidden = longevity;
+    }
     for (const field of form.querySelectorAll('[name="disease"], [name="catalog"]')) field.disabled = longevity;
     const proceed = form.querySelector('.page-actions-top > button[type="submit"]:not([name])');
     if (proceed) proceed.hidden = longevity;
+    const search = form.querySelector("[data-longevity-continue]");
+    if (search) {
+      search.hidden = !longevity;
+      search.disabled = start.disabled;
+    }
     const retry = form.querySelector('[name="longevity_search"]');
     if (!longevity && retry) {
       // Explicitly leaving a retry restores normal Disease validation.
@@ -154,7 +279,7 @@ window.createGameWorkflow = ({
       form.elements.catalog.dispatchEvent(new Event("input"));
     }
     form.ownerDocument.documentElement.classList.toggle("longevity-setup", longevity);
-    if (longevity) renderFiles();
+    renderFiles();
   }
 
   function showNotice() {
@@ -177,7 +302,7 @@ window.createGameWorkflow = ({
     mount(id);
     configurePage();
     showNotice();
-    navigate(id, id === "longevity" ? "longevity-start" : "workflow-frame");
+    navigate(id, "workflow-frame");
   }
 
   function renderEvidence(template) {
@@ -236,6 +361,81 @@ window.createGameWorkflow = ({
     }
   }
 
+  // The labels remain the accessible names when the panel only fits icons.
+  function toolbarIcon(control, path) {
+    const svg = control.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const line = svg.ownerDocument.createElementNS(svg.namespaceURI, "path");
+    line.setAttribute("d", path);
+    svg.append(line);
+    control.title = control.textContent.trim();
+    control.prepend(svg);
+  }
+
+  // Move the actual controls once per document. Keep the primary submitter
+  // last in the form, as required for Enter and the workflow's busy state.
+  function placeWorkflowControls() {
+    const title = form.querySelector(":scope > .title-row");
+    const nav = title?.querySelector(".step-nav");
+    const actions = form.querySelector(":scope > .page-actions-top");
+    if (nav && actions) {
+      for (const value of ["fresh", "start"]) {
+        const control = actions.querySelector('button[name="__nav"][value="' + value + '"]');
+        if (control) nav.append(control);
+      }
+      // The session belongs to the shell. Put its buttons beside this form's
+      // native navigation without changing the order of any submit buttons.
+      const page = form;
+      function sessionButton(name, label, target) {
+        const control = page.ownerDocument.createElement("button");
+        control.type = "button";
+        control.setAttribute(name, "");
+        control.textContent = label;
+        control.onclick = () => {
+          if (page === form && frame.contentDocument === page.ownerDocument) target().click();
+        };
+        return control;
+      }
+      const directions = {
+        fresh: "M4 4v6h6 M4 10a8 8 0 1 1 1 7",
+        start: "M3 11l9-8 9 8 M5 10v10h5v-6h4v6h5V10",
+        forward: "M4 12h16 M13 5l7 7-7 7",
+        back: "M20 12H4 M11 5l-7 7 7 7",
+      };
+      for (const control of nav.querySelectorAll("button")) {
+        const direction = control.value || control.textContent.trim().toLowerCase();
+        const path = directions[direction === "review_selection" ? "back" : direction];
+        if (path) toolbarIcon(control, path);
+      }
+      const opener = sessionButton("data-workflow-open", "Open disease workflow", () => owner === "longevity" ? longevityOpen : diseaseOpen);
+      const closer = sessionButton("data-workflow-close", "Close workflow", () => close);
+      toolbarIcon(opener, "M3 18V5h7l2 3h8v3 M3 19l3-8h16l-3 8z");
+      toolbarIcon(closer, "M6 6l12 12 M18 6L6 18");
+      nav.prepend(opener, closer);
+      const primary = actions.querySelector(':scope > button[type="submit"]:not([name])');
+      if (primary?.textContent.trim() === "Continue" && actions.childElementCount === 1) {
+        actions.classList.add("workflow-continue");
+        if (shortcut) {
+          // Longevity's explicit action is Search structures. Its hidden
+          // Disease submitter must never be used, including on a retry.
+          const next = sessionButton("data-longevity-continue", "Continue", () => start);
+          next.title = "Search structures";
+          actions.prepend(next);
+        }
+      }
+    }
+    const confirm = form.querySelector('input[type="checkbox"][name="confirm_inference"]')?.closest("label");
+    const report = form.querySelector("[data-report-settings]");
+    if (!confirm && !report) return;
+    const settings = form.ownerDocument.createElement("div");
+    settings.className = "workflow-options";
+    if (confirm) settings.append(confirm.closest(".ticks") || confirm);
+    if (report) settings.append(report);
+    if (title) title.after(settings);
+    else form.prepend(settings);
+  }
+
   function connect(resuming = false) {
     if (frame.hidden) return;
     const page = frame.contentDocument;
@@ -268,11 +468,20 @@ window.createGameWorkflow = ({
     const follow = !live.independent && longevity && owner === "disease" && !element("disease").hidden;
     if (!live.independent && longevity) mount("longevity");
     if (form) live.connected = true;
+    if (form && !same) placeWorkflowControls();
+    if (shortcut && !same) bindIds(live);
+    // Hidden settings remain in the form so edits from the dedicated tabs
+    // still take effect. Hide them before building the section menu.
+    if (form && !same && (shortcut || owner === "disease")) {
+      for (const section of form.querySelectorAll("[data-open-power], [data-machine-settings], [data-structure-directories]")) {
+        section.hidden = true;
+      }
+    }
     if (owner === "longevity" && !same) renderEvidence(template);
     connectWorkflowSettings(form, true, reset);
     recover.hidden = Boolean(form);
     configurePage();
-    if (follow) navigate("longevity", shortcut ? "longevity-start" : "workflow-current");
+    if (follow) navigate("longevity", shortcut ? "workflow-frame" : "workflow-current");
     showNotice();
     if (form && !same) labelUploads(page);
     window.gameLocale?.attach(page);
@@ -286,6 +495,7 @@ window.createGameWorkflow = ({
     }
     syncTheme();
     if (same) return;
+    window.gameViewer?.watchWorkflowScroll?.(page);
     if (pages) page.documentElement.classList.add("game-workflow");
     const style = page.createElement("link");
     style.rel = "stylesheet";
@@ -295,7 +505,9 @@ window.createGameWorkflow = ({
     if (shortcut) {
       shortcut.onclick = () => switchSetup("longevity");
       form.addEventListener("change", event => {
-        if (live === entry && owner === "longevity" && event.target.matches('input[type="file"], input[name^="clear_"]')) renderFiles();
+        if (live !== entry) return;
+        if (event.target.matches('input[type="file"], input[name^="clear_"]')) renderFiles();
+        else updateSearch();
       });
     }
     // Some browsers do not focus clicked buttons. The panel distinguishes
@@ -338,8 +550,14 @@ window.createGameWorkflow = ({
   }
   function onLoad(event) {
     if (event.target === frame) connect();
+    else if (event.target === parked?.frame) watchProgress();
   }
   frame.addEventListener("load", onLoad);
+
+  diseaseStart.onclick = () => {
+    if (!shortcut || live.submitting || owner !== "disease") return;
+    form.querySelector('.page-actions-top > button[type="submit"]:not([name])')?.click();
+  };
 
   start.onclick = () => {
     if (!shortcut || live.submitting || owner !== "longevity") return;
@@ -449,7 +667,7 @@ window.createGameWorkflow = ({
     }
     if (!frame.hidden && (id === owner || attached)) {
       if (id !== owner && shortcut && !live.submitting) switchSetup(id);
-      else navigate(owner, owner === "longevity" && shortcut ? "longevity-start" : "workflow-frame");
+      else navigate(owner, "workflow-frame");
       return;
     }
     if (frame.hidden) mount(id);
@@ -518,6 +736,7 @@ window.createGameWorkflow = ({
         parked.frame.remove();
         if (parked.owner === "longevity") renderEvidence(null);
         parked = null;
+        watchProgress();
       }
     } catch (error) {
       if (closing !== live) return;
