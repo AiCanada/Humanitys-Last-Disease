@@ -353,7 +353,10 @@
   }
 
   const layout = new MutationObserver(syncRotation);
-  layout.observe(panel, {attributeFilter: ["data-maximized"]});
+  layout.observe(panel, {attributeFilter: ["data-maximized", "data-fill-window"]});
+  // The fallback for full screen also runs inside a replaceable iframe.
+  // Only observe its host, never the contents of the embedded document.
+  layout.observe(el("workflow-steps"), {subtree: true, attributeFilter: ["data-fill-window"]});
   layout.observe(workspace, {attributeFilter: ["data-panel", "class", "data-viewer-expanded"]});
   window.addEventListener("resize", syncRotation);
   document.addEventListener("fullscreenchange", syncRotation);
@@ -1330,6 +1333,9 @@
     else syncZoom();
   });
   for (const panel of [home, homeMenu]) homeVisibility.observe(panel, {attributeFilter: ["hidden"]});
+  // Stacked windows move Home without toggling hidden. Set its camera limits
+  // before the first zoom, even if rotation is paused and no resize has fired.
+  homeVisibility.observe(el("tab-home"), {attributeFilter: ["aria-selected"]});
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape" || (!expandedView && !wideView) || document.querySelector("dialog[open]")) return;
     if (!expandedView && (getComputedStyle(scene).visibility === "hidden" ||

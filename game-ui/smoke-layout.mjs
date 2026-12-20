@@ -1,0 +1,149 @@
+// Exercise the actual workspace at narrow window, tablet, phone and desktop
+// breakpoints. Dimensions are CSS pixels. Portrait and landscape use touch.
+import assert from 'node:assert/strict';
+
+const sizes = [
+  [320, 568, true], [375, 667, true], [390, 844, true], [430, 932, true],
+  [560, 320, true], [568, 320, true], [667, 375, true], [740, 360, true], [768, 1024, true],
+  [790, 414, true], [791, 414, true], [844, 390, true],
+  [500, 820, false], [820, 768, false], [1024, 720, false],
+  [1130, 740, false], [1131, 740, false], [1240, 840, false],
+  [1280, 800, false], [1366, 820, false], [1920, 1080, false],
+];
+
+export async function layoutChecks({call, load, url, selectWindow}) {
+  const failures = [];
+  let views = 0;
+  let keyboardChecks = 0;
+  for (const [width, height, mobile] of sizes) {
+    await call('Emulation.setDeviceMetricsOverride', {width, height, mobile, deviceScaleFactor: 1});
+    await call('Emulation.setTouchEmulationEnabled', {enabled: mobile});
+    const size = width + 'x' + height;
+    for (const language of ['en', 'fr-CA']) {
+      await load('about:blank');
+      await load(url.href);
+      const {result} = await call('Runtime.evaluate', {
+        expression: `(${inspectTabs})(${selectWindow}, '${language}')`,
+        returnByValue: true, awaitPromise: true,
+      }, 45000);
+      assert.equal(result.value.tabs, 11, 'Workspace tab count at ' + size);
+      views += result.value.tabs;
+      for (const issue of result.value.issues) failures.push(size + ' ' + language + ' ' + issue);
+      if (language === 'en' && [390, 568, 768, 820, 1366, 1920].includes(width)) {
+        await keyboardNavigation(call, size);
+        keyboardChecks++;
+      }
+    }
+  }
+  assert.deepEqual(failures, [], 'Workspace layout and control labels');
+  console.log(`${views} panel views and expand/restore cycles passed at ${sizes.length} sizes in English and French`);
+  console.log(`Keyboard focus, tab order and wraparound passed at ${keyboardChecks} sizes`);
+}
+
+async function keyboardNavigation(call, size) {
+  const evaluate = async expression => (await call('Runtime.evaluate', {expression, returnByValue: true})).result.value;
+  const tabs = await evaluate(`(() => {
+    const tabs = [...document.querySelectorAll('[role=tab][id^=tab-]')];
+    tabs.find(tab => tab.ariaSelected === 'true').focus();
+    return tabs.map(tab => tab.id);
+  })()`);
+  const press = async (key, code, expected) => {
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', {type, key, code: key, windowsVirtualKeyCode: code});
+    }
+    const active = await evaluate(`[document.activeElement.id,
+      document.querySelector('[role=tab][id^=tab-][aria-selected=true]')?.id]`);
+    assert.deepEqual(active, [expected, expected], `${size} keyboard focus after ${key}`);
+  };
+  await press('Home', 36, tabs[0]);
+  for (const id of tabs.slice(1)) await press('ArrowDown', 40, id);
+  await press('ArrowDown', 40, tabs[0]);
+  await press('ArrowUp', 38, tabs.at(-1));
+  await press('Home', 36, tabs[0]);
+  await press('End', 35, tabs.at(-1));
+}
+
+async function inspectTabs(selectWindow, language) {
+  const el = id => document.getElementById(id);
+  const panels = el('panel-scroll');
+  const frame = () => new Promise(done => requestAnimationFrame(done));
+  const wait = async predicate => {
+    for (let i = 0; i < 200; ++i) {
+      if (predicate()) return;
+      await frame();
+    }
+    throw Error('Layout not ready: ' + predicate);
+  };
+  await wait(() => window.gameRecords?.selectedId() && !el('save-models').disabled);
+  document.querySelector('[data-language="' + language + '"]').click();
+  await wait(() => document.documentElement.lang === language);
+  if (document.documentElement.classList.contains('classic') !== (language === 'fr-CA')) el('theme-switch').click();
+  await document.fonts.ready;
+  const issues = new Set();
+  const tabs = document.querySelectorAll('[role=tab][id^=tab-]');
+  const scene = document.querySelector('.scene');
+  const rail = el('workspace');
+  const visible = item => item.checkVisibility({visibilityProperty: true});
+  const inside = item => {
+    const box = item.getBoundingClientRect();
+    return box.width && box.height && box.top >= -1 && box.bottom <= innerHeight + 1 &&
+      box.left >= -1 && box.right <= innerWidth + 1;
+  };
+  for (const tab of tabs) {
+    selectWindow(tab);
+    const id = tab.getAttribute('aria-controls');
+    await wait(() => tab.ariaSelected === 'true' && el(id).checkVisibility());
+    if (id === 'pdf') {
+      await wait(() => !el('project-review').disabled);
+      el('handoff-project').open = true;
+    }
+    await frame();
+    await frame();
+    const bounds = panels.getBoundingClientRect();
+    for (const selector of ['.masthead', '.hud-footer', '#workspace-panel', '#panel-fullscreen', '#close-panel']) {
+      const item = document.querySelector(selector);
+      if (!visible(item) || !inside(item)) issues.add(id + ' off-screen ' + selector);
+    }
+    if (!panels.clientWidth || !panels.clientHeight || panels.scrollWidth > panels.clientWidth + 2)
+      issues.add(id + ' panel overflow');
+    for (const item of panels.querySelectorAll('button,input:not([type=hidden]),select,textarea,summary,a[href]')) {
+      if (!item.checkVisibility({visibilityProperty: true})) continue;
+      const name = id + ' / ' + (item.id || item.name || item.localName);
+      const rect = item.getBoundingClientRect();
+      if (rect.left < bounds.left - 2 || rect.right > bounds.right + 2) issues.add(name + ' outside panel');
+      if (item.matches('button,summary') && item.clientWidth &&
+          (item.scrollWidth > item.clientWidth + 2 || item.scrollHeight > item.clientHeight + 3))
+        issues.add(name + ' clipped');
+      const caption = item.matches('button,summary,a') && item.textContent.trim();
+      if (!caption && !item.labels?.length && !item.title && !item.ariaLabel && !item.getAttribute('aria-labelledby'))
+        issues.add(name + ' missing label');
+    }
+    const ids = new Set();
+    for (const item of document.querySelectorAll('[id]')) {
+      if (ids.has(item.id)) issues.add('duplicate ID ' + item.id);
+      ids.add(item.id);
+    }
+    for (const attribute of ['aria-controls', 'aria-labelledby', 'aria-describedby']) {
+      for (const item of document.querySelectorAll('[' + attribute + ']')) {
+        for (const key of item.getAttribute(attribute).split(/\s+/)) {
+          if (key && !ids.has(key)) issues.add(attribute + ' missing ' + key);
+        }
+      }
+    }
+    const size = visible(el('maximize-panel')) ? el('maximize-panel') : el('expand-panel');
+    if (!visible(size) || !inside(size)) {
+      issues.add(id + ' missing size control');
+      continue;
+    }
+    const previous = rail.dataset.rail;
+    size.click();
+    await frame();
+    if (!inside(size) || !inside(panels) || size.ariaPressed !== 'true' || rail.dataset.rail !== 'compact' ||
+        visible(scene) || panels.scrollWidth > panels.clientWidth + 2) issues.add(id + ' expand panel');
+    size.click();
+    await frame();
+    if (!inside(size) || size.ariaPressed !== 'false' || rail.dataset.rail !== previous || !visible(scene) ||
+        Math.abs(panels.getBoundingClientRect().width - bounds.width) > 2) issues.add(id + ' restore panel');
+  }
+  return {tabs: tabs.length, issues: [...issues]};
+}

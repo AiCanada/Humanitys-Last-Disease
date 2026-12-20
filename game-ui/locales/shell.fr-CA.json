@@ -172,6 +172,8 @@
   "Check benchmarks": "Vérifier les données de référence",
   "Undo removal": "Annuler le retrait",
   "Retry loading settings": "Réessayer de charger les paramètres",
+  "Retry loading this tool": "Réessayer de charger cet outil",
+  "Previous reply": "Réponse précédente",
   "Longevity workflow": "Flux de travail Longévité",
   "Benchmark name": "Nom du jeu de données de référence",
   "Method": "Méthode",

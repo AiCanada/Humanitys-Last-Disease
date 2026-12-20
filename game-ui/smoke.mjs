@@ -1,21 +1,42 @@
 // Node 22+ and a running local game UI. Only local GETs reach the server.
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
-import {EventEmitter, once} from 'node:events';
-import {mkdtempSync, readFileSync, realpathSync} from 'node:fs';
-import {rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {withBrowser} from './smoke-browser.mjs';
+import {
+  checkArchiveCopies, checkDraftConflicts, checkFolderPicker, checkModelSaves, checkRecovery, checkReportUpdates,
+  pageTools, sampleArchive, simulateOutage,
+} from './smoke-archive.mjs';
+import {layoutChecks} from './smoke-layout.mjs';
 
 const chrome = process.argv[2] ?? process.env.CHROME_BINARY;
 const port = Number(process.argv[3] ?? 4174);
-if (!chrome || chrome === '--help') {
-  console.log('Usage: node game-ui/smoke.mjs <chromium executable> [port] [--movie] [--generations] [--edits] [--models] [--performance]');
+const options = new Set(process.argv.slice(4));
+const audit = options.has('--audit');
+const enabled = flag => audit || options.has(flag);
+if (!chrome || chrome === '--help' || process.argv.includes('--help')) {
+  console.log('Usage: node game-ui/smoke.mjs <chromium executable> [port] [--audit] [--isolated[=seed]] [--movie] [--generations] [--edits] [--models] [--performance] [--layout]');
   if (!chrome) process.exitCode = 2;
 } else {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Expected a local port number');
-  await smoke(resolve(chrome), new URL(`http://127.0.0.1:${port}/`));
+  const supported = ['--audit', '--models', '--edits', '--movie', '--layout', '--performance', '--generations'];
+  let isolated;
+  for (const arg of options) {
+    if (supported.includes(arg)) continue;
+    if (!/^--isolated(?:=[0-9a-fA-F]{8})?$/.test(arg))
+      throw Error('Unknown browser test option or invalid seed. See --help.');
+    if (isolated) throw Error('Use only one --isolated option.');
+    isolated = arg;
+  }
+  const modes = ['--layout', '--performance', '--generations'].filter(enabled);
+  if (!modes.length || ['--models', '--edits', '--movie'].some(enabled)) modes.unshift('workspace');
+  const archive = (isolated || audit || modes.includes('--layout')) && sampleArchive(isolated?.split('=')[1]);
+  if (archive) console.log('Sample archive', ...archive.names, 'replay with --isolated=' + archive.seed);
+  const url = new URL(`http://127.0.0.1:${port}/`);
+  // Each suite has a fresh profile. Navigation, locale and download state
+  // must not carry across suites or touch the interactive Chrome window.
+  for (const mode of modes) await smoke(resolve(chrome), url, mode, archive);
+  if (audit) console.log('Browser audit passed using isolated samples. No live jobs or provider calls.');
 }
 
 function handoffV2Fixture() {
@@ -297,40 +318,17 @@ function testSettings() {
   return {providers, keys, keyError: '', checkpoint: {checkpoint: 'Test checkpoint', revision: ''}};
 }
 
-async function smoke(binary, url) {
-  const page = await fetch(url, {redirect: 'error'}).then(response => response.text());
+async function smoke(binary, url, mode, archive) {
+  const html = await fetch(url, {redirect: 'error', signal: AbortSignal.timeout(15000)});
+  assert.ok(html.ok, 'The local workspace did not load');
+  const page = await html.text();
+  assert.ok(page.includes('id="workspace-panel"'), 'Expected the Game UI launcher');
   const originalScripts = new Set([
     '/assets/3dmol.js', '/assets/secondary.js', '/assets/instruments.js',
     '/mp4.js', '/movie.js', '/records.js', '/viewer.js', '/game.js',
   ]);
-  const root = realpathSync(tmpdir());
-  const profile = mkdtempSync(join(root, 'human-ui-smoke-'));
-  const browser = spawn(binary, [
-    '--headless=new', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
-    `--user-data-dir=${profile}`, '--disable-background-networking', '--disable-component-update',
-    '--disable-sync', '--disable-extensions', '--no-first-run', '--no-default-browser-check',
-    '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
-  ], {stdio: 'ignore', windowsHide: true});
-  const closed = new Promise(done => browser.once('close', done).once('error', done));
-  let socket;
-  try {
-    let debugPort;
-    for (let attempt = 0; !debugPort && attempt < 150 && browser.pid; attempt++) {
-      await delay(100);
-      try {
-        debugPort = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]);
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-    }
-    assert.ok(debugPort, 'Could not start headless Chrome');
-    const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json());
-    const endpoint = new URL(targets.find(t => t.type === 'page').webSocketDebuggerUrl);
-    assert.equal(endpoint.origin, `ws://127.0.0.1:${debugPort}`);
-    socket = new WebSocket(endpoint);
-    await once(socket, 'open', {signal: AbortSignal.timeout(10000)});
-    const events = new EventEmitter();
-    let id = 0, errors = 0;
+  await withBrowser(binary, async ({send, call, events, waitFor, profile}) => {
+    let errors = 0;
     const aiRequests = [];
     const saveRequests = [];
     const keyRequests = [];
@@ -344,6 +342,8 @@ async function smoke(binary, url) {
     let testLanguage = false;
     let testHandoffV2 = false;
     let archiveSize = 0;
+    let outage;
+    let previewPDF;
     const handoffModes = [];
     const validationRequests = [];
     const benchmarks = {
@@ -354,33 +354,24 @@ async function smoke(binary, url) {
     };
     const initialReport = {enabled: false, rows: [benchmarks.initial]};
     let settings;
-    function send(method, params = {}) {
-      socket.send(JSON.stringify({id: ++id, method, params}));
-    }
-    async function call(method, params, timeout = 20000) {
-      send(method, params);
-      const [reply] = await once(events, String(id), {signal: AbortSignal.timeout(timeout)});
-      const error = reply.error?.message || reply.result?.exceptionDetails?.exception?.description;
-      assert.ok(!reply.error && !reply.result?.exceptionDetails, `Failed browser command ${method}${error ? `\n${error}` : ''}`);
-      return reply.result;
-    }
-    socket.onmessage = event => {
-      const message = JSON.parse(event.data);
-      if (message.method === 'Runtime.exceptionThrown') errors++;
-      if (message.method === 'Fetch.requestPaused') {
-        const {request, requestId} = message.params;
-        const target = new URL(request.url);
+    events.on('Runtime.exceptionThrown', () => errors++);
+    events.on('Fetch.requestPaused', ({params: {request, requestId}}) => {
+      const target = new URL(request.url);
+      // Keep the origin check outside the fixture routes. A new mock cannot
+      // accidentally permit an external service or a second launcher.
+      if (target.origin === url.origin) {
         const stub = (value, responseCode = 200, type = 'application/json') => send('Fetch.fulfillRequest', {
           requestId, responseCode, responseHeaders: [{name: 'Content-Type', value: type}],
-          body: Buffer.from(type === 'text/html' ? value : JSON.stringify(value)).toString('base64'),
+          body: Buffer.from(type.startsWith('text/') ? value : JSON.stringify(value)).toString('base64'),
         });
-        if (legacy && target.origin === url.origin && target.pathname === '/') {
+        if (outage && request.method === 'GET' && outage(target.pathname, stub)) return;
+        if (legacy && target.pathname === '/') {
           stub(readFileSync(new URL('./index.html', import.meta.url), 'utf8'), 200, 'text/html');
-        } else if (legacy && target.origin === url.origin && target.pathname.endsWith('.js') && !originalScripts.has(target.pathname)) {
+        } else if (legacy && target.pathname.endsWith('.js') && !originalScripts.has(target.pathname)) {
           stub({}, 404);
-        } else if (legacy && target.origin === url.origin && target.pathname === '/api/workflow' && request.method === 'GET') {
+        } else if (legacy && target.pathname === '/api/workflow' && request.method === 'GET') {
           stub({running: true, ready: true, url: '/workflow/live/'});
-        } else if (archiveSize && target.origin === url.origin && target.pathname === '/api/library') {
+        } else if (archiveSize && target.pathname === '/api/library') {
           const runs = Array.from({length: archiveSize}, (_, i) => ({
             id: 'id' + i, name: 'Example ' + i, disease: 'group' + i % 10,
             target: 'X', binder: 'sample', savedAt: '2026-01-01',
@@ -390,9 +381,9 @@ async function smoke(binary, url) {
             id: 'file' + i, disease: name, target: 'Second', name: 'Sample ' + i + '.cif',
           }));
           stub({runs, structures, diseases, revision: String(archiveSize)});
-        } else if (archiveSize && target.origin === url.origin && target.pathname.startsWith('/api/reports/')) {
+        } else if (archiveSize && target.pathname.startsWith('/api/reports/')) {
           stub({reports: []});
-        } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/library') {
+        } else if (testLanguage && target.pathname === '/api/library') {
           stub({runs: [
             {id: 'fixture', disease: 'Demo', name: 'Example', target: 'X', savedAt: '2026-01-01'},
             {id: 'one', disease: 'Demo 2', name: 'Test 10', target: 'X', binder: 'sample', savedAt: '2025-12-02'},
@@ -402,7 +393,7 @@ async function smoke(binary, url) {
               {id: 'a', runId: 'fixture', disease: 'Demo', target: 'X', name: 'Été.txt'},
               {id: 'b', runId: 'two', disease: 'Demo 10', target: 'X', name: 'Été.txt'},
             ], diseases: [], revision: 'fixture-library'});
-        } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/reports/fixture') {
+        } else if (testLanguage && target.pathname === '/api/reports/fixture') {
           stub({reports: [
             {id: 'a', category: 'generation', name: 'Résumé.txt'},
             {id: 'b', category: 'generation', name: 'Another.txt'},
@@ -412,18 +403,19 @@ async function smoke(binary, url) {
             {id: 'f', category: 'human', name: 'Protocol.txt'},
             {id: 'g', category: 'dynamics', name: 'Dynamics.txt'},
           ]});
-        } else if (testLanguage && target.origin === url.origin && /^\/api\/reports\/fixture\/[de]$/.test(target.pathname)) {
+        } else if (testLanguage && /^\/api\/reports\/fixture\/[de]$/.test(target.pathname)) {
           stub({preview: target.pathname.endsWith('/d') ? 'First preview' : 'Second preview'});
-        } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/pdf' && request.method === 'POST') {
+        } else if (testLanguage && target.pathname === '/api/pdf' && request.method === 'POST') {
           const payload = JSON.parse(request.postData);
           assert.deepEqual(payload.runs, ['fixture']);
           assert.equal(payload.language, 'fr-CA');
-          stub('preview', 200, 'application/pdf');
-        } else if (testHandoffV2 && target.origin === url.origin && target.pathname === '/api/wet-lab-handoff/preview' && request.method === 'POST') {
+          send('Fetch.fulfillRequest', {requestId, responseCode: 200, body: previewPDF,
+            responseHeaders: [{name: 'Content-Type', value: 'application/pdf'}]});
+        } else if (testHandoffV2 && target.pathname === '/api/wet-lab-handoff/preview' && request.method === 'POST') {
           const data = handoffV2Fixture();
           assert.deepEqual(JSON.parse(request.postData), {runs: data.runs});
           stub(data);
-        } else if (testHandoffV2 && target.origin === url.origin && target.pathname === '/api/wet-lab-handoff' && request.method === 'POST') {
+        } else if (testHandoffV2 && target.pathname === '/api/wet-lab-handoff' && request.method === 'POST') {
           const {runs, archive_revision} = handoffV2Fixture();
           const payload = JSON.parse(request.postData);
           handoffModes.push(payload.brief?.mode);
@@ -449,7 +441,7 @@ async function smoke(binary, url) {
             {name: 'Content-Type', value: 'application/zip'},
             {name: 'X-Handoff-Note', value: [2, note.length, cover.length].join(',')},
           ], body: Buffer.concat([Buffer.from('PK'), note]).toString('base64')});
-        } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/wet-lab-handoff/preview' && request.method === 'POST') {
+        } else if (testLanguage && target.pathname === '/api/wet-lab-handoff/preview' && request.method === 'POST') {
           assert.deepEqual(JSON.parse(request.postData), {runs: ['fixture']});
           const candidate = (id, suggested, selectable) => ({candidate_id: id, example_id: id, original_run_name: 'Example',
             target: 'X', disease: 'Demo', entry_id: 'TEST', target_chain: 'A', modality: 'protein', designed_chains: 'B',
@@ -459,7 +451,7 @@ async function smoke(binary, url) {
             completeness: 'incomplete', gaps: ['fixture_gap'], available_inputs: [], artifacts: [], design_file: 'design.cif'});
           stub({archive_revision: 'a'.repeat(64), runs: ['fixture'], counts: {total: 3, suggested: 1, incomplete: 3, blocked: 1},
             candidates: [candidate('passer', true, true), candidate('manual', false, true), candidate('blocked', false, false)]});
-        } else if (testLanguage && target.origin === url.origin && target.pathname === '/api/wet-lab-handoff' && request.method === 'POST') {
+        } else if (testLanguage && target.pathname === '/api/wet-lab-handoff' && request.method === 'POST') {
           const payload = JSON.parse(request.postData);
           assert.deepEqual(payload.runs, ['fixture']);
           assert.equal(payload.archive_revision, 'a'.repeat(64));
@@ -471,20 +463,20 @@ async function smoke(binary, url) {
             assert.deepEqual(payload.candidates, ['passer', 'manual']);
             stub('zip', 200, 'application/zip');
           }
-        } else if (failLocale && target.origin === url.origin && target.pathname === '/api/locale/fr-CA') {
+        } else if (failLocale && target.pathname === '/api/locale/fr-CA') {
           failLocale = false;
           stub({}, 503);
-        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/' && attached) {
+        } else if (request.method === 'GET' && target.pathname === '/' && attached) {
           stub(page.replace('<html lang="en">', '<html lang="en" data-attached-workflow>'), 200, 'text/html');
-        } else if (target.origin === url.origin && request.method === 'GET' &&
+        } else if (request.method === 'GET' &&
             ['/api/starts', '/api/plan'].includes(target.pathname)) {
           stub({}, 404);
-        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/settings') {
+        } else if (request.method === 'GET' && target.pathname === '/api/settings') {
           stub(settings);
-        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/account-models') {
+        } else if (request.method === 'POST' && target.pathname === '/api/account-models') {
           const {provider} = JSON.parse(request.postData);
           stub({models: [provider + '-extra', provider + '-other']});
-        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/custom-models') {
+        } else if (request.method === 'POST' && target.pathname === '/api/custom-models') {
           const data = JSON.parse(request.postData);
           settings.customModels ??= [];
           const rows = settings.customModels;
@@ -498,12 +490,12 @@ async function smoke(binary, url) {
             settings.providers.find(item => item.id === provider)?.choices.push({id: model, label: model});
           }
           stub({providers: settings.providers, customModels: rows});
-        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/models') {
+        } else if (request.method === 'POST' && target.pathname === '/api/models') {
           const changes = JSON.parse(request.postData);
           modelRequests.push(changes);
           for (const item of settings.providers) if (changes[item.id]) item.selected = changes[item.id];
           stub({providers: settings.providers});
-        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/keys') {
+        } else if (request.method === 'POST' && target.pathname === '/api/keys') {
           const payload = JSON.parse(request.postData);
           keyRequests.push(payload);
           const {mode, provider, index, model} = payload;
@@ -513,14 +505,14 @@ async function smoke(binary, url) {
           if (mode === 'remove') store.slots.splice(index, 1);
           store.revision = 'r' + keyRequests.length;
           stub({keys: settings.keys});
-        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/machines') {
+        } else if (request.method === 'GET' && target.pathname === '/api/machines') {
           const query = target.searchParams.get('q') || '';
           const hosts = legacy ? ['gpu-east', 'gpu-west'] :
             query ? ['gpu-east', 'gpu-west'].filter(host => host.includes(query)) : ['gpu-east'];
           stub({system: 'Test', processors: 4, hosts});
-        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/machines/browse') {
+        } else if (request.method === 'POST' && target.pathname === '/api/machines/browse') {
           stub({host: 'picker-node'});
-        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/directories') {
+        } else if (request.method === 'POST' && target.pathname === '/api/directories') {
           if (!Object.entries(request.headers).some(([key, value]) => key.toLowerCase() === 'x-game-ui' && value === '1')) {
             errors++;
             stub({error: 'Missing Game UI header'}, 403);
@@ -529,73 +521,118 @@ async function smoke(binary, url) {
             if (data.history_only) historyRequests.push(data.out_dir);
             stub(testDirectories(data));
           }
-        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/generation-report') {
+        } else if (request.method === 'GET' && target.pathname === '/api/generation-report') {
           stub(initialReport);
-        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/generation-report') {
+        } else if (request.method === 'POST' && target.pathname === '/api/generation-report') {
           const data = JSON.parse(request.postData);
           validationRequests.push(data);
           if (data.rows?.[0]?.total === '11') stub({error: 'Target counts do not match the total.'}, 400);
           else stub({valid: true});
-        } else if (target.origin === url.origin && ['GET', 'POST'].includes(request.method) && target.pathname === '/api/workflow') {
+        } else if (['GET', 'POST'].includes(request.method) && target.pathname === '/api/workflow') {
           const owner = independent ? (request.method === 'POST' ?
             JSON.parse(request.postData).owner : target.searchParams.get('owner')) : undefined;
           if (request.method === 'POST') workflowRequests.push(independent ? owner : 'open');
           const session = (owner === 'longevity' ? 'b' : 'a').repeat(32);
           stub({running: true, ready: true, url: '/workflow/live/', session, attached, owner});
-        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/workflow/stop') {
+        } else if (request.method === 'POST' && target.pathname === '/api/workflow/stop') {
           const {owner, session} = JSON.parse(request.postData);
           assert.equal(session, (independent && owner === 'longevity' ? 'b' : 'a').repeat(32), 'Only close the opened workflow');
           workflowRequests.push(independent ? 'close ' + owner : 'close');
           stub({running: false, ready: false, url: ''});
-        } else if (target.origin === url.origin && request.method === 'POST' &&
+        } else if (request.method === 'POST' &&
                    ['/workflow/live/step/restart', '/workflow/live/step/conflict'].includes(target.pathname)) {
           assert.equal(new URLSearchParams(request.postData).get('__nav'), 'fresh');
           if (target.pathname.endsWith('/conflict')) stub('<p data-workflow-conflict>Changed</p>', 409, 'text/html');
           else stub(workflowPage('/step/0', initialReport), 200, 'text/html');
-        } else if (target.origin === url.origin && target.pathname === '/workflow/live/demo/viewer/3dmol.js') {
+        } else if (request.method === 'GET' && target.pathname === '/workflow/live/demo/viewer/3dmol.js') {
           send('Fetch.continueRequest', {requestId, url: url.origin + '/assets/3dmol.js'});
-        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname.startsWith('/workflow/live/demo/structure/view/')) {
+        } else if (request.method === 'GET' && target.pathname.startsWith('/workflow/live/demo/structure/view/')) {
           stub({cif: ['data_test', 'loop_', '_atom_site.group_PDB', '_atom_site.id', '_atom_site.type_symbol',
             '_atom_site.label_atom_id', '_atom_site.label_comp_id', '_atom_site.label_asym_id', '_atom_site.label_seq_id',
             '_atom_site.Cartn_x', '_atom_site.Cartn_y', '_atom_site.Cartn_z', '_atom_site.pdbx_PDB_model_num',
             'HETATM 1 C C LIG A 1 1.0 0.0 0.0 1', '#', ''].join('\n')});
-        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname.startsWith('/workflow/live/')) {
+        } else if (request.method === 'GET' && target.pathname.startsWith('/workflow/live/')) {
           const report = target.pathname.endsWith('/step/1') ? {enabled: true, rows: [benchmarks.edited]} : initialReport;
           const resume = independent && target.searchParams.get('session') === 'b'.repeat(32);
           stub(workflowPage(attached ? '/step/retry' : resume ? '/step/2' : target.pathname, report), 200, 'text/html');
-        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/ai/providers') {
+        } else if (request.method === 'GET' && target.pathname === '/api/ai/providers') {
           stub({providers: [{id: 'openai', label: 'OpenAI', model: 'test-openai'},
             {id: 'claude', label: 'Claude', model: 'test-claude'},
             ...(settings.customModels || []).filter(item => item.provider === 'custom')]});
-        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/ai/message') {
+        } else if (request.method === 'POST' && target.pathname === '/api/ai/message') {
           aiRequests.push(JSON.parse(request.postData));
           if (aiRequests.length === 1) stub({error: 'Provider unavailable. Try again.'}, 502);
           else stub({provider: 'claude', model: 'test-claude', reply: 'Maple Harbor <tag>'});
-        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/ai/scrub-message') {
+        } else if (request.method === 'POST' && target.pathname === '/api/ai/scrub-message') {
           const payload = JSON.parse(request.postData);
           saveRequests.push(payload);
           stub(payload);
-        } else if (request.method === 'GET' && target.origin === url.origin) {
+        } else if (request.method === 'GET' && archive?.handle(target.pathname, stub)) {
+          return;
+        } else if (request.method === 'GET' &&
+                   (!archive || /^\/(?:assets\/|bundles\/|[\w-]+\.(?:css|js)$|$)/.test(target.pathname) ||
+                    ['/api/locale/fr-CA', '/api/ai/presets'].includes(target.pathname))) {
           send('Fetch.continueRequest', {requestId});
-        } else {
-          errors++;
-          send('Fetch.failRequest', {requestId, errorReason: 'BlockedByClient'});
-        }
+        } else return rejectRequest();
+      } else rejectRequest();
+
+      function rejectRequest() {
+        console.error('Unexpected request', request.method, target.origin === url.origin ? target.pathname : 'outside the launcher');
+        errors++;
+        send('Fetch.failRequest', {requestId, errorReason: 'BlockedByClient'});
       }
-      events.emit(String(message.id ?? message.method), message);
-    };
+    });
     await call('Page.enable');
     await call('Emulation.setFocusEmulationEnabled', {enabled: true});
     await call('Browser.setDownloadBehavior', {behavior: 'deny'});
     await call('Runtime.enable');
+    await call('Network.enable');
+    await call('Network.setCacheDisabled', {cacheDisabled: true});
     await call('Fetch.enable');
     async function load(address) {
       await Promise.all([
-        once(events, 'Page.loadEventFired', {signal: AbortSignal.timeout(20000)}),
+        waitFor('Page.loadEventFired'),
         address ? call('Page.navigate', {url: address}) : call('Page.reload'),
       ]);
     }
-    if (process.argv.includes('--generations')) {
+    async function checkPageState(check, ...args) {
+      const {result} = await call('Runtime.evaluate', {
+        expression: `(${check})((${pageTools})(${selectWindow}), ...${JSON.stringify(args)})`,
+        returnByValue: true, awaitPromise: true,
+      });
+      return result.value;
+    }
+    if (mode === '--layout') {
+      settings = testSettings();
+      // Force the first canvas load to finish *after* the mobile panel opens.
+      // A real user can expand the editor before the example has downloaded.
+      let release;
+      outage = (path, stub) => {
+        if (path !== '/api/view/example') return false;
+        release = () => archive.handle(path, stub);
+        return true;
+      };
+      await call('Emulation.setDeviceMetricsOverride', {width: 568, height: 320, mobile: true, deviceScaleFactor: 1});
+      await call('Emulation.setTouchEmulationEnabled', {enabled: true});
+      await load(url.href + '#power');
+      await checkPageState(async ({el, wait}) => {
+        await wait(() => window.gameRecords?.selectedId(), 'Example archive did not load');
+        if (!el('show-cage').hidden) throw Error('Example arrived before the test');
+        el('expand-panel').click();
+      });
+      outage = undefined;
+      release?.();
+      await checkPageState(async ({el, wait}) => {
+        await wait(() => !el('show-cage').hidden, 'Delayed example did not load');
+        if (el('expand-panel').ariaPressed !== 'true' || el('tab-power').ariaSelected !== 'true')
+          throw Error('Background load changed the active editor');
+      });
+      console.log('Delayed startup preserves the expanded editor');
+      await layoutChecks({call, load, url, selectWindow});
+      assert.equal(errors, 0, 'Unexpected script error or blocked request during layout checks');
+      return;
+    }
+    if (mode === '--generations') {
       settings = testSettings();
       await call('Emulation.setDeviceMetricsOverride', {width: 1366, height: 820, deviceScaleFactor: 1, mobile: false});
       await load(url.href + '#dynamics');
@@ -605,13 +642,11 @@ async function smoke(binary, url) {
         }, 300000);
         assert.equal(result.value, 'ok', exceptionDetails?.exception?.description || result.value);
         assert.equal(errors, 0);
-        console.log(`${count} ${format} ${count === 1 ? 'file' : 'files'} → one ${count}-frame MP4 at 24 fps passed`);
+        console.log(`${count} ${format} ${count === 1 ? 'file' : 'files'} → one ${count}-frame MP4 at 24 fps, all frames decoded, passed`);
       }
-      send('Browser.close');
-      await Promise.race([closed, delay(1500)]);
       return;
     }
-    if (process.argv.includes('--performance')) {
+    if (mode === '--performance') {
       await call('Emulation.setDeviceMetricsOverride', {width: 1366, height: 820, deviceScaleFactor: 1, mobile: false});
       for (const size of [100, 1000, 5000]) {
         settings = testSettings();
@@ -631,10 +666,11 @@ async function smoke(binary, url) {
       await call('Runtime.evaluate', {expression: `(${archiveRefresh})()`, awaitPromise: true});
       assert.equal(errors, 0);
       console.log('Archive replacement, partial preparation and ordered selection passed');
-      send('Browser.close');
-      await Promise.race([closed, delay(1500)]);
       return;
     }
+    // Produce a real empty page for the successful download test, before
+    // loading any app data. The application now rejects incomplete PDFs.
+    previewPDF = (await call('Page.printToPDF', {displayHeaderFooter: false})).data;
     for (const [width, height] of [[1366, 820], [390, 844]]) {
       aiRequests.length = 0;
       saveRequests.length = 0;
@@ -646,6 +682,26 @@ async function smoke(binary, url) {
       settings = testSettings();
       await call('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: width < 600});
       await call('Emulation.setTouchEmulationEnabled', {enabled: width < 600});
+      if (archive) {
+        outage = simulateOutage();
+        await load(url.href + '#pdf');
+        await checkFolderPicker({profile, call, checkPageState});
+        console.log(width + 'px on-disk folder selection during startup, review, clear and print passed');
+        await checkPageState(checkRecovery);
+        outage = undefined;
+        console.log(width + 'px settings retry, draft recovery, delayed provider list and failed second response passed');
+        await checkPageState(checkDraftConflicts);
+        console.log(width + 'px simultaneous edits, stale delete and damaged message storage passed');
+        await checkPageState(checkModelSaves);
+        console.log(width + 'px incomplete and stale model settings, draft and retry passed');
+        await load('about:blank');
+        await load(url.href + '#results');
+        assert.equal(await checkPageState(checkArchiveCopies, archive.names, archive.runs), 12);
+        console.log(width + 'px two groups, six records, twelve matching previews and separate PDF selections passed');
+        await checkPageState(checkReportUpdates);
+        console.log(width + 'px invalid report index, repeated names and delayed preview passed');
+        await load('about:blank');
+      }
       for (const reload of [false, true]) {
         await load(reload ? null : url.href);
         const {result} = await call('Runtime.evaluate', {
@@ -731,14 +787,14 @@ async function smoke(binary, url) {
       const beforeSwitch = workflowRequests.length;
       await load(url.href + '#longevity');
       const separate = await call('Runtime.evaluate', {
-        expression: `(${checkIndependentWorkflows})(${selectWindow}, ${process.argv.includes('--movie')})`,
+        expression: `(${checkIndependentWorkflows})(${selectWindow}, ${enabled('--movie')})`,
         returnByValue: true, awaitPromise: true,
       });
       assert.equal(separate.result.value, 'ok', separate.result.value);
       assert.deepEqual(workflowRequests.slice(beforeSwitch), ['longevity', 'disease', 'close disease', 'close longevity']);
       independent = false;
       console.log(width + 'px independent workflows, scrolling, drafts and close controls passed');
-      if (width === 1366 && process.argv.includes('--edits')) {
+      if (width === 1366 && enabled('--edits')) {
         await load('about:blank');
         await load(url.href);
         const {result} = await call('Runtime.evaluate', {
@@ -747,7 +803,7 @@ async function smoke(binary, url) {
         assert.equal(result.value, 'ok', result.value);
         console.log('Manual Edits segment selection, preview, highlights, undo and reset passed');
       }
-      if (process.argv.includes('--movie')) {
+      if (enabled('--movie')) {
         await load('about:blank');
         await load(url.href + '#machines');
         const {result} = await call('Runtime.evaluate', {
@@ -756,7 +812,7 @@ async function smoke(binary, url) {
         assert.equal(result.value, 'ok', result.value);
         console.log(width + 'px Atomic Viewer wheel zoom and restore from Machines passed');
       }
-      if (width === 1366 && process.argv.includes('--movie')) {
+      if (width === 1366 && enabled('--movie')) {
         await load('about:blank');
         await load(url.href);
         const {result} = await call('Runtime.evaluate', {
@@ -790,9 +846,9 @@ async function smoke(binary, url) {
         legacy = false;
         console.log('Original launcher icons, right-hand controls and existing form passed');
       }
-      if (process.argv.includes('--models')) {
+      if (enabled('--models')) {
         // Use only the launcher's public choices. Saved keys and changes stay simulated.
-        const response = await fetch(new URL('/api/settings', url), {redirect: 'error'});
+        const response = await fetch(new URL('/api/settings', url), {redirect: 'error', signal: AbortSignal.timeout(15000)});
         assert.ok(response.ok, 'Read the launcher model list');
         settings = testSettings();
         for (const {id, choices} of (await response.json()).providers) {
@@ -812,16 +868,7 @@ async function smoke(binary, url) {
       console.log(`${width} × ${height} navigation, report browsing and PDF controls passed`);
       await load('about:blank');
     }
-    send('Browser.close');
-    await Promise.race([closed, delay(1500)]);
-  } finally {
-    socket?.close();
-    if (browser.exitCode === null) browser.kill();
-    await closed;
-    assert.equal(dirname(realpathSync(profile)), root);
-    assert.equal(realpathSync(profile), profile);
-    await rm(profile, {recursive: true, force: true, maxRetries: 4, retryDelay: 200});
-  }
+  });
 }
 
 // Replace the library between idle slices and open the PDF before preparation finishes.
@@ -907,6 +954,14 @@ async function archivePerformance(size) {
   await time(() => activate('pdf'));
   const tabs = [], tabHandlers = [], search = [], same = [];
   for (let i = 0; i < 20; i++) tabs.push(await time(() => activate(i % 2 ? 'pdf' : 'results'), null, tabHandlers));
+  // The PDF checklist scrolls independently of the surrounding window.
+  // Dropping the covered window from layout can silently rewind this list.
+  pdf.scrollTop = 550;
+  await frame();
+  const checklistTop = pdf.scrollTop;
+  await time(() => activate('results'));
+  await time(() => activate('pdf'));
+  if (!checklistTop || Math.abs(pdf.scrollTop - checklistTop) > 1) throw Error('PDF list position lost between tabs');
   activate('results');
   for (let i = 0; i < 20; i++) {
     search.push(await time(() => filter('run-search', i % 2 ? '' : 'group7'),
@@ -1396,6 +1451,21 @@ async function checkLanguage(selectWindow, reload) {
     return 'French archive export';
   if (el('tab-pdf').ariaLabel !== catalog['Wet Lab Handoff / PDF reports']) return 'localized handoff tab';
   if (!await waitFor(() => !el('handoff-preview').disabled)) return 'load handoff controls on first use';
+  if (!await waitFor(() => el('project-total').textContent === '26 au total') ||
+      el('project-name').value !== 'IL6R-Binder-v2' || el('project-files').querySelector('span').textContent !== catalog.Unchecked)
+    return 'French project record counts, identifier or checklist';
+  el('handoff-project').open = true;
+  el('project-review').click();
+  const previewText = () => el('project-preview').textContent;
+  if (!await waitFor(() => el('project-review').textContent === catalog['Edit record']) ||
+      ![catalog['For manual review'], catalog['Expected files'], catalog.Unchecked, '26 au total', 'Computational team',
+        'Wet lab team', 'IL6R-Binder-v2'].every(text => previewText().includes(text))) return 'French project preview';
+  choose('en');
+  if (!previewText().includes('For manual review') || previewText().includes('26 au total')) return 'preview language change';
+  choose('fr-CA');
+  if (!await waitFor(() => previewText().includes(catalog['For manual review']))) return 'restore French preview';
+  el('project-review').click();
+  el('handoff-project').open = false;
   el('handoff-preview').click();
   if (!await waitFor(() => el('handoff-candidates').children.length === 3 && !el('handoff-passers').disabled))
     return 'handoff candidate review';
@@ -1451,6 +1521,73 @@ async function checkHandoffV2(selectWindow) {
   selectWindow(el('tab-pdf'));
   if (!await waitFor(() => el('pdf-runs').childElementCount === 3 && !el('handoff-preview').disabled))
     return 'missing saved runs';
+  const record = el('handoff-project'), folder = el('project-folder');
+  record.open = true;
+  const settings = JSON.stringify(window.gameRecords.pdfSettings());
+  if (el('project-date').value !== '2026-12-20' || el('project-total').textContent !== '26 total' ||
+      el('project-files').querySelectorAll('li').length !== 5 || record.querySelector('[data-found]') ||
+      !el('project-clear').hidden || record.scrollWidth > record.clientWidth + 1) return 'project record at first open';
+  const preview = el('project-preview'), toggle = el('project-review');
+  toggle.click();
+  if (preview.hidden || toggle.ariaExpanded !== 'true' || preview.querySelectorAll('.sheet-files dd').length !== 5 ||
+      ![...preview.querySelectorAll('.sheet-files dd')].every(item => item.textContent === 'Unchecked') ||
+      !['Computational team', 'Wet lab team', 'No folder checked', '26 total'].every(text => preview.textContent.includes(text)) ||
+      preview.scrollWidth > preview.clientWidth + 1 || preview.querySelector('input')) return 'default project record preview';
+  toggle.click();
+  if (!preview.hidden || preview.childElementCount || toggle.ariaExpanded !== 'false' ||
+      document.activeElement !== el('project-name')) return 'return to editing project record';
+  el('project-designs').value = '';
+  el('project-designs').dispatchEvent(new Event('input'));
+  toggle.click();
+  if (!preview.hidden || el('project-total').textContent !== '—') return 'missing declared count in project record';
+  el('project-designs').value = '5';
+  el('project-designs').dispatchEvent(new Event('input'));
+  el('project-lab').value = 'Lab <example>';
+  const checkFolder = paths => {
+    const entries = new DataTransfer();
+    for (const path of paths) {
+      const file = new File([], path.split('/').at(-1));
+      Object.defineProperty(file, 'webkitRelativePath', {value: 'private-folder/' + path});
+      entries.items.add(file);
+    }
+    folder.files = entries.files;
+    folder.dispatchEvent(new Event('change'));
+  };
+  checkFolder(['candidates_manifest.csv','other/sequences_aa.fasta','structures/a.cif','structures/b.CIF','other/structures/a.cif']);
+  if (el('project-total').textContent !== '7 total' || el('project-matches').textContent !== '2 of 5 matched' ||
+      record.querySelectorAll('[data-found=true]').length !== 2 || folder.files.length) return 'project name check or counts';
+  toggle.click();
+  if (preview.hidden || preview.querySelectorAll('[data-match=true]').length !== 2 ||
+      preview.querySelectorAll('[data-match=false]').length !== 3) return 'preview filename matches';
+  const previousPrint = window.print;
+  let receipt;
+  window.print = () => { receipt = el('record-print-document')?.cloneNode(true); };
+  try { el('project-print').click(); } finally { window.print = previousPrint; }
+  if (!receipt?.textContent.includes('Lab <example>') || !receipt.textContent.includes('2 of 5 matched') ||
+      receipt.textContent !== preview.textContent ||
+      receipt.querySelector('example') || receipt.textContent.includes('private-folder') || receipt.textContent.includes('Saved runs') ||
+      el('record-print-document') || document.documentElement.classList.contains('printing-records'))
+    return 'project print isolation or cleanup';
+  toggle.click();
+  if (el('project-lab').value !== 'Lab <example>' || el('project-total').textContent !== '7 total' ||
+      el('project-matches').textContent !== '2 of 5 matched') return 'editing preserves the review draft';
+  checkFolder(['other/candidates_manifest.csv','other/structures/a.cif','structures/a.cif.txt']);
+  if (el('project-matches').textContent !== '0 of 5 matched') return 'stale or nested project filenames';
+  el('project-clear').click();
+  if (record.querySelector('[data-found]') || !el('project-clear').hidden ||
+      JSON.stringify(window.gameRecords.pdfSettings()) !== settings) return 'project record leaked into PDF settings';
+  checkFolder(['candidates_manifest.csv', 'constructs_codon_opt.gb', 'sequences_aa.fasta',
+    'structures/a.cif', 'protocol_purification_assay.pdf']);
+  if (el('project-matches').textContent !== '5 of 5 matched') return 'complete filename check';
+  el('project-name').value = 'X'.repeat(100);
+  el('project-name').dispatchEvent(new Event('input'));
+  el('project-lab').value = '';
+  toggle.click();
+  if (preview.scrollWidth > preview.clientWidth + 1 || !preview.textContent.includes('Unassigned') ||
+      !preview.textContent.includes('No folder checked') || preview.querySelector('[data-match]'))
+    return 'new project retains previous filenames or overflows';
+  toggle.click();
+  record.open = false;
   el('pdf-all').click();
   el('handoff-preview').click();
   if (!await waitFor(() => rows() === 50 && !el('handoff-preview').disabled)) return 'bounded review page';
@@ -1669,6 +1806,10 @@ async function checkIndependentWorkflows(selectWindow, checkViewer) {
   field.form.style.removeProperty('min-height');
   if (!await wait(() => inner.clientHeight < 1200 && inner.scrollHeight === inner.clientHeight))
     return 'Disease setup failed to shrink';
+  // Check before any viewer resize. A maximize/restore cycle also refreshes
+  // the window stack and would otherwise conceal an initial layout error.
+  if (el('tab-disease').ariaExpanded === 'true' && !el('longevity').closest('.window-preview')?.hidden)
+    return 'covered workflow still being laid out before resize';
   if (checkViewer) {
     const spin = el('spin'), enabled = () => el('auto-spin').checked;
     if (!await wait(() => !spin.disabled)) return 'viewer not ready for workflow scrolling';
@@ -1700,6 +1841,16 @@ async function checkIndependentWorkflows(selectWindow, checkViewer) {
           !await still(250) || !enabled()) return 'covered viewer rotation';
       size.click();
       if (!await moving()) return 'restore did not resume rotation';
+      // The browser may deny native full screen without a user gesture. The
+      // viewport fallback must suspend the canvas and preserve spin as well.
+      const full = el('panel-fullscreen');
+      full.click();
+      if (!await wait(() => full.ariaPressed === 'true' &&
+          getComputedStyle(document.querySelector('.scene')).visibility === 'hidden') ||
+          !await still(350) || !enabled()) return 'viewer drawing behind full screen';
+      full.click();
+      if (!await wait(() => full.ariaPressed === 'false') || !await moving())
+        return 'full screen restore did not resume rotation';
     } finally {
       window.previewArt.drawAxes = draw;
       if (original !== enabled()) spin.click();
@@ -2808,21 +2959,83 @@ async function checkGenerationMovie(count, format) {
   if (el('specimen-title').textContent !== before || picker.disabled) return 'preserve viewer after export';
   // Inspect the actual MP4 sample size box and decode both ends in the browser.
   const bytes = await clips[0].arrayBuffer();
-  const stsz = new TextDecoder('latin1').decode(bytes.slice(0, 8192)).indexOf('stsz');
-  if (stsz < 0 || new DataView(bytes).getUint32(stsz + 12) !== count) return 'incorrect MP4 sample count';
-  for (let i = 0; video.readyState < 1 && i < 100; i++) await pause();
+  const header = new TextDecoder('latin1').decode(bytes.slice(0, 1024 + count * 8));
+  const stsz = header.indexOf('stsz');
+  const view = new DataView(bytes);
+  if (stsz < 4 || view.getUint32(stsz + 12) !== count) return 'incorrect MP4 sample count';
+  for (let i = 0; (video.currentSrc !== download.href || video.readyState < 1) && i < 100; i++) await pause();
+  if (video.currentSrc !== download.href) return 'preview used the previous MP4';
   if (!Number.isFinite(video.duration) || Math.abs(video.duration - count / 24) > 0.001) return 'MP4 duration';
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 32;
   const context = canvas.getContext('2d', {willReadFrequently: true});
+  function sample(source) {
+    // A paused video can have HAVE_ENOUGH_DATA before Chrome can paint it.
+    // H.264 here is opaque. Clear the previous read so a no-op drawImage
+    // cannot pass. Check the color of the first frame that actually painted.
+    context.clearRect(0, 0, 32, 32);
+    context.drawImage(source, 344, 344, 32, 32, 0, 0, 32, 32);
+    const pixels = context.getImageData(0, 0, 32, 32).data;
+    return pixels[3] === 255 ? pixels : null;
+  }
+  const correctColor = (pixels, last) => pixels.some((red, i) =>
+    i % 4 === 0 && (last ? red - pixels[i + 1] : pixels[i + 1] - red) > 45);
   for (const last of count === 1 ? [true] : [false, true]) {
     video.currentTime = (last ? count - 0.5 : 0.5) / 24;
-    for (let i = 0; (video.seeking || video.readyState < 2) && i < 100; i++) await pause();
-    if (video.seeking || video.readyState < 2) return 'video decode';
-    context.drawImage(video, 344, 344, 32, 32, 0, 0, 32, 32);
-    const pixels = context.getImageData(0, 0, 32, 32).data;
-    if (!pixels.some((red, i) => i % 4 === 0 && (last ? red - pixels[i + 1] : pixels[i + 1] - red) > 45))
+    let pixels;
+    for (let i = 0; i < 100; i++) {
+      if (!video.seeking && video.readyState >= 2 && (pixels = sample(video))) break;
+      await pause();
+    }
+    if (!pixels) return 'video decode';
+    if (!correctColor(pixels, last))
       return 'missing or incorrect model in ' + (last ? 'last' : 'first') + ' frame';
+  }
+
+  // Verify the encoded samples directly, independent of the <video> preview.
+  // The app writes a single AVC chunk with one sample per clock tick.
+  const cfg = header.indexOf('avcC'), chunk = header.indexOf('stco'), keys = header.indexOf('stss');
+  if (cfg < 4 || chunk < 4 || keys < 4 || view.getUint32(chunk + 8) !== 1 ||
+      view.getUint32(stsz + 8) !== 0 || view.getUint32(keys + 8) > count) return 'unexpected MP4 sample table';
+  const description = bytes.slice(cfg + 4, cfg - 4 + view.getUint32(cfg - 4));
+  const codec = 'avc1.' + Array.from(new Uint8Array(description, 1, 3),
+    value => value.toString(16).padStart(2, '0')).join('');
+  const randomAccess = new Set(Array.from({length: view.getUint32(keys + 8)},
+    (_, i) => view.getUint32(keys + 12 + 4 * i) - 1));
+  let offset = view.getUint32(chunk + 12), decoded = 0, issue;
+  const decoder = new VideoDecoder({
+    error(error) { issue ??= error.message; },
+    output(frame) {
+      try {
+        const pixels = sample(frame);
+        if (!pixels || !correctColor(pixels, decoded === count - 1) ||
+            frame.timestamp !== Math.round(decoded * 1e6 / 24)) issue ??= 'incorrect sample ' + (decoded + 1);
+        decoded++;
+      } finally {
+        frame.close();
+      }
+    },
+  });
+  try {
+    decoder.configure({codec, description});
+    for (let i = 0; i < count; i++) {
+      const size = view.getUint32(stsz + 16 + 4 * i);
+      if (!size || offset + size > bytes.byteLength) return 'incomplete video sample ' + (i + 1);
+      decoder.decode(new EncodedVideoChunk({
+        type: randomAccess.has(i) ? 'key' : 'delta', timestamp: Math.round(i * 1e6 / 24),
+        data: new Uint8Array(bytes, offset, size),
+      }));
+      offset += size;
+      if (decoder.decodeQueueSize >= 16) {
+        await new Promise(resolve => decoder.addEventListener('dequeue', resolve, {once: true}));
+      }
+      if (issue) return issue;
+    }
+    await decoder.flush();
+    if (issue) return issue;
+    if (decoded !== count || offset !== bytes.byteLength) return 'incomplete MP4 stream';
+  } finally {
+    if (decoder.state !== 'closed') decoder.close();
   }
   return 'ok';
 }
@@ -2886,6 +3099,18 @@ async function checkMovie(selectWindow) {
   el('reset').click();
   if (el('scene-page').ariaPressed !== 'false') return 'reset restores the docked viewer';
   if (!reticleToggle.checked || reticle.hidden) return 'normal Reset view restores the reticle';
+  if (matchMedia('(pointer: fine)').matches) {
+    // Switch a paused canvas back to Home and zoom before a resize or draw
+    // can refresh its limits. Only the tab change has had time to take effect.
+    selectWindow(el('tab-dynamics'));
+    await Promise.resolve();
+    selectWindow(el('tab-home'));
+    await Promise.resolve();
+    el('zoom-in').click();
+    if (el('scene-page').ariaPressed !== 'true' || document.fullscreenElement || el('auto-spin').checked)
+      return 'first Home zoom after switching a paused viewer';
+    el('reset').click();
+  }
   reticleToggle.click();
   fullscreen.click();
   for (let i = 0; fullscreen.title !== 'Exit full screen' && i < 30; i++) await pause();
@@ -3383,6 +3608,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     send.click();
     if (!await waitFor(() => aiStatus.textContent === 'Reply received.')) return 'send a saved message';
     find('#ai-delete-message').click();
+    if (!await waitFor(() => !choice.disabled)) return 'finish deleting saved message';
     if ([...choice.options].some(option => option.value === saved.value) || message.value !== prepared)
       return 'delete saved entry while keeping its draft';
     find('#ai-close').click();
@@ -4479,6 +4705,11 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   tables.items.add(new File(['A,B\n1,2,3'], 'irregular.csv'));
   tables.items.add(new File([JSON.stringify({columns: ['A'], rows: [['B']], moreRows: true})], 'limited.json'));
   tables.items.add(new File(['{'], 'bad.json'));
+  tables.items.add(new File(['first\rsecond\r\nthird\n'], 'line-breaks.txt'));
+  tables.items.add(new File(['Name,Note\na"b,test'], 'bad-quote.csv'));
+  tables.items.add(new File([JSON.stringify({columns: ['A'], rows: [['B']], note: 'Check this note'})], 'notes.json'));
+  tables.items.add(new File([], 'empty.txt'));
+  tables.items.add(new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'large.txt'));
   picker.files = tables.files;
   picker.dispatchEvent(new Event('change'));
   const waitReport = async check => {
@@ -4506,6 +4737,20 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!await waitReport(() => visible(grid)) || !find('#record-count').textContent.includes('Preview limited')) return 'limited table';
   find('#record-next').click();
   if (!await waitReport(() => record.textContent.includes('invalid JSON')) || !rowFilter.disabled) return 'report error';
+  find('#record-next').click();
+  if (!await waitReport(() => record.textContent.includes('third'))) return 'line endings';
+  input(rowFilter, 'second');
+  if (record.textContent !== 'second' || find('#record-count').textContent !== '1 of 3 lines') return 'mixed line filtering';
+  find('#record-next').click();
+  if (!await waitReport(() => record.textContent.includes('a"b')) || visible(grid)) return 'unquoted field with stray quote';
+  find('#record-next').click();
+  if (!await waitReport(() => visible(record) && record.textContent.includes('Check this note'))) return 'JSON metadata';
+  find('#record-switch').click();
+  if (!visible(grid) || cells()[0] !== 'B') return 'JSON table with metadata';
+  find('#record-next').click();
+  if (!await waitReport(() => record.textContent.includes('empty')) || !rowFilter.disabled) return 'empty local report';
+  find('#record-next').click();
+  if (!await waitReport(() => record.textContent.includes('2 MiB')) || !rowFilter.disabled) return 'oversize report';
   find('#record-close').click();
   selectWindow(home);
   if (width < 600) {

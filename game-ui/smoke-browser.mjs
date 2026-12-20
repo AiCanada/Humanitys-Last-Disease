@@ -1,0 +1,86 @@
+// Use Chromium's inherited pipes. No listener, user profile or discovery file.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {EventEmitter, once} from 'node:events';
+import {mkdtempSync, realpathSync} from 'node:fs';
+import {rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {dirname, join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+
+export async function withBrowser(binary, test) {
+  const root = realpathSync(tmpdir());
+  const profile = mkdtempSync(join(root, 'human-ui-smoke-'));
+  let browser, closed;
+  try {
+    browser = spawn(binary, [
+      '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`,
+      '--disable-background-networking', '--disable-component-update', '--disable-sync',
+      '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--no-proxy-server',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
+    ], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true});
+    closed = new Promise(done => browser.once('close', done));
+    const stopped = new AbortController();
+    const fail = error => stopped.abort(error);
+    browser.once('error', fail);
+    browser.once('exit', code => fail(new Error(`Test browser exited with code ${code}`)));
+    const events = new EventEmitter();
+    let sessionId, id = 0;
+
+    // A pipe read may contain part of a UTF-8 character, part of a message,
+    // or multiple replies. Decode before splitting on the protocol delimiter.
+    const [, , , input, output] = browser.stdio;
+    input.on('error', fail);
+    output.on('error', fail);
+    let pending = '';
+    output.setEncoding('utf8').on('data', chunk => {
+      if (stopped.signal.aborted) return;
+      try {
+        const messages = (pending + chunk).split('\0');
+        pending = messages.pop();
+        for (const raw of messages) {
+          const message = JSON.parse(raw);
+          events.emit(String(message.id ?? message.method), message);
+        }
+      } catch (error) {
+        fail(error);
+      }
+    });
+    function send(method, params = {}) {
+      stopped.signal.throwIfAborted();
+      const session = method.startsWith('Browser.') ? undefined : sessionId;
+      input.write(JSON.stringify({id: ++id, method, params, sessionId: session}) + '\0');
+      return id;
+    }
+    async function waitFor(event, timeout = 20000) {
+      const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(timeout)]);
+      try {
+        const [reply] = await once(events, String(event), {signal});
+        return reply;
+      } catch (error) {
+        stopped.signal.throwIfAborted();
+        throw new Error(`Timed out waiting for browser event ${event}`, {cause: error});
+      }
+    }
+    async function call(method, params, timeout) {
+      const reply = await waitFor(send(method, params), timeout);
+      const error = reply.error?.message || reply.result?.exceptionDetails?.exception?.description;
+      assert.ok(!reply.error && !reply.result?.exceptionDetails, `Failed browser command ${method}${error ? `\n${error}` : ''}`);
+      return reply.result;
+    }
+    const {targetInfos} = await call('Target.getTargets');
+    const page = targetInfos.find(target => target.type === 'page') ||
+      await call('Target.createTarget', {url: 'about:blank'});
+    ({sessionId} = await call('Target.attachToTarget', {targetId: page.targetId, flatten: true}));
+    await test({send, call, events, waitFor, profile});
+    stopped.signal.throwIfAborted();
+    send('Browser.close');
+    await Promise.race([closed, delay(1500, null, {ref: false})]);
+  } finally {
+    if (browser?.pid && browser.exitCode === null) browser.kill();
+    await closed;
+    assert.equal(dirname(realpathSync(profile)), root);
+    assert.equal(realpathSync(profile), profile);
+    await rm(profile, {recursive: true, force: true, maxRetries: 4, retryDelay: 200});
+  }
+}

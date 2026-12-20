@@ -62,6 +62,7 @@ _DESCRIPTIONS = {
     "research_trace": ("Research trace", "Trace de recherche"),
     "generated_design": ("Design coordinates", "Coordonnées de la conception"),
     "designed_sequence": ("Designed sequence", "Séquence conçue"),
+    "proposed_production_sequences": ("Proposed production sequences", "Séquences de production proposées"),
     "cif_derived_molecular_graph": ("Molecular graph from CIF", "Graphe moléculaire du CIF"),
     "isomeric_smiles": ("Isomeric SMILES", "SMILES isomérique"),
     "matched_saved_molecular_graph": ("Saved molecular graph", "Graphe moléculaire enregistré"),

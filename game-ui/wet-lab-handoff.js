@@ -37,6 +37,20 @@ function suggestHandoffInstructions(rows, runFiles, availableFields, mode, trans
   return {mode: response, task: sentences.join(" "), notes: reply ? notes : "", reasons};
 }
 
+// Compare names under one selected root. No File objects or local paths leave
+// the picker, and another project's nested folder cannot satisfy this list.
+function handoffFileNames(files) {
+  const names = new Set();
+  for (const file of files) {
+    const parts = (file.webkitRelativePath || "").split("/");
+    if (parts.length === 2) names.add(parts[1]);
+    if (parts.length === 3 && parts[1] === "structures" && /.+\.cif$/i.test(parts[2])) {
+      names.add("structures/*.cif");
+    }
+  }
+  return names;
+}
+
 window.createWetLabHandoff = () => {
   const el = id => document.getElementById(id);
   const review = el("handoff-preview"), passers = el("handoff-passers"), clear = el("handoff-clear");
@@ -79,6 +93,138 @@ window.createWetLabHandoff = () => {
     if (raw) item.translate = false;
     return item;
   }
+  // The project record is a standalone document. Never include its names,
+  // counts or receipt in a saved-run request or a shortlist.
+  function projectRecord() {
+    const record = el("handoff-project");
+    const folder = el("project-folder"), clearCheck = el("project-clear");
+    const rows = [...el("project-files").children];
+    const counts = [...record.querySelectorAll(".project-counts input")];
+    const total = el("project-total"), matches = el("project-matches");
+    const testNote = el("project-test-note");
+    const error = el("project-error"), print = el("project-print");
+    const editor = record.querySelector(".project-columns"), preview = el("project-preview");
+    const toggle = el("project-review"), project = el("project-name");
+    function updateTotal() {
+      const valid = counts.every(field => field.validity.valid);
+      total.textContent = valid ? counts.reduce((sum, field) => sum + field.valueAsNumber, 0) + " total" : "—";
+    }
+    function showNames(names) {
+      let found = 0;
+      for (const row of rows) {
+        const matched = names?.has(row.querySelector("code").textContent);
+        if (matched) found++;
+        if (names) row.dataset.found = String(matched);
+        else delete row.dataset.found;
+        row.querySelector("span").textContent = !names ? "Unchecked" : matched ? "Name matched" : "Not found";
+      }
+      clearCheck.hidden = !names;
+      testNote.hidden = !names?.has("BROWSER-TEST-ONLY.txt");
+      matches.textContent = names ? found + " of " + rows.length + " matched" : "No folder checked";
+      refreshPreview();
+    }
+    function checkFolder() {
+      if (!folder.files.length) return;
+      showNames(handoffFileNames(folder.files));
+      folder.value = "";
+    }
+    folder.onchange = checkFolder;
+    if (!("webkitdirectory" in folder)) {
+      folder.closest("label").hidden = true;
+      el("project-scope").textContent = "Folder checks are unavailable in this browser.";
+    }
+    clearCheck.onclick = () => {
+      showNames();
+      folder.focus({preventScroll: true});
+    };
+    project.oninput = () => { if (!clearCheck.hidden) showNames(); };
+    for (const field of counts) field.oninput = updateTotal;
+    updateTotal();
+    // The picker is available while the optional script is still loading.
+    // A selection made before initialization will not fire change a second time.
+    checkFolder();
+    function validRecord() {
+      return [...editor.querySelectorAll("input")].every(input => input.reportValidity());
+    }
+
+    // Resolve the captions now, even if the language observer hasn't run yet.
+    // User-entered text and identifiers are always literal, including in print.
+    function buildSheet() {
+      const {translate, original} = window.gameLocale;
+      const caption = item => translate(original(item));
+      const sheet = node("article", "", true);
+      sheet.className = "project-sheet";
+      const line = (name, left, right) => {
+        const group = node("div");
+        group.className = name;
+        group.append(left, right);
+        sheet.append(group);
+      };
+      const fields = (name, inputs) => {
+        const list = node("dl");
+        list.className = name;
+        for (const input of inputs) {
+          const pair = node("div");
+          const value = input.type === "number" ? input.valueAsNumber : input.value.trim() || translate("Unassigned");
+          pair.append(node("dt", caption(input.labels[0].querySelector("span"))), node("dd", value));
+          list.append(pair);
+        }
+        sheet.append(list);
+      };
+      line("sheet-heading", node("strong", caption(el("project-title"))), node("time", el("project-date").value));
+      const purpose = testNote.hidden ? "For manual review" : "Browser test only";
+      line("sheet-name", node("h1", project.value.trim()), node("span", translate(purpose)));
+      fields("sheet-leads", [el("project-computational"), el("project-lab")]);
+      line("sheet-section", node("h2", caption(el("project-counts-title"))), node("strong", caption(total)));
+      fields("sheet-counts", counts);
+      line("sheet-section", node("h2", caption(el("project-files-title"))), node("strong", caption(matches)));
+      const files = node("dl");
+      files.className = "sheet-files";
+      for (const row of rows) {
+        const entry = node("div");
+        entry.append(node("dt", row.querySelector("code").textContent), node("dd", caption(row.querySelector("span"))));
+        if (row.dataset.found) entry.dataset.match = row.dataset.found;
+        files.append(entry);
+      }
+      const scope = testNote.hidden ? "This checklist covers filenames only. No files are attached." :
+        "Browser test files only. These names do not confirm any project materials.";
+      sheet.append(files, node("p", translate(scope)));
+      const notes = node("div", translate("Review notes"));
+      notes.className = "sheet-notes";
+      sheet.append(notes);
+      line("sheet-review", node("span", translate("Reviewed by")), node("span", translate("Review date")));
+      return sheet;
+    }
+    toggle.disabled = print.disabled = false;
+    toggle.onclick = () => {
+      error.hidden = true;
+      const reviewing = preview.hidden;
+      if (reviewing && !validRecord()) return;
+      preview.replaceChildren(...(reviewing ? [buildSheet()] : []));
+      editor.hidden = reviewing;
+      preview.hidden = !reviewing;
+      toggle.setAttribute("aria-expanded", String(reviewing));
+      toggle.textContent = reviewing ? "Edit record" : "Review record";
+      (reviewing ? preview : project).focus({preventScroll: true});
+      record.scrollIntoView({block: "start"});
+    };
+    function refreshPreview() {
+      if (!preview.hidden) preview.replaceChildren(buildSheet());
+    }
+    window.addEventListener("game-language-change", refreshPreview);
+    print.onclick = () => {
+      error.hidden = true;
+      if (preview.hidden && !validRecord()) return;
+      try {
+        const sheet = buildSheet();
+        error.textContent = window.gameRecords.printSheet(sheet);
+      } catch {
+        error.textContent = "Could not print the project record. Try again.";
+      }
+      error.hidden = !error.textContent;
+    };
+  }
+  projectRecord();
   function badge(value, caption = labels[value]) {
     const item = node("span", caption || value || "Not recorded");
     item.className = "handoff-state";

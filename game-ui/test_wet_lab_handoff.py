@@ -13,6 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 from zipfile import ZipFile
 
+from Bio import SeqIO
+from Bio.SeqUtils.ProtParam import ProteinAnalysis
 from openpyxl import load_workbook
 from pypdf import PdfReader
 
@@ -161,7 +163,7 @@ def source_run(root: Path, name: str, *, stale: bool = False, legacy: bool = Fal
     return live
 
 
-def archive_run(repository: Path, live: Path, target: str) -> Path:
+def archive_run(repository: Path, live: Path, target: str, *, binder_kind: str = "protein") -> Path:
     return save_generation(
         repository / "disease_runs",
         live,
@@ -171,7 +173,7 @@ def archive_run(repository: Path, live: Path, target: str) -> Path:
         group="gene",
         entry_id="TEST",
         chain="A",
-        binder_kind="protein",
+        binder_kind=binder_kind,
     )
 
 
@@ -334,6 +336,42 @@ class HandoffTest(unittest.TestCase):
             constructs = workbook["Constructs"]
             headings = {cell.value: cell.column for cell in constructs[1]}
             self.assertEqual(constructs.cell(2, headings["Exact sequence"]).value, "AC")
+            native, tag = "AC", "MGSSHHHHHHSSGENLYFQG"
+            sequence = tag + native
+            analysis = ProteinAnalysis(sequence)
+            components = list(csv.DictReader(io.StringIO(archive.read("molecular_components.csv").decode())))
+            designed = next(row for row in components if row["chain"] == "B")
+            self.assertEqual(designed["candidate_id"], legacy["candidate_id"])
+            self.assertEqual(designed["aa_seq_native"], native)
+            self.assertEqual(designed["aa_seq_tagged"], sequence)
+            self.assertEqual(designed["synthesis_method"], "Recombinant (E. coli pET)")
+            self.assertEqual(designed["synthesis_method_basis"], "proposed_from_saved_binder_kind")
+            self.assertEqual(int(designed["length_aa"]), len(sequence))
+            self.assertEqual(float(designed["mw_da_tagged"]), round(analysis.molecular_weight(), 1))
+            self.assertEqual(float(designed["pi_theoretical"]), round(analysis.isoelectric_point(), 2))
+            reduced, oxidized = analysis.molar_extinction_coefficient()
+            self.assertEqual(int(designed["ext_coeff_reduced_m1cm1"]), reduced)
+            self.assertEqual(int(designed["ext_coeff_oxidized_m1cm1"]), oxidized)
+            self.assertEqual(int(designed["ext_coeff_m1cm1"]), reduced)
+            self.assertEqual(designed["ext_coeff_basis"], "reduced")
+            self.assertEqual(int(designed["cys_count"]), 1)
+            self.assertIn("odd", designed["auto_qc_flags"].casefold())
+            (record,) = SeqIO.parse(io.StringIO(archive.read("sequences_tagged.fasta").decode()), "fasta")
+            self.assertEqual(
+                record.id,
+                f"{legacy['candidate_id']}|chain=B|component={designed['component_id']}"
+                f"|MW={designed['mw_da_tagged']}Da|pI={designed['pi_theoretical']}",
+            )
+            self.assertEqual(str(record.seq), sequence)
+            self.assertEqual(designed["tagged_sequence_file"], "sequences_tagged.fasta")
+            (record,) = SeqIO.parse(io.StringIO(archive.read(designed["sequence_file"]).decode()), "fasta")
+            self.assertEqual(str(record.seq), native)
+            self.assertEqual(constructs.cell(2, headings["Proposed production sequence"]).value, sequence)
+            readme = archive.read("README.md").decode()
+            self.assertIn(tag, readme)
+            self.assertIn("Theoretical protein construct properties", readme)
+            self.assertIn("cystine pairing", readme)
+            self.assertIn("TEV cleavage leaves the final glycine", readme)
             lab = constructs.cell(2, headings["Expression host"])
             self.assertIsNone(lab.value)
             self.assertFalse(lab.protection.locked)
@@ -351,6 +389,82 @@ class HandoffTest(unittest.TestCase):
         (first / "experimental_validation.json").write_text('{"status":"changed"}', encoding="utf-8")
         with self.assertRaises(handoff.ArchiveChangedError):
             handoff.review_runs(folders(self.root), revision=review.revision)
+
+    def test_proposed_constructs_respect_peptide_chemistry_and_recorded_modality(self) -> None:
+        peptide = "A" * 40 + "CC"
+        definitions = [
+            (
+                "peptide",
+                "peptide",
+                [
+                    ("B", "polypeptide(L)", ["ALA"] * 40 + ["CYS", "CYS"], peptide),
+                    ("C", "polypeptide(L)", ["ALA", "MSE"], "A(MSE)"),
+                ],
+            ),
+            ("dna", "nucleic", [("B", "polydeoxyribonucleotide", ["DA", "DT"], "(DA)(DT)")]),
+            ("unknown", "", [PROTEIN[1]]),
+        ]
+        for name, binder_kind, chains in definitions:
+            live = source_run(self.root, name)
+            (live / "inference_samples/binder_0_generated.cif").write_text(cif([PROTEIN[0], *chains]))
+            archive_run(self.root, live, name, binder_kind=binder_kind)
+        review = handoff.review_runs(folders(self.root))
+        shortlist = handoff.preview(review)["candidates"]
+        self.assertEqual(len(shortlist), len(definitions))
+        self.assertTrue(all(row["selectable"] for row in shortlist))
+        output = self.root / "Constructs.zip"
+        handoff.create_package(
+            review,
+            [row["candidate_id"] for row in shortlist],
+            output,
+            title="Fixture constructs",
+            review_layout=False,
+            benchmarks=False,
+            language="en",
+        )
+        ids = {row["target"]: row["candidate_id"] for row in shortlist}
+        with ZipFile(output) as archive:
+            components = {
+                (row["candidate_id"], row["chain"]): row
+                for row in csv.DictReader(io.StringIO(archive.read("molecular_components.csv").decode()))
+            }
+            designed = components[ids["peptide"], "B"]
+            self.assertEqual(designed["aa_seq_native"], peptide)
+            self.assertEqual(designed["aa_seq_tagged"], peptide)
+            self.assertEqual(designed["synthesis_method"], "SPPS")
+            self.assertEqual(designed["synthesis_method_basis"], "proposed_from_saved_binder_kind")
+            self.assertEqual(int(designed["length_aa"]), len(peptide))
+            self.assertEqual(int(designed["ext_coeff_m1cm1"]), 125)
+            self.assertEqual(int(designed["ext_coeff_reduced_m1cm1"]), 0)
+            self.assertEqual(int(designed["ext_coeff_oxidized_m1cm1"]), 125)
+            self.assertEqual(designed["ext_coeff_basis"], "cystine_pairing_assumed")
+            self.assertIn("SPPS", designed["auto_qc_flags"])
+            self.assertIn("W/Y", designed["auto_qc_flags"])
+            (record,) = SeqIO.parse(io.StringIO(archive.read("sequences_tagged.fasta").decode()), "fasta")
+            self.assertEqual(
+                record.id,
+                f"{ids['peptide']}|chain=B|component={designed['component_id']}"
+                f"|MW={designed['mw_da_tagged']}Da|pI={designed['pi_theoretical']}",
+            )
+            self.assertEqual(str(record.seq), peptide)
+
+            modified = components[ids["peptide"], "C"]
+            self.assertEqual(modified["sequence_status"], "cif_only_modified_chemistry")
+            self.assertEqual(modified["monomers"], "ALA MSE")
+            self.assertIn("review CIF chemistry", modified["auto_qc_flags"])
+            unknown = components[ids["unknown"], "B"]
+            self.assertEqual(unknown["aa_seq_native"], "AC")
+            self.assertEqual(unknown["synthesis_method"], "")
+            self.assertEqual(unknown["synthesis_method_basis"], "saved_binder_kind_unavailable")
+            nucleic = components[ids["dna"], "B"]
+            self.assertEqual(nucleic["sequence"], "AT")
+            target_rows = [row for row in components.values() if row["role"] == "target"]
+            for row in [modified, unknown, nucleic, *target_rows]:
+                self.assertEqual(row["aa_seq_tagged"], "")
+                self.assertEqual(row["mw_da_tagged"], "")
+                self.assertEqual(row["pi_theoretical"], "")
+                self.assertEqual(row["ext_coeff_m1cm1"], "")
+                self.assertEqual(row["tagged_sequence_file"], "")
 
     def test_multichain_modified_and_nucleic_component_identity(self) -> None:
         chains = [PROTEIN[0], PROTEIN[1], ("C", "polypeptide(L)", ["ALA", "MSE"], "A(MSE)")]

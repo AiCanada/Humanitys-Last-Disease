@@ -17,6 +17,7 @@ from openpyxl.worksheet.hyperlink import Hyperlink
 from openpyxl.worksheet.worksheet import Worksheet
 
 from rfproteina.disease.generation_report_locale import french, tr
+from rfproteina.disease.handoff_protein import DEFAULT_TAG
 
 if __package__:
     from .handoff_request import EDITABLE_COLUMNS, RESPONSE_FIELDS, Brief, InvalidBriefError, workbook_label
@@ -266,6 +267,29 @@ def build_workbook(
             ),
         },
         {
+            "item": tr("Proposed protein production", "Production de protéines proposée"),
+            "detail": tr(
+                "In Constructs, see the proposed synthesis method and its basis. SPPS sequences are untagged. "
+                f"The proposed recombinant sequence adds {DEFAULT_TAG} (His6-TEV) at the N-terminus. "
+                "Confirm the route and construct before ordering.",
+                "Dans Constructs, consultez la méthode de synthèse proposée et sa justification. Les séquences SPPS "
+                f"sont sans étiquette. La séquence recombinante proposée ajoute {DEFAULT_TAG} (His6-TEV) "
+                "à l'extrémité N-terminale. Confirmez la voie de synthèse et la construction avant de commander.",
+            ),
+        },
+        {
+            "item": tr("Theoretical protein QC", "Contrôle qualité théorique des protéines"),
+            "detail": tr(
+                "Construct MW, pI and A280 extinction are theoretical estimates. The selected extinction assumes "
+                "cystine pairing when there are at least two cysteines. Both reduced and oxidized values are supplied. "
+                "Review the automated QC flags. Blank estimates indicate unavailable or inapplicable values.",
+                "La masse moléculaire, le pI et le coefficient d'extinction à 280 nm sont des estimations théoriques. "
+                "Le coefficient retenu suppose la formation de cystine à partir de deux cystéines ou plus. "
+                "Les valeurs réduite et oxydée sont fournies. Examinez les alertes automatiques. Les cellules vides "
+                "indiquent des valeurs indisponibles ou sans objet.",
+            ),
+        },
+        {
             "item": tr("Computational evidence", "Données de calcul"),
             "detail": tr(
                 "evidence/generation_metrics.csv, evidence/evaluation_metrics.csv and evidence/methods/ "
@@ -425,6 +449,20 @@ def build_workbook(
             ("sequence_file", "FASTA file", 50),
             ("chemistry_file", "Molecular graph file", 50),
             *production,
+            ("aa_seq_native", "Native amino acid sequence", 60),
+            ("synthesis_method", "Proposed synthesis method", 30),
+            ("synthesis_method_basis", "Synthesis method basis", 42),
+            ("aa_seq_tagged", "Proposed production sequence", 60),
+            ("length_aa", "Construct length (aa)", 20),
+            ("mw_da_tagged", "Construct MW (Da)", 22),
+            ("pi_theoretical", "Theoretical pI", 17),
+            ("ext_coeff_m1cm1", "Extinction at 280 nm (M^-1 cm^-1)", 28),
+            ("ext_coeff_reduced_m1cm1", "Reduced extinction (M^-1 cm^-1)", 28),
+            ("ext_coeff_oxidized_m1cm1", "Oxidized extinction (M^-1 cm^-1)", 28),
+            ("ext_coeff_basis", "Extinction basis", 28),
+            ("cys_count", "Cysteine count", 17),
+            ("auto_qc_flags", "Automated QC flags", 62),
+            ("tagged_sequence_file", "Proposed construct FASTA", 36),
         ],
         [row for row in components if row["role"] == "designed"],
         editable={key for key, _, _ in production},

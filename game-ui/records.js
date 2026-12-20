@@ -128,6 +128,7 @@
         i = boundary.test(text) ? boundary.lastIndex - 1 : text.length;
         const value = text.slice(start, i);
         if (plain) row = value.split(separator, columnLimit + 1);
+        else if (value.includes('"')) return null;
         else row.push(value);
       }
       if (row.length > columnLimit) return null;
@@ -154,7 +155,10 @@
     const simple = value => value === null || typeof value !== "object";
     if (!Array.isArray(columns) || !columns.length || columns.length > columnLimit || !columns.every(simple) ||
         !Array.isArray(rows) || !rows.every(row => Array.isArray(row) && row.length === columns.length && row.every(simple))) return null;
-    return data;
+    // A JSON object can be a report containing a table, with additional
+    // notes or context. Show the complete document first in that case.
+    const hasMetadata = Object.keys(data).some(key => !["columns", "rows", "moreRows"].includes(key));
+    return {columns, rows, moreRows: data.moreRows === true, hasMetadata};
   }
 
   function tableRow(values, tag) {
@@ -177,7 +181,11 @@
     body.hidden = Boolean(useTable);
     el("record-pages").hidden = true;
     if (!useTable) {
-      const lines = query ? (record.lines ??= text.split("\n")) : [text];
+      if (query && !record.lines) {
+        record.lines = text.split(/\r\n?|\n/);
+        if (record.lines.at(-1) === "") record.lines.pop();
+      }
+      const lines = query ? record.lines : [text];
       if (query) record.searchableLines ??= lines.map(fold);
       const shown = query ? lines.filter((_, i) => record.searchableLines[i].includes(query)) : lines;
       body.toggleAttribute("data-ui-notice", notice || !shown.length);
@@ -210,7 +218,8 @@
     record = { text, table, notice };
     filter.disabled = false;
     offset = 0;
-    grid.hidden = changeView.hidden = !table;
+    changeView.hidden = !table;
+    grid.hidden = !table || table.hasMetadata;
     el("record-head").replaceChildren();
     el("record-rows").replaceChildren();
     if (table) el("record-head").append(tableRow(table.columns, "th"));
@@ -360,12 +369,28 @@
     syncPrint();
   }
 
+  // Put only the temporary report on paper, even when a workflow is open.
+  function printSheet(sheet) {
+    if (document.querySelector("dialog[open]")) return "Close the dialog and try printing again.";
+    sheet.id = "record-print-document";
+    document.body.append(sheet);
+    try {
+      // A stale stylesheet could let the entire workspace enter print preview.
+      if (getComputedStyle(sheet).display !== "none") return "Print styles unavailable. Reload the page and try again.";
+      document.documentElement.classList.add("printing-records");
+      window.print();
+      return "";
+    } finally {
+      document.documentElement.classList.remove("printing-records");
+      sheet.remove();
+    }
+  }
+
   async function printSelected() {
     if (printing || !printFiles.size) return;
     const request = printing = new AbortController();
     syncPrint();
     const sheet = node("article");
-    sheet.id = "record-print-document";
     // Printing can begin before a mutation observer runs. Capture the language
     // once for all headings, even when a preview is still being fetched.
     const captions = ["Saved report previews", previewLimits, "Screening", "Refolding & Confidence", "This report is empty."];
@@ -379,25 +404,10 @@
         const title = file.category === "screening" ? screening : refolding;
         sheet.append(node("h2", title + " · " + file.name), node("pre", text || empty));
       }
-      if (document.querySelector("dialog[open]")) {
-        message = "Close the dialog and try printing again.";
-        return;
-      }
-      document.body.append(sheet);
-      // A stale stylesheet could let the entire workspace enter print preview.
-      if (getComputedStyle(sheet).display !== "none") {
-        message = "Print styles unavailable. Reload the page and try again.";
-        return;
-      }
-      document.documentElement.classList.add("printing-records");
-      window.print();
+      message = printSheet(sheet);
     } catch {
       message = "Could not print all selected previews. Try again.";
     } finally {
-      if (sheet.isConnected) {
-        document.documentElement.classList.remove("printing-records");
-        sheet.remove();
-      }
       if (printing === request) {
         printing = undefined;
         syncPrint(message);
@@ -549,6 +559,22 @@
     if (section.select.value !== activeId) section.select.value = activeId;
   }
 
+  async function reportIndex(url, signal) {
+    const reply = await fetch(url, {signal});
+    if (!reply.ok) throw Error();
+    const {reports} = await reply.json();
+    if (!Array.isArray(reports)) throw Error();
+    // Repeated filenames are valid. Two captions pointing to one document
+    // identifier would make the second preview indistinguishable from the first.
+    const seen = new Set();
+    return reports.map(({id, name, category}) => {
+      if (typeof id !== "string" || !id.trim() || seen.has(id) || typeof name !== "string" ||
+          !name.trim() || typeof category !== "string" || !category.trim()) throw Error();
+      seen.add(id);
+      return {name, category, link: url + "/" + id};
+    });
+  }
+
   async function show(tab, reportType) {
     if (printing && currentTab !== tab) {
       printing.abort();
@@ -575,10 +601,7 @@
       note.textContent = "Checking saved records…";
       indexController = new AbortController();
     }
-    const request = index ??= fetch(url, { signal: indexController.signal }).then(reply => {
-      if (!reply.ok) throw Error();
-      return reply.json();
-    }).then(data => data.reports.map(({id, name, category}) => ({name, category, link: url + "/" + id})));
+    const request = index ??= reportIndex(url, indexController.signal);
     try {
       const reports = await request;
       // Several keystrokes can be waiting for the same index. Render only the latest.
@@ -774,9 +797,17 @@
         method: "POST", headers: { "Content-Type": "application/json", "X-Game-UI": "1" },
         body: JSON.stringify(body),
       });
-      if (!response.ok) throw Error((await response.json()).error);
+      if (!response.ok) {
+        const problem = await response.json().catch(() => null);
+        throw Error(problem?.error || "The report could not be created.");
+      }
       const pdf = await response.blob();
-      if (pdf.type !== "application/pdf") throw Error("No PDF received.");
+      if (pdf.type.split(";")[0].trim() !== "application/pdf" || !pdf.size) throw Error("No PDF received.");
+      // An interrupted stream can still have the correct MIME type. Inspect
+      // only its edges so large reports do not need another in-memory copy.
+      const [start, end] = await Promise.all([pdf.slice(0, 5).text(), pdf.slice(-1024).text()]);
+      if (start !== "%PDF-" || !end.trimEnd().endsWith("%%EOF"))
+        throw Error("The PDF is incomplete. Try creating it again.");
       if (!sameSelection(body.runs)) throw Error("Selected runs changed. Review the selection and create a new report.");
       download.href = pdfURL = URL.createObjectURL(pdf);
       download.hreflang = body.language;
@@ -893,5 +924,5 @@
     syncPDFControls({refilter, regroup: true});
     if (!pending && !sameSelection(previous)) invalidatePDF();
   }
-  window.gameRecords = { setLibrary, setMatches, selectRun, show, showRows, selectedId: () => activeId, pdfSettings };
+  window.gameRecords = { setLibrary, setMatches, selectRun, show, showRows, selectedId: () => activeId, pdfSettings, printSheet };
 })();

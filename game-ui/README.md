@@ -213,6 +213,8 @@ During initial setup, **Switch to Disease** moves the current Longevity draft to
 
 ### Power-Ups / Models in tab 10
 
+If the launcher cannot load the model list, choose **Retry loading settings** or reopen this tab. Both menus keep your draft if a save returns incomplete settings or different defaults. Check the selections before trying again.
+
 Open **Power-Ups / Models → Binder and model** before starting a workflow, or choose **Edit in Power-Ups / Models** from Disease or Longevity setup. Old [Model bookmarks](http://127.0.0.1:4174/#model) open this section. The tab keeps the binder kind and modified checkpoint with the current draft. Choose **Manual Edits / Hotspots · 06** to set hotspots. Use the workflow link to return and check the summary. Closing the workflow clears the draft.
 
 At final review, choose **Review in Power-Ups / Models**. The setup fields are locked and the workflow shows which checkpoint is available. Each run uses one model. If a modified checkpoint is available, you can choose between it and the original release.
@@ -275,13 +277,19 @@ The third prepared message, **Rank all found structures by evidence quality**, r
 
 The message can contain up to 12 KB of UTF-8 text within the request size limit. Closing the panel keeps your draft and last reply in the current tab. Reloading clears both.
 
+During a new request, expand **Previous reply** to read the last successful answer. If the request fails, the editor keeps your text. When another tab changes or deletes the saved message you are editing, the draft stays in the editor. Give it a different name to save a copy, or select the updated message to load that version.
+
 Drag the diagonal arrow at the top of the panel to resize, or focus it and press the arrow keys. The double chevron in the header maximizes or restores the panel. Escape closes it.
 
 ### Reading reports
 
+Use **Refresh archive** in Results, Structures or the saved reports section of tab 09. If refreshing fails, the last usable archive and selection remain visible. An invalid list of documents in an individual record has no working links until it reloads successfully.
+
 In **Generation Results** (tab 08), choose a **Saved run** and use **Report type** to select **Screening**, **Refolding or confidence**, **HUMAN Protocol** or another category. Choose **All saved reports** to browse across categories. The Home shortcuts and existing bookmarks ending in `#screening`, `#refolding` and `#human` open the corresponding category.
 
 A PDF downloads directly. Text reports open in the viewer. Use **Open local reports** to read multiple files at once. The arrows and file selector switch between reports in the same list.
+
+The viewer opens JSON with additional notes in text mode so you can read the whole document. Choose **View table** for any embedded table. The text filter accepts Windows, Unix and older Mac line endings. When you create a PDF, the browser checks its type and opening and closing markers before offering the link. These checks catch empty and interrupted responses. They do not validate the document contents.
 
 The viewer shows regular CSV and TSV files as tables with 50 rows per page. The filter searches the entire available table, including rows on other pages. Switch to **View text** to read the original lines. Irregular tables and tables over 1,024 columns open as text. Archived CSV previews contain at most 50 rows. A notice identifies a limited preview when more rows exist on disk.
 
@@ -304,6 +312,27 @@ In **Generation Results**, check the screening and refolding files you want to p
 In **Wet Lab Handoff / PDF reports**, **Select matching** and **Deselect matching** apply to the filtered list. Selections outside the filter are counted and retained. **Select all** and **Clear all** apply to the whole archive. Choose **Create PDF report**, then **Download PDF**. The server renders in memory and leaves the run directory unchanged. Check the PDF before sharing, as the original renderer can include sequences and detailed results.
 
 ### Wet Lab Handoff
+
+At the top of tab 09, expand **Wet Lab Handoff · Project record** to edit the
+project name, date, team leads and declared counts. The total updates as you type.
+**Check folder** works in both the editor and the open review. It compares the
+four filenames at the top level of the selected folder and looks for a `.cif`
+filename directly inside `structures/`. The browser does not read file contents
+or upload them. A check mark confirms the filename only. **Unchecked** means no
+folder has been checked in this record. **Not found** means a checked folder
+lacked that name. Checking another folder replaces all five results.
+Choose **Review record** to see the leads, counts and filename checklist together.
+**Edit record** returns to the same draft. **Print record / Save PDF** prints
+the record with space for notes, a reviewer and a date. It includes no attachments.
+Reloading resets the draft. The record is independent of saved runs and ZIP exports.
+Folders with the test marker `BROWSER-TEST-ONLY.txt` show **Browser test only**
+in both the review and the printed record.
+
+Dans l’onglet 09, ouvrez **Transfert au laboratoire · Fiche de projet**, puis
+**Vérifier la fiche**. **Modifier la fiche** permet de reprendre la saisie.
+**Imprimer la fiche ou enregistrer en PDF** conserve les noms saisis et la liste
+des fichiers attendus. **Vérifier un dossier** actualise la fiche ouverte.
+Une coche confirme seulement le nom du fichier. Aucun fichier n’est joint.
 
 #### Transfert au laboratoire en français québécois
 
@@ -381,6 +410,22 @@ With the launcher running, test desktop and phone navigation using Node 22 or la
 node game-ui/smoke.mjs "$CHROME_BINARY" 4174
 ```
 
+### Repeatable browser audit
+
+Use the existing launcher on port 4174. The following command runs workspace, layout, archive performance and movie checks with a fresh temporary profile for each suite. Node controls Chromium through a private pipe. There is no additional HTTP listener or debugging port.
+
+```bash
+node game-ui/smoke.mjs "$CHROME_BINARY" 4174 --audit
+```
+
+The audit prints a seed. To reproduce an earlier pair of sample groups, append the printed option, for example `--isolated=abb7690e`. For just the workspace checks use `--isolated` by itself. Each group has three sample records and two text previews per record. The test checks the preview bodies and PDF selections even when filenames repeat. It also simulates failed loads, stale replies, simultaneous edits in two windows, damaged local message storage, and interrupted PDF downloads.
+
+The isolated archive does not read project folders. For the folder picker, Chrome selects disposable directories in its test profile. The tests check a selection made before the tool finishes loading, then confirm that the open review and print copy agree for complete, partial and unrelated folders. They also check that clearing the selection removes the previous results.
+
+The tests use the app's example file, static assets, translation catalog and preset list. The model check reads the launcher's list of choices and uses simulated selections. All saves and job requests are intercepted. A passing audit covers browser behavior only. It does not establish that a provider, computation, remote machine or laboratory export works.
+
+Use `--layout` for English and French checks across all 11 windows, including landscape phones. Use `--performance --isolated` for synthetic archives of 100, 1,000 and 5,000 records. Times are in milliseconds and depend on the machine. Performance timings are descriptive, with separate assertions on archive contents, ordering and selection.
+
 Append `--models` to test the running launcher's model choices in Power-Ups / Models and Home search with simulated keys. Append `--movie` to check automatic zoom expansion and restore from Machines, Alternate Display, PNG capture, multi-file navigation, paired files, forward playback ranges and MP4 frame order across cycles. The movie check requires WebGL and H.264 encoding support. The browser test blocks file downloads.
 
-Run the smoke command separately with `--generations` to verify one MP4 per export, its sample count, duration and decoded frames. The tests use a single PDB, a single CIF, 50 PDB files, 1,000 CIF files and mixed batches of 2 and 1,001 files.
+Use `--generations --isolated` for just the MP4 import tests. They use synthetic single points in PDB and CIF files with batch sizes of 1, 2, 50, 1,000 and 1,001. The checks verify one MP4 per export, its sample count, duration and both ends of the browser preview. A separate WebCodecs decoder reads every encoded sample. These checks require H.264 encoding and decoding support.

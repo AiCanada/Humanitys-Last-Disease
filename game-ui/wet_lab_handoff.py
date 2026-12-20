@@ -46,6 +46,7 @@ from rfproteina.disease.handoff_molecules import (
     identify,
     whole_fixed_chains,
 )
+from rfproteina.disease.handoff_protein import DEFAULT_TAG, PROTEIN_METRIC_FIELDS, compute_protein_metrics
 from rfproteina.disease.publish import scrub_for_upload, scrubbed_json
 from rfproteina.disease.structure_view import _fixed_labels, _spec_path
 from rfproteina.disease.trace import VALIDATION_FILE
@@ -128,6 +129,8 @@ _ARTIFACT_COLUMNS = (
     "exported_sha256",
     "size",
 )
+_TAGGED_FASTA = "sequences_tagged.fasta"
+_SYNTHESIS_METHODS = {"protein": "Recombinant (E. coli pET)", "peptide": "SPPS"}
 
 
 def _digest(data: bytes | memoryview) -> str:
@@ -828,6 +831,25 @@ def _component_row(run: ReviewedRun, candidate: Candidate, item: Component) -> d
     }
 
 
+def _protein_component_fields(run: ReviewedRun, item: Component) -> dict:
+    fields = dict.fromkeys((*PROTEIN_METRIC_FIELDS, "synthesis_method_basis", "tagged_sequence_file"), "")
+    if item.role != "designed" or item.modality not in _SYNTHESIS_METHODS:
+        return fields
+    method = _SYNTHESIS_METHODS.get(run.modality, "")
+    fields["synthesis_method_basis"] = "proposed_from_saved_binder_kind" if method else "saved_binder_kind_unavailable"
+    if item.sequence_status == "exact" and not item.blocker:
+        fields.update(compute_protein_metrics(item.sequence, method))
+    else:
+        fields.update(
+            synthesis_method=method,
+            auto_qc_flags=(
+                "WARN: Exact unmodified protein sequence unavailable; review CIF chemistry and production route"
+            ),
+        )
+    fields["tagged_sequence_file"] = _TAGGED_FASTA if fields["aa_seq_tagged"] else ""
+    return fields
+
+
 def _candidate_row(run: ReviewedRun, candidate: Candidate, own: Sequence[Observation]) -> dict:
     prefix = f"runs/{run.id}/candidates/{candidate.id}"
     input_file = ""
@@ -1294,6 +1316,7 @@ def _export_candidate(package: Package, run: ReviewedRun, candidate: Candidate) 
     components = []
     for item in candidate.identity.components:
         row = _component_row(run, candidate, item)
+        row.update(_protein_component_fields(run, item))
         components.append(row)
         if item.role != "designed":
             continue
@@ -1533,7 +1556,7 @@ def _experiment_rows(run: ReviewedRun, selected: list[Candidate]) -> list[dict]:
     return rows
 
 
-def _readme(review: Review, candidates: list[dict], brief: Brief | None = None) -> bytes:
+def _readme(review: Review, candidates: list[dict], components: list[dict], brief: Brief | None = None) -> bytes:
     selected_runs = len({row["run_id"] for row in candidates})
     suggested = sum(row["suggested"] for row in candidates)
     instructions = []
@@ -1554,6 +1577,66 @@ def _readme(review: Review, candidates: list[dict], brief: Brief | None = None) 
                 ]
             )
         instructions.append("")
+    proteins = [row for row in components if row.get("auto_qc_flags")]
+    flagged = sum(row["auto_qc_flags"] != "OK" for row in proteins)
+    constructs = sum(bool(row.get("aa_seq_tagged")) for row in proteins)
+    protein_notes = []
+    if proteins:
+        protein_notes = [
+            "## " + tr("Theoretical protein construct properties", "Propriétés théoriques des protéines à produire"),
+            "",
+            tr(
+                f"- Designed protein or peptide components · {len(proteins)}\n"
+                f"- Proposed sequences · {constructs}\n"
+                f"- Components with QC flags · {flagged}",
+                f"- Composants protéiques ou peptidiques conçus · {len(proteins)}\n"
+                f"- Séquences proposées · {constructs}\n"
+                f"- Composants avec alertes QC · {flagged}",
+            ),
+            "",
+            tr(
+                "The component manifest and Constructs worksheet give the exact native sequence when available, "
+                "the proposed production route based on the saved binder type, the full production sequence, "
+                "length, molecular weight (Da), theoretical pI, A280 molar extinction (M⁻¹ cm⁻¹), cysteine count "
+                "and automated QC flags. Confirm the proposed route and construct with the laboratory. "
+                f"For recombinant protein, the proposed E. coli pET N-terminal His6-TEV tag is `{DEFAULT_TAG}`. "
+                "TEV cleavage leaves the final glycine of the tag before the native sequence. "
+                "SPPS peptides use the native sequence. The properties describe the proposed intact construct "
+                "with free termini and use Biopython ProtParam. The selected extinction coefficient assumes "
+                "cystine pairing when at least two cysteines are present. Both reduced and paired estimates "
+                "are recorded so the appropriate value can be chosen. Modified chemistry and unknown production "
+                "routes require manual review, and unavailable construct values are blank.",
+                "Le manifeste des composants et la feuille Constructs donnent la séquence native exacte si disponible, "
+                "la méthode de production proposée selon le type de liant enregistré, la séquence de production "
+                "complète, la longueur, la masse moléculaire (Da), le pI théorique, le coefficient d'extinction "
+                "molaire A280 (M⁻¹ cm⁻¹), le nombre de cystéines et les alertes QC automatiques. Confirmez la "
+                "méthode et la construction avec le laboratoire. "
+                "Pour une protéine recombinante, l'étiquette N-terminale His6-TEV proposée pour E. coli pET est "
+                f"`{DEFAULT_TAG}`. "
+                "Le clivage TEV laisse la glycine finale de l'étiquette avant la séquence native. "
+                "Les peptides SPPS utilisent la séquence native. Les propriétés décrivent la construction intacte "
+                "proposée avec des extrémités libres, calculées par Biopython ProtParam. Le coefficient d'extinction "
+                "retenu suppose un appariement en cystine dès deux cystéines. Les deux estimations, réduite et "
+                "appariée, sont consignées pour choisir la valeur appropriée. La chimie modifiée et les méthodes "
+                "inconnues exigent un examen manuel. Les valeurs indisponibles sont laissées vides.",
+            ),
+            "",
+        ]
+        if constructs:
+            protein_notes.extend(
+                [
+                    tr(
+                        f"`{_TAGGED_FASTA}` contains the proposed production sequences for the selected components. "
+                        "Match the candidate and component IDs to the manifest. The individual sequence files under "
+                        "`runs/` give the native designed sequences.",
+                        f"`{_TAGGED_FASTA}` contient les séquences de production proposées des composants "
+                        "sélectionnés. "
+                        "Faites correspondre les ID des candidats et des composants avec le manifeste. Les fichiers "
+                        "de séquence individuels sous `runs/` donnent les séquences natives conçues.",
+                    ),
+                    "",
+                ]
+            )
     lines = [
         "# PROJECT H.U.M.A.N. " + tr("Wet Lab Handoff", "Transfert au laboratoire"),
         "",
@@ -1603,6 +1686,7 @@ def _readme(review: Review, candidates: list[dict], brief: Brief | None = None) 
             for row in candidates
         ],
         "",
+        *protein_notes,
         "## " + tr("Files", "Fichiers"),
         "",
         tr(
@@ -1889,6 +1973,18 @@ def create_package(
             ("candidate_id", "component_id", "chain", "role"),
             "component_index",
         )
+        fasta = []
+        for row in components:
+            sequence = row.get("aa_seq_tagged")
+            if sequence:
+                fasta.append(
+                    f">{row['candidate_id']}|chain={_safe_name(row['chain'])}|component={row['component_id']}"
+                    f"|MW={row['mw_da_tagged']}Da|pI={row['pi_theoretical']}\n"
+                    + "\n".join(sequence[i : i + 80] for i in range(0, len(sequence), 80))
+                    + "\n"
+                )
+        if fasta:
+            package.add(_TAGGED_FASTA, "".join(fasta).encode("ascii"), "proposed_production_sequences")
         package.table("evidence/evidence_status.csv", statuses, _STATUS_COLUMNS, "evidence_status")
         for stage, rows in metrics.items():
             package.table(
@@ -1922,7 +2018,7 @@ def create_package(
                 checks=checks,
                 columns=columns,
             )
-            readme = _readme(review, candidate_rows, instructions)
+            readme = _readme(review, candidate_rows, component_rows, instructions)
             note, cover_length = submission_note(
                 candidate_rows,
                 package.artifacts,

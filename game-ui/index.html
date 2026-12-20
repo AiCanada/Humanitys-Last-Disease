@@ -286,10 +286,75 @@
               <button type="button" class="action primary" id="longevity-export" disabled>Export selected (.txt)</button>
             </div>
             <p class="feedback" id="longevity-count" role="status"></p>
+            <button type="button" class="text-button" id="retry-longevity" aria-describedby="longevity-count" hidden>Retry loading this tool</button>
             <ul id="longevity-list" aria-label="References"></ul>
           </div>
         </section>
         <section class="panel-content" id="pdf" role="tabpanel" aria-labelledby="tab-pdf" tabindex="0" hidden>
+          <div id="handoff-loading-error" hidden>
+            <p class="feedback" id="handoff-loading-status" role="status"></p>
+            <button type="button" class="text-button" id="retry-pdf" aria-describedby="handoff-loading-status">Retry loading this tool</button>
+          </div>
+          <details id="handoff-project">
+            <summary><span id="project-title">Wet Lab Handoff · Project record</span><small>Local only</small></summary>
+            <div class="project-columns">
+              <div>
+                <div class="project-fields">
+                  <label class="field"><span>Project name</span>
+                    <input type="text" id="project-name" value="IL6R-Binder-v2" maxlength="100" autocomplete="off" required pattern=".*\S.*">
+                  </label>
+                  <label class="field"><span>Record date</span>
+                    <input type="date" id="project-date" value="2026-12-20" required>
+                  </label>
+                  <label class="field"><span>Computational lead</span>
+                    <input type="text" id="project-computational" value="Computational team" placeholder="Name" maxlength="100" autocomplete="off">
+                  </label>
+                  <label class="field"><span>Wet lab lead</span>
+                    <input type="text" id="project-lab" value="Wet lab team" placeholder="Name" maxlength="100" autocomplete="off">
+                  </label>
+                </div>
+                <div class="field-head">
+                  <h4 class="field" id="project-counts-title">Declared counts</h4>
+                  <output id="project-total" for="project-designs project-positive project-negative"></output>
+                </div>
+                <div class="project-counts">
+                  <label class="field"><span>Designs</span>
+                    <input type="number" id="project-designs" min="0" max="999999" value="24" required>
+                  </label>
+                  <label class="field"><span>Positive controls</span>
+                    <input type="number" id="project-positive" min="0" max="999999" value="1" required>
+                  </label>
+                  <label class="field"><span>Negative controls</span>
+                    <input type="number" id="project-negative" min="0" max="999999" value="1" required>
+                  </label>
+                </div>
+              </div>
+              <div>
+                <div class="field-head">
+                  <h4 class="field" id="project-files-title">Expected files</h4>
+                  <output id="project-matches" for="project-folder">No folder checked</output>
+                </div>
+                <ul id="project-files" aria-labelledby="project-files-title">
+                  <li><code>candidates_manifest.csv</code><span>Unchecked</span></li>
+                  <li><code>constructs_codon_opt.gb</code><span>Unchecked</span></li>
+                  <li><code>sequences_aa.fasta</code><span>Unchecked</span></li>
+                  <li><code>structures/*.cif</code><span>Unchecked</span></li>
+                  <li><code>protocol_purification_assay.pdf</code><span>Unchecked</span></li>
+                </ul>
+                  <p class="input-help">This record stays in this tab until reload. It is separate from saved runs and ZIP exports.</p>
+              </div>
+            </div>
+            <div class="project-footer">
+                <p class="input-help" id="project-scope">The browser compares filenames only. It doesn’t read or upload file contents.</p>
+                <label class="action file-action">Check folder<input type="file" id="project-folder" aria-describedby="project-scope" webkitdirectory multiple></label>
+                <button type="button" id="project-clear" class="text-button" hidden>Clear check</button>
+              <button class="action" type="button" id="project-review" aria-expanded="false" aria-controls="project-preview" disabled>Review record</button>
+              <button class="action primary" type="button" id="project-print" disabled>Print record / Save PDF</button>
+            </div>
+              <p id="project-test-note" class="feedback" role="status" hidden>Browser test files only. These names do not confirm any project materials.</p>
+            <p id="project-error" class="feedback" data-error="true" role="status" hidden></p>
+            <div id="project-preview" role="region" aria-labelledby="project-title" tabindex="-1" hidden></div>
+          </details>
           <p class="input-help">New PDFs use the interface language. Saved text and identifiers stay in their original language.</p>
           <section id="generation-report" aria-labelledby="generation-report-title">
             <h3 class="field" id="generation-report-title" tabindex="-1">Disease &amp; Longevity workflow</h3>
@@ -348,7 +413,11 @@
               </div>
             </fieldset>
           </template>
-          <h3 class="field" id="saved-report-title">PDF from saved runs</h3>
+          <div class="field-head" id="saved-report-header">
+            <h3 class="field" id="saved-report-title">PDF from saved runs</h3>
+            <button type="button" class="square-button" data-refresh aria-label="Refresh archive" title="Refresh archive"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
+          </div>
+          <p class="feedback" id="pdf-archive-status" role="status" hidden></p>
           <form id="pdf-form">
             <label class="field" for="pdf-title">Report title</label>
             <input type="text" id="pdf-title" placeholder="Use the saved study name" maxlength="120">
@@ -543,6 +612,7 @@
             <div class="model-fields" id="model-fields"></div>
             <button type="submit" class="action primary" id="save-models" disabled>Save defaults</button>
             <p class="feedback" id="model-status" role="status">Loading model settings…</p>
+            <button type="button" class="text-button" id="retry-settings" aria-describedby="model-status" hidden>Retry loading settings</button>
           </form>
           <section id="custom-models">
             <details class="shortcuts" id="custom-editor">
@@ -1209,6 +1279,7 @@
               <p id="ai-saved-status" class="feedback" role="status"></p>
             </form>
             <p id="ai-status" class="feedback" role="status"></p>
+            <details id="ai-previous" hidden><summary>Previous reply</summary></details>
             <section id="ai-answer" aria-labelledby="ai-reply-heading" hidden>
               <h3 id="ai-reply-heading"></h3>
               <pre id="ai-reply" tabindex="0"></pre>

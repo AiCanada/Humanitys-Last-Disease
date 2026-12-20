@@ -131,6 +131,7 @@
     const hotspots = workflow?.activate(id, jump);
     void window.gameRecords.show(id, reportOption(jump)?.value);
     activateOptional(id);
+    if (id === "power" && !retrySettings.hidden && !retrySettings.disabled) void loadSettings();
     const resultView = id === "dynamics" && element("dynamic-live").contains(element("workflow-frame"));
     if ((hotspots || resultView) && !desktop.matches) setExpanded(true);
     else if (["edits", "dynamics", "viewer"].includes(id)) setExpanded(false);
@@ -366,6 +367,30 @@
       target.style.setProperty("--window-height", state?.height ? state.height + "px" : "");
     }
 
+    const isWorkflow = state => state?.content.id === "disease" || state?.content.id === "longevity";
+    function covered(current, background) {
+      if (!isWorkflow(current) || current.width || current.height || !isWorkflow(background) || background.width)
+        return false;
+      // Before the second window finishes opening, the first preview may
+      // still own the live frame. Hiding it then would lose its scroll position.
+      const frame = element("workflow-frame");
+      return frame.hidden || !background.content.contains(frame);
+    }
+
+    // The shared frame can move after show() has finished. Recheck only
+    // workflow previews on that transition. Do not resize or refocus the panel.
+    new MutationObserver(() => {
+      if (stack.hidden) return;
+      const current = entries.get(activeTab);
+      for (const [tab, state] of entries) {
+        if (state.layer.hidden || !isWorkflow(state)) continue;
+        const hide = covered(current, state);
+        if (state.preview.hidden === hide) continue;
+        state.preview.hidden = hide;
+        if (!hide) state.preview.scrollTop = scrollPositions.get(tab) || 0;
+      }
+    }).observe(element("workflow-session"), {attributeFilter: ["data-disease", "data-longevity"]});
+
     function refresh(resizing = false) {
       if (!resizing) drag = null;
       const current = !panel.inert && desktop.matches ? entries.get(activeTab) : null;
@@ -388,9 +413,6 @@
       stack.inert = large;
       workspace.style.setProperty("--layers", stack.hidden || large ? 0 : openTabs.size - 1);
       const order = [...openTabs], previews = [];
-      const coversWorkflow = current && !current.width && !current.height &&
-        (current.content.id === "disease" || current.content.id === "longevity");
-      const workflowFrame = element("workflow-frame");
       for (const tab of tabs) {
         const open = openTabs.has(tab);
         const expanded = desktop.matches ? String(open) : null;
@@ -407,10 +429,7 @@
         if (!layer.hidden) {
           layer.style.setProperty("--level", order.indexOf(tab));
           applySize(state, layer);
-          // Before the second workflow opens, the first live form still
-          // belongs to its preview. Collapsing it would lose its scroll position.
-          preview.hidden = coversWorkflow && !state.width && (content.id === "disease" || content.id === "longevity") &&
-            (workflowFrame.hidden || !content.contains(workflowFrame));
+          preview.hidden = covered(current, state);
           if (content.parentElement !== preview) moveSection(preview, content);
           content.hidden = false;
           if (!preview.hidden) previews.push([preview, scrollPositions.get(tab) || 0]);
@@ -627,6 +646,7 @@
     ["pdf", { factory: "createWetLabHandoff", status: "handoff-status" }],
     ["longevity", { factory: "createLongevityReferences", status: "longevity-count" }],
   ]);
+  for (const id of optionalTools.keys()) element("retry-" + id).onclick = () => activateOptional(id);
   let optionalScripts;
 
   // Warm public assets and defaults. Form initialization stays on first use.
@@ -664,20 +684,32 @@
   function activateOptional(id) {
     const tool = optionalTools.get(id);
     if (!tool || tool.loading) return;
+    const retry = element("retry-" + id);
+    const alert = id === "pdf" ? element("handoff-loading-error") : retry;
+    const setStatus = (text, error = false) => {
+      feedback(tool.status, text, error);
+      // The handoff status sits below the saved reports. Explain disabled
+      // controls at the top of this panel as well, without losing edits.
+      if (id === "pdf") feedback("handoff-loading-status", text, error);
+    };
     const initialize = () => {
-      feedback(tool.status, "");
+      setStatus("");
       window[tool.factory]();
       optionalTools.delete(id);
+      alert.hidden = true;
     };
     // A second optional tool initializes immediately once the shared script
     // has loaded. Never replace the actual controls or replay a shortcut.
     if (typeof window[tool.factory] === "function") initialize();
     else {
       tool.loading = true;
-      feedback(tool.status, "Loading…");
+      retry.disabled = true;
+      setStatus("Loading…");
       void loadOptionalScripts().then(initialize).catch(() => {
         tool.loading = false;
-        feedback(tool.status, window.createGameWorkflow
+        retry.disabled = false;
+        alert.hidden = false;
+        setStatus(window.createGameWorkflow
           ? "Could not load this tool. Reopen this panel to retry."
           : "Keep this session open. Use the Game UI desktop shortcut to open this tool in the updated version.", true);
       });
@@ -1030,6 +1062,25 @@
     feedback("power-model-status", message, error);
   }
 
+  // Validate the entire reply before rebuilding either set of menus. A 200
+  // response alone does not confirm that the server retained the choices.
+  function readProviders(response, changes) {
+    const rows = response?.providers;
+    if (!distinctModelOptions(rows) || !rows.length ||
+        rows.some(item => !distinctModelOptions(item.choices) || !item.choices.some(option => option.id === item.selected)) ||
+        providers.some(previous => !rows.some(item => item.id === previous.id))) {
+      throw Error("Incomplete model settings. Try again.");
+    }
+    if (changes && Object.entries(changes).some(([id, value]) => !rows.some(row => row.id === id && row.selected === value)))
+      throw Error("The server did not confirm your choices. Review the selections and try again.");
+    return rows;
+  }
+
+  function checkCustomModels(items) {
+    if (!distinctModelOptions(items) || items.some(item => !item.provider || !item.model))
+      throw Error("Custom model settings could not be read.");
+  }
+
   // The compact defaults and detailed provider cards share one draft.
   function renderProviders() {
     const models = element("model-fields");
@@ -1262,7 +1313,8 @@
     feedback("custom-status", "Saving…");
     try {
       const saved = await request("/api/custom-models", {body});
-      providers = saved.providers;
+      checkCustomModels(saved?.customModels);
+      providers = readProviders(saved);
       renderProviders();
       // Adding a connection does not save or discard a pending default.
       for (const {id, choices} of providers) {
@@ -1298,6 +1350,7 @@
 
   modelForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (element("save-models").disabled) return;
     const form = new FormData(modelForm);
     const changes = Object.fromEntries(providers
       .filter(({ id, selected }) => form.get(id) !== selected)
@@ -1309,7 +1362,7 @@
     setModelsBusy(true);
     try {
       const saved = await request("/api/models", { body: changes });
-      providers = saved.providers;
+      providers = readProviders(saved, changes);
       renderProviders();
       modelFeedback("Research model defaults saved.");
       window.dispatchEvent(new Event("game-providers-changed"));
@@ -1320,12 +1373,24 @@
     }
   });
 
+  const retrySettings = element("retry-settings");
+  retrySettings.onclick = () => void loadSettings();
   async function loadSettings() {
+    if (retrySettings.disabled) return;
+    retrySettings.disabled = true;
+    modelFeedback("Loading model settings…");
+    feedback("keys-status", "Loading provider settings…");
     try {
       const settings = await request("/api/settings");
-      providers = settings.providers;
+      const rows = readProviders(settings);
+      if (typeof settings.checkpoint?.checkpoint !== "string" ||
+          (settings.keys && rows.some(({id}) => !Array.isArray(settings.keys[id]?.slots) ||
+            settings.keys[id].slots.some(slot => typeof slot?.model !== "string"))))
+        throw Error("Incomplete model settings. Try again.");
+      if (settings.customModels != null) checkCustomModels(settings.customModels);
+      providers = rows;
       keys = settings.keys;
-      for (const provider of providers) customProvider.append(option(provider.id, provider.label));
+      customProvider.replaceChildren(customProvider.options[0], ...providers.map(item => option(item.id, item.label)));
       setupConnection();
       renderCustomModels(settings.customModels);
       element("checkpoint-name").translate = settings.checkpoint.checkpoint === "Native checkpoint";
@@ -1338,11 +1403,15 @@
       feedback("keys-status", settings.keyError, Boolean(settings.keyError));
       element("local-signal").dataset.status = "ready";
       element("local-signal").lastElementChild.textContent = "Local session";
+      retrySettings.hidden = true;
     } catch (error) {
       modelFeedback(error.message, true);
       feedback("keys-status", error.message, true);
       element("local-signal").dataset.status = "error";
       element("local-signal").lastElementChild.textContent = "Settings unavailable";
+      retrySettings.hidden = false;
+    } finally {
+      retrySettings.disabled = false;
     }
   }
 
@@ -1646,8 +1715,11 @@
     return false;
   }
 
-  async function showStructure(entry) {
+  async function showStructure(entry, {background = false} = {}) {
     if (!canSwitchFile()) return;
+    // Only an explicit choice in an already expanded panel can reveal the
+    // canvas. The startup example may finish after a user has started editing.
+    const revealFrom = !background && workspace.classList.contains("expanded") ? activeTab : null;
     const { name } = entry;
     const local = entry instanceof File;
     const format = local ? localFormat(entry) : entry.format;
@@ -1661,7 +1733,7 @@
       await window.gameViewer.load(coordinates, format, name, () => current === selection);
       if (current !== selection) return;
       cageButton.hidden = false;
-      setExpanded(false);
+      if (revealFrom === activeTab) setExpanded(false);
       feedback("structure-status", `Viewing ${name}`);
     } catch (error) {
       if (current === selection) feedback("structure-status", error.message, true);
@@ -1860,11 +1932,36 @@
   runOrder.addEventListener("change", renderRuns);
   structureSearch.addEventListener("input", renderStructures);
 
+  // Do not replace a working archive until its rows can be identified and
+  // sorted. Duplicate run IDs would also check multiple boxes in Follow mode.
+  function prepareLibrary(catalog) {
+    if (!Array.isArray(catalog?.runs) || !Array.isArray(catalog.structures) || !Array.isArray(catalog.diseases))
+      return null;
+    const byId = new Map(), counts = new Map();
+    const identified = row => typeof row?.id === "string" && row.id.trim() && typeof row.name === "string";
+    for (const run of catalog.runs) {
+      if (!identified(run) || byId.has(run.id) || typeof run.savedAt !== "string" ||
+          typeof run.disease !== "string" || typeof run.target !== "string") return null;
+      byId.set(run.id, run);
+    }
+    for (const file of catalog.structures) {
+      if (!identified(file)) return null;
+      if (file.runId) counts.set(file.runId, (counts.get(file.runId) || 0) + 1);
+    }
+    catalog.runs.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+    return {...catalog, byId, counts, orders: new Map([["newest", catalog.runs]])};
+  }
+
   async function loadLibrary() {
     for (const control of refreshButtons) control.disabled = true;
     try {
       const catalog = await request("/api/library");
-      if (catalog.revision && catalog.revision === library?.revision) {
+      const unchanged = catalog?.revision && catalog.revision === library?.revision;
+      const next = unchanged ? library : prepareLibrary(catalog);
+      if (!next) throw Error("Invalid archive");
+      element("pdf-archive-status").hidden = true;
+      element("pdf-count").hidden = false;
+      if (unchanged) {
         // The saved-run report index and handoff review still need refreshing
         // when report contents change without changing any library entries.
         window.gameRecords.setLibrary(library.runs);
@@ -1875,12 +1972,8 @@
         archiveRefreshFailed = false;
         return;
       }
-      library = catalog;
-      library.runs.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
-      library.orders = new Map([["newest", library.runs]]);
-      library.byId = new Map(library.runs.map(run => [run.id, run]));
-      const counts = library.counts = new Map();
-      for (const { runId } of library.structures) counts.set(runId, (counts.get(runId) || 0) + 1);
+      library = next;
+      if (archiveScope?.id) archiveScope = library.byId.get(archiveScope.id) || archiveScope;
       window.gameRecords.setLibrary(library.runs);
       const kinds = new Set(library.runs.map((run) => run.binder || "Unrecorded"));
       const previous = binderFilter.value;
@@ -1893,11 +1986,16 @@
       refreshFiles();
       archiveRefreshFailed = false;
       const example = library.structures.find(item => !item.runId && !item.disease);
-      if (!selection && example) void showSaved(example);
-    } catch (error) {
+      if (!selection && example) void showStructure(example, {background: true});
+    } catch {
       archiveRefreshFailed = true;
-      feedback("run-status", error.message, true);
-      feedback("structure-status", error.message, true);
+      const notice = library ? "The archive could not refresh. The previous list is still displayed." :
+        "The archive could not load. Refresh to try again.";
+      feedback("run-status", notice, true);
+      feedback("structure-status", notice, true);
+      feedback("pdf-archive-status", notice, true);
+      element("pdf-archive-status").hidden = false;
+      element("pdf-count").hidden = !library;
     } finally {
       if (!selection) window.gameViewer.setLoading(false);
       for (const control of refreshButtons) control.disabled = false;
@@ -2316,6 +2414,11 @@
   void loadStarts();
 })();
 
+function distinctModelOptions(rows) {
+  return Array.isArray(rows) && rows.every(item => typeof item?.id === "string" && item.id.trim() &&
+    typeof item.label === "string" && item.label.trim()) && new Set(rows.map(item => item.id)).size === rows.length;
+}
+
 function setupAI(request, feedback) {
   const ui = name => document.getElementById("ai-" + name);
   const root = ui("search");
@@ -2331,19 +2434,21 @@ function setupAI(request, feedback) {
   const savedKey = "game-ui-ai-saved-messages-v1";
   let providers = new Map();
   let presets = new Map();
-  let saved = readSavedMessages();
-  let loading = false;
+  let saved = readSavedMessages() ?? [];
+  let providerRequest;
   let loadingPresets = false;
   let sending = false;
   let saving = false;
 
   function readSavedMessages() {
     try {
-      const data = JSON.parse(localStorage.getItem(savedKey) || "[]");
-      if (Array.isArray(data)) return data.filter(item => item && typeof item.id === "string" &&
-        typeof item.label === "string" && typeof item.message === "string" && typeof item.preset === "string");
+      const data = JSON.parse(localStorage.getItem(savedKey) ?? "[]");
+      if (Array.isArray(data) && data.every(item => item && typeof item.id === "string" && item.id &&
+          typeof item.label === "string" && typeof item.message === "string" && typeof item.preset === "string") &&
+          new Set(data.map(item => item.id)).size === data.length) return data;
     } catch { /* Saved messages are optional when browser storage is blocked. */ }
-    return [];
+    // Never treat blocked or unreadable storage as an empty list when writing.
+    return null;
   }
 
   function renderMessageChoices(value = choice.value) {
@@ -2371,6 +2476,38 @@ function setupAI(request, feedback) {
     return choice.value.startsWith("preset:") ? choice.value.slice(7) : selectedSavedMessage()?.preset || "";
   }
 
+  function refreshMessages(latest, selected = selectedSavedMessage()) {
+    if (!latest) {
+      feedback("ai-saved-status", "Could not read saved messages. Your draft is still here.", true);
+      return false;
+    }
+    saved = latest;
+    const current = selected && latest.find(item => item.id === selected.id);
+    if (selected && (!current || current.label !== selected.label ||
+        current.message !== selected.message || current.preset !== selected.preset)) {
+      renderMessageChoices(selected.preset ? "preset:" + selected.preset : "");
+      feedback("ai-saved-status", "The saved message changed in another tab. Your draft is still here. Select the message again or save under a different name.", true);
+      return false;
+    }
+    renderMessageChoices();
+    return true;
+  }
+
+  // Storage events can arrive after a click, or while a save is awaiting redaction.
+  // Compare inside the lock so two app windows cannot write stale copies of the list.
+  function editMessages(selected, edit) {
+    const update = () => {
+      const latest = readSavedMessages();
+      if (!refreshMessages(latest, selected)) return false;
+      const next = edit(latest);
+      if (!next) return false;
+      localStorage.setItem(savedKey, JSON.stringify(next));
+      saved = next;
+      return true;
+    };
+    return navigator.locks ? navigator.locks.request(savedKey, update) : update();
+  }
+
   function draft() {
     const body = { provider: provider.value, model: providers.get(provider.value)?.model || "", message: message.value };
     const preset = selectedPreset();
@@ -2392,7 +2529,7 @@ function setupAI(request, feedback) {
     else if (missingContext) help = "Fill in the bracketed fields before sending this message.";
     else if (missingPreset) help = "This prepared message is unavailable. Reopen the panel to retry.";
     ui("send-help").textContent = help;
-    provider.disabled = loading || locked || providers.size === 0;
+    provider.disabled = Boolean(providerRequest) || locked || providers.size === 0;
     choice.disabled = locked;
     message.readOnly = locked;
     messageName.disabled = locked;
@@ -2446,20 +2583,22 @@ function setupAI(request, feedback) {
     feedback("ai-saved-status", "Saving message...");
     try {
       const clean = await request("/api/ai/scrub-message", { body: original });
-      const latest = readSavedMessages();
-      const sameName = latest.find(item => item.label.toLowerCase() === clean.label.toLowerCase());
-      if (sameName && sameName.id !== selected?.id) {
-        feedback("ai-saved-status", "That name is already used. Choose a different name.", true);
-        return;
-      }
-      const entry = { id: sameName?.id || crypto.randomUUID(), label: clean.label, message: clean.message, preset };
-      const next = sameName ? latest.map(item => item.id === entry.id ? entry : item) : [...latest, entry];
-      localStorage.setItem(savedKey, JSON.stringify(next));
-      saved = next;
+      if (typeof clean?.label !== "string" || !clean.label.trim() ||
+          typeof clean.message !== "string" || !clean.message.trim()) throw Error("Missing saved message");
+      let entry;
+      stored = await editMessages(selected, latest => {
+        const sameName = latest.find(item => item.label.toLowerCase() === clean.label.toLowerCase());
+        if (sameName && sameName.id !== selected?.id) {
+          feedback("ai-saved-status", "That name is already used. Choose a different name.", true);
+          return;
+        }
+        entry = { id: sameName?.id || crypto.randomUUID(), label: clean.label, message: clean.message, preset };
+        return sameName ? latest.map(item => item.id === entry.id ? entry : item) : [...latest, entry];
+      });
+      if (!stored) return;
       message.value = entry.message;
       renderMessageChoices("saved:" + entry.id);
       showSaveFields(false);
-      stored = true;
       const redacted = clean.label !== original.label || clean.message !== original.message;
       feedback("ai-saved-status", redacted ? "Saved after removing credentials or personal paths." : "Message saved in this browser.");
     } catch {
@@ -2483,19 +2622,24 @@ function setupAI(request, feedback) {
     event.preventDefault();
     void saveMessage();
   });
-  ui("delete-message").onclick = () => {
+  ui("delete-message").onclick = async () => {
     const selected = selectedSavedMessage();
     if (!selected || sending || saving) return;
+    saving = true;
+    syncSend();
+    let deleted = false;
     try {
-      const next = readSavedMessages().filter(item => item.id !== selected.id);
-      localStorage.setItem(savedKey, JSON.stringify(next));
-      saved = next;
+      deleted = await editMessages(selected, latest => latest.filter(item => item.id !== selected.id));
+      if (!deleted) return;
       renderMessageChoices(selected.preset ? "preset:" + selected.preset : "");
       showSaveFields(false);
-      choice.focus({preventScroll: true});
       feedback("ai-saved-status", "Saved message deleted. The draft is still in the composer.");
     } catch {
       feedback("ai-saved-status", "Could not delete the saved message.", true);
+    } finally {
+      saving = false;
+      syncSend();
+      if (deleted) choice.focus({preventScroll: true});
     }
   };
   choice.addEventListener("change", () => {
@@ -2506,20 +2650,23 @@ function setupAI(request, feedback) {
   });
   window.addEventListener("storage", event => {
     if (event.key !== savedKey && event.key !== null) return;
-    saved = readSavedMessages();
-    renderMessageChoices();
+    refreshMessages(readSavedMessages());
     syncSend();
   });
   renderMessageChoices();
   syncSend();
 
   async function loadProviders() {
-    if (loading) return;
-    loading = true;
+    // A settings change supersedes any list still in flight.
+    providerRequest?.abort();
+    const controller = providerRequest = new AbortController();
     syncSend();
     feedback("ai-providers-status", "Checking configured providers...");
     try {
-      const data = await request("/api/ai/providers");
+      const data = await request("/api/ai/providers", {signal: controller.signal});
+      if (controller !== providerRequest) return;
+      if (!distinctModelOptions(data?.providers) || data.providers.some(item => typeof item.model !== "string" || !item.model.trim()))
+        throw Error("Incomplete model settings. Try again.");
       const selected = provider.value;
       providers = new Map(data.providers.map(item => [item.id, item]));
       provider.replaceChildren(new Option("Choose a provider", ""), ...data.providers.map(
@@ -2529,13 +2676,16 @@ function setupAI(request, feedback) {
       ui("keys").hidden = providers.size > 0;
       feedback("ai-providers-status", providers.size ? "" : "Add a provider key to send a message.");
     } catch {
+      if (controller !== providerRequest) return;
       providers = new Map();
       provider.replaceChildren(new Option("Choose a provider", ""));
       ui("keys").hidden = false;
       feedback("ai-providers-status", "Could not load AI providers. Reopen this panel to retry.", true);
     } finally {
-      loading = false;
-      syncSend();
+      if (controller === providerRequest) {
+        providerRequest = undefined;
+        syncSend();
+      }
     }
   }
 
@@ -2551,12 +2701,21 @@ function setupAI(request, feedback) {
     const selected = providers.get(body.provider);
     sending = true;
     syncSend();
+    const previous = ui("previous"), response = ui("answer");
+    if (!response.hidden) {
+      previous.open = false;
+      previous.hidden = false;
+      previous.append(response);
+    }
     feedback("ai-status", "Waiting for " + selected.label + "...");
     try {
       const answer = await request("/api/ai/message", { body });
+      if (typeof answer?.reply !== "string" || !answer.reply.trim()) throw Error("The message could not be sent.");
       ui("reply-heading").textContent = selected.label + " (" + answer.model + ")";
       ui("reply").textContent = answer.reply;
-      ui("answer").hidden = false;
+      previous.hidden = true;
+      previous.after(response);
+      response.hidden = false;
       feedback("ai-status", "Reply received.");
     } catch (error) {
       feedback("ai-status", error.message || "The message could not be sent.", true);
