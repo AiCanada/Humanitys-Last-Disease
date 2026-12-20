@@ -65,7 +65,7 @@ class PanelEmbedTest(unittest.TestCase):
         self.assertNotIn('class="panel-binder"', embedded)
         self.assertIn('class="panel-binder"', standalone)
         self.assertNotIn("data-binder-settings", standalone)
-        self.assertIn('data-open-power>Manage API keys in Power-Ups</button>', embedded)
+        self.assertIn('data-open-power>Manage API keys in Power-Ups / Models</button>', embedded)
         self.assertNotIn("data-open-power", standalone)
         self.assertIn('type="password" name="grok_key"', standalone)
         self.assertIn("function placeAdd(rows)", standalone)
@@ -92,7 +92,7 @@ class PanelEmbedTest(unittest.TestCase):
         form = ui.OptionForm(binder_kind="protein", modified_ckpt='Draft "A" & B', hotspots="Draft <value>")
         page = ui.render_options(form, embedded=True, binder_error='Check <value> & try again')
         section = page.split('<section data-binder-settings="setup">', 1)[1].split("</section>", 1)[0]
-        self.assertIn('data-open-model>Edit in Model</button>', section)
+        self.assertIn('data-open-model>Edit in Power-Ups / Models</button>', section)
         self.assertIn("data-binder-error>Check &lt;value&gt; &amp; try again", section)
         self.assertNotIn('name="generate_with"', section)
         for name in ("binder_kind", "modified_ckpt", "hotspots"):
@@ -134,7 +134,7 @@ class PanelEmbedTest(unittest.TestCase):
             with self.subTest(available=available):
                 page = ui.render_inference(1, modified=path, embedded=True)
                 self.assertIn(f'data-binder-settings="review" data-modified-available="{available}"', page)
-                self.assertIn('data-open-model>Review in Model</button>', page)
+                self.assertIn('data-open-model>Review in Power-Ups / Models</button>', page)
                 self.assertEqual(page.count('name="generate_with"'), 1)
                 self.assertIn(f'type="hidden" name="generate_with" value="{selected}"', page)
                 for name in ("binder_kind", "modified_ckpt", "hotspots"):

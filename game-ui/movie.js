@@ -35,7 +35,7 @@
   }
 
   function clipSeconds() {
-    if (mode.value === "generations") return generations.length >= 2 ? Number((generations.length / fps).toFixed(2)) : null;
+    if (mode.value === "generations") return generations.length ? Number((generations.length / fps).toFixed(2)) : null;
     const value = Number(duration.value === "custom" ? customSeconds.value : duration.value);
     return Number.isInteger(value) && value >= 1 && value <= 30 ? value : null;
   }
@@ -59,9 +59,10 @@
     fileCount.hidden = !sequence;
     fileCount.dataset.error = String(invalidFiles);
     fileCount.textContent = !sequence ? "" : invalidFiles ? "Choose nonempty PDB or mmCIF files up to 12 MiB each." :
-      generations.length < 2 ? "Choose at least two generation files." :
+      !generations.length ? "Choose at least one generation file." :
+      generations.length === 1 ? `1 file · 1 frame · ${clipSeconds()}s` :
       `${generations.length} files · ${generations.length} frames · ${clipSeconds()}s`;
-    start.disabled = locked || !viewer.canRecord || (sequence && generations.length < 2);
+    start.disabled = locked || !viewer.canRecord || (sequence && !generations.length);
     control("timing").hidden = sequence;
     duration.disabled = cycles.disabled = locked || sequence;
     custom.hidden = duration.value !== "custom";
@@ -89,7 +90,7 @@
   async function record() {
     if (loading || !available || !viewer?.canRecord || active) return;
     const files = mode.value === "generations" ? generations : null;
-    if (files && files.length < 2) return;
+    if (files && !files.length) return;
     const seconds = clipSeconds();
     if (seconds === null) {
       message("Enter a whole number of seconds from 1 to 30.", true);

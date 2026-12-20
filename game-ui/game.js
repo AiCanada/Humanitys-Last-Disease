@@ -281,15 +281,17 @@
   function restoreTab() {
     syncHistory();
     const name = location.hash.slice(1);
-    // Old bookmarks and inline Home entries now select a saved report type.
+    // Keep bookmarks and inline Home history from before the tab merges.
     const inline = !name || name === "home";
     const previous = inline ? history.state.tool : name;
     const legacy = ["screening", "refolding", "human"].includes(previous);
-    const id = legacy && !inline ? "results" : name;
+    const destination = previous === "model" ? "power" : legacy ? "results" : previous;
+    const id = inline ? "home" : destination;
     const tab = tabs.find(item => item.getAttribute("aria-controls") === id) || tabs[0];
-    const jump = legacy ? "report-" + previous : reportOption(history.state.report)?.id;
+    const jump = previous === "model" ? "binder-title" :
+      legacy ? "report-" + previous : reportOption(history.state.report)?.id;
     openPanel(tab, { push: false, focus: panel.contains(document.activeElement), jump: inline ? "" : jump });
-    const tool = legacy ? "results" : history.state.tool;
+    const tool = inline ? destination : history.state.tool;
     if (tab === tabs[0] && Array.from(homeTool.options).some(item => item.value === tool)) {
       useTool(tool, jump, false);
     }
@@ -639,17 +641,18 @@
     ["Library", "Saved structures", "structures", "structure-search", "search library directory PDB CIF mmCIF", "structures"],
     ["Library", "Open local files", "structures", "structure-file", "multiple import PDB CIF mmCIF", "", "import"],
     ["Library", "Open local folder", "structures", "structure-folder", "directory files PDB CIF mmCIF", "", "folder"],
-    ["Settings", "Binder and model", "model", "", "workflow defaults research provider checkpoint"],
-    ["Settings", "Power-Ups · API keys", "power", "", "powerups add edit remove encrypted providers"],
+    ["Settings", "Power-Ups / Models", "power", "", "powerups api keys add edit remove encrypted providers research defaults"],
+    ["Settings", "Binder and model", "power", "binder-title", "workflow defaults research provider checkpoint", "", "layers"],
     ["Settings", "Machines & SSH", "machines", "machine-where", "host local remote CPU generation workers"],
   ];
 
   const searchTargets = [
-    ["Settings", "Binder kind", "model", "binder-kind", "disease longevity workflow"],
-    ["Settings", "Modified checkpoint", "model", "modified-checkpoint", "original release model path"],
+    ["Settings", "Binder kind", "power", "binder-kind", "disease longevity workflow"],
+    ["Settings", "Modified checkpoint", "power", "modified-checkpoint", "original release model path"],
     ["Settings", "Target hotspots", "edits", "target-hotspots", "manual edits disease longevity workflow review"],
-    ["Settings", "Generation model at review", "model", "review-model", "original modified checkpoint"],
-    ["Settings", "Research model defaults", "model", "research-model-title", "provider preferences power-ups"],
+    ["Settings", "Generation model at review", "power", "review-model", "original modified checkpoint"],
+    ["Settings", "Research model defaults", "power", "research-model-title", "provider preferences power-ups"],
+    ["Settings", "Manage provider keys", "power", "provider-title", "powerups api keys add edit remove encrypted providers"],
     ["Settings", "Create and Export PDF report of generation", "pdf", "generation-pdf", "disease longevity workflow saved screening results"],
     ["Settings", "Comparison benchmarks", "pdf", "comparison-benchmarks", "generation PDF reference targets passes method source counts"],
     ["Settings", "Add benchmark", "pdf", "add-benchmark", "generation PDF comparison reference results"],
@@ -724,7 +727,7 @@
     ["Saved results", "Browse report types", "results", "report-category", "all files saved archive"],
     ["Saved results", "Find a report", "results", "report-search", "search filename PDF CSV JSON"],
     ["Saved results", "Use matches for PDF", "results", "results-to-pdf", "select multiple results"],
-    ["Settings", "Molecular checkpoint", "model", "checkpoint", "model revision"],
+    ["Settings", "Molecular checkpoint", "power", "checkpoint", "model revision"],
     ["Runs", "Generation checkpoint", "home", "checkpoint-choice", "original modified switch"],
     ["Runs", "Generations per structure", "home", "generations-per-structure", "count replicates designs"],
     ["Runs", "Run selected", "home", "run-selected", "screen refold generation validation"],
@@ -778,7 +781,7 @@
     ["Saved results", "Download Wet Lab Handoff ZIP", "pdf", "handoff-download", "save laboratory package"],
     ["Saved results", "Archived PDFs", "pdf", "saved-pdf", "open existing"],
     ["Saved results", "Saved dynamics", "dynamics", "saved-dynamics", "records"],
-    ["Settings", "Save model defaults", "model", "save-models", "preferences"],
+    ["Settings", "Save model defaults", "power", "save-models", "preferences"],
     ["Settings", "Refresh machines", "machines", "refresh-machines", "hosts SSH"],
   ];
 
@@ -970,7 +973,7 @@
     feedback("power-model-status", message, error);
   }
 
-  // Both tabs edit one model draft. Saving a key only refreshes the masked rows.
+  // The compact defaults and detailed provider cards share one draft.
   function renderProviders() {
     const models = element("model-fields");
     const cards = element("providers");
@@ -981,7 +984,7 @@
       const { label, id, choices } = provider;
       const modelTerms = choices.map(choice => choice.label + " " + choice.id).join(" ");
       providerOptions.push(
-        ["Providers", label + " model", "model", "model-" + id, "research default " + modelTerms],
+        ["Providers", label + " model", "power", "model-" + id, "research default " + modelTerms],
         ["Providers", label + " keys", "power", "add-" + id, "api power-ups add edit remove"],
         ["Providers", label + " default model", "power", "power-model-" + id, modelTerms],
       );
@@ -993,16 +996,26 @@
       add.id = "add-" + provider.id;
       add.setAttribute("aria-label", `Add ${provider.label} API key`);
       add.onclick = () => editKey(provider);
-      const row = node("label", provider.label, "field");
+      const row = node("div", "", "field");
       const select = node("select");
       select.name = provider.id;
       select.id = "model-" + provider.id;
+      select.setAttribute("aria-label", label + " model");
       const power = card.querySelector("select");
       power.id = "power-" + select.id;
       power.setAttribute("aria-label", provider.label + " default model");
-      if (["openai", "claude", "grok"].includes(id)) power.size = Math.min(6, choices.length);
+      const jump = button(label, () => {
+        power.focus({preventScroll: true});
+        card.scrollIntoView({block: "start"});
+      }, "text-button");
+      jump.setAttribute("aria-controls", card.id);
+      row.append(jump, select);
+      if (["openai", "claude", "grok"].includes(id)) select.size = power.size = Math.min(6, choices.length);
       for (const control of [select, power]) {
-        control.replaceChildren(...provider.choices.map(choice => option(choice.id, choice.label)));
+        control.replaceChildren(...choices.map(choice => {
+          const detail = control === power && ["openai", "claude"].includes(id) && choice.id !== choice.label;
+          return option(choice.id, detail ? choice.label + " · " + choice.id : choice.label);
+        }));
         control.value = provider.selected;
         control.onchange = () => {
           select.value = power.value = control.value;
@@ -1010,7 +1023,21 @@
           modelFeedback(changed ? "Save model defaults to apply your changes." : "");
         };
       }
-      row.append(select);
+      if (["openai", "claude"].includes(id)) {
+        const browse = button("List account models", () => {
+          element("custom-editor").open = true;
+          if (customProvider.value !== id) {
+            customProvider.value = id;
+            setupConnection();
+          }
+          element("custom-editor").scrollIntoView({block: "start"});
+          element("account-load").focus({preventScroll: true});
+          element("account-load").click();
+        }, "text-button");
+        browse.id = "list-" + id + "-models";
+        browse.setAttribute("aria-controls", "account-choices");
+        card.append(browse);
+      }
       models.append(row);
       cards.append(card);
     }
@@ -1108,6 +1135,7 @@
 
   function setModelsBusy(busy) {
     for (const field of document.querySelectorAll("#model-fields select, .provider-model select")) field.disabled = busy;
+    for (const field of document.querySelectorAll("#providers [aria-controls=account-choices]")) field.disabled = busy;
     element("save-models").disabled = element("save-power-models").disabled = busy || !providers.length;
     element("custom-fields").disabled = busy || !providers.length;
     element("custom-saved").inert = busy;
@@ -1117,7 +1145,10 @@
   const customID = element("custom-id");
   const customKey = element("custom-secret");
   const accountList = element("account-models");
+  let accountLookup;
   function setupConnection() {
+    accountLookup?.abort();
+    element("account-load").disabled = false;
     const external = customProvider.value === "custom";
     element("custom-connection").hidden = !external;
     element("custom-url").disabled = !external;
@@ -1133,18 +1164,21 @@
   element("account-load").onclick = async () => {
     const provider = customProvider.value;
     const load = element("account-load");
+    accountLookup = new AbortController();
+    const {signal} = accountLookup;
     load.disabled = true;
+    element("account-choices").hidden = true;
     feedback("custom-status", "Loading account models…");
     try {
-      const {models} = await request("/api/account-models", {body: {provider}});
-      if (provider !== customProvider.value) return;
+      const {models} = await request("/api/account-models", {body: {provider}, signal});
+      if (signal.aborted) return;
       accountList.replaceChildren(...models.map(id => option(id, id)));
       accountList.selectedIndex = -1;
       element("account-choices").hidden = !models.length;
       feedback("custom-status", models.length ? "" : "No account models were returned.");
     } catch (error) {
-      if (provider === customProvider.value) feedback("custom-status", error.message, true);
-    } finally { load.disabled = false; }
+      if (!signal.aborted) feedback("custom-status", error.message, true);
+    } finally { if (!signal.aborted) load.disabled = false; }
   };
 
   function renderCustomModels(items) {

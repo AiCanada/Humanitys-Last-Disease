@@ -53,7 +53,7 @@
     context.lineWidth = 1.6;
     context.lineCap = "round";
     context.lineJoin = "round";
-    context.strokeStyle = providerColors[name] || "#88e7db";
+    context.strokeStyle = canvas.matches("#expand-panel .icon, #ai-fit .icon") ? "cyan" : providerColors[name] || "#88e7db";
     context.stroke(new Path2D(icons[name]));
     if (name === "atom") {
       context.fillStyle = context.strokeStyle;

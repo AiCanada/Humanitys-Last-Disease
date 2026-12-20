@@ -61,8 +61,7 @@
         <button type="button" role="tab" id="tab-structures" aria-selected="false" aria-controls="structures" data-icon-name="folder" data-title="Structures" aria-label="Structures" title="Structures" tabindex="-1"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas><span>Structures</span></button>
         <button type="button" role="tab" id="tab-results" aria-selected="false" aria-controls="results" data-icon-name="results" data-title="Generation Results" aria-label="Generation Results" title="Generation Results" tabindex="-1"><canvas class="icon" data-icon="results" aria-hidden="true"></canvas><span>Generation Results</span><span class="short-label" aria-hidden="true">Results</span></button>
         <button type="button" role="tab" id="tab-pdf" aria-selected="false" aria-controls="pdf" data-icon-name="document" data-title="Wet Lab Handoff / PDF reports" aria-label="Wet Lab Handoff / PDF reports" title="Wet Lab Handoff / PDF reports" tabindex="-1"><canvas class="icon" data-icon="document" aria-hidden="true"></canvas><span>Wet Lab Handoff / PDF reports</span><span class="short-label" aria-hidden="true">Handoff / PDF</span></button>
-        <button type="button" role="tab" id="tab-model" aria-selected="false" aria-controls="model" data-icon-name="layers" data-title="Model settings" aria-label="Model" title="Model" tabindex="-1"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas><span>Model</span></button>
-        <button type="button" role="tab" id="tab-power" aria-selected="false" aria-controls="power" data-icon-name="bolt" data-title="Power-Ups" aria-label="Power-Ups" title="Power-Ups" tabindex="-1"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas><span>Power-Ups</span></button>
+        <button type="button" role="tab" id="tab-power" aria-selected="false" aria-controls="power" data-icon-name="bolt" data-title="Power-Ups / Models" aria-label="Power-Ups / Models" title="Power-Ups / Models" tabindex="-1"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas><span>Power-Ups / Models</span></button>
         <button type="button" role="tab" id="tab-machines" aria-selected="false" aria-controls="machines" data-icon-name="chip" data-title="Machines" aria-label="Machines" title="Machines" tabindex="-1"><canvas class="icon" data-icon="chip" aria-hidden="true"></canvas><span>Machines</span></button>
       </div>
     </nav>
@@ -142,8 +141,8 @@
                 <button type="button" class="action" data-tool="results" data-jump="report-screening"><canvas class="icon" data-icon="screen" aria-hidden="true"></canvas>Screening results</button>
                 <button type="button" class="action" data-tool="results" data-jump="report-refolding"><canvas class="icon" data-icon="refold" aria-hidden="true"></canvas>Refolding results</button>
                 <button type="button" class="action" data-tool="results" data-jump="report-human"><canvas class="icon" data-icon="human" aria-hidden="true"></canvas>HUMAN Protocol</button>
-                <button type="button" class="action" data-tool="model"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>Research models</button>
-                <button type="button" class="action" data-tool="model" data-jump="checkpoint"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>View checkpoint</button>
+                <button type="button" class="action" data-tool="power" data-jump="research-model-title"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>Research models</button>
+                <button type="button" class="action" data-tool="power" data-jump="checkpoint"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>View checkpoint</button>
               </div>
             </section>
             <div class="option-browser">
@@ -193,11 +192,11 @@
                 <div id="workflow-destinations" role="group" aria-label="Open this workflow in another tab" hidden></div>
               </div>
               <div class="workflow-tools">
-                <button type="button" class="action" id="workflow-model" data-open="model" data-jump="binder-kind"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>Model</button>
+                <button type="button" class="action" id="workflow-model" data-open="power" data-jump="binder-kind"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>Model</button>
                 <button type="button" class="action" id="workflow-edits" data-open="edits" data-jump="target-hotspots"><canvas class="icon" data-icon="pin" aria-hidden="true"></canvas>Hotspots</button>
                 <button type="button" class="action" id="workflow-dynamics" data-open="dynamics" data-jump="dynamic-title" hidden><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas>Forward Simulation / iid / MP4</button>
                 <button type="button" class="action" id="workflow-directories" data-open="structures" data-jump="output-directory"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas>Directories</button>
-                <button type="button" class="action" id="workflow-power" data-open="power"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas>API keys</button>
+                <button type="button" class="action" id="workflow-power" data-open="power" data-jump="provider-title"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas>API keys</button>
                 <button type="button" class="action" id="workflow-machines" data-open="machines" data-jump="machine-where"><canvas class="icon" data-icon="chip" aria-hidden="true"></canvas>Machines</button>
                 <button type="button" class="action" id="workflow-pdf" data-open="pdf" data-jump="generation-pdf"><canvas class="icon" data-icon="document" aria-hidden="true"></canvas>PDF report</button>
                 <button type="button" class="action" id="workflow-close" hidden>Close workflow</button>
@@ -528,7 +527,81 @@
           <div class="results" id="run-results"></div>
         </section>
 
-        <section class="panel-content" id="model" role="tabpanel" aria-labelledby="tab-model" tabindex="0" hidden>
+        <section class="panel-content" id="power" role="tabpanel" aria-labelledby="tab-power" tabindex="0" hidden>
+          <div class="model-links" id="power-sections">
+            <button type="button" class="text-button" data-open="power" data-jump="binder-title">Binder and model</button>
+            <button type="button" class="text-button" data-open="power" data-jump="provider-title">API keys</button>
+            <button type="button" class="text-button" data-open="power" data-jump="custom-editor">Add custom LLM</button>
+          </div>
+          <section id="power-llm" aria-labelledby="power-llm-title" tabindex="-1" hidden>
+            <div class="field-head">
+              <h3 id="power-llm-title">LLM search</h3>
+              <button type="button" class="text-button" id="power-ai-search" aria-controls="ai-panel">AI search</button>
+            </div>
+            <div class="llm-models" id="power-llm-models"></div>
+          </section>
+          <form id="model-form" autocomplete="off">
+            <h3 id="research-model-title" tabindex="-1">Research model defaults</h3>
+            <p class="input-help">Select a provider name to see its models and API keys.</p>
+            <div class="model-fields" id="model-fields"></div>
+            <button type="submit" class="action primary" id="save-models" disabled>Save defaults</button>
+            <p class="feedback" id="model-status" role="status">Loading model settings…</p>
+          </form>
+          <section id="custom-models">
+            <details class="shortcuts" id="custom-editor">
+              <summary>Add custom LLM</summary>
+              <form id="custom-form" method="post" autocomplete="off">
+                <fieldset id="custom-fields" disabled>
+                  <label class="field" for="custom-provider">Model provider</label>
+                  <select id="custom-provider"><option value="custom">Custom API server</option></select>
+                  <div id="custom-connection">
+                    <label class="field section-label" for="custom-name">Display name (optional)</label>
+                    <input id="custom-name" type="text" maxlength="80" autocomplete="off">
+                    <label class="field section-label" for="custom-url">API server URL</label>
+                    <input id="custom-url" type="url" required maxlength="2048" spellcheck="false" autocomplete="off" placeholder="http://localhost:1234/v1" translate="no">
+                    <p class="input-help">Use an OpenAI-compatible chat server. Enter the API base URL or the full chat completions URL.</p>
+                    <label class="field section-label" for="custom-secret">Server API key (optional)</label>
+                    <input id="custom-secret" type="password" autocomplete="new-password" maxlength="8192">
+                    <p class="input-help">This key is used only for this server. Leave it blank for a server without authentication.</p>
+                  </div>
+                  <button type="button" class="action" id="account-load" hidden>List account models</button>
+                  <div id="account-choices" hidden>
+                    <label class="field section-label" for="account-models">Account models</label>
+                    <select id="account-models" size="5" translate="no"></select>
+                    <p class="input-help">Choose a model that supports chat. The account list also includes models for other tasks.</p>
+                  </div>
+                  <label class="field section-label" for="custom-id">Model ID</label>
+                  <input id="custom-id" type="text" maxlength="256" required spellcheck="false" autocapitalize="off" autocomplete="off">
+                  <button type="submit" class="action primary" id="custom-add">Add model</button>
+                </fieldset>
+              </form>
+            </details>
+            <p id="custom-status" class="feedback" role="status"></p>
+            <div id="custom-saved"></div>
+          </section>
+          <div class="field-head">
+            <h3 id="provider-title" tabindex="-1">API keys</h3>
+            <button type="button" class="text-button" id="power-return" data-open="disease" data-jump="workflow-frame" hidden>Disease workflow</button>
+          </div>
+          <p class="input-help">Keys are optional and stored encrypted on this computer. Commands, job files and research reports omit them. Add a key for each model that needs its own.</p>
+          <p class="feedback" id="keys-status" role="status">Loading provider settings…</p>
+          <div class="providers" id="providers"></div>
+          <template id="provider-card">
+            <article class="provider">
+              <div class="provider-header">
+                <canvas class="icon" aria-hidden="true"></canvas>
+                <h3></h3>
+                <span></span>
+                <button type="button" class="action">Add API key</button>
+              </div>
+              <label class="field provider-model">Default model <select></select></label>
+            </article>
+          </template>
+          <div class="form-actions">
+            <button type="submit" class="action primary" id="save-power-models" form="model-form" disabled>Save model defaults</button>
+          </div>
+          <p class="feedback" id="power-model-status" role="status"></p>
+          <p class="input-help">Choose Edit / remove to change a key’s model or remove the key.</p>
           <section id="binder-settings" aria-labelledby="binder-title">
             <div class="field-head">
               <h3 id="binder-title" tabindex="-1">Binder and model</h3>
@@ -576,79 +649,6 @@
               <button type="button" class="text-button" id="model-longevity" data-open="longevity" data-jump="longevity-open">Longevity workflow</button>
             </div>
           </section>
-          <form id="model-form" autocomplete="off">
-            <h3 id="research-model-title" tabindex="-1">Research model defaults</h3>
-            <p class="input-help">Save defaults for research providers here or in Power-Ups. Workflow settings above stay separate.</p>
-            <div class="model-fields" id="model-fields"></div>
-            <button type="submit" class="action primary" id="save-models" disabled>Save defaults</button>
-            <p class="feedback" id="model-status" role="status">Loading model settings…</p>
-          </form>
-          <button type="button" class="text-button" data-open="power">Manage provider keys</button>
-        </section>
-
-        <section class="panel-content" id="power" role="tabpanel" aria-labelledby="tab-power" tabindex="0" hidden>
-          <section id="power-llm" aria-labelledby="power-llm-title" tabindex="-1" hidden>
-            <div class="field-head">
-              <h3 id="power-llm-title">LLM search</h3>
-              <button type="button" class="text-button" id="power-ai-search" aria-controls="ai-panel">AI search</button>
-            </div>
-            <div class="llm-models" id="power-llm-models"></div>
-          </section>
-          <section id="custom-models">
-            <details class="shortcuts" id="custom-editor">
-              <summary>Add custom LLM</summary>
-              <form id="custom-form" method="post" autocomplete="off">
-                <fieldset id="custom-fields" disabled>
-                  <label class="field" for="custom-provider">Model provider</label>
-                  <select id="custom-provider"><option value="custom">Custom API server</option></select>
-                  <div id="custom-connection">
-                    <label class="field section-label" for="custom-name">Display name (optional)</label>
-                    <input id="custom-name" type="text" maxlength="80" autocomplete="off">
-                    <label class="field section-label" for="custom-url">API server URL</label>
-                    <input id="custom-url" type="url" required maxlength="2048" spellcheck="false" autocomplete="off" placeholder="http://localhost:1234/v1" translate="no">
-                    <p class="input-help">Use an OpenAI-compatible chat server. Enter the API base URL or the full chat completions URL.</p>
-                    <label class="field section-label" for="custom-secret">Server API key (optional)</label>
-                    <input id="custom-secret" type="password" autocomplete="new-password" maxlength="8192">
-                    <p class="input-help">This key is used only for this server. Leave it blank for a server without authentication.</p>
-                  </div>
-                  <button type="button" class="action" id="account-load" hidden>List account models</button>
-                  <div id="account-choices" hidden>
-                    <label class="field section-label" for="account-models">Account models</label>
-                    <select id="account-models" size="5" translate="no"></select>
-                    <p class="input-help">Choose a model that supports chat. The account list also includes models for other tasks.</p>
-                  </div>
-                  <label class="field section-label" for="custom-id">Model ID</label>
-                  <input id="custom-id" type="text" maxlength="256" required spellcheck="false" autocapitalize="off" autocomplete="off">
-                  <button type="submit" class="action primary" id="custom-add">Add model</button>
-                </fieldset>
-              </form>
-            </details>
-            <p id="custom-status" class="feedback" role="status"></p>
-            <div id="custom-saved"></div>
-          </section>
-          <div class="field-head">
-            <h3>API keys</h3>
-            <button type="button" class="text-button" id="power-return" data-open="disease" data-jump="workflow-frame" hidden>Disease workflow</button>
-          </div>
-          <p class="input-help">Keys are optional and stored encrypted on this computer. Commands, job files and research reports omit them. Add a key for each model that needs its own.</p>
-          <p class="feedback" id="keys-status" role="status">Loading provider settings…</p>
-          <div class="providers" id="providers"></div>
-          <template id="provider-card">
-            <article class="provider">
-              <div class="provider-header">
-                <canvas class="icon" aria-hidden="true"></canvas>
-                <h3></h3>
-                <span></span>
-                <button type="button" class="action">Add API key</button>
-              </div>
-              <label class="field provider-model">Default model <select></select></label>
-            </article>
-          </template>
-          <div class="form-actions">
-            <button type="submit" class="action primary" id="save-power-models" form="model-form" disabled>Save model defaults</button>
-          </div>
-          <p class="feedback" id="power-model-status" role="status"></p>
-          <p class="input-help">Defaults are shared with Model. Choose Edit / remove to change a key’s model or remove the key.</p>
         </section>
 
         <section class="panel-content" id="machines" role="tabpanel" aria-labelledby="tab-machines" tabindex="0" hidden>
@@ -841,7 +841,7 @@
             <div class="model-links">
               <button type="button" class="text-button" id="edits-return" data-open="disease" data-jump="workflow-open">Disease workflow</button>
               <button type="button" class="text-button" id="edits-longevity" data-open="longevity" data-jump="longevity-open">Longevity workflow</button>
-              <button type="button" class="text-button" id="edits-model" data-open="model" data-jump="binder-kind">Model · 10</button>
+              <button type="button" class="text-button" id="edits-model" data-open="power" data-jump="binder-kind">Power-Ups / Models · 10</button>
             </div>
             <div id="hotspot-review"></div>
           </section>
@@ -986,7 +986,7 @@
           <label class="field section-label" for="movie-mode">Motion</label>
           <select id="movie-mode"><option value="turn">360° turn</option><option value="frames" disabled>Frame playback</option><option value="generations">Generation files</option></select>
           <label class="action file-action" id="movie-picker">Choose generation files<input type="file" id="movie-files" accept=".pdb,.cif,.mmcif" multiple disabled aria-describedby="movie-file-help"></label>
-          <p class="input-help" id="movie-file-help">Select multiple single-model CIF or PDB files for one MP4. Each file adds one frame in numeric filename order at 24 fps.</p>
+          <p class="input-help" id="movie-file-help">Select one or more single-model CIF or PDB files, including batches over 1,000. Each file adds one frame to a single MP4 in numeric filename order at 24 fps.</p>
           <details id="movie-explorer" class="shortcuts">
             <summary>MP4 file explorer</summary>
             <p class="input-help" id="movie-source-folder-help">Add files to the current MP4 or browse a folder for CIF and PDB files up to 12 MiB each.</p>
@@ -1176,7 +1176,7 @@
           <div class="ai-content panel-content" id="ai-longevity" hidden>
             <div class="field-head">
               <h3 class="field">LLM search</h3>
-              <button type="button" class="text-button" id="ai-power" data-open="power" data-jump="power-llm">Power-Ups</button>
+              <button type="button" class="text-button" id="ai-power" data-open="power" data-jump="power-llm">Power-Ups / Models</button>
             </div>
             <p id="ai-model-notice" class="feedback" data-error="true" role="status" hidden>Tick a model for the search.</p>
             <div class="llm-models" id="ai-llm-models"></div>
@@ -1189,7 +1189,7 @@
               <label for="ai-provider" class="field">AI provider</label>
               <select id="ai-provider" required disabled><option value="">Choose a provider</option></select>
               <p id="ai-providers-status" class="feedback" role="status"></p>
-              <button class="text-button" type="button" id="ai-keys" data-tool="power" hidden>Manage API keys</button>
+              <button class="text-button" type="button" id="ai-keys" data-tool="power" data-jump="provider-title" hidden>Manage API keys</button>
               <label for="ai-message-choice" class="field section-label">Prepared or saved message</label>
               <select id="ai-message-choice"><option value="">Write a message</option></select>
               <p id="ai-presets-status" class="feedback" role="status"></p>

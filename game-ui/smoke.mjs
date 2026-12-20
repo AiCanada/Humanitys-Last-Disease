@@ -107,7 +107,7 @@ function workflowPage(path, report) {
   if (path.endsWith('/step/original')) return `<!doctype html><form class="landing">
     <div data-binder-settings="review" data-modified-available="false">
       <input type="hidden" name="generate_with" value="original">
-      <p data-binder-summary></p><button type="button" data-open-model>Review in Model</button>
+      <p data-binder-summary></p><button type="button" data-open-model>Review in Power-Ups / Models</button>
     </div></form>`;
   if (path.endsWith('/step/finished')) return `<!doctype html><form class="landing">
     <a href="/workflow/live/structure/report/${'a'.repeat(32)}" download="sample.pdf">Download generation report (PDF)</a>
@@ -137,7 +137,7 @@ function workflowPage(path, report) {
     ${retry ? '<p class="notice">Check your files.</p><input type="hidden" name="longevity_search" value="yes">' : ''}
     <div class="uploads"><label class="field">Structures<input type="file" name="target_structure" multiple></label>
     <label class="field">CSV<input type="file" name="structures_csv"></label></div>
-    <button type="button" class="nav" data-open-power>Manage API keys in Power-Ups</button>`;
+    <button type="button" class="nav" data-open-power>Manage API keys in Power-Ups / Models</button>`;
   const evidence = path.endsWith('/step/2') ? `<template data-longevity-evidence>
     <details class="longevity-studies" open><summary>Reviews</summary>
       <select data-longevity-question><option value="first">First</option><option value="second">Second</option></select>
@@ -161,7 +161,7 @@ function workflowPage(path, report) {
   const binderSettings = `<section data-binder-settings="${review ? 'review' : 'setup'}"
     ${review ? 'data-modified-available="true"' : ''}>
     ${binderFields}<p data-binder-summary></p>
-    <button type="button" class="nav" data-open-model>Edit in Model</button></section>`;
+    <button type="button" class="nav" data-open-model>Edit in Power-Ups / Models</button></section>`;
   const edits = `<div ${review ? 'data-edit-summary data-manual-entry=""' : ''}>
     <button type="button" data-open-edits>Hotspots in Manual Edits</button></div>
     ${review ? '<section data-hotspot-preview="example"><details><summary>Review</summary>Sample</details></section>' : ''}`;
@@ -499,13 +499,13 @@ async function smoke(binary, url) {
       settings = testSettings();
       await call('Emulation.setDeviceMetricsOverride', {width: 1366, height: 820, deviceScaleFactor: 1, mobile: false});
       await load(url.href + '#dynamics');
-      for (const [count, format] of [[50, 'pdb'], [1000, 'cif']]) {
+      for (const [count, format] of [[1, 'pdb'], [1, 'cif'], [2, 'mixed'], [50, 'pdb'], [1000, 'cif'], [1001, 'mixed']]) {
         const {result, exceptionDetails} = await call('Runtime.evaluate', {
           expression: `(${checkGenerationMovie})(${count}, "${format}")`, returnByValue: true, awaitPromise: true,
         }, 300000);
         assert.equal(result.value, 'ok', exceptionDetails?.exception?.description || result.value);
         assert.equal(errors, 0);
-        console.log(`${count} ${format} files → one ${count}-frame MP4 at 24 fps passed`);
+        console.log(`${count} ${format} ${count === 1 ? 'file' : 'files'} → one ${count}-frame MP4 at 24 fps passed`);
       }
       send('Browser.close');
       await Promise.race([closed, delay(1500)]);
@@ -958,7 +958,7 @@ async function checkLanguage(selectWindow, reload) {
   if (!await waitFor(() => active('fr-CA') && page.documentElement.lang === 'fr-CA')) return 'retry French';
   if (!el('language-error').hidden || el('tab-home').ariaLabel !== 'Accueil' ||
       el('workflow-open').textContent !== 'Ouvrir le flux de travail Maladie' ||
-      inside('[data-open-model]').textContent !== 'Modifier dans Modèle' ||
+      inside('[data-open-model]').textContent !== 'Modifier dans Clés d’API / Modèles' ||
       option.textContent !== 'Accueil' || select.value !== 'Home') return 'French controls and values';
   if (saved.text !== 'Home' || el('ai-reply').textContent !== 'Home') return 'user text was translated';
   if (!upload.closest('.upload-picker')?.textContent.includes('Choisir des fichiers') ||
@@ -1030,14 +1030,14 @@ async function checkLanguage(selectWindow, reload) {
   const header = document.querySelector('.masthead');
   if (header.scrollWidth > header.clientWidth + 1 || !el('language-switch').checkVisibility()) return 'language layout';
   choose('en');
-  if (inside('[data-open-model]').textContent !== 'Edit in Model' || option.textContent !== 'Home') return 'restore form';
+  if (inside('[data-open-model]').textContent !== 'Edit in Power-Ups / Models' || option.textContent !== 'Home') return 'restore form';
   if (!machine.textContent.includes('Remote machines only · Home · Results · No remote limit')) return 'restore machine summary';
   choose('fr-CA');
   selectWindow(el('tab-home'));
   const search = el('option-search');
   search.value = 'modele';
   search.dispatchEvent(new Event('input'));
-  if (!await waitFor(() => [...document.querySelectorAll('[data-tool=model]')].some(button =>
+  if (!await waitFor(() => [...document.querySelectorAll('[data-tool=power]')].some(button =>
       button.textContent.includes('Liant et modèle')))) return 'accent-insensitive French search';
   search.value = '';
   search.dispatchEvent(new Event('input'));
@@ -1959,7 +1959,10 @@ async function checkEdits(selectWindow) {
 async function checkModelChoices(selectWindow) {
   const el = id => document.getElementById(id);
   for (let i = 0; !el('model-openai') && i < 100; i++) await new Promise(done => setTimeout(done, 25));
-  if (el('tab-model').ariaSelected !== 'true') return 'Model bookmark';
+  if (el('tab-model') || el('tab-power').ariaSelected !== 'true' ||
+      !el('power').contains(el('binder-settings')) || !el('power').contains(el('providers')) ||
+      !el('power').contains(el('power-llm')) || el('panel-title').textContent !== 'Power-Ups / Models')
+    return 'Model bookmark should open the combined tab';
   for (const [provider, value, label] of [
     ['openai', 'gpt-6.1-terra', 'Terra'], ['openai', 'gpt-6-luna', 'Luna'], ['openai', 'gpt-6.1-sol', 'Sol'],
     ['claude', 'claude-fable-5-1', 'Fable 5.1'], ['claude', 'claude-opus-5-5', 'Opus 5.5'], ['claude', 'claude-opus-5', 'Opus 5'],
@@ -1967,15 +1970,23 @@ async function checkModelChoices(selectWindow) {
     ['openai', 'gpt-6.2-astra', 'Astra 6.2'], ['grok', 'grok-4.8', 'Grok 4.8'],
   ]) {
     const picker = el('model-' + provider);
-    if (!picker?.offsetWidth || picker.disabled) return 'missing model picker for ' + provider;
+    if (!picker?.offsetWidth || picker.disabled || picker.size < Math.min(6, picker.length))
+      return 'missing expanded model list for ' + provider;
     picker.value = value;
     picker.dispatchEvent(new Event('change', {bubbles: true}));
     if (picker.selectedOptions[0]?.text !== label || el('power-model-' + provider).value !== value ||
-        el('power-model-' + provider).size < 2)
-      return 'Model and Power-Ups must offer ' + label;
+        el('power-model-' + provider).size < 2 ||
+        !el('power-model-' + provider).selectedOptions[0]?.text.includes(label))
+      return 'Both model lists must offer ' + label;
   }
   selectWindow(el('tab-power'));
-  el('custom-editor').open = true;
+  for (const id of ['binder-title', 'provider-title', 'custom-editor']) {
+    el('power-sections').querySelector('[data-jump="' + id + '"]').click();
+    const target = id === 'custom-editor' ? el(id).querySelector('summary') : el(id);
+    if (document.activeElement !== target || el('tab-power').ariaSelected !== 'true')
+      return 'Power-Ups / Models shortcut for ' + id;
+  }
+  el('custom-editor').open = false;
   const waitFor = async test => {
     for (let i = 0; i < 200 && !test(); i++) await new Promise(done => setTimeout(done, 25));
     return test();
@@ -1985,8 +1996,13 @@ async function checkModelChoices(selectWindow) {
     el(id).dispatchEvent(new Event('change'));
   };
   for (const provider of ['openai', 'claude']) {
-    change('custom-provider', provider);
-    el('account-load').click();
+    const link = el('model-fields').querySelector('[aria-controls="provider-' + provider + '"]');
+    if (!link?.checkVisibility()) return 'missing provider link';
+    link.click();
+    if (document.activeElement !== el('power-model-' + provider)) return 'show full model list from defaults';
+    el('list-' + provider + '-models').click();
+    if (!el('custom-editor').open || el('custom-provider').value !== provider) return 'provider account shortcut';
+    if (!el('account-load').checkVisibility()) return 'missing account model control';
     if (!await waitFor(() => !el('account-choices').hidden && el('account-models').length === 2))
       return 'account model listing';
     change('account-models', provider + '-extra');
@@ -2013,8 +2029,8 @@ async function checkModelChoices(selectWindow) {
   const search = el('option-search');
   search.value = 'Astra 6.3';
   search.dispatchEvent(new Event('input', {bubbles: true}));
-  if (!el('option-list').querySelector('[data-open="model"][data-jump="model-openai"]'))
-    return 'find an OpenAI model by name in Model';
+  if (!el('option-list').querySelector('[data-open="power"][data-jump="model-openai"]'))
+    return 'find an OpenAI model by name in Power-Ups / Models';
   return 'ok';
 }
 
@@ -2062,7 +2078,8 @@ async function checkGenerationMovie(count, format) {
       '_atom_site.label_atom_id', '_atom_site.label_comp_id', '_atom_site.label_asym_id', '_atom_site.label_seq_id',
       '_atom_site.Cartn_x', '_atom_site.Cartn_y', '_atom_site.Cartn_z', '_atom_site.pdbx_PDB_model_num',
       'HETATM 1 ' + atom + ' ' + atom + ' LIG A 1 1.0 0.0 0.0 1', '#', ''].join('\n');
-    return new File([format === 'pdb' ? pdb : cif], 'generation-' + i + '.' + format);
+    const extension = format === 'mixed' ? (i % 2 ? 'cif' : 'pdb') : format;
+    return new File([extension === 'pdb' ? pdb : cif], 'generation-' + i + '.' + extension);
   };
   const choose = (files, input = picker) => {
     const transfer = new DataTransfer();
@@ -2071,7 +2088,9 @@ async function checkGenerationMovie(count, format) {
     input.dispatchEvent(new Event('change'));
   };
   choose([file(1)]);
-  if (!start.disabled) return 'single file selected for a sequence';
+  if (start.disabled || !el('movie-file-count').textContent.startsWith('1 file · 1 frame · ')) return 'single file unavailable';
+  el('movie-remove-file').click();
+  if (!start.disabled || el('movie-sources').length) return 'empty generation selection';
   choose([file(1), new File([], 'empty.pdb')]);
   if (!start.disabled || el('movie-file-count').dataset.error !== 'true') return 'skipped an invalid file';
   const previous = download.href;
@@ -2083,48 +2102,51 @@ async function checkGenerationMovie(count, format) {
   const files = Array.from({length: count}, (_, i) => file(i + 1));
   choose([...files].reverse());
   if (start.disabled || el('movie-mode').value !== 'generations' || !el('movie-timing').hidden ||
-      !el('movie-file-count').textContent.includes(count + ' frames')) return 'generation timing';
+      !el('movie-file-count').textContent.includes(count + (count === 1 ? ' frame' : ' frames'))) return 'generation timing';
   const order = el('movie-sources');
   const explorer = el('movie-explorer');
   explorer.open = true;
-  if (order.length !== count || !order.options[1].text.endsWith(files[1].name)) return 'initial MP4 order';
-  el('movie-clear-files').click();
-  if (order.length || !start.disabled) return 'clear MP4 sources';
-  choose(files.slice(0, -1).reverse());
-  order.selectedIndex = 1;
-  el('movie-remove-file').click();
-  if (order.length !== count - 2 || !order.options[1].text.endsWith(files[2].name)) return 'remove one MP4 source';
-  choose([new File([], 'empty.cif')], el('movie-add-files'));
-  if (order.length !== count - 2 || el('movie-source-status').dataset.error !== 'true') return 'reject invalid additions';
-  choose([files[1]], el('movie-add-files'));
-  if (order.length !== count - 1 || !order.options[1].text.endsWith(files[1].name)) return 'append individual generation';
-  const folder = el('movie-source-folder');
-  const folderFiles = [file(0), files.at(-1), new File(['skip'], 'notes.txt'), new File([], 'empty.cif')];
-  for (const entry of folderFiles) {
-    const path = 'Extras/' + (entry === files.at(-1) ? 'nested/' : '') + entry.name;
-    Object.defineProperty(entry, 'webkitRelativePath', {value: path});
+  if (order.length !== count || files.some((file, i) => !order.options[i].text.endsWith(file.name))) return 'initial MP4 order';
+  // Check that the third file moves up when the second is removed. Reserve the last for folder import.
+  if (count >= 4) {
+    el('movie-clear-files').click();
+    if (order.length || !start.disabled) return 'clear MP4 sources';
+    choose(files.slice(0, -1).reverse());
+    order.selectedIndex = 1;
+    el('movie-remove-file').click();
+    if (order.length !== count - 2 || !order.options[1].text.endsWith(files[2].name)) return 'remove one MP4 source';
+    choose([new File([], 'empty.cif')], el('movie-add-files'));
+    if (order.length !== count - 2 || el('movie-source-status').dataset.error !== 'true') return 'reject invalid additions';
+    choose([files[1]], el('movie-add-files'));
+    if (order.length !== count - 1 || !order.options[1].text.endsWith(files[1].name)) return 'append individual generation';
+    const folder = el('movie-source-folder');
+    const folderFiles = [file(0), files.at(-1), new File(['skip'], 'notes.txt'), new File([], 'empty.cif')];
+    for (const entry of folderFiles) {
+      const path = 'Extras/' + (entry === files.at(-1) ? 'nested/' : '') + entry.name;
+      Object.defineProperty(entry, 'webkitRelativePath', {value: path});
+    }
+    Object.defineProperty(folder, 'files', {value: folderFiles, configurable: true});
+    folder.dispatchEvent(new Event('change'));
+    delete folder.files;
+    const tree = el('movie-source-files');
+    if (tree.childElementCount !== 2 || tree.querySelectorAll('input').length !== 1 ||
+        !tree.querySelector('button') || !el('movie-source-add').disabled) return 'filter MP4 folder';
+    tree.querySelector('button').click();
+    if (!tree.textContent.includes(files.at(-1).name) || el('movie-source-up').disabled) return 'browse MP4 subfolder';
+    el('movie-source-up').click();
+    const search = el('movie-source-file-search');
+    search.value = files.at(-1).name;
+    search.dispatchEvent(new Event('input'));
+    el('movie-source-select-matching').click();
+    el('movie-source-add').click();
+    if (!el('movie-source-add').disabled || order.length !== count ||
+        !order.options[count - 1].text.endsWith('Extras/nested/' + files.at(-1).name)) return 'add matching MP4 source';
+    el('movie-source-select-matching').click();
+    el('movie-source-add').click();
+    el('movie-source-close-folder').click();
+    if (!el('movie-source-browser').hidden || tree.childElementCount || order.length !== count ||
+        !el('movie-file-count').textContent.includes(count + ' frames')) return 'retain MP4 file order after closing folder';
   }
-  Object.defineProperty(folder, 'files', {value: folderFiles, configurable: true});
-  folder.dispatchEvent(new Event('change'));
-  delete folder.files;
-  const tree = el('movie-source-files');
-  if (tree.childElementCount !== 2 || tree.querySelectorAll('input').length !== 1 ||
-      !tree.querySelector('button') || !el('movie-source-add').disabled) return 'filter MP4 folder';
-  tree.querySelector('button').click();
-  if (!tree.textContent.includes(files.at(-1).name) || el('movie-source-up').disabled) return 'browse MP4 subfolder';
-  el('movie-source-up').click();
-  const search = el('movie-source-file-search');
-  search.value = files.at(-1).name;
-  search.dispatchEvent(new Event('input'));
-  el('movie-source-select-matching').click();
-  el('movie-source-add').click();
-  if (!el('movie-source-add').disabled || order.length !== count ||
-      !order.options[count - 1].text.endsWith('Extras/nested/' + files.at(-1).name)) return 'add matching MP4 source';
-  el('movie-source-select-matching').click();
-  el('movie-source-add').click();
-  el('movie-source-close-folder').click();
-  if (!el('movie-source-browser').hidden || tree.childElementCount || order.length !== count ||
-      !el('movie-file-count').textContent.includes(count + ' frames')) return 'retain MP4 file order after closing folder';
   start.click();
   if (!explorer.inert || !picker.disabled) return 'lock MP4 sources during export';
   el('movie-cancel').click();
@@ -2145,7 +2167,8 @@ async function checkGenerationMovie(count, format) {
     File.prototype.text = read;
     URL.createObjectURL = createURL;
   }
-  if (clips.length !== 1 || download.hidden || download.href === previous || video.src !== download.href)
+  if (clips.length !== 1 || download.hidden || !download.download.endsWith('.mp4') ||
+      download.href === previous || video.src !== download.href)
     return 'missing MP4 · ' + el('movie-status').textContent;
   if (reads.length !== count || files.some((f, i) => reads[i] !== f.name)) return 'numeric file order';
   if (el('specimen-title').textContent !== before || picker.disabled) return 'preserve viewer after export';
@@ -2158,7 +2181,7 @@ async function checkGenerationMovie(count, format) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 32;
   const context = canvas.getContext('2d', {willReadFrequently: true});
-  for (const last of [false, true]) {
+  for (const last of count === 1 ? [true] : [false, true]) {
     video.currentTime = (last ? count - 0.5 : 0.5) / 24;
     for (let i = 0; (video.seeking || video.readyState < 2) && i < 100; i++) await pause();
     if (video.seeking || video.readyState < 2) return 'video decode';
@@ -2463,7 +2486,7 @@ function checkArtwork() {
   if (!document.fonts.check('14px "IBM Plex Mono"')) return 'workspace font';
   const tabs = [...document.querySelectorAll('#tabs [role="tab"]')];
   const options = [...document.querySelectorAll('#option-list .option-row')];
-  if (tabs.length !== 12 || options.length < 17 ||
+  if (tabs.length !== 11 || options.length < 17 ||
       ![...tabs, ...options].every(row => painted(row.querySelector('canvas'))) ||
       !painted(document.getElementById('panel-icon'))) return 'cyan workspace and option icons';
   return 'ok';
@@ -2661,21 +2684,21 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
         bounds.top < other.bottom && bounds.bottom > other.top) return 'workspace title overlap';
   }
   const order = ['home', 'disease', 'longevity', 'viewer', 'dynamics', 'edits',
-    'structures', 'results', 'pdf', 'model', 'power', 'machines'];
+    'structures', 'results', 'pdf', 'power', 'machines'];
   if (tabs.length !== order.length || tabs.some((tab, index) => id(tab) !== order[index]))
     return 'unexpected Workspace tabs or order';
-  if (['screening', 'refolding', 'human'].some(name => find('#' + name + '[role="tabpanel"]')))
+  if (['screening', 'refolding', 'human', 'model'].some(name => find('#' + name + '[role="tabpanel"]')))
     return 'retired Workspace panels';
   if (find('#viewer-title').textContent !== 'Atomic Viewer') return 'Atomic Viewer title';
   for (const [name, title] of [['longevity', 'Longevity / Anti-aging'], ['viewer', 'Atomic Viewer'],
                                ['dynamics', 'Forward Simulation / iid / MP4'],
-                               ['edits', 'Manual Edits / Hotspots'], ['structures', 'Structures']]) {
+                               ['edits', 'Manual Edits / Hotspots'], ['structures', 'Structures'], ['power', 'Power-Ups / Models']]) {
     const tab = find('#tab-' + name);
     if (tab.ariaLabel !== title || tab.dataset.title !== title || tab.innerText.trim() !== title ||
         tab.scrollWidth > tab.clientWidth + 1 || tab.scrollHeight > tab.clientHeight + 1)
       return 'missing or clipped Workspace label for ' + name;
   }
-  const model = tabs.find(tab => id(tab) === 'model');
+  const power = tabs.find(tab => id(tab) === 'power');
   const input = (field, value) => {
     field.value = value;
     field.dispatchEvent(new Event('input', {bubbles: true}));
@@ -2697,7 +2720,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     return check();
   };
   if (reload) {
-    if (!active(model)) return 'Model was not restored';
+    if (!active(power)) return 'Model was not restored';
     const saved = [...choice.options].find(option => option.textContent === 'Maple summary');
     if (!saved) return 'saved AI message survives reload';
     toggleAI.click();
@@ -2838,12 +2861,12 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (document.body.innerText.includes('Resource unavailable.')) return 'unexplained server error on Home';
   input(search, 'saved');
   for (const name of ['generation', 'screening', 'refolding', 'human', 'model']) {
-    const shortcut = name === 'model' ? find('#home-review [data-tool="model"]') :
+    const shortcut = name === 'model' ? find('#home-review [data-tool="power"][data-jump="research-model-title"]') :
       find(`#home-review [data-tool="results"][data-jump="report-${name}"]`);
     if (!visible(shortcut)) return 'missing Home review shortcut ' + name;
     shortcut.focus();
     shortcut.click();
-    const target = find(name === 'model' ? '#home-controls #model #checkpoint' :
+    const target = find(name === 'model' ? '#home-controls #power #checkpoint' :
       '#home-controls #results [data-records="generation"] #report-category');
     if (!active(home) || !target) return 'Home review ' + name;
     if (name === 'model') {
@@ -2894,7 +2917,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   const modelFields = [binderKind, checkpointDraft];
   const setupFields = [...modelFields, sitesDraft];
   const editable = field => !field.matches(':disabled') && !field.readOnly;
-  if (tabs[9] !== model || !active(model) || !modelFields.every(visible) || find('#model').contains(sitesDraft) ||
+  if (tabs[9] !== power || !active(power) || !modelFields.every(visible) || find('#power').contains(sitesDraft) ||
       !setupFields.every(editable) || binderKind.value !== 'protein' || !visible(modelReturn))
     return 'Model tab 10 setup controls';
   if (setupFields.some(field => field.form === find('#model-form'))) return 'Model draft in provider settings form';
@@ -2913,7 +2936,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       find('#pick-enable').checked || !visible(find('#edits-longevity'))) return 'tab 06 edits from Model';
   input(sitesDraft, 'Before opening');
   find('#edits-model').click();
-  if (!active(model) || !visible(binderKind)) return 'Manual Edits back to Model';
+  if (!active(power) || !visible(binderKind)) return 'Manual Edits back to Model';
   modelReturn.click();
   if (!active(disease)) return 'return from Model before starting a workflow';
 
@@ -2989,7 +3012,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     input(control, value);
     control.dispatchEvent(new Event('change', {bubbles: true}));
   };
-  if (tabs[11] !== machines || !active(machines) || settings.where.value !== 'local' ||
+  if (tabs[10] !== machines || !active(machines) || settings.where.value !== 'local' ||
       settings.remote_dir.value !== 'disease_runs' || settings.hosts.value) return 'Machines defaults';
   find('#theme-switch').click();
   if (getComputedStyle(settings.hosts).backgroundColor !== getComputedStyle(settings.remote_dir).backgroundColor)
@@ -3051,7 +3074,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       !embedded('[data-binder-summary]')?.textContent.trim())
     return 'workflow receives Model draft without review fields';
   embedded('[data-open-model]').click();
-  if (!active(model) || !visible(binderKind) || binderKind.value !== alternative.value ||
+  if (!active(power) || !visible(binderKind) || binderKind.value !== alternative.value ||
       checkpointDraft.value !== 'Before opening') return 'edit existing draft from Disease';
   pickModelOption(binderKind, 'protein');
   modelReturn.click();
@@ -3147,8 +3170,8 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       changed.has('generation_archive') || changed.has('out_file_search')) return 'live directory fields';
 
   embedded('[data-open-power]').click();
-  const power = find('#tab-power');
-  if (tabs[10] !== power || !active(power) || !visible(find('#power-return'))) return 'Power-Ups from Disease';
+  if (power !== find('#tab-power')) return 'one shared Power-Ups / Models tab';
+  if (tabs[9] !== power || !active(power) || !visible(find('#power-return'))) return 'Power-Ups from Disease';
   for (const id of ['grok', 'claude', 'openai', 'nvidia', 'openrouter']) {
     const dropdown = find('#power-model-' + id);
     if (!visible(find('#add-' + id)) || !visible(dropdown) || dropdown.value !== id + '-1' ||
@@ -3207,7 +3230,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   input(draft.elements.disease, 'Example draft');
   input(draft.elements.catalog, 'catalog.json');
   embedded('[data-open-model]').click();
-  if (!active(model) || sitesDraft.value !== 'Draft text' || checkpointDraft.value !== 'Before opening' ||
+  if (!active(power) || sitesDraft.value !== 'Draft text' || checkpointDraft.value !== 'Before opening' ||
       find('#model-openrouter').value !== 'openrouter-2') return 'Model draft survives provider changes';
   input(checkpointDraft, 'Draft checkpoint');
   modelReturn.click();
@@ -3227,13 +3250,13 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     ['workflow-directories', structures, 'directory-return'],
     ['workflow-power', power, 'power-return'],
     ['workflow-pdf', pdf, 'report-return'],
-    ['workflow-model', model, 'model-return'],
+    ['workflow-model', power, 'model-return'],
     ['workflow-edits', edits, 'edits-return'],
   ]) {
     if (visible(find('#' + control))) return 'unexpected Longevity shortcut ' + control;
     selectWindow(tab);
     if (!active(tab) || !visible(find('#' + back))) return 'open ' + control + ' from Longevity';
-    if (tab === model && (checkpointDraft.value !== 'Draft checkpoint' || !setupFields.every(editable)))
+    if (tab === power && (checkpointDraft.value !== 'Draft checkpoint' || !setupFields.every(editable)))
       return 'preserve Model draft across workflow tabs';
     if (tab === pdf) {
       if (!generationPDF.checked || !benchmarkMatches(benchmarks.edited) ||
@@ -3260,7 +3283,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!output.matches(':disabled') || !download.matches(':disabled') || !followOutput.matches(':disabled') ||
       posted().has('out_dir') || posted().has('download_dir')) return 'review locks setup directories';
   embedded('[data-open-model]').click();
-  if (!active(model) || setupFields.some(editable) || !visible(reviewModel) || !editable(reviewModel) ||
+  if (!active(power) || setupFields.some(editable) || !visible(reviewModel) || !editable(reviewModel) ||
       reviewModel.value !== 'modified') return 'review locks setup fields and enables only the Model choice';
   pickModelOption(reviewModel, 'original');
   const reviewFields = posted();
@@ -3351,8 +3374,8 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (find('#longevity-attachments').textContent || direct.elements.target_structure.files.length)
     return 'clear Longevity upload';
   if (!attach('structures_csv', '#longevity-add-csv', 'list.csv')) return 'Longevity ID CSV';
-  selectWindow(model);
-  if (!active(model) || !editable(checkpointDraft)) return 'edit Model from a direct Longevity session';
+  selectWindow(power);
+  if (!active(power) || !editable(checkpointDraft)) return 'edit Model from a direct Longevity session';
   input(checkpointDraft, 'Direct draft');
   modelReturn.click();
   if (!workflowIn(longevity) || embedded('form') !== direct) return 'Model preserves Longevity form and upload';
@@ -3397,7 +3420,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       reviewModel.matches(':disabled')))
     return 'lock model choice when only the original is available';
   embedded('[data-open-model]').click();
-  if (!active(model) || !visible(reviewModel) || reviewModel.value !== 'original' ||
+  if (!active(power) || !visible(reviewModel) || reviewModel.value !== 'original' ||
       !reviewModel.querySelector('[value="modified"]').disabled || posted().get('generate_with') !== 'original')
     return 'show the original model and clear the previous choice';
   modelReturn.click();
@@ -3550,16 +3573,16 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   }
   search.value = 'model';
   search.dispatchEvent(new Event('input', {bubbles: true}));
-  if (!visible(option('model')) || visible(option('machines'))) return 'option filter';
+  if (!visible(option('power')) || visible(option('machines'))) return 'option filter';
   const press = key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
   search.focus();
   search.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', shiftKey: true, bubbles: true, cancelable: true}));
-  if (!active(home) || !visible(find('#model'))) return 'inline search';
+  if (!active(home) || !visible(find('#power'))) return 'inline search';
   press('Escape');
   if (!active(home) || !visible(search) || search.value !== 'model') return 'inline search restore';
   search.focus();
   press('Enter');
-  if (!active(model)) return 'search result activation';
+  if (!active(power)) return 'search result activation';
   const viewer = tabs.find(tab => id(tab) === 'viewer');
   selectWindow(viewer);
   const reticle = find('#reticle-toggle');
@@ -3717,6 +3740,6 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!panel.inert || document.activeElement !== tabs[1]) return 'Escape';
   tabs[1].click();
   if (!active(tabs[1])) return 'reopen';
-  model.click();
-  return active(model) ? 'ok' : 'Model hash';
+  power.click();
+  return active(power) ? 'ok' : 'Model hash';
 }

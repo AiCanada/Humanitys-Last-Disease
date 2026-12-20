@@ -91,6 +91,13 @@ class WorkflowNavigationTest(unittest.TestCase):
                 self.assertEqual(self.game.names[field["name"]], 1, field["name"])
         for name in ("where", "local_workers", "remote_workers", "binder_kind"):
             self.assertEqual(old.choices[name], self.game.choices[name], name)
+        self.assertNotIn("tab-model", self.game.ids)
+        self.assertEqual(self.game.ids["tab-power"]["aria-label"], "Power-Ups / Models")
+        self.assertEqual(self.game.ids["tab-power"]["aria-controls"], "power")
+        self.assertEqual(self.game.ids["power"]["aria-labelledby"], "tab-power")
+        self.assertEqual(self.game.ids["workflow-model"]["data-jump"], "binder-kind")
+        self.assertEqual(self.game.ids["workflow-power"]["data-jump"], "provider-title")
+        self.assertEqual(self.game.ids["edits-model"]["data-open"], "power")
         self.assertEqual(self.game.ids["target-hotspots"]["form"], "binder-form")
         self.assertEqual(self.game.ids["key-value"]["type"], "password")
         self.assertFalse(any(a.get("type") == "password" for a in new.controls))
@@ -114,7 +121,7 @@ class WorkflowNavigationTest(unittest.TestCase):
             self.assertEqual([a.get("role") for a in alerts], ["alert"])
             self.assertNotIn("hidden", alerts[0])
         for name, tab in (
-            ("model", "model"),
+            ("model", "power"),
             ("edits", "edits"),
             ("power", "power"),
             ("pdf", "pdf"),

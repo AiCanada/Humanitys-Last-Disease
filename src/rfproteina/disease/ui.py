@@ -3976,7 +3976,7 @@ Confirm inference without another prompt (useful for uploaded targets)</label>
 """
     if embedded:
         body += _embedded_binder_settings(form, binder_error, hotspot_error)
-        body += '<button type="button" class="nav" data-open-power>Manage API keys in Power-Ups</button>\n'
+        body += '<button type="button" class="nav" data-open-power>Manage API keys in Power-Ups / Models</button>\n'
         body += _embedded_machines(
             form.local_workers, form.remote_workers, where=where, hosts=remote_names, remote_dir=form.remote_dir,
         )
@@ -4062,7 +4062,7 @@ def _embedded_binder_settings(form: OptionForm, error: str, hotspot_error: str) 
 <input type="hidden" name="hotspots" value="{_esc(form.hotspots or '')}">
 <p class="hint" data-binder-summary>{_esc(summary)}</p>
 {notice}
-<button type="button" class="nav" data-open-model>Edit in Model</button>
+<button type="button" class="nav" data-open-model>Edit in Power-Ups / Models</button>
 {hotspot_notice}
 <button type="button" class="nav" data-open-edits>Hotspots in Manual Edits</button>
 </section>
@@ -4709,7 +4709,7 @@ def _model_review_controls(model: str, modified: str, *, embedded: bool) -> str:
 <h3>Generation model</h3>
 <input type="hidden" name="generate_with" value="{_esc(model)}">
 <p class="hint" data-binder-summary>{label}</p>
-<button type="button" class="nav" data-open-model>Review in Model</button>
+<button type="button" class="nav" data-open-model>Review in Power-Ups / Models</button>
 </div>"""
 
     held = "" if modified else " disabled"

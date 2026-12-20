@@ -1,4 +1,4 @@
-// One setup draft spans Model and Manual Edits via the input's form attribute.
+// One setup draft spans Power-Ups / Models and Manual Edits via the input's form attribute.
 // Research provider defaults in #model-form are saved independently by game.js.
 window.createBinderSettings = ({ element, feedback }) => {
   const editor = element("binder-form");

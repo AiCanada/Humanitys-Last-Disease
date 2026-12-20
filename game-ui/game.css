@@ -245,7 +245,7 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 }
 
 .tabs button::after { content: counter(tab, decimal-leading-zero); margin-left: auto; color: #6a8c98; font-size: 10px; }
-#tab-longevity, #tab-dynamics, #tab-edits, #tab-results, #tab-pdf { white-space: normal; text-wrap: balance; }
+#tab-longevity, #tab-dynamics, #tab-edits, #tab-results, #tab-pdf, #tab-power { white-space: normal; text-wrap: balance; }
 .tabs .short-label, .workspace[data-rail="compact"] .tabs button:has(.short-label) span:first-of-type { display: none; }
 .workspace[data-rail="compact"] .tabs button .short-label { display: block; }
 .tabs button[aria-selected="true"]::after { color: var(--mint); }
@@ -257,7 +257,7 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 .workspace[data-rail="compact"] {
   .rail-head { justify-content: center; padding-inline: 0; }
   .rail-head > span, .tabs button::after { display: none; }
-  :is(#tab-longevity, #tab-viewer, #tab-dynamics, #tab-edits) span {
+  :is(#tab-longevity, #tab-viewer, #tab-dynamics, #tab-edits, #tab-power) span {
     padding-inline: 4px;
     white-space: normal;
     text-align: center;
@@ -366,10 +366,15 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 .panel-content :is(input, textarea)::placeholder { color: #869ea7; }
 .panel-content select { min-width: 0; text-overflow: ellipsis; }
 .model-fields .field { display: grid; align-items: center; grid-template-columns: minmax(76px, 0.8fr) minmax(0, 2fr); gap: 8px; margin: 0; }
-#model, #edits, #dynamics, #pdf, #machines, #structures { container-type: inline-size; }
-#model :is(#binder-title, #research-model-title) { font-size: 14px; line-height: 1.45; }
-#model .input-help { margin-top: 6px; font-size: 11px; line-height: 1.55; }
-#binder-settings { padding-bottom: 10px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+#power, #edits, #dynamics, #pdf, #machines, #structures { container-type: inline-size; }
+#power :is(#binder-title, #research-model-title, #provider-title) { font-size: 14px; line-height: 1.45; }
+#power-sections { margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+#power-sections .text-button::after { content: none; }
+#binder-settings { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+#model-fields .text-button { overflow-wrap: anywhere; }
+#model-fields select[size] { padding: 3px; font-size: 12px; }
+#model-fields select[size] option { padding: 3px 6px; }
+#power :is(#binder-title, #provider-title, #custom-editor, .provider) { scroll-margin-top: 12px; }
 #binder-settings .field-head { flex-wrap: wrap; gap: 4px 9px; }
 #binder-stage { color: var(--mint); font-size: 11px; line-height: 1.5; }
 #binder-setup {
@@ -1310,6 +1315,12 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   :is(#minimize-panel, #maximize-panel) { display: grid; font-size: 19px; }
   #maximize-panel { color: var(--mint); border-color: var(--line); }
   #maximize-panel[aria-pressed="true"] { font-size: 15px; }
+  &:has(:is(#tab-disease, #tab-longevity)[aria-selected="true"]) #maximize-panel {
+    color: cyan;
+    background: yellow;
+    border-color: yellow;
+    &[aria-pressed="true"] { color: #08141d; }
+  }
   .panel:not([data-maximized]) #panel-resize {
     position: absolute;
     inset: auto auto 0 0;
@@ -1379,7 +1390,7 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
 .window-pick span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .window-pick .icon { width: 16px; height: min(16px, var(--peek) - 2px); }
 .window-pick::before { position: absolute; inset: 0; z-index: 1; content: ""; }
-.window-pick::after { content: "↗"; margin-left: auto; }
+.window-pick::after { content: "↗"; margin-left: auto; color: cyan; }
 .window-pick:is(:hover, :focus-visible) { background: #1a3b44; color: var(--mint); }
 .classic .window-layer { background: #fff; }
 .classic .window-pick .icon { filter: brightness(.4) saturate(2) hue-rotate(39deg); }

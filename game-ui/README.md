@@ -89,7 +89,7 @@ Choose a tool by name to work directly on Home. Switch tools with the dropdown o
 
 **Run from any page** stays at the top of every page. **Generations per structure** is the generation page's count: each selected structure is generated that many times. The default is 1. **Generation checkpoint** switches between Original RFD4 and Modified Low Toxic. Modified Low Toxic is available when the launcher was given a checkpoint file with `--modified-ckpt`. Select Proteina, geometry refinement, diversification, sequence redesign, any screens, any refolds, any results-page action, and any validation check, then **Run selected**. Screening can select every installed screen or the recommended ones for the saved run. These controls stay hidden when the server has no run controls.
 
-The four quick actions sit above **Find an option** on Home at all screen sizes. Power-Ups remains available through the tab rail and the Home directory.
+The four quick actions sit above **Find an option** on Home at all screen sizes. Power-Ups / Models remains available through the tab rail and the Home directory.
 
 - **Open** chooses one or more local structure files.
 - **PNG** downloads an image of the current 3D view.
@@ -120,8 +120,7 @@ Use the Workspace tabs on the left to open multiple windows. A yellow mark on th
 | [Structures](http://127.0.0.1:4174/#structures) | Set workflow directories and search output files. Under **View structures**, filter by source, open files or folders, or drop PDB and mmCIF files on the viewer. Use the arrows to step through local files. Clearing the browser list leaves the files on disk. |
 | [Generation Results](http://127.0.0.1:4174/#results) | Browse saved reports by type or filename. Print screening and refolding previews together. Find runs by name, disease or target. Filter by binder kind, sort by date, name or disease, and use the filtered list for a PDF. |
 | [Wet Lab Handoff / PDF reports](http://127.0.0.1:4174/#pdf) | Set up a generation PDF for Disease or Longevity, download reports from saved runs, and review a shortlist for laboratory delivery as a ZIP with an editable Excel submission. |
-| [Model](http://127.0.0.1:4174/#model) | Edit binder settings for Disease or Longevity, review the generation model and save research model defaults separately. |
-| [Power-Ups](http://127.0.0.1:4174/#power) | Manage encrypted API keys, assign keys to models and save the same model defaults shown in Model. |
+| [Power-Ups / Models](http://127.0.0.1:4174/#power) | Edit binder settings, review the generation model, set research defaults, manage encrypted API keys and add custom models. |
 | [Machines](http://127.0.0.1:4174/#machines) | Set where the Disease workflow runs, choose worker limits, search known SSH hosts and view local system information. The separate local file explorer lists names, sizes and relative paths for a folder you choose. Close the folder to clear the list. |
 
 The main view starts with the project’s calmodulin example in **Alternate Display**. It uses the original viewer’s 3Dmol library, atomic colors, lighting and ribbon renderer. Archive structures use the program’s display annotations. Files selected in the browser use local 3Dmol parsing and atomic colors. The synthetic cage remains available in Atomic Viewer.
@@ -172,7 +171,7 @@ Open **Structures** (tab 07) before starting the Disease workflow, or choose **E
 
 For separate files, expand **Open start and end structures**. Choose a single-model PDB or mmCIF for each, then select **View two frames**. The files stay in the browser. The viewer keeps the supplied coordinates and adds no alignment or intermediate poses. Turn off **Repeat playback continuously** to stop at the end.
 
-To start a new video, use **MP4 maker → Choose generation files**. Select two or more single-model `.cif`, `.mmcif` or `.pdb` files up to 12 MiB each. **MP4 file explorer → Add files** appends files to the current selection. To browse subfolders, use **Choose local folder**, tick the files you want and choose **Add selected files to MP4**. Searching a folder includes its subfolders. Review **MP4 frame order** and remove unwanted files.
+To start a new video, use **MP4 maker → Choose generation files**. Select one or more single-model `.cif`, `.mmcif` or `.pdb` files up to 12 MiB each. You can mix formats and select more than 1,000 files. Each export creates one `.mp4` file. **MP4 file explorer → Add files** appends files to the current selection. To browse subfolders, use **Choose local folder**, tick the files you want and choose **Add selected files to MP4**. Searching a folder includes its subfolders. Review **MP4 frame order** and remove unwanted files.
 
 Check the frame count, select **Record MP4**, keep the tab visible, then select **Download MP4**. The browser reads one file at a time in numeric filename order (1, 2, 10). Each structure is fitted to the frame with the same camera orientation. Every file contributes one frame at 24 fps. A 50-file clip lasts 2.08 seconds and a 1,000-file clip lasts 41.67 seconds. An unreadable file stops the export.
 
@@ -182,7 +181,7 @@ The `iid` mode describes independent snapshots, `forward` describes a trajectory
 
 ### Manual Edits / Hotspots in tab 06
 
-Choose **Hotspots** in this tab, or use the shortcut in Disease, Longevity or Model. During setup the optional manual entry belongs to the shared workflow draft. At final review, the same tab shows the existing review controls when available. Use the workflow link to return to the generation counts and **Continue**. Closing the workflow clears its draft.
+Choose **Hotspots** in this tab, or use the shortcut in Disease, Longevity or Power-Ups / Models. During setup the optional manual entry belongs to the shared workflow draft. At final review, the same tab shows the existing review controls when available. Use the workflow link to return to the generation counts and **Continue**. Closing the workflow clears its draft.
 
 **Viewer highlights** keeps its own selection and undo history. These visual annotations have no effect on the workflow. Switching views preserves the live review. In browsers without support for moving a live frame, the review stays on its original page to protect unsaved changes.
 
@@ -196,35 +195,35 @@ Open **Longevity / Anti-aging** (tab 03) and choose **Open longevity workflow**.
 
 Both tabs share one session. **Switch to Disease** restores the Disease draft during setup. Once a search is underway, the other tab links back to the active workflow. The viewing shortlist and citation selections below the workflow stay independent of search uploads.
 
-### Binder and model in tab 10
+### Power-Ups / Models in tab 10
 
-Open **Model** before starting a workflow, or choose **Edit in Model** from Disease or Longevity setup. The tab keeps the binder kind and modified checkpoint with the current draft. Choose **Manual Edits / Hotspots · 06** to set hotspots. Use the workflow link to return and check the summary. Closing the workflow clears the draft.
+Open **Power-Ups / Models → Binder and model** before starting a workflow, or choose **Edit in Power-Ups / Models** from Disease or Longevity setup. Old [Model bookmarks](http://127.0.0.1:4174/#model) open this section. The tab keeps the binder kind and modified checkpoint with the current draft. Choose **Manual Edits / Hotspots · 06** to set hotspots. Use the workflow link to return and check the summary. Closing the workflow clears the draft.
 
-At final review, choose **Review in Model**. The setup fields are locked and the workflow shows which checkpoint is available. Each run uses one model. If a modified checkpoint is available, you can choose between it and the original release.
+At final review, choose **Review in Power-Ups / Models**. The setup fields are locked and the workflow shows which checkpoint is available. Each run uses one model. If a modified checkpoint is available, you can choose between it and the original release.
 
 **Save defaults** applies only to the research providers. It leaves the workflow draft unchanged.
 
 Under **Research model defaults**, the OpenAI list includes **Astra 6.3**, **Sol 6.2** and **Astra 6.2**. **Grok 4.8** sends the model ID `grok-4.8` and requires access from the provider. You can also search Home by model name or ID. A running launcher loads new model choices on its next start.
 
-### API keys in Power-Ups
+### API keys in Power-Ups / Models
 
-Open **Power-Ups** (tab 11) or use **Manage API keys in Power-Ups** from the Disease workflow. Select **Add API key** on the provider card, choose a model and save. Repeat for another model. Saved keys appear as `*****`. The app stores them encrypted on this computer and leaves them out of the workflow form, command, job file and research report.
+Open **Power-Ups / Models → API keys** or use **Manage API keys in Power-Ups / Models** from the Disease workflow. Select **Add API key** on the provider card, choose a model and save. Repeat for another model. Saved keys appear as `*****`. The app stores them encrypted on this computer and leaves them out of the workflow form, command, job file and research report.
 
 Choose **Edit / remove** beside a saved key to change its assignment, replace it or remove it. Leave the password field blank to keep the existing key when changing its model. A matching key takes priority. If none matches, the provider uses an **Any model** key or its first saved key.
 
-**Save model defaults** updates both Power-Ups and Model. Key assignments are saved separately. Use **Disease workflow** to return to the open form. It reads saved changes when you continue.
+The quick defaults and the detailed provider cards share one draft. Use **Save defaults** or **Save model defaults** to apply it. Key assignments are saved separately. Use **Disease workflow** to return to the open form. It reads saved changes when you continue.
 
-### Custom models in Power-Ups
+### Custom models in Power-Ups / Models
 
-Use **Add custom LLM** as often as needed. For an existing provider, select its name and enter the exact model ID. **List account models** requests the OpenAI or Claude catalog using your configured key. Choose a chat model, then select **Add model**. Set the provider default separately to use it in the AI message composer.
+Select **OpenAI** or **Claude** under **Research model defaults** to jump to the provider card. **List account models** requests the full account catalog using your configured key. You can also use **Add custom LLM** to enter an exact model ID for an existing provider. Choose a chat model, then select **Add model**. Set the provider default separately to use it in the AI message composer.
 
 For a local or hosted server, select **Custom API server**. Enter its API base URL (for example, `http://localhost:1234/v1`), model ID, and any key required by that server. The launcher must be able to reach the server from its own environment, including WSL for the Windows launcher. Hosted servers use HTTPS. HTTP is available for localhost and private IP addresses. The server must support OpenAI-compatible chat completions and return a text response.
 
-The launcher stores these connections in a separate encrypted file. A custom server receives only the key assigned to its own entry. Select the server in **AI search** to send a message. In an open Longevity search, tick each custom server individually in **AI search** or **Power-Ups**. Selecting all keyed models leaves custom servers unchecked. To change a server address or its key, remove that entry and add it again.
+The launcher stores these connections in a separate encrypted file. A custom server receives only the key assigned to its own entry. Select the server in **AI search** to send a message. In an open Longevity search, tick each custom server individually in **AI search** or **Power-Ups / Models**. Selecting all keyed models leaves custom servers unchecked. To change a server address or its key, remove that entry and add it again.
 
 ### Machines for the Disease workflow
 
-Open **Machines** (tab 12) before starting the workflow, or choose **Edit in Machines** on the first Disease page. The tab keeps your edits as you switch pages. Choose **Disease workflow** to return. Check the summary and select **Continue** to apply the settings.
+Open **Machines** (tab 11) before starting the workflow, or choose **Edit in Machines** on the first Disease page. The tab keeps your edits as you switch pages. Choose **Disease workflow** to return. Check the summary and select **Continue** to apply the settings.
 
 - **Where generation runs** defaults to **This machine only**. For **Local and remote** or **Remote machines only**, enter comma-separated host names. Repeat a name to assign another worker to that machine. The dropdown adds the local machine when needed. **Remote directory** defaults to `disease_runs` on each remote machine.
 - **Search machines** matches part of a name in the launcher's SSH config and `known_hosts`. It does not probe the network. Check a name to add it, or use **Windows File Explorer** to select a computer under Network. You can also type a name that is absent from the list.
@@ -252,7 +251,7 @@ Manual highlights are temporary. They clear when changing models or frames and l
 
 ### AI search
 
-Open **AI search** at the bottom of the page, choose a configured provider, and type or paste your prepared message. **Send** shares that message with the chosen provider and shows its reply in the panel. The model shown alongside the provider comes from the defaults shared by **Model** and **Power-Ups**. Keys come from **Power-Ups** or the launcher's environment and stay on the server.
+Open **AI search** at the bottom of the page, choose a configured provider, and type or paste your prepared message. **Send** shares that message with the chosen provider and shows its reply in the panel. The model shown alongside the provider comes from the defaults in **Power-Ups / Models**. Keys come from **Power-Ups / Models** or the launcher's environment and stay on the server.
 
 Use **Prepared or saved message** to load either LLM search from the choose-structures page. The first finds structures the program search missed. The second is the ranking message already used just before generation: **Research: All found structures by highest value targets for generation**. Replace `[All found structures]` with every structure that page found. Fill in the other bracketed fields before sending. To reuse your own text, choose **Save message**, give it a name, and select it from the dropdown later. Saved messages stay in this browser, with credentials and personal paths removed before saving.
 
@@ -366,6 +365,6 @@ With the launcher running, test desktop and phone navigation using Node 22 or la
 node game-ui/smoke.mjs "$CHROME_BINARY" 4174
 ```
 
-Append `--models` to test the running launcher's model choices in Model, Power-Ups and Home search with simulated keys. Append `--movie` to check automatic zoom expansion and restore from Machines, Alternate Display, PNG capture, multi-file navigation, paired files, forward playback ranges and MP4 frame order across cycles. The movie check requires WebGL and H.264 encoding support. The browser test blocks file downloads.
+Append `--models` to test the running launcher's model choices in Power-Ups / Models and Home search with simulated keys. Append `--movie` to check automatic zoom expansion and restore from Machines, Alternate Display, PNG capture, multi-file navigation, paired files, forward playback ranges and MP4 frame order across cycles. The movie check requires WebGL and H.264 encoding support. The browser test blocks file downloads.
 
-Run the smoke command separately with `--generations` to verify the MP4 sample count, duration and decoded endpoints for 50 synthetic PDB files and 1,000 synthetic CIF files.
+Run the smoke command separately with `--generations` to verify one MP4 per export, its sample count, duration and decoded frames. The tests use a single PDB, a single CIF, 50 PDB files, 1,000 CIF files and mixed batches of 2 and 1,001 files.
