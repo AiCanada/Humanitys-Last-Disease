@@ -262,7 +262,8 @@
     if (embedded?.page === page) return;
     embedded?.disconnect();
     embedded = page?.documentElement ? observe(page) : null;
-    if (language !== "en") embedded?.render();
+    // A parked workflow can still be displaying the previous language.
+    if (language !== "en" || page?.documentElement?.lang === "fr-CA") embedded?.render();
   }
 
   function loadFrench() {

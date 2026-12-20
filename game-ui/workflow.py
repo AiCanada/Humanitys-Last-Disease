@@ -1,7 +1,7 @@
 """Open the disease panel for the game UI without a second browser window.
 
-The browser never opens the panel's own port. It stays on the game UI and asks
-for ``/workflow/live/``, which is forwarded to the panel.
+The browser stays on the game UI and asks for ``/workflow/live/``. Managed
+panels on POSIX use private sockets so no additional TCP listeners are needed.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -166,11 +167,13 @@ class DiseaseWorkflow:
                 stream.close()
         return {"running": False, "ready": False, "url": ""}
 
-    def upstream(self) -> tuple[str, int] | None:
-        """The panel address, or None when it is not serving. Only loopback is returned."""
+    def upstream(self) -> tuple[str, int] | str | None:
+        """Only a launcher-created socket path or a loopback panel may be used."""
         with self._lock:
             if not self._alive() or not self._url:
                 return None
+            if self._url.startswith("/"):
+                return self._url
             parsed = urlsplit(self._url)
             if parsed.hostname != "127.0.0.1" or parsed.port is None:
                 return None
@@ -185,32 +188,46 @@ class DiseaseWorkflow:
         environment = os.environ.copy()
         environment["PYTHONUNBUFFERED"] = "1"
         environment["PYTHONIOENCODING"] = "utf-8"
-        self._process = subprocess.Popen(
-            self.command,
-            cwd=self.cwd,
-            env=environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        threading.Thread(target=self._read, args=(self._process,), daemon=True).start()
+        directory = None
+        if os.name == "posix" and "--panel-embed" in self.command:
+            directory = tempfile.TemporaryDirectory(prefix="human-ui-")
+            environment["HUMAN_PANEL_SOCKET"] = os.path.join(directory.name, "panel.sock")
+        try:
+            self._process = subprocess.Popen(
+                self.command,
+                cwd=self.cwd,
+                env=environment,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError:
+            if directory:
+                directory.cleanup()
+            raise
+        threading.Thread(target=self._read, args=(self._process, directory), daemon=True).start()
 
-    def _read(self, process: subprocess.Popen[bytes]) -> None:
+    def _read(self, process: subprocess.Popen[bytes], directory: tempfile.TemporaryDirectory | None) -> None:
         stream = process.stdout
         try:
             if stream is not None:
                 for raw in iter(stream.readline, b""):
                     line = raw.decode("utf-8", errors="replace").strip()
-                    match = PANEL_URL.match(line)
-                    if match is None:
+                    if directory and line == "Option panel: local socket":
+                        address = os.path.join(directory.name, "panel.sock")
+                    elif not directory and (match := PANEL_URL.match(line)):
+                        address = match.group(1)
+                    else:
                         continue
                     with self._lock:
                         if self._process is process:
-                            self._url = match.group(1)
+                            self._url = address
                             self._ready.set()
         except (OSError, ValueError):
             # stop() closes the pipe while this read is still going.
             pass
         process.wait()
+        if directory:
+            directory.cleanup()
         if stream is not None and not stream.closed:
             stream.close()
         with self._lock:

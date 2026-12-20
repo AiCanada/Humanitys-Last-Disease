@@ -1,7 +1,7 @@
 // Tab 05 hosts playback and the dynamics result panel. Keep the workflow
 // document intact so returning to a panel preserves the current form and run.
 window.createDynamicViewer = ({ element, navigate }) => {
-  const frame = element("workflow-frame");
+  let frame = element("workflow-frame");
   const steps = element("workflow-steps");
   const slot = element("dynamic-live");
   const archive = element("saved-dynamics");
@@ -29,6 +29,7 @@ window.createDynamicViewer = ({ element, navigate }) => {
     tools.hidden = !radio || !content;
     if (tools.hidden || !canMove) return;
     archive.open = false;
+    if (group.querySelector("[data-dynamic-view]")) return;
     form.addEventListener("change", event => {
       if (event.target.name === "dynamics_task") updateMode();
     });
@@ -103,6 +104,7 @@ window.createDynamicViewer = ({ element, navigate }) => {
   }
 
   function connect(next, state) {
+    frame = element("workflow-frame");
     owner = state.owner === "longevity" ? "Longevity" : "Disease";
     if (form !== next) bind(next);
     display();

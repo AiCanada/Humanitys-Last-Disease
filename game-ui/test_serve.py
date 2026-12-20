@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -19,7 +20,7 @@ from urllib.request import Request, urlopen
 
 from library import RECORD_LIMIT
 from pypdf import PdfReader
-from serve import AI_SYSTEM_MESSAGE, BUNDLES, STATIC, STRUCTURE_EVIDENCE_SYSTEM, DisplayCache, GameServer
+from serve import AI_SYSTEM_MESSAGE, BUNDLES, STATIC, STRUCTURE_EVIDENCE_SYSTEM, DisplayCache, GameServer, Handler
 from workflow import WorkflowError
 
 from rfproteina.disease import custom_llms
@@ -45,6 +46,68 @@ from rfproteina.disease.research import (
     panel_model,
 )
 from rfproteina.disease.structures import StructureOption
+
+
+@unittest.skipUnless(os.name == "posix", "Managed panels use private sockets on POSIX")
+class IndependentWorkflowTest(unittest.TestCase):
+    """Exercise the actual launcher routes with two inert forms and no TCP listeners."""
+
+    def setUp(self) -> None:
+        with patch.object(ThreadingHTTPServer, "__init__", lambda server, *_: setattr(server, "server_port", 4174)):
+            self.server = GameServer(4174)
+        script = (
+            "import sys\n"
+            "from rfproteina.disease.ui import BrowserSession\n"
+            "BrowserSession(embedded=True).exchange('<form action=\"/\">' + sys.argv[1] + '</form>')\n"
+        )
+        for owner in ("disease", "longevity"):
+            workflow = self.server.workflow_for(owner)
+            workflow.command = [sys.executable, "-B", "-c", script, owner, "--panel-embed"]
+            self.addCleanup(workflow.stop)
+
+    def request(self, path: str, data: dict | None = None, status: int = 200) -> str | dict:
+        client, server = socket.socketpair()
+        with client, server:
+            request = http.client.HTTPConnection(self.server.host)
+            request.sock = client
+            headers = {"Origin": self.server.origin, "Content-Type": "application/json", "X-Game-UI": "1"}
+            body = None if data is None else json.dumps(data)
+            request.request("GET" if data is None else "POST", path, body, headers)
+            Handler(server, ("127.0.0.1", 0), self.server)
+            with request.getresponse() as reply:
+                self.assertEqual(reply.status, status)
+                if status == 303:
+                    return reply.getheader("Location")
+                if reply.headers.get_content_type() == "application/json":
+                    return json.load(reply)
+                return reply.read().decode()
+
+    def test_disease_reopens_separately_while_longevity_is_live(self) -> None:
+        api = "/api/workflow"
+        self.request(api, {"owner": "other"}, 400)
+        self.request(api + "?owner=disease&owner=longevity", status=400)
+        longevity = self.request(api, {"owner": "longevity"})
+        self.assertFalse(self.request(api)["running"])
+        disease = self.request(api, {"owner": "disease"})
+        self.assertNotEqual(longevity["session"], disease["session"])
+        for result in (longevity, disease):
+            owner, token = result["owner"], result["session"]
+            self.assertEqual(self.request(api, {"owner": owner}), result)
+            self.assertEqual(self.request(api + "?owner=" + owner)["session"], token)
+            self.assertIsInstance(self.server.workflow_for(owner).upstream(), str)
+            url = self.request(result["url"] + "?session=" + token, status=303)
+            self.assertEqual(url, f"/workflow/live/{token}/step/0")
+            self.assertIn(f'action="/workflow/live/{token}/">{owner}', self.request(url))
+        self.assertEqual(self.request(api, {"owner": "disease", "transfer": longevity["session"]}), disease)
+        self.request(api + "/stop", {"owner": "disease", "session": longevity["session"]}, 409)
+        self.request(api + "/stop", {"owner": "disease", "session": disease["session"]})
+        self.request(url, status=409)
+        self.assertEqual(self.request(api + "?owner=longevity")["session"], longevity["session"])
+        self.request(api, {"owner": "disease", "transfer": disease["session"]}, 409)
+        moved = self.request(api, {"owner": "disease", "transfer": longevity["session"]})
+        self.assertEqual(moved["session"], longevity["session"])
+        self.assertFalse(self.request(api + "?owner=longevity")["running"])
+        self.assertEqual(self.request(api)["session"], moved["session"])
 
 
 class SettingsTest(unittest.TestCase):

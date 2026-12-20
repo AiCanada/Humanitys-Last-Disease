@@ -1,11 +1,12 @@
-// The launcher owns one session. Both tabs use the same form, files, progress
-// stream and history. Only an explicit Search submits the Longevity action.
+// Each workflow keeps its own live document. The active document supplies the
+// shared toolbar and editors. Only an explicit Search submits Longevity.
 window.createGameWorkflow = ({
   element, node, button, request, feedback, moveSection, navigate, connectWorkflowSettings, switchView, refreshOptions, aiSearch,
   customModels = () => [],
 }) => {
   const ui = name => element("workflow-" + name);
-  const frame = ui("frame"), recover = ui("recover"), steps = ui("steps"), close = ui("close");
+  const recover = ui("recover"), steps = ui("steps"), close = ui("close");
+  let frame = ui("frame");
   const diseaseOpen = ui("open"), longevityOpen = element("longevity-open");
   const switchBack = element("longevity-switch-disease"), start = element("longevity-start");
   const evidence = element("longevity-evidence"), attachments = element("longevity-attachments");
@@ -25,12 +26,16 @@ window.createGameWorkflow = ({
     ["structures_csv", element("longevity-add-csv")],
   ];
   let owner = "disease";
+  const attached = document.documentElement.hasAttribute("data-attached-workflow");
+  let live = { frame }, parked = null;
   let form = null;
   let shortcut = null;
   let watch;
-  let submitting = false;
-  let currentUrl = "", sessionId = "";
-  let lastDocument = null, pendingSubmit = null;
+  const measureFrame = new ResizeObserver(([entry]) => {
+    const { width, height } = entry.contentRect;
+    if (entry.target === frame && width && height) live.size = { width, height };
+  });
+  measureFrame.observe(frame);
   const fitSettings = new ResizeObserver(([entry]) => {
     if (owner === "longevity" && shortcut && entry.target === form.ownerDocument.body && entry.contentRect.height) {
       frame.style.height = Math.ceil(entry.contentRect.height) + 2 + "px";
@@ -42,7 +47,11 @@ window.createGameWorkflow = ({
   function syncTheme() {
     if (!form) return;
     const root = form.ownerDocument.documentElement;
-    root.classList.toggle("classic", document.documentElement.classList.contains("classic"));
+    const classic = document.documentElement.classList.contains("classic");
+    if (live.themeRoot === root && live.classic === classic) return;
+    live.themeRoot = root;
+    live.classic = classic;
+    root.classList.toggle("classic", classic);
     const theme = getComputedStyle(document.documentElement);
     for (const name of ["--ink", "--muted", "--line", "--mint", "--soft"]) {
       root.style.setProperty(name, theme.getPropertyValue(name));
@@ -53,7 +62,7 @@ window.createGameWorkflow = ({
   function mount(id) {
     if (owner === id) return;
     owner = id;
-    if (frame.hidden || !pages) {
+    if ((frame.hidden && !frame.hasAttribute("src") && !parked) || !pages) {
       ui("session").toggleAttribute("data-longevity", id === "longevity");
       moveSection(element(id + "-workflow"), ui("session"));
     }
@@ -68,6 +77,7 @@ window.createGameWorkflow = ({
   for (const [name, choose] of uploads) choose.onclick = () => fileInput(name)?.click();
 
   function renderFiles() {
+    const { submitting } = live;
     attachments.replaceChildren();
     for (const [name, choose] of uploads) {
       const field = fileInput(name);
@@ -94,11 +104,12 @@ window.createGameWorkflow = ({
   }
 
   function configurePage() {
+    const { submitting = false } = live;
     const longevity = owner === "longevity";
     const setup = longevity && Boolean(shortcut);
     const canSwitch = Boolean(shortcut) && !submitting;
     const open = !frame.hidden;
-    const state = { open, owner, submitting };
+    const state = { open, owner, submitting, parked: Boolean(parked) };
     for (const panel of [binderSettings, edits, dynamics, search]) panel?.connect(form, state);
     fitSettings.disconnect();
     if (setup) fitSettings.observe(form.ownerDocument.body);
@@ -111,8 +122,9 @@ window.createGameWorkflow = ({
     longevityOpen.hidden = open && longevity;
     element("workflow-longevity").dataset.jump = setup ? "longevity-start" :
       open && longevity ? "workflow-frame" : "longevity-open";
-    diseaseOpen.textContent = open && !canSwitch && longevity ? "Return to longevity workflow" : "Open disease workflow";
-    longevityOpen.textContent = open && !canSwitch && !longevity ? "Return to disease workflow" : "Open longevity workflow";
+    const single = attached && open && !canSwitch;
+    diseaseOpen.textContent = single && longevity ? "Return to longevity workflow" : "Open disease workflow";
+    longevityOpen.textContent = single && !longevity ? "Return to disease workflow" : "Open longevity workflow";
     switchBack.hidden = !setup || submitting;
     start.hidden = !setup;
     start.disabled = submitting;
@@ -151,7 +163,17 @@ window.createGameWorkflow = ({
   }
 
   function switchSetup(id) {
-    if (!shortcut || submitting) return;
+    if (!shortcut || live.submitting) return;
+    if (live.independent) {
+      // The setup shortcut may carry the draft over to an unused tab. A
+      // Longevity retry already belongs to its own search and stays there.
+      void open(id, !shortcut.hasAttribute("data-longevity-retry"));
+      return;
+    }
+    moveDraft(id);
+  }
+
+  function moveDraft(id) {
     mount(id);
     configurePage();
     showNotice();
@@ -214,31 +236,45 @@ window.createGameWorkflow = ({
     }
   }
 
-  function connect() {
+  function connect(resuming = false) {
     if (frame.hidden) return;
     const page = frame.contentDocument;
-    if (page?.URL === "about:blank" || (page && lastDocument === page)) return;
+    const same = page && live.lastDocument === page;
+    if (page?.URL === "about:blank" || (same && !resuming)) return;
     const borrowed = frame.parentElement !== steps;
-    lastDocument = page;
+    live.lastDocument = page;
     form = page?.querySelector("form.landing") || null;
     shortcut = form?.querySelector("[data-open-longevity]");
     // Only reset on arrival at setup after a successful explicit restart.
     // The previous document may already have lost its event listeners.
-    const fresh = Boolean(shortcut && pendingSubmit?.fresh && !pendingSubmit.event.defaultPrevented);
-    pendingSubmit = null;
-    if (fresh) binderSettings?.reset();
-    submitting = false;
-    const template = page?.querySelector("template[data-longevity-evidence]");
+    const fresh = Boolean(shortcut && live.pending?.fresh && !live.pending.event.defaultPrevented);
+    if (!same) {
+      live.pending = null;
+      live.submitting = false;
+    }
+    const reset = fresh || resuming || live.reset;
+    live.reset = false;
+    if (reset) binderSettings?.reset();
+    const template = !same && page?.querySelector("template[data-longevity-evidence]");
     const longevity = template || shortcut?.hasAttribute("data-longevity-retry");
-    const follow = longevity && owner === "disease" && !element("disease").hidden;
-    if (longevity) mount("longevity");
-    renderEvidence(template);
-    connectWorkflowSettings(form, true, fresh);
+    if (!live.independent && longevity && owner !== "longevity") {
+      // A legacy launcher can hand a new Disease window its already-open
+      // Longevity form. Only follow an attachment or a later in-form retry.
+      if (!attached && !live.connected) {
+        hide("Restart the Game UI launcher to open Disease and Longevity separately.");
+        return;
+      }
+    }
+    const follow = !live.independent && longevity && owner === "disease" && !element("disease").hidden;
+    if (!live.independent && longevity) mount("longevity");
+    if (form) live.connected = true;
+    if (owner === "longevity" && !same) renderEvidence(template);
+    connectWorkflowSettings(form, true, reset);
     recover.hidden = Boolean(form);
     configurePage();
     if (follow) navigate("longevity", shortcut ? "longevity-start" : "workflow-current");
     showNotice();
-    if (form) labelUploads(page);
+    if (form && !same) labelUploads(page);
     window.gameLocale?.attach(page);
     if (!form) {
       if (borrowed) navigate(owner, recover.id);
@@ -248,16 +284,18 @@ window.createGameWorkflow = ({
         "The page could not be displayed. Reload the current step to check its status. Unsaved entries may need to be reentered.", true);
       return;
     }
+    syncTheme();
+    if (same) return;
     if (pages) page.documentElement.classList.add("game-workflow");
     const style = page.createElement("link");
     style.rel = "stylesheet";
     style.href = "/workflow.css";
     page.head.append(style);
-    syncTheme();
+    const entry = live;
     if (shortcut) {
       shortcut.onclick = () => switchSetup("longevity");
       form.addEventListener("change", event => {
-        if (owner === "longevity" && event.target.matches('input[type="file"], input[name^="clear_"]')) renderFiles();
+        if (live === entry && owner === "longevity" && event.target.matches('input[type="file"], input[name^="clear_"]')) renderFiles();
       });
     }
     // Some browsers do not focus clicked buttons. The panel distinguishes
@@ -267,6 +305,11 @@ window.createGameWorkflow = ({
       if (nav && event.detail > 0) nav.focus({ preventScroll: true });
     }, true);
     form.addEventListener("submit", event => {
+      if (live !== entry) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (shortcut && owner === "longevity") {
         // Enter in a shared setup field must not submit Disease's default action.
         const pressed = event.submitter;
@@ -279,23 +322,27 @@ window.createGameWorkflow = ({
       }
       const fresh = event.submitter?.name === "__nav" && event.submitter.value === "fresh" &&
         page.activeElement === event.submitter;
-      const pending = pendingSubmit = { fresh, event };
+      const pending = entry.pending = { fresh, event };
       setTimeout(() => {
-        if (pendingSubmit !== pending) return;
+        if (entry.pending !== pending) return;
         if (event.defaultPrevented) {
-          pendingSubmit = null;
+          entry.pending = null;
           return;
         }
-        submitting = true;
+        entry.submitting = true;
+        if (live !== entry) return;
         configurePage();
         if (shortcut && owner === "longevity") feedback("workflow-status", "Waiting for search results…");
       });
     }, true);
   }
-  frame.addEventListener("load", connect);
+  function onLoad(event) {
+    if (event.target === frame) connect();
+  }
+  frame.addEventListener("load", onLoad);
 
   start.onclick = () => {
-    if (!shortcut || submitting || owner !== "longevity") return;
+    if (!shortcut || live.submitting || owner !== "longevity") return;
     // Do not leave a hidden submitter in the form. It would intercept Enter
     // on normal Disease pages. Keep Continue last for the panel's busy handler.
     const action = form.ownerDocument.createElement("button");
@@ -317,86 +364,163 @@ window.createGameWorkflow = ({
     window.gameLocale?.attach(null);
     clearInterval(watch);
     watch = undefined;
-    lastDocument = null;
-    pendingSubmit = null;
-    sessionId = currentUrl = "";
+    live = { frame };
     recover.hidden = true;
     frame.hidden = true;
     frame.removeAttribute("src");
     form = shortcut = null;
-    submitting = false;
-    renderEvidence(null);
+    if (owner === "longevity") renderEvidence(null);
     connectWorkflowSettings(null, false);
-    mount("disease");
+    if (!parked) mount("disease");
     configurePage();
     feedback("workflow-status", message);
   }
 
   // Recovery is a new GET of the current page. Never reload a failed POST.
   function loadCurrent() {
-    const url = new URL(currentUrl, location.origin);
-    if (sessionId) url.searchParams.set("session", sessionId);
+    const url = new URL(live.url, location.origin);
+    if (live.session) url.searchParams.set("session", live.session);
     url.searchParams.set("open", String(Date.now()));
     recover.hidden = true;
     frame.src = url.href;
   }
   recover.onclick = () => {
-    if (!currentUrl || frame.hidden) return;
+    if (!live.url || frame.hidden) return;
     feedback("workflow-status", "Loading the current step…");
     loadCurrent();
   };
 
-  async function open(id) {
-    if (!frame.hidden) {
-      if (id !== owner && shortcut && !submitting) switchSetup(id);
+  function watchCurrent() {
+    clearInterval(watch);
+    const timer = watch = setInterval(async () => {
+      const tab = owner;
+      try {
+        const current = await request("/api/workflow" + (live.independent ? "?owner=" + tab : ""));
+        if (watch !== timer || owner !== tab || live.moving) return;
+        if (!current.running) hide("The workflow has closed.");
+        else if (live.session && current.session !== live.session) hide("The workflow changed in another window. Reopen to reconnect.");
+      } catch { /* A failed status check should leave the form intact. */ }
+    }, 3000);
+  }
+
+  // Preserve the parked document and its viewport. Collapsing a long results
+  // page to zero width forces a full layout on every trip between tabs.
+  function select(id, next) {
+    const previous = live;
+    previous.owner = owner;
+    measureFrame.disconnect();
+    parked = previous.session ? previous : null;
+    if (parked) {
+      frame.removeAttribute("id");
+      frame.inert = true;
+      if (previous.size) {
+        frame.style.setProperty("--parked-width", previous.size.width + "px");
+        frame.style.setProperty("--parked-height", previous.size.height + "px");
+      } else frame.hidden = true;
+    } else frame.remove();
+    live = next;
+    frame = next.frame;
+    frame.id = "workflow-frame";
+    frame.inert = false;
+    measureFrame.observe(frame);
+    form = shortcut = null;
+    mount(id);
+    frame.hidden = false;
+    recover.hidden = true;
+    feedback("workflow-status", "");
+    if (frame.hasAttribute("src") && frame.contentDocument?.URL !== "about:blank" &&
+        frame.contentDocument?.readyState === "complete") {
+      connect(true);
+    } else {
+      live.reset = true;
+      window.gameLocale?.attach(null);
+      binderSettings?.reset();
+      connectWorkflowSettings(null, true, true);
+      configurePage();
+    }
+    watchCurrent();
+  }
+
+  async function open(id, transfer) {
+    if (diseaseOpen.disabled) return;
+    if (parked?.owner === id) {
+      navigate(id, "workflow-frame");
+      return;
+    }
+    if (!frame.hidden && (id === owner || attached)) {
+      if (id !== owner && shortcut && !live.submitting) switchSetup(id);
       else navigate(owner, owner === "longevity" && shortcut ? "longevity-start" : "workflow-frame");
       return;
     }
-    mount(id);
+    if (frame.hidden) mount(id);
+    const previous = live;
     diseaseOpen.disabled = longevityOpen.disabled = true;
+    switchBack.disabled = close.disabled = true;
     feedback("workflow-status", "Opening the workflow…");
     try {
-      const { url, session: id } = await request("/api/workflow", { body: {} });
+      const body = { owner: id };
+      if (transfer) {
+        previous.moving = true;
+        body.transfer = previous.session;
+      }
+      const { url, session, owner: opened } = await request("/api/workflow", { body });
       if (typeof url !== "string" || !url.startsWith("/workflow/live/")) {
         throw new Error("The workflow did not open. Restart the Game UI launcher and try again.");
       }
-      currentUrl = url;
-      sessionId = id || "";
-      pages?.prepare();
+      if (live !== previous) return;
+      if (transfer && opened === id && session === previous.session) {
+        moveDraft(id);
+        return;
+      }
+      const independent = opened === id;
+      if (!frame.hidden) {
+        if (!independent || !session || session === live.session) {
+          throw new Error("Restart the Game UI launcher to open Disease and Longevity separately.");
+        }
+        const next = document.createElement("iframe");
+        next.hidden = true;
+        next.addEventListener("load", onLoad);
+        steps.append(next);
+        select(id, { frame: next, session, url, independent });
+      } else {
+        live = { frame, session, url, independent };
+        pages?.prepare();
+        frame.hidden = false;
+        configurePage();
+        watchCurrent();
+      }
       loadCurrent();
-      frame.hidden = false;
-      configurePage();
-      const timer = watch = setInterval(async () => {
-        try {
-          const current = await request("/api/workflow");
-          if (watch !== timer) return;
-          if (!current.running) hide("The workflow has closed.");
-          else if (sessionId && current.session !== sessionId) hide("The workflow changed in another window. Reopen to reconnect.");
-        } catch { /* A failed status check should leave the form intact. */ }
-      }, 3000);
+      if (transfer !== undefined || element(id).hidden) navigate(id, "workflow-frame");
     } catch (error) {
       feedback("workflow-status", error.message, true);
     } finally {
+      previous.moving = false;
       diseaseOpen.disabled = longevityOpen.disabled = false;
+      switchBack.disabled = close.disabled = false;
     }
   }
   diseaseOpen.onclick = () => open("disease");
   longevityOpen.onclick = () => open("longevity");
   // A console launch already owns a waiting form. Attach once, without
   // posting any of its fields or starting a second workflow.
-  if (document.documentElement.hasAttribute("data-attached-workflow")) {
+  if (attached) {
     window.addEventListener("DOMContentLoaded", () => {
       if (frame.hidden && !diseaseOpen.disabled) void open("disease");
     }, { once: true });
   }
   close.onclick = async () => {
     close.disabled = true;
-    const closing = watch;
+    const closing = live;
     try {
-      await request("/api/workflow/stop", { body: sessionId ? { session: sessionId } : {} });
-      if (closing === watch) hide("The workflow is closed.");
+      await request("/api/workflow/stop", { body: { owner: live.independent ? owner : "disease", session: live.session } });
+      if (closing === live) hide("The workflow is closed.");
+      else if (closing === parked) {
+        parked.frame.remove();
+        if (parked.owner === "longevity") renderEvidence(null);
+        parked = null;
+      }
     } catch (error) {
-      if (closing !== watch) return;
+      if (closing !== live) return;
       if (error.status === 409) hide("The workflow changed in another window. Reopen to reconnect.");
       else feedback("workflow-status", error.message, true);
     } finally {
@@ -409,6 +533,7 @@ window.createGameWorkflow = ({
       const hotspots = edits?.activate(id, jump);
       dynamics?.activate(id);
       pages?.activate(id, jump);
+      if (parked?.owner === id) select(id, parked);
       return hotspots;
     },
   };
@@ -423,6 +548,7 @@ function createLongevitySearch({ element, button, request, aiSearch, customModel
   const modelNotice = element("ai-model-notice");
   let current = null, busy = false, refresh = 0;
   let sync, place, updateProviders, updateCustom;
+  let release;
   window.addEventListener("game-custom-models-changed", () => updateCustom?.());
 
   // A key can be removed in Power-Ups while this step is open. The server
@@ -438,6 +564,8 @@ function createLongevitySearch({ element, button, request, aiSearch, customModel
   });
 
   function bind(form) {
+    release?.();
+    release = null;
     const checkedModels = '[name="model"]:checked, [name="custom_model"]:checked';
     const selected = new Set(Array.from(current?.querySelectorAll(checkedModels) || [], box => box.value));
     current = form;
@@ -457,7 +585,7 @@ function createLongevitySearch({ element, button, request, aiSearch, customModel
     const rank = form.querySelector('.llm-searches [value="rank"]');
     const rankLabel = rank?.textContent;
     const all = keyed.querySelector('[name="all_models"]');
-    const custom = form.ownerDocument.createElement("div");
+    const custom = form.querySelector(".llm-custom") || form.ownerDocument.createElement("div");
     custom.className = "llm-custom";
     keyed.after(custom);
     let models = [...keyed.querySelectorAll('[name="model"]')];
@@ -534,8 +662,15 @@ function createLongevitySearch({ element, button, request, aiSearch, customModel
 
     const readQuestion = () => { question.value = original.value; };
     readQuestion();
-    original.addEventListener("input", readQuestion);
-    form.querySelector(".llm-add-structures")?.addEventListener("click", readQuestion);
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    release = () => {
+      listeners.abort();
+      open.remove();
+      if (rank && !rank.hasAttribute("aria-busy")) rank.textContent = rankLabel;
+    };
+    original.addEventListener("input", readQuestion, { signal });
+    form.querySelector(".llm-add-structures")?.addEventListener("click", readQuestion, { signal });
     question.oninput = () => { original.value = question.value; };
     ask.onclick = () => submit.click();
 
@@ -552,7 +687,7 @@ function createLongevitySearch({ element, button, request, aiSearch, customModel
       event.preventDefault();
       event.stopImmediatePropagation();
       promptForModel();
-    }, true);
+    }, { capture: true, signal });
 
     // The server can also report a key that disappeared after selection.
     const notice = form.querySelector(".llm-searches + .notice");
@@ -578,7 +713,7 @@ function createLongevitySearch({ element, button, request, aiSearch, customModel
       ask.disabled = busy || submit.disabled;
       ask.textContent = submit.hasAttribute("aria-busy") ? "Processing" : "Submit question";
     };
-    for (const group of groups) group.addEventListener("change", sync);
+    for (const group of groups) group.addEventListener("change", sync, { signal });
     updateProviders = providers => {
       const listed = new Set();
       for (const model of models) {
@@ -601,12 +736,23 @@ function createLongevitySearch({ element, button, request, aiSearch, customModel
   }
 
   return {
-    place: destination => place?.(destination),
-    connect(form, { owner, submitting }) {
+    place: destination => { if (!power.hidden) place?.(destination); },
+    connect(form, { owner, submitting, parked }) {
+      // Keep the mirrored model controls and listeners with the parked
+      // Longevity form. Rebuilding both lists is costly for large accounts.
+      if (current && parked && owner === "disease") {
+        power.hidden = true;
+        aiSearch.enableLongevity(false);
+        return;
+      }
       const next = owner === "longevity" && form?.querySelector(".llm-search") &&
         form.querySelector(".llm-question") && form.querySelector('button[name="next"][value="ask"]') ? form : null;
       busy = submitting;
       if (current !== next) bind(next);
+      else if (next && power.hidden) {
+        power.hidden = false;
+        aiSearch.enableLongevity(true);
+      }
       sync?.();
     },
   };

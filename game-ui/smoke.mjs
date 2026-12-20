@@ -254,6 +254,7 @@ async function smoke(binary, url) {
     const modelRequests = [];
     const historyRequests = [];
     const workflowRequests = [];
+    let independent = false;
     let attached = false;
     let legacy = false;
     let failLocale = false;
@@ -449,11 +450,15 @@ async function smoke(binary, url) {
           if (data.rows?.[0]?.total === '11') stub({error: 'Target counts do not match the total.'}, 400);
           else stub({valid: true});
         } else if (target.origin === url.origin && ['GET', 'POST'].includes(request.method) && target.pathname === '/api/workflow') {
-          if (request.method === 'POST') workflowRequests.push('open');
-          stub({running: true, ready: true, url: '/workflow/live/', session: 'a'.repeat(32), attached});
+          const owner = independent ? (request.method === 'POST' ?
+            JSON.parse(request.postData).owner : target.searchParams.get('owner')) : undefined;
+          if (request.method === 'POST') workflowRequests.push(independent ? owner : 'open');
+          const session = (owner === 'longevity' ? 'b' : 'a').repeat(32);
+          stub({running: true, ready: true, url: '/workflow/live/', session, attached, owner});
         } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/workflow/stop') {
-          assert.equal(JSON.parse(request.postData).session, 'a'.repeat(32), 'Only close the opened workflow');
-          workflowRequests.push('close');
+          const {owner, session} = JSON.parse(request.postData);
+          assert.equal(session, (independent && owner === 'longevity' ? 'b' : 'a').repeat(32), 'Only close the opened workflow');
+          workflowRequests.push(independent ? 'close ' + owner : 'close');
           stub({running: false, ready: false, url: ''});
         } else if (target.origin === url.origin && request.method === 'POST' &&
                    ['/workflow/live/step/restart', '/workflow/live/step/conflict'].includes(target.pathname)) {
@@ -462,7 +467,8 @@ async function smoke(binary, url) {
           else stub(workflowPage('/step/0', initialReport), 200, 'text/html');
         } else if (target.origin === url.origin && request.method === 'GET' && target.pathname.startsWith('/workflow/live/')) {
           const report = target.pathname.endsWith('/step/1') ? {enabled: true, rows: [benchmarks.edited]} : initialReport;
-          stub(workflowPage(attached ? '/step/retry' : target.pathname, report), 200, 'text/html');
+          const resume = independent && target.searchParams.get('session') === 'b'.repeat(32);
+          stub(workflowPage(attached ? '/step/retry' : resume ? '/step/2' : target.pathname, report), 200, 'text/html');
         } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/ai/providers') {
           stub({providers: [{id: 'openai', label: 'OpenAI', model: 'test-openai'},
             {id: 'claude', label: 'Claude', model: 'test-claude'},
@@ -626,6 +632,17 @@ async function smoke(binary, url) {
       testLanguage = false;
       assert.equal(aiRequests.length, 5, 'Language selection must stay local');
       console.log(width + 'px Québec French switching, retry, draft preservation, search and reload passed');
+      await load('about:blank');
+      independent = true;
+      const beforeSwitch = workflowRequests.length;
+      await load(url.href + '#longevity');
+      const separate = await call('Runtime.evaluate', {
+        expression: `(${checkIndependentWorkflows})(${selectWindow})`, returnByValue: true, awaitPromise: true,
+      });
+      assert.equal(separate.result.value, 'ok', separate.result.value);
+      assert.deepEqual(workflowRequests.slice(beforeSwitch), ['longevity', 'disease', 'close disease', 'close longevity']);
+      independent = false;
+      console.log(width + 'px independent Disease and Longevity forms, drafts and close controls passed');
       if (width === 1366 && process.argv.includes('--edits')) {
         await load('about:blank');
         await load(url.href);
@@ -1437,6 +1454,80 @@ async function checkHandoffV2(selectWindow) {
   if (rows() || summary.children.length || !el('handoff-create').disabled) return 'changed runs require review';
   if (mode.value || el('handoff-channel').value || el('handoff-task').value) return 'stale return instructions';
   return 'ok';
+}
+
+async function checkIndependentWorkflows(selectWindow) {
+  const el = id => document.getElementById(id);
+  const current = () => el('workflow-frame').contentDocument;
+  const select = id => selectWindow(el('tab-' + id));
+  const wait = async test => {
+    for (let i = 0; i < 200; i++) {
+      if (test()) return true;
+      await new Promise(done => setTimeout(done, 25));
+    }
+    return false;
+  };
+  el('longevity-open').click();
+  if (!await wait(() => el('longevity-evidence').querySelector('select'))) return 'open existing Longevity results';
+  const longevity = current();
+  const study = el('longevity-evidence').querySelector('select');
+  study.value = 'second';
+  study.dispatchEvent(new Event('change'));
+  select('disease');
+  if (el('workflow-open').textContent !== 'Open disease workflow') return 'Disease offered only a return link';
+  el('workflow-open').click();
+  if (!await wait(() => current()?.documentElement.classList.contains('game-workflow') &&
+      current().querySelector('[name=disease]')?.checkVisibility() && !el('binder-setup').disabled) ||
+      el('tab-disease').ariaSelected !== 'true') return 'Disease opened Longevity instead';
+  const disease = current();
+  const field = disease.querySelector('[name=disease]');
+  if (el('tab-disease').ariaExpanded === 'true') {
+    const preview = el('longevity').closest('.window-preview');
+    if (!preview?.hidden) return 'covered workflow still being laid out';
+    const resize = el('panel-resize');
+    resize.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
+    if (preview.hidden) return 'resizing should reveal the background preview';
+    resize.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+    if (!preview.hidden) return 'restoring default size should cover the background preview';
+  }
+  field.value = 'Unsent draft';
+  const files = new DataTransfer();
+  files.items.add(new File(['draft'], 'draft.csv'));
+  disease.querySelector('[name=structures_csv]').files = files.files;
+  const checkpoint = el('modified-checkpoint');
+  checkpoint.value = 'Disease only';
+  checkpoint.dispatchEvent(new Event('input', {bubbles: true}));
+  for (let i = 0; i < 4; i++) {
+    if (i) disease.querySelector('[data-open-longevity]').click();
+    else select('longevity');
+    if (current() !== longevity || study.value !== 'second' || !study.isConnected || !study.checkVisibility() ||
+        checkpoint.value === 'Disease only') return 'Longevity results lost or settings mixed';
+    const background = disease.defaultView.frameElement;
+    if (!background.inert || background.checkVisibility({visibilityProperty: true}) ||
+        el('workflow-frame').inert) return 'background workflow must be inert and invisible';
+    select('disease');
+    if (current() !== disease || field.value !== 'Unsent draft' || !field.checkVisibility() ||
+        disease.querySelector('[name=structures_csv]').files[0]?.name !== 'draft.csv' ||
+        checkpoint.value !== 'Disease only') return 'Disease form or settings lost';
+  }
+  select('longevity');
+  el('workflow-frame').contentWindow.location.replace('/workflow/live/step/llm');
+  if (!await wait(() => !el('power-llm').hidden)) return 'Longevity picker unavailable';
+  const question = current().querySelector('.llm-question');
+  question.value = 'Question draft';
+  question.dispatchEvent(new Event('input'));
+  current().querySelector('[name=model]').click();
+  const checked = el('ai-llm-models').querySelector('[name=model]:checked');
+  select('disease');
+  if (!el('power-llm').hidden || current() !== disease) return 'Longevity controls leaked into Disease';
+  el('workflow-close').click();
+  if (!await wait(() => el('workflow-frame').hidden)) return 'close Disease';
+  select('longevity');
+  if (current() !== question.ownerDocument || el('ai-question').value !== 'Question draft' ||
+      !checked?.isConnected || !checked.checked || el('ai-llm-models').querySelectorAll('[name=model]:checked').length !== 1 ||
+      current().querySelectorAll('.llm-ask-actions button.nav').length !== 1) return 'Longevity draft lost on Disease close';
+  el('workflow-close').click();
+  return await wait(() => el('workflow-frame').hidden) ? 'ok' : 'close Longevity';
 }
 
 async function checkAttachedWindow() {

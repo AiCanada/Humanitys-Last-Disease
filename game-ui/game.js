@@ -346,8 +346,8 @@
       target.style.setProperty("--window-height", state?.height ? state.height + "px" : "");
     }
 
-    function refresh() {
-      drag = null;
+    function refresh(resizing = false) {
+      if (!resizing) drag = null;
       const current = !panel.inert && desktop.matches ? entries.get(activeTab) : null;
       workspace.toggleAttribute("data-windows", desktop.matches);
       const large = Boolean(current?.large);
@@ -364,6 +364,8 @@
       stack.hidden = !current || large || openTabs.size < 2;
       workspace.style.setProperty("--layers", stack.hidden ? 0 : openTabs.size - 1);
       const order = [...openTabs], previews = [];
+      const coversWorkflow = current && !current.width && !current.height &&
+        (current.content.id === "disease" || current.content.id === "longevity");
       for (const tab of tabs) {
         const open = openTabs.has(tab);
         const expanded = desktop.matches ? String(open) : null;
@@ -380,9 +382,13 @@
         if (!layer.hidden) {
           layer.style.setProperty("--level", order.indexOf(tab));
           applySize(state, layer);
+          // With both workflow windows at their default sizes only the
+          // title of the lower one is exposed. Leave its long lists out of
+          // layout until it comes forward or a resize exposes its preview.
+          preview.hidden = coversWorkflow && !state.width && (content.id === "disease" || content.id === "longevity");
           if (content.parentElement !== preview) moveSection(preview, content);
           content.hidden = false;
-          previews.push([preview, scrollPositions.get(tab) || 0]);
+          if (!preview.hidden) previews.push([preview, scrollPositions.get(tab) || 0]);
         } else if (content.parentElement === preview) {
           content.hidden = true;
           moveSection(panelScroll, content);
@@ -434,9 +440,11 @@
     function size(width, height) {
       const state = entries.get(activeTab);
       if (!state || state.large) return;
+      const first = !state.width;
       state.width = Math.max(272, Math.round(width));
       state.height = Math.max(180, Math.round(height));
-      applySize(state);
+      if (first) refresh(true);
+      else applySize(state);
     }
     grip.onpointerdown = event => {
       if (event.button !== 0 || drag) return;
@@ -452,7 +460,7 @@
       if (!state) return;
       delete state.width;
       delete state.height;
-      applySize(state);
+      refresh();
     }
     grip.onkeydown = event => {
       if (event.key === "Enter" || event.key === " ") {

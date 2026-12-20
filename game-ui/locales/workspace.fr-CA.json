@@ -300,6 +300,8 @@
   "Clear structure files": "Retirer les fichiers de structure",
   "Return to longevity workflow": "Revenir au flux de travail Longévité",
   "Return to disease workflow": "Revenir au flux de travail Maladie",
+  "Unknown workflow.": "Flux de travail inconnu.",
+  "Restart the Game UI launcher to open Disease and Longevity separately.": "Redémarrez le lanceur de Game UI pour ouvrir Maladie et Longévité séparément.",
   "The workflow changed. Your action was not applied. Reload the current step to continue.": "Le flux de travail a changé. Votre action n’a pas été appliquée. Rechargez l’étape en cours pour continuer.",
   "The page could not be displayed. Reload the current step to check its status. Unsaved entries may need to be reentered.": "Impossible d’afficher la page. Rechargez l’étape en cours pour vérifier son état. Vous devrez peut-être saisir de nouveau les données non enregistrées.",
   "Waiting for search results…": "En attente des résultats de recherche…",

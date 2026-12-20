@@ -2,7 +2,8 @@
 // Keep one form and one set of native submit buttons, uploaded files and drafts.
 window.createWorkflowPages = ({ element, button, navigate, refreshOptions, search }) => {
   const ui = name => element("workflow-" + name);
-  const session = ui("session"), frame = ui("frame"), current = ui("current");
+  const session = ui("session"), current = ui("current");
+  let frame = ui("frame");
   const destinations = ui("destinations"), back = ui("owner"), jump = ui("jump");
   const finder = ui("finder"), find = ui("find"), matches = ui("matches"), status = ui("match-status");
   const canMove = typeof session.moveBefore === "function";
@@ -44,12 +45,16 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
     ...recommendations,
   ];
   let owner = "disease";
+  let parked = false;
   let active = "";
   let form = null;
   let longevitySetup = false;
   let routes = [];
   let targets = [];
   let menu = [];
+  // A step is a document. Restoring the same form shouldn't scan every
+  // result again or force the browser to measure sections mid-switch.
+  const indexes = new WeakMap();
 
   function available(target) {
     if (!target || target.closest("[hidden], [inert], [aria-hidden=true]")) return false;
@@ -208,6 +213,9 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
       }
       targets.sort((a, b) => (a.target.compareDocumentPosition(b.target) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
     }
+  }
+
+  function showSections() {
     const options = document.createDocumentFragment();
     options.append(new Option("Jump to section…", ""));
     targets.forEach(({ label, anchor }, i) => {
@@ -263,7 +271,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
   // On older browsers, appending an ancestor of an iframe unloads its page.
   // Park the session outside all movable windows before opening a document.
   function prepare() {
-    if (!canMove) element("panel-scroll").prepend(session);
+    if (!canMove && session.parentElement !== element("panel-scroll")) element("panel-scroll").prepend(session);
   }
 
   let shownDestination;
@@ -274,7 +282,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
     const parent = element(destination + "-workflow");
     if (session.parentElement !== parent) {
       if (canMove) parent.moveBefore(session, null);
-      else if (!open) parent.append(session);
+      else if (!open && !parked) parent.append(session);
     }
     const hidden = !canMove && open && active !== owner;
     if (session.hidden !== hidden) session.hidden = hidden;
@@ -303,6 +311,8 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
   }
 
   function connect(next, state) {
+    frame = ui("frame");
+    parked = state.parked;
     const previous = session.parentElement;
     const changed = form !== next || owner !== state.owner;
     if (form !== next) {
@@ -317,15 +327,24 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
       find.value = "";
       finder.open = false;
       findControls();
-      const board = form?.querySelector(".screen-board-page > h2");
-      if (board && sourceText(board).trim() === "Panel closed" && form.dataset.closed !== "true") {
-        board.textContent = "Results board";
+      const saved = indexes.get(form);
+      if (saved?.owner === owner) {
+        ({ routes, targets, menu } = saved);
+        current.textContent = saved.title;
+      } else {
+        const board = form?.querySelector(".screen-board-page > h2");
+        if (board && sourceText(board).trim() === "Panel closed" && form.dataset.closed !== "true") {
+          board.textContent = "Results board";
+        }
+        routes = form ? hosts.filter(([, , selector]) => firstAvailable(selector)) : [];
+        const title = pageName();
+        current.textContent = title;
+        indexSections();
+        menu = buildOptions();
+        if (form) indexes.set(form, { owner, routes, targets, menu, title });
       }
-      routes = form ? hosts.filter(([, , selector]) => firstAvailable(selector)) : [];
       shownDestination = null;
-      current.textContent = pageName();
-      indexSections();
-      menu = buildOptions();
+      showSections();
     }
     place();
     if (changed) refreshOptions?.();

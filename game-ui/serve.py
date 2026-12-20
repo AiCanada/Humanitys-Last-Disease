@@ -13,6 +13,7 @@ import platform
 import re
 import secrets
 import shutil
+import socket
 import tempfile
 from collections import OrderedDict
 from concurrent.futures import Future
@@ -328,6 +329,40 @@ class GameServer(ThreadingHTTPServer):
         # instance. Long uploads and waiting for panel responses stay outside.
         self.workflow_lock = Lock()
         self.workflow: DiseaseWorkflow | AttachedWorkflow = DiseaseWorkflow()
+        self.longevity_workflow = DiseaseWorkflow()
+
+    def workflow_for(self, owner: str) -> DiseaseWorkflow | AttachedWorkflow:
+        if owner == "disease":
+            return self.workflow
+        if owner == "longevity" and not isinstance(self.workflow, AttachedWorkflow):
+            return self.longevity_workflow
+        raise RequestError(HTTPStatus.BAD_REQUEST, "Unknown workflow.")
+
+    def open_workflow(self, owner: str, transfer: str | None = None) -> dict:
+        with self.workflow_lock:
+            workflow = self.workflow_for(owner)
+            # Only the explicit setup shortcut can move an unsubmitted draft.
+            # An occupied destination always keeps its own session.
+            if transfer is not None:
+                source = self.workflow_for("disease" if owner == "longevity" else "longevity")
+                if not transfer or transfer != source.status().get("session"):
+                    raise RequestError(HTTPStatus.CONFLICT, _WORKFLOW_CHANGED)
+                if not workflow.status()["running"]:
+                    self.workflow, self.longevity_workflow = self.longevity_workflow, self.workflow
+                    workflow = source
+            opened = workflow.open()
+            if session := workflow.status().get("session"):
+                opened["session"] = session
+            if not isinstance(workflow, AttachedWorkflow):
+                opened["owner"] = owner
+            return opened
+
+    def stop_workflow(self, owner: str, session: str | None) -> dict:
+        with self.workflow_lock:
+            workflow = self.workflow_for(owner)
+            if session != workflow.status().get("session"):
+                raise RequestError(HTTPStatus.CONFLICT, _WORKFLOW_CHANGED)
+            return workflow.stop()
 
     def library_response(self) -> bytes:
         catalog = self.library.refresh(REPOSITORY).catalog
@@ -564,7 +599,10 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 )
             elif path == "/api/workflow":
-                self._json(self.server.workflow.status())
+                owners = parse_qs(query, keep_blank_values=True).get("owner", ["disease"])
+                if len(owners) != 1:
+                    raise RequestError(HTTPStatus.BAD_REQUEST, "Unknown workflow.")
+                self._json(self.server.workflow_for(owners[0]).status())
             else:
                 self._json({"error": "Resource unavailable."}, HTTPStatus.NOT_FOUND)
         except RequestError as error:
@@ -639,25 +677,15 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as error:
                     raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
                 self._json({"host": host})
-            elif self.path == "/api/workflow":
+            elif self.path in ("/api/workflow", "/api/workflow/stop"):
+                owner = data.get("owner", "disease")
                 try:
-                    with self.server.workflow_lock:
-                        opened = self.server.workflow.open()
-                        session = self.server.workflow.status().get("session")
-                        if session:
-                            opened["session"] = session
-                    self._json(opened)
+                    if self.path == "/api/workflow":
+                        self._json(self.server.open_workflow(owner, data.get("transfer")))
+                    else:
+                        self._json(self.server.stop_workflow(owner, data.get("session")))
                 except WorkflowError as error:
                     raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE, str(error)) from None
-            elif self.path == "/api/workflow/stop":
-                with self.server.workflow_lock:
-                    if data.get("session") != self.server.workflow.status().get("session"):
-                        raise RequestError(HTTPStatus.CONFLICT, _WORKFLOW_CHANGED)
-                    try:
-                        stopped = self.server.workflow.stop()
-                    except WorkflowError as error:
-                        raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE, str(error)) from None
-                self._json(stopped)
             else:
                 self._json({"providers": self.server.update_models(data)})
         except RequestError as error:
@@ -1049,15 +1077,25 @@ class Handler(BaseHTTPRequestHandler):
             # Recheck after reading the request. The original session can end
             # during an upload and a new one can even reuse its loopback port.
             with self.server.workflow_lock:
-                if session != self.server.workflow.status().get("session", ""):
+                workflow = self.server.workflow
+                if session and session == self.server.longevity_workflow.status().get("session"):
+                    workflow = self.server.longevity_workflow
+                if session != workflow.status().get("session", ""):
                     self._send(_WORKFLOW_CHANGED.encode(), "text/plain; charset=utf-8", HTTPStatus.CONFLICT)
                     return
-                upstream = self.server.workflow.upstream()
+                upstream = workflow.upstream()
                 if upstream is None:
                     self._send(_WORKFLOW_CLOSED, "text/html; charset=utf-8", HTTPStatus.SERVICE_UNAVAILABLE)
                     return
-                connection = http.client.HTTPConnection(*upstream, timeout=5)
-                connection.connect()
+                if isinstance(upstream, str):
+                    connection = http.client.HTTPConnection("localhost", timeout=5)
+                    connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    connection.sock.settimeout(5)
+                    connection.sock.connect(upstream)
+                    upstream = None
+                else:
+                    connection = http.client.HTTPConnection(*upstream, timeout=5)
+                    connection.connect()
                 connection.sock.settimeout(None)
             connection.request(self.command, target, body=body, headers=forwarded)
             upstream_reply = connection.getresponse()

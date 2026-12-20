@@ -1631,6 +1631,15 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
 }
 #workflow-recover { margin: 6px 0; }
 #workflow-session #workflow-frame { display: block; background: transparent; }
+#workflow-steps > iframe[inert] {
+  position: fixed;
+  inset: 0 auto auto 0;
+  visibility: hidden;
+  pointer-events: none;
+  box-sizing: content-box;
+  width: var(--parked-width);
+  height: var(--parked-height) !important;
+}
 .workflow-host #workflow-stage { margin-top: 0; }
 .workflow-host #workflow-frame { height: clamp(300px, 63dvh, 940px); }
 .workflow h2 { margin: 0 0 8px; font-size: 15px; font-weight: 500; line-height: 1.45; }

@@ -13,8 +13,10 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
 import secrets
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -2651,7 +2653,7 @@ class BrowserSession:
         #: Set when this session opened the panel window, so Close can end that window.
         self._window_port: str | None = None
         self._uploads: Path | None = None
-        self._server: ThreadingHTTPServer | None = None
+        self._server: socketserver.BaseServer | None = None
         self._thread: threading.Thread | None = None
 
     def exchange(self, html: str, step: int = 0, *, confirmation_nonce: str | None = None) -> dict[str, list[str]]:
@@ -2674,16 +2676,20 @@ class BrowserSession:
         if not self._opened:
             self._opened = True
             assert self._server is not None
-            port = self._server.server_address[1]
-            if self._desktop is not None:
-                url = self._desktop.attach(port, self.cancel_waiting_form)
-                print(f"Game UI: {url}", flush=True)
+            address = self._server.server_address
+            if isinstance(address, str):
+                print("Option panel: local socket", flush=True)
             else:
-                url = f"http://127.0.0.1:{port}/"
-                print(f"Option panel: {url}")
-            if self._opener is _open_browser:
-                self._window_port = _panel_port(url)
-            self._opener(url)
+                port = address[1]
+                if self._desktop is not None:
+                    url = self._desktop.attach(port, self.cancel_waiting_form)
+                    print(f"Game UI: {url}", flush=True)
+                else:
+                    url = f"http://127.0.0.1:{port}/"
+                    print(f"Option panel: {url}")
+                if self._opener is _open_browser:
+                    self._window_port = _panel_port(url)
+                self._opener(url)
         self._posted.wait()
         if self._cancelled:
             raise DesktopClosedError
@@ -3846,14 +3852,21 @@ class BrowserSession:
             tail = path[len(prefix) :]
             return int(tail) if tail.isdigit() else None
 
-        class PanelServer(ThreadingHTTPServer):
+        # Only launcher-managed embedded forms use the private socket. The
+        # standalone panel and console attachments retain their browser URL.
+        local = os.environ.get("HUMAN_PANEL_SOCKET") if self._embedded and self._desktop is None else None
+        base = socketserver.ThreadingUnixStreamServer if local else ThreadingHTTPServer
+
+        class PanelServer(base):
+            daemon_threads = True
+
             def handle_error(self, request: object, client_address: object) -> None:
                 error = sys.exception()
                 if isinstance(error, BrokenPipeError | ConnectionResetError | ConnectionAbortedError):
                     return
                 super().handle_error(request, client_address)
 
-        self._server = PanelServer(("127.0.0.1", 0), Handler)
+        self._server = PanelServer(local or ("127.0.0.1", 0), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 

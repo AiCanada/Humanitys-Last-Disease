@@ -193,7 +193,9 @@ Open **Longevity / Anti-aging** (tab 03) and choose **Open longevity workflow**.
 2. Choose **Search structures**. The search uses the Longevity collection and any files you added. The Disease name and catalog stay out of this submission.
 3. Expand the recommendations and matched studies above the results. Change the research question to filter the reviews. A study link opens the relevant paper in the same tab.
 
-Both tabs share one session. **Switch to Disease** restores the Disease draft during setup. Once a search is underway, the other tab links back to the active workflow. The viewing shortlist and citation selections below the workflow stay independent of search uploads.
+Use **Open disease workflow** in tab 02 and **Open longevity workflow** in tab 03 to work in both at once. Switching tabs preserves each open form, including unsent entries and file selections. Shared tools follow the active workflow. Closing one workflow leaves the other open.
+
+During initial setup, **Open in Longevity** and **Switch to Disease** move the current draft if the destination is unused. If the other workflow is already open, these shortcuts return to its existing form. A Longevity retry stays with its search. The viewing shortlist and citation selections below the workflow stay independent of search uploads.
 
 ### Power-Ups / Models in tab 10
 

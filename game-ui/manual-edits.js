@@ -1,7 +1,8 @@
 // Manual Edits has two independent views. Viewer highlights never change a
 // workflow. The workflow's existing review controls stay in their own document.
 window.createManualEdits = ({ element, feedback, switchEditView }) => {
-  const frame = element("workflow-frame");
+  let frame = element("workflow-frame");
+  const linked = new WeakSet();
   const steps = element("workflow-steps");
   const slot = element("hotspot-review");
   const sites = element("target-hotspots");
@@ -59,11 +60,13 @@ window.createManualEdits = ({ element, feedback, switchEditView }) => {
     preview = form?.querySelector("[data-hotspot-preview]") ?? null;
     reviewScroll = editScroll = 0;
     if (!form) return;
+    const summary = form.querySelector("[data-edit-summary]");
+    if (summary) sites.value = summary.dataset.manualEntry || "";
+    if (linked.has(form)) return;
+    linked.add(form);
     const shortcut = form.querySelector("[data-open-edits]");
     if (shortcut) shortcut.onclick = () => element("workflow-edits").click();
-    const summary = form.querySelector("[data-edit-summary]");
     if (summary) {
-      sites.value = summary.dataset.manualEntry || "";
       const retry = preview?.querySelector(".hotspot-retry");
       if (retry) {
         const notice = form.ownerDocument.createElement("p");
@@ -89,6 +92,7 @@ window.createManualEdits = ({ element, feedback, switchEditView }) => {
   }
 
   function connect(next, { open, owner, submitting }) {
+    frame = element("workflow-frame");
     if (form !== next) bind(next);
     const name = owner === "longevity" ? "Longevity" : "Disease";
     workflowTitle = name + " workflow";
