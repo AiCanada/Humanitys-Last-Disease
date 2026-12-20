@@ -154,17 +154,16 @@ class DiseaseWorkflow:
             self._url = ""
             self._failed = ""
             self._ready.set()
-        if process is not None:
-            stream = process.stdout
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-            if stream is not None and not stream.closed:
-                stream.close()
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        # Only _read closes stdout. A background process can inherit the pipe
+        # and keep readline blocked after the panel exits. Closing it here
+        # would wait for the reader while holding the lock for both workflows.
         return {"running": False, "ready": False, "url": ""}
 
     def upstream(self) -> tuple[str, int] | str | None:
@@ -223,7 +222,7 @@ class DiseaseWorkflow:
                             self._url = address
                             self._ready.set()
         except (OSError, ValueError):
-            # stop() closes the pipe while this read is still going.
+            # A failed pipe must not skip process and socket cleanup.
             pass
         process.wait()
         if directory:

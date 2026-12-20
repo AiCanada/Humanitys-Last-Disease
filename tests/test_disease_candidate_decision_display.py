@@ -41,6 +41,28 @@ def _verdict_rows(snapshot):
             if row.method.startswith("Candidate verdict / ")]
 
 
+def test_screen_categories_only_include_recorded_methods():
+    snapshot = _snapshot()
+    selection = snapshot["method_selection"]
+    key = selection["selected"][0]
+    selection["candidate_decisions"].clear()
+    receipt = selection["prepared_measurements"][key]
+    for status in ("reported", "partial"):
+        receipt["status"] = status
+        assert screen_board._saved_method_statuses(snapshot) == {key: status}
+    board = screen_board.render_closing([], [{"screen": snapshot}])
+    assert f'data-saved-methods="{{&quot;{key}&quot;: &quot;partial&quot;}}"' in board
+    for status in ("untested", "failed", "inapplicable", "invalid"):
+        receipt["status"] = status
+        assert not screen_board._saved_method_statuses(snapshot)
+    receipt["status"] = "reported"
+    selection["skipped"][key] = "Skipped"
+    assert not screen_board._saved_method_statuses(snapshot)
+    selection["skipped"].clear()
+    selection["attempted"] = []
+    assert not screen_board._saved_method_statuses(snapshot)
+
+
 def test_reported_execution_and_undecided_candidate_are_separate_and_escaped():
     row = {"candidate_id": "sample-A", "decision": "undecided", "basis": "none", "reason": "Needs criteria"}
     outcome = {"id": "clashes", "status": "reported", "measurement": {"status": "reported"},

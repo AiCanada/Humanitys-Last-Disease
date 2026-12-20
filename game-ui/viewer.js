@@ -1374,5 +1374,145 @@
     if (capture) capture.spinning = false;
     setRotation(false);
   });
-  window.gameViewer = { load, loadPair, showCage, editing, setLoading, watchWorkflowScroll };
+  // Results already open in a workflow can outlive its embedded scripts.
+  // Only supply read-only views when the page hasn't started its own viewer.
+  function showSavedStructureViews(root, catalog, picker) {
+    const page = root.ownerDocument;
+    const { $3Dmol: mol, rfSecondaryStructure: display } = page.defaultView;
+    const source = root.querySelector('script[src$="/viewer/3dmol.js"]');
+    const title = root.querySelector(".atom-title");
+    if (!source || !title || title.textContent || root.querySelector(".atom-stage canvas")) return;
+    const endpoint = new URL("../structure/view/", source.src);
+    if (endpoint.origin !== location.origin) return;
+    const representation = root.querySelector("#atom-representation");
+    const colors = root.querySelector("#atom-color-mode");
+    const scenes = [];
+    const resize = new ResizeObserver(entries => {
+      for (const { target } of entries) {
+        const scene = scenes.find(item => item.stage === target);
+        if (!scene?.viewer || !target.clientWidth || !target.clientHeight) continue;
+        scene.viewer.resize();
+        scene.viewer.render();
+      }
+    });
+    for (const name of ["disease", "complex", "binder"]) {
+      const stage = root.querySelector("#atom-" + name);
+      if (!stage) continue;
+      const figure = stage.closest("figure");
+      const scene = { name, stage, status: figure.querySelector(".atom-status"), hover: figure.querySelector(".atom-hover") };
+      figure.querySelector(".atom-reset").addEventListener("click", () => {
+        if (!scene.home) return;
+        scene.viewer.setView(scene.home.slice());
+        scene.viewer.render();
+      });
+      scenes.push(scene);
+      resize.observe(stage);
+    }
+
+    function draw(scene, item, data) {
+      const { name, stage, status, hover } = scene;
+      const viewer = scene.viewer ??= mol.createViewer(stage, { backgroundColor: "white", antialias: true });
+      const model = display.addModel(viewer, data, undefined, { altLoc: "*" });
+      const chains = name === "disease" ? item.disease_chains : name === "binder" ? item.binder_chains : null;
+      const selection = { predicate: atom => !chains || chains.includes(atom.lchain || atom.chain) };
+      const atoms = model.selectedAtoms(selection);
+      viewer.setStyle({}, {});
+      if (!atoms.length) {
+        status.textContent = "This view has no atoms to draw.";
+        return;
+      }
+      const roleColor = atom => {
+        const chain = atom.lchain || atom.chain;
+        const colorscheme = name === "disease" || item.target_chains.includes(chain) ? "grayCarbon" :
+          item.binder_chains.includes(chain) ? "darkgreenCarbon" : "orangeCarbon";
+        return mol.getColorFromStyle(atom, { colorscheme }).getHex();
+      };
+      let ribbon;
+      scene.paint = () => {
+        ribbon?.remove();
+        ribbon = representation.value === "atoms" ? null : display.drawRibbons(viewer, model, data, {
+          visibleAtoms: atoms, colorMode: colors.value, roleColor,
+        });
+        const colorfunc = atom => colors.value === "role" ? roleColor(atom) :
+          display.get(atom)?.color ?? mol.getColorFromStyle(atom, { colorscheme: "Jmol" }).getHex();
+        viewer.setStyle(selection, { stick: { radius: 0.12, colorfunc }, sphere: { scale: 0.24, colorfunc } });
+        if (ribbon && representation.value === "ribbons") {
+          const covered = atom => ribbon.atoms.has(atom) && !display.component(atom);
+          viewer.setStyle({ predicate: atom => covered(atom) || ribbon.unobserved.has(atom) }, {});
+          viewer.setStyle({ predicate: atom => covered(atom) && atom.atom === "CA" }, { clicksphere: { radius: 1.65 } });
+        }
+        viewer.render();
+      };
+      const describe = atom => [atom.chain, atom.resn, atom.resi, atom.atom, display.describe(atom)].filter(Boolean).join(" · ");
+      let pinned;
+      viewer.setHoverable(selection, true, atom => {
+        if (!pinned) hover.textContent = describe(atom);
+      }, () => { if (!pinned) hover.textContent = ""; });
+      viewer.setClickable(selection, true, atom => {
+        viewer.removeAllLabels();
+        pinned = pinned === atom ? null : atom;
+        if (pinned) display.addLabel(viewer, atom);
+        hover.textContent = pinned ? describe(pinned) : "";
+        viewer.render();
+      });
+      viewer.zoomTo(selection);
+      viewer.zoom(Math.min(1, stage.clientWidth / stage.clientHeight || 1), 0);
+      scene.home = viewer.getView().slice();
+      scene.paint();
+      status.textContent = atoms.length + (atoms.length === 1 ? " atom. " : " atoms. ") +
+        "Point at a residue or component to inspect it.";
+    }
+
+    let pending;
+    function show() {
+      pending?.abort();
+      const { signal } = pending = new AbortController();
+      const item = catalog[picker?.value || 0];
+      title.textContent = [item.sample, item.title].filter(Boolean).join(" — ");
+      // The combined view and the third view share one saved file.
+      const files = new Map();
+      for (const scene of scenes) {
+        scene.viewer?.clear();
+        scene.viewer?.render();
+        scene.paint = scene.home = null;
+        scene.hover.textContent = "";
+        const token = scene.name === "disease" ? item.disease_token : item.complex_token;
+        if (!mol || !display || !token) {
+          scene.status.textContent = !token ? "This view has no atoms to draw." : "The 3D viewer did not load.";
+          continue;
+        }
+        scene.status.textContent = "Loading atoms…";
+        if (!files.has(token)) {
+          files.set(token, fetch(new URL(encodeURIComponent(token), endpoint), { signal, cache: "no-store" })
+            .then(response => {
+              if (!response.ok) throw Error("Unavailable structure");
+              return response.json();
+            }));
+        }
+        files.get(token).then(data => {
+          if (!signal.aborted) draw(scene, item, data);
+        }).catch(() => {
+          if (!signal.aborted) scene.status.textContent = "This structure could not be loaded.";
+        });
+      }
+    }
+    // The primary legend can travel with the figures to the active report.
+    const roleLegends = root.querySelectorAll("[data-role-colors]");
+    const secondaryLegends = root.querySelectorAll("[data-secondary-colors]");
+    function styleViews() {
+      const byRole = colors.value === "role";
+      for (const node of roleLegends) node.hidden = !byRole;
+      for (const node of secondaryLegends) node.hidden = byRole;
+      for (const scene of scenes) scene.paint?.();
+    }
+    colors.addEventListener("change", styleViews);
+    representation.addEventListener("change", styleViews);
+    picker?.addEventListener("change", show);
+    page.defaultView.addEventListener("pagehide", () => {
+      pending?.abort();
+      resize.disconnect();
+    }, { once: true });
+    show();
+  }
+  window.gameViewer = { load, loadPair, showCage, editing, setLoading, watchWorkflowScroll, showSavedStructureViews };
 })();

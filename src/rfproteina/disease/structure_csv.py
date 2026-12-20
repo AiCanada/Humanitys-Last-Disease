@@ -13,6 +13,7 @@ from rfproteina.disease.sources import (
     alphafold_uniprot,
     is_alphafold_id,
     is_gene_symbol,
+    is_rcsb_model_id,
 )
 from rfproteina.disease.structures import StructureOption
 
@@ -49,7 +50,7 @@ def _identifier(value: str, *, gene_column: bool) -> str | None:
     entry = value.upper()
     if pdb := public_entry_id(entry):
         return pdb
-    if is_alphafold_id(entry) or _UNIPROT.fullmatch(entry):
+    if is_alphafold_id(entry) or is_rcsb_model_id(entry) or _UNIPROT.fullmatch(entry):
         return entry
     # Allow a space between a symbol and its numeric part, never join words,
     # quoted lines, or fragments of an otherwise malformed archive identifier.
@@ -111,7 +112,8 @@ def csv_structure_options(path: Path) -> list[StructureOption]:
     """List requests locally. The regular downloader checks the selected archive entries."""
     options: dict[str, StructureOption] = {}
     for value in read_structure_ids(path):
-        if not (public_entry_id(value) or is_alphafold_id(value) or _UNIPROT.fullmatch(value)):
+        model = is_rcsb_model_id(value)
+        if not (public_entry_id(value) or model or is_alphafold_id(value) or _UNIPROT.fullmatch(value)):
             # Reading the file stays offline. The caller resolves validated
             # symbols before presenting the list of available records.
             options[value] = StructureOption(
@@ -131,15 +133,16 @@ def csv_structure_options(path: Path) -> list[StructureOption]:
         if entry_id in options:
             continue
         accession = alphafold_uniprot(entry_id)
-        predicted = bool(accession)
+        predicted = model or bool(accession)
+        label = "RCSB model" if model else ("AlphaFold" if accession else "PDB")
         options[entry_id] = StructureOption(
             group="protein",
             accession=accession or entry_id,
             entry_id=entry_id,
-            chain="A",
-            title=f"AlphaFold {entry_id}" if predicted else f"PDB {entry_id}",
+            chain="1" if model else "A",
+            title=f"{label} {entry_id}",
             predicted=predicted,
-            source="alphafold" if predicted else "rcsb",
+            source="alphafold" if accession else "rcsb",
             # No experimental method has been checked for a bare PDB ID.
             methodology_known=predicted,
         )

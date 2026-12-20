@@ -112,8 +112,8 @@ Use the Workspace tabs on the left to open multiple windows. A yellow mark on th
 | Tab | Available options |
 | --- | --- |
 | [Home](http://127.0.0.1:4174/#home) | The same run controls as every other page, plus search, library counts, and the synthetic cage. |
-| [Disease](http://127.0.0.1:4174/#disease) | Open the disease workflow for a disease or biological condition, local catalog, PDB or CIF upload or structure-ID CSV. The saved-disease list remains below it. |
-| [Longevity / Anti-aging](http://127.0.0.1:4174/#longevity) | Open Life Extensions/Longevity Search and review matched studies. Search saved and local files, preview structures and keep a viewing shortlist. Collapse **Structures** to browse the 100 references and export selected citations. |
+| [Disease](http://127.0.0.1:4174/#disease) | Open the disease workflow for a disease or biological condition, local catalog, PDB or CIF upload or structure-ID CSV. To search saved runs by disease or target, choose **Disease archive** on Home. |
+| [Longevity / Anti-aging](http://127.0.0.1:4174/#longevity) | Open Life Extensions/Longevity Search and review matched studies. The reading list appears only on the first page, where you can browse the 100 references and export selected citations. Use the **Structures** tab to preview saved and local files. |
 | [Atomic Viewer](http://127.0.0.1:4174/#viewer) | Choose a representation or coordinate model. For annotated structures, show atoms, ribbons or both and switch ribbon colors. Adjust rotation, overlays and framing. |
 | [Forward Simulation / iid / MP4](http://127.0.0.1:4174/#dynamics) | Work with the simulation controls, play a saved frame range or a pair of structures, and export one MP4 from many files. |
 | [Manual Edits / Hotspots](http://127.0.0.1:4174/#edits) | Manage workflow hotspots or switch to visual highlights for the current viewer. |
@@ -127,10 +127,11 @@ The main view starts with the project’s calmodulin example in **Alternate Disp
 
 ### Current workflow
 
-Start in **Disease · 02** or **Longevity · 03**. The workflow heading shows the
-current step. Use **Jump to section** on long pages, or search for a live step
-from Home with **Find an option**. In Structures and Generation Results,
-**Find a control** searches labels on the current workflow page.
+Start in **Disease · 02** or **Longevity · 03**. Step headings such as **Confirm inference**
+appear beside the window title. When choosing structures, open **Structures · 07**
+to see the same form and selections. Search for a live step from Home with **Find an option**.
+In Structures and Generation Results, use **Jump to section** to navigate long
+pages or **Find a control** to search labels on the current workflow page.
 Selecting a match moves keyboard focus without changing a choice
 or submitting a form. Type a more specific label to narrow a long match list.
 
@@ -194,7 +195,9 @@ Choose **Hotspots** in this tab, or use the shortcut in Power-Ups / Models. Duri
 
 Open either workflow. Choose **Add ID CSV** or type or paste IDs in **Enter structure IDs**. Separate entries with commas or line breaks. You can add typed IDs to a newly selected CSV. The original file stays unchanged.
 
-Use PDB IDs, AlphaFold IDs, UniProt accessions or gene symbols. A CSV uses the first column, one ID per row. Use a **Gene ID** header for symbols made up of letters only. For a Disease search using only the IDs, leave the disease and catalog fields blank. Choose **Search structures**, review the matches, then choose **Download Structures** for your selection.
+Use PDB IDs, AlphaFold IDs, RCSB computed model IDs (`AF_` or `MA_`), UniProt accessions or gene symbols. A CSV uses the first column, one ID per row. Use a **Gene ID** header for symbols made up of letters only. For a Disease search using only the IDs, leave the disease and catalog fields blank. Choose **Search structures**, review the matches, then choose **Download Structures** for your selection.
+
+The app requests each selected record from its archive and saves a CIF file. If a record is missing (HTTP 404 or 410), the other downloads continue. The Results board lists the unavailable IDs and how many files were saved. An incomplete selection stops before the next step.
 
 ### Life Extensions/Longevity Search
 
@@ -206,7 +209,7 @@ Open **Longevity / Anti-aging** (tab 03) and choose **Open longevity workflow**.
 
 Use **Open disease workflow** in tab 02 and **Open longevity workflow** in tab 03 to work in both at once. Switching tabs preserves each open form, including unsent entries and file selections. Shared tools follow the active workflow. Closing one workflow leaves the other open.
 
-During initial setup, **Switch to Disease** moves the current Longevity draft to Disease if that workflow is unused. If Disease is already open, the shortcut returns to its existing form. A Longevity retry stays with its search. The viewing shortlist and citation selections below the workflow stay independent of search uploads.
+During initial setup, **Switch to Disease** moves the current Longevity draft to Disease if that workflow is unused. If Disease is already open, the shortcut returns to its existing form. A Longevity retry stays with its search. Citation selections below the workflow stay independent of search uploads.
 
 ### Power-Ups / Models in tab 10
 

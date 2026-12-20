@@ -37,6 +37,125 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review, .longevity-setup)
   }
 
   main { margin: 0 auto; padding: var(--inset); overflow-wrap: anywhere; }
+  &.disease-page {
+    body { margin: 0; display: flow-root; }
+    /* Navigation and page actions have fixed rows above the report. */
+    form.landing > .screen-board-page { order: -1; }
+    main:has(.screen-board-page > .axis-board) { max-width: none; padding: 5px; }
+    .screen-board-page:has(> .axis-board) {
+      padding: 7px;
+      > h2 { margin: 0 12px 4px 0; }
+      > p.hint { margin: 0 0 5px; line-height: 1.4; }
+      @media (min-width: 760px) {
+        > h2 { float: left; }
+      }
+    }
+    .screen-board-page > .axis-board[data-other-structure] { display: none; }
+    .screen-board-page > .axis-board {
+      clear: both;
+      container-type: inline-size;
+      > h3 { margin: 0; }
+      > .status-grid { margin: 5px 0; }
+      .axis-full { float: right; margin: 0 0 4px 8px; padding: 3px 8px; font-size: 11px; color: var(--mint); }
+      &:is(:fullscreen, [data-fill-window]) {
+        padding: 14px;
+        overflow: auto;
+        background: var(--surface);
+        > h3 { margin-bottom: 10px; }
+        > :not(h3, input, label, .screen-tabs, .axis-panels) { display: none; }
+        > .axis-panels { display: flow-root; }
+      }
+    }
+    .axis-board > input + label { gap: 4px; padding-inline: 8px; margin-inline-end: 4px; }
+    @container (max-width: 1090px) {
+      .axis-board > .status-grid { gap: 3px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr)); }
+      .axis-board > .status-grid .chip { font-size: 11px; letter-spacing: -.02em; padding-inline: 3px; }
+      .axis-board > input + label { font-size: 11px; padding-inline: 4px; margin-inline-end: 2px; }
+    }
+    .axis-board > .report-gallery {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px 8px;
+      margin-block: 6px;
+      > .atom-grid {
+        display: grid;
+        grid-column: 1 / -1;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: clamp(3px, .6cqw, 9px);
+        figure { min-width: 0; margin: 0; }
+      }
+      .atom-summary:has(.atom-detail:empty + button[hidden]) { display: none; }
+      figure:not(:fullscreen, [data-fill-window]) {
+        .atom-stage { height: clamp(92px, 32cqw, 560px); }
+        .atom-stage + .atom-tools { float: left; gap: 4px; margin: 4px 7px 0 0; }
+        .atom-stage + .atom-tools button { font-size: 11px; padding: 4px 6px; margin: 0; }
+        :is(.atom-status, .atom-hover) { overflow: hidden; font-size: 11px; line-height: 1.35; margin-block: 4px 0; }
+        .atom-hover:empty, .atom-status:has(+ .atom-hover:not(:empty)) { display: none; }
+        @container (max-width: 910px) {
+          .atom-stage + .atom-tools { float: none; margin-right: 0; }
+        }
+        @container (max-width: 790px) {
+          figcaption { font-size: 11px; min-height: 2.8em; line-height: 1.35; }
+        }
+        @container (max-width: 480px) {
+          figcaption { min-height: 4.1em; font-size: 10px; }
+          .atom-stage + .atom-tools button { width: 100%; padding-inline: 1px; font-size: 10px; }
+        }
+      }
+      @container (min-width: 760px) {
+        &:has(> .atom-refine) { grid-template-columns: minmax(0, 2fr) minmax(210px, 1fr); }
+      }
+      > :is(.report-view-options, .atom-refine) {
+        min-width: 0;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--surface);
+        margin: 0;
+        padding: 7px 10px;
+        font-size: 11px;
+        line-height: 1.35;
+        :is(p, h2, legend, .hint, .atom-legend) { margin: 0; font-size: inherit; line-height: inherit; }
+      }
+      > .atom-refine {
+        legend { color: var(--mint); padding-inline: 4px; }
+        button { padding: 4px 9px; margin: 6px 0 0; }
+      }
+      .report-view-options {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 4px 10px;
+        > * { grid-column: 1 / -1; }
+        > h2 { grid-area: 1 / 1; }
+        > h2 + .hint { grid-area: 1 / 2; font-size: 10.5px; letter-spacing: -.015em; text-wrap: pretty; }
+        > .atom-tools { grid-area: 1 / 3; }
+        .atom-options {
+          display: grid;
+          grid-template-columns: minmax(0, .84fr) minmax(0, 1.16fr) minmax(0, 1fr);
+          gap: 8px;
+          margin: 0;
+        }
+        .atom-options:not(:has(#atom-sample)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .atom-sample { gap: 2px; font-weight: 400; }
+        select { width: 100%; min-height: 25px; font: inherit; padding: 2px 5px; }
+        &:has(#atom-sample) .atom-title { display: none; }
+        .atom-legend { gap: 10px; }
+        .atom-legend i { width: 9px; height: 9px; margin-right: 4px; }
+        [data-secondary-colors] { display: flex; flex-wrap: wrap; gap: 3px 12px; }
+        [hidden] { display: none; }
+        @container (max-width: 750px) {
+          > h2 + .hint { grid-area: 2 / 1 / auto / -1; }
+        }
+        @container (max-width: 530px) {
+          .atom-options, .atom-options:not(:has(#atom-sample)) { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+        }
+      }
+    }
+    :is([data-candidate-decisions], .cellgemma-genes > div, .hotspot-picker-list) { max-height: none; }
+    @supports (field-sizing: content) {
+      .llm-ask textarea.llm-question { field-sizing: content; height: auto; min-height: 7.5rem; }
+    }
+  }
   :is(section, fieldset, details, label, .stack, .row, .ticks, .structure-view) {
     box-sizing: border-box;
     min-width: 0;
@@ -199,13 +318,108 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review, .longevity-setup)
   [data-candidate-decisions] [data-decision=undecided] { color: var(--warning); }
   .cellgemma-genes thead th { background: var(--control); }
   .axis-board > input:checked ~ .axis-panels { background: var(--surface); border-color: var(--line); }
+  /* Keep the workflow's original form fields intact. The read-only buttons
+     switch categories without changing which methods are selected. */
+  .axis-board.screen-index {
+    container-type: inline-size;
+    > input[type=radio], > label[for], .screen-category[hidden] { display: none; }
+    > :is(.status-grid, .screen-tabs, .axis-panels)[hidden] { display: none; }
+    .no-screens { margin-inline-start: 12px; font-weight: normal; }
+    > .status-grid, > .screen-tabs {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+      gap: 5px;
+    }
+    > .status-grid > .chip {
+      display: flex;
+      min-width: 0;
+      border-radius: 5px;
+      padding: 0;
+    }
+    :is(.screen-card, .screen-tab) {
+      width: 100%;
+      margin: 0;
+      padding: 5px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.3;
+      &:hover { outline: 1px solid var(--mint); }
+    }
+    .screen-card {
+      display: flex;
+      flex-wrap: wrap;
+      align-content: center;
+      align-items: baseline;
+      gap: 2px 5px;
+      border: 0;
+      text-align: left;
+      background: transparent;
+      color: inherit;
+      span { flex-basis: 100%; }
+      small { margin-inline-start: auto; color: inherit; font-size: 10px; }
+      &[aria-pressed=true] { box-shadow: inset 3px 0 currentColor; }
+    }
+    .screen-tabs { margin-bottom: 6px; scroll-margin-block-start: 6px; }
+    .screen-tab[aria-pressed=true] { color: var(--surface); background: var(--mint); border-color: var(--mint); }
+    .screen-category { display: flow-root; padding-bottom: 5px; }
+    .screen-category > .axis-panel { display: block; }
+    .screen-category h3 { margin: 0 0 4px; }
+    .screen-method {
+      clear: both;
+      margin-top: 8px;
+      border-top: 1px solid var(--line);
+      padding-top: 6px;
+      h4 { margin: 0 0 4px; color: var(--mint); }
+      [data-candidate-decisions] { margin: 0; max-height: none; }
+      caption { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+      table { width: 100%; font-size: 12px; line-height: 1.45; }
+      .screen-column { display: none; }
+      @container (min-width: 721px) {
+        :is(th, td):not(:last-child) { min-width: 12ch; max-width: 20cqw; }
+      }
+      @container (max-width: 720px) {
+        thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+        table, tbody { display: block; }
+        tbody tr {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
+          gap: 6px;
+          padding-block: 8px;
+          border-bottom: 1px solid var(--line);
+        }
+        :is(th, td) { display: block; padding: 0; border: 0; min-width: 0; }
+        td:last-child { grid-column: 1 / -1; }
+        .screen-column { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+      }
+    }
+    @container (max-width: 720px) {
+      > .status-grid, > .screen-tabs { grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr)); gap: 4px; }
+      :is(.screen-card, .screen-tab) { padding-inline: 4px; font-size: 10px; }
+    }
+  }
   .axis-todo { background: var(--control); border-color: var(--line); }
   :is(.status-untested, .chart-name) { color: var(--muted); }
   /* The existing charts carry dark labels on transparent SVG backgrounds. */
   .scale-chart { background: #fbfdfe; border-radius: 4px; }
   .atom-views :is(.atom-detail, .atom-status, .atom-hover, .atom-legend, [data-secondary-value]) { color: var(--muted); }
   .atom-views :is(.atom-preview summary, .atom-edits, .atom-feedback) { color: var(--mint); }
-  .atom-preview, .atom-preview[open], .atom-grid figure:fullscreen {
+  &:has([data-fill-window]) { overflow: hidden; }
+  [data-fill-window] {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    box-sizing: border-box;
+    margin: 0;
+    overflow: auto;
+  }
+  .atom-grid figure:is(:fullscreen, [data-fill-window]) {
+    display: flex;
+    flex-direction: column;
+    padding: 12px;
+    .atom-stage { flex: 1 0 150px; height: auto; }
+  }
+  .atom-preview, .atom-preview[open], .atom-grid figure:is(:fullscreen, [data-fill-window]) {
     background: var(--surface);
     border-color: var(--line);
     color: var(--ink);
@@ -223,6 +437,7 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review, .longevity-setup)
 }
 
 /* The workspace has its own progress bars and file pickers. */
+.game-workflow:not(.disease-page) .axis-full { display: none; }
 .game-workflow #run-status,
 .game-workflow .panel-disease input[name="disease"] + span,
 .game-workflow .panel-disease .uploads > div:has(input[type="file"]) { display: none; }

@@ -2,7 +2,7 @@
 // shared toolbar and editors. Only an explicit Search submits Longevity.
 window.createGameWorkflow = ({
   element, node, button, request, feedback, moveSection, navigate, connectWorkflowSettings, switchView, refreshOptions, aiSearch,
-  customModels = () => [],
+  customModels = () => [], resetPageScroll,
 }) => {
   const ui = name => element("workflow-" + name);
   const recover = ui("recover"), steps = ui("steps"), close = ui("close");
@@ -27,6 +27,7 @@ window.createGameWorkflow = ({
     ["target_structure", element("longevity-add-structures")],
     ["structures_csv", element("longevity-add-csv")],
   ];
+  const firstPage = { disease: element("disease-intro"), longevity: element("longevity-library") };
   let owner = "disease";
   const attached = document.documentElement.hasAttribute("data-attached-workflow");
   let live = { frame }, parked = null;
@@ -38,13 +39,12 @@ window.createGameWorkflow = ({
     if (entry.target === frame && width && height) live.size = { width, height };
   });
   measureFrame.observe(frame);
-  // Let the panel handle scrolling through setup. Keep long result pages
-  // in their own viewport so switching tabs doesn't lay out the entire list.
-  const fitSettings = new ResizeObserver(([entry]) => {
-    if (shortcut && entry.target === form.ownerDocument.body && entry.contentRect.height) {
-      const height = Math.ceil(entry.contentRect.height) + 2 + "px";
-      if (frame.style.height !== height) frame.style.height = height;
-    }
+  // Disease and both setup pages scroll with the outer panel. Measure the
+  // body so the frame can shrink too, for example after filtering a list.
+  const fitPage = new ResizeObserver(([entry]) => {
+    if (entry.target !== form?.ownerDocument.body || !entry.contentRect.height) return;
+    const height = Math.ceil(entry.contentRect.height) + 2 + "px"; // Include the frame border.
+    frame.style.setProperty("--workflow-height", height);
   });
 
   // The embedded pages already poll for progress. Keep both live readings
@@ -216,13 +216,17 @@ window.createGameWorkflow = ({
     const open = !frame.hidden;
     const state = { open, owner, submitting, parked: Boolean(parked) };
     for (const panel of [binderSettings, edits, dynamics, search]) panel?.connect(form, state);
-    fitSettings.disconnect();
-    if (shortcut) fitSettings.observe(form.ownerDocument.body);
-    else frame.style.removeProperty("height");
+    fitPage.disconnect();
+    if (form && (!longevity || shortcut)) fitPage.observe(form.ownerDocument.body);
+    else frame.style.removeProperty("--workflow-height");
     close.hidden = steps.hidden = !open;
     steps.querySelector("summary").hidden = !setup;
     steps.open = true;
     element("longevity-uploads").hidden = !setup;
+    // Keep each workflow's first-page content in place while its form is parked.
+    for (const [id, content] of Object.entries(firstPage)) {
+      if (parked?.owner !== id) content.hidden = owner === id && open && !shortcut;
+    }
     element("disease-uploads").hidden = longevity || !shortcut;
     if (shortcut) {
       const host = element(owner + "-uploads");
@@ -442,6 +446,9 @@ window.createGameWorkflow = ({
     const same = page && live.lastDocument === page;
     if (page?.URL === "about:blank" || (same && !resuming)) return;
     const borrowed = frame.parentElement !== steps;
+    // A new Disease step starts at the top. Returning to an existing draft
+    // keeps the panel position saved when switching tabs.
+    if (!same && owner === "disease" && live.lastDocument) resetPageScroll?.(owner);
     live.lastDocument = page;
     form = page?.querySelector("form.landing") || null;
     shortcut = form?.querySelector("[data-open-longevity]");
@@ -734,6 +741,7 @@ window.createGameWorkflow = ({
       if (closing === live) hide("The workflow is closed.");
       else if (closing === parked) {
         parked.frame.remove();
+        firstPage[parked.owner].hidden = false;
         if (parked.owner === "longevity") renderEvidence(null);
         parked = null;
         watchProgress();

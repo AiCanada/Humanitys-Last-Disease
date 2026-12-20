@@ -27,7 +27,7 @@
     "[translate=no]", "[contenteditable]", "script", "style", "noscript", "pre:not([data-ui-notice])", "code", "kbd",
     "svg > *", "#ai-answer", "#record-grid table", "#record-file option", "#record-print-document",
     "#output-entries .output-entry span", "#directory-reports", "#local-file option", "#machine-path", "#machine-files bdi",
-    "#scope-name", ".host-list li", ".disease-card", ".structure-rows label", ".prior-reply", ".llm-results",
+    "#scope-name", ".host-list li", ".structure-rows label", ".prior-reply", ".llm-results",
     ".llm-review", "#longevity-papers li", "#longevity-papers .comparison", ".attachment span", "#mark-list",
     "#model-fields option", ".provider option",
     "#key-model option:not([value=''])", "#ai-provider option:not([value=''])",
@@ -192,7 +192,7 @@
     const source = original(node);
     let display = translate(source, parent.id.startsWith("screen-reason-"));
     // The identical button caption is a command. Here it is a recorded status.
-    if (language === "fr-CA" && source === "Clear" && parent.matches(".chip-clear > strong"))
+    if (language === "fr-CA" && source === "Clear" && parent.matches(".chip-clear strong"))
       display = translate("No signal detected");
     if (display === source) textSources.delete(node);
     else textSources.set(node, { source, display });

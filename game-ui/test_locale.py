@@ -118,6 +118,15 @@ class LocaleTest(unittest.TestCase):
         for purpose in screen_assays.PURPOSE.values():
             self.assertIn(_normalize(purpose), self.phrases)
 
+    def test_translated_result_categories_cover_each_screen_once(self) -> None:
+        from rfproteina.disease.screen_selection import METHOD_IDS
+
+        source = (UI / "workflow-pages.js").read_text(encoding="utf-8")
+        categories = ast.literal_eval(source.split("const screenCategories = ", 1)[1].split(";", 1)[0])
+        self.assertCountEqual([key for _, keys in categories for key in keys], METHOD_IDS)
+        for title, _ in categories:
+            self.assertIn(title, self.phrases)
+
     def test_screening_evidence_preserves_figures_and_signs(self) -> None:
         def figures(text: str, *, french: bool) -> list[str]:
             # A decimal comma is different from the grouping comma in English.

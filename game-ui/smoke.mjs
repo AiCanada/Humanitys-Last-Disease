@@ -81,16 +81,88 @@ function workflowPage(path, report) {
       };
       document.querySelector('.llm-add-structures').onclick = () => document.querySelector('textarea').value += ' #1';
     </script>`;
-  if (/\/step\/(choose|review|checks|options)$/.test(path)) {
+  if (/\/step\/(choose|review|checks|boards|overview|categories|outcomes|options|target)$/.test(path)) {
     const step = path.split('/').pop();
+    const overview = name => step !== 'overview' ? '' : `
+      <ul class="status-grid"><li>First status</li><li>Second status</li></ul>
+      <input type="radio" id="${name}-one" name="${name}" checked><label for="${name}-one">One</label>
+      <input type="radio" id="${name}-two" name="${name}"><label for="${name}-two">Two</label>
+      <div class="axis-panels"><div class="axis-panel">One</div><div class="axis-panel">Two</div></div>`;
     const list = `<ul class="campaign"><li>Options</li></ul>
       <div class="structure-view"><label>Filter<input name="filter"></label></div>
       <div class="structure-rows"><label><input type="checkbox" name="pick" value="1">Example</label></div>`;
     const bodies = {
+      target: '<section class="panel-focus"><input name="target_name"></section>',
       choose: '<div class="llm-ask"><label>Question<textarea name="draft">Private entry</textarea></label></div>' +
         '<button type="button" disabled>Disabled option</button><div hidden><button>Hidden option</button></div>' +
         '<ol class="llm-results"><li>Reply</li></ol>' + list,
       review: list,
+      boards: `<section class="atom-views">
+        <h2>Structures</h2><p class="hint">Display help</p>
+        <div class="atom-options">
+          <label class="atom-sample">Display<select id="atom-representation"><option>atoms</option></select></label>
+          <label class="atom-sample">Color<select id="atom-color-mode"><option>secondary</option><option>role</option></select></label>
+          <label class="atom-sample">Design<select id="atom-sample"><option value="0">One</option><option value="1">Two</option><option value="2">Three</option></select></label>
+        </div>
+        <p data-role-colors hidden>Role</p><div data-secondary-colors>Secondary</div>
+        <p class="atom-title"></p>
+        <style>.atom-stage { position: relative; height: 90px; }</style>
+        <div class="atom-grid">${['disease', 'complex', 'binder'].map(name => `<figure>
+          <div class="atom-stage" id="atom-${name}"></div>
+          <p class="atom-tools"><button type="button" class="atom-reset">Reset view</button>
+            <button type="button" class="atom-full" hidden>Full screen</button></p><p class="atom-hover"></p><p class="atom-status"></p>
+          ${name === 'complex' ? '<fieldset class="atom-refine"><legend>After this design</legend></fieldset>' : ''}
+        </figure>`).join('')}</div>
+        <script id="atom-catalog" type="application/json">${JSON.stringify(['First', 'First', 'Second'].map((title, i) =>
+          ({title, sample: i === 1 ? 'other' : 'same', disease_token: 'd' + i, complex_token: 'c' + i,
+            disease_chains: ['A'], target_chains: [], binder_chains: ['A']})))}</script>
+        <script src="/assets/secondary.js"></script><script src="/workflow/live/demo/viewer/3dmol.js"></script>
+        </section>
+        <section class="screen-board-page"><h2>Panel closed</h2>
+        <style>
+          .axis-panel { display: none }
+          .axis-board > input:first-of-type:checked ~ .axis-panels > :first-child,
+          .axis-board > input:last-of-type:checked ~ .axis-panels > :last-child { display: block }
+        </style>
+        ${['First', 'Second'].map(name => `<article class="axis-board"><h3>${name}</h3><p>Summary</p>
+          <div data-candidate-decisions><table><caption>Another verdict</caption></table></div>
+          <div data-candidate-decisions><table><caption>Saved candidate verdicts · Element-dependent bond lengths</caption></table></div>
+          ${overview(name)}
+        </article>`).join('')}</section>`,
+      categories: `<section data-screening-methods>
+        ${['gravy','clashes','protein_charge','ensembl_paralog','mmseqs','fastsolv'].map(key =>
+          `<label><input type="checkbox" name="screen_method" value="${key}" checked><strong>${key}</strong></label>`).join('')}
+        </section><section class="screen-board-page"><h2>Results board</h2><p class="hint">Checks</p>
+        ${['First','Second'].map((name, i) => `<article class="axis-board"><h3>${name}</h3>
+          <ul class="status-grid">
+            <li class="chip chip-untested"><span>Paralog</span><strong>Not decided</strong></li>
+            <li class="chip chip-untested"><span>ADA</span><strong>Not decided</strong></li>
+            <li class="chip chip-clear"><span>Plasma hub</span><strong>Clear (declared)</strong></li>
+          </ul>
+          <input type="radio" id="${name}-original" checked><label for="${name}-original">Paralog</label>
+          <div class="axis-panels" data-saved-methods='${i ? '{}' : '{"gravy":"reported","protein_charge":"partial","mmseqs":"untested"}'}'>
+            <article class="axis-panel"><h3>Paralog</h3><p class="axis-status">Not decided</p>
+              ${i ? '' : '<svg class="scale-chart"></svg>'}</article>
+          </div>
+          ${i ? '' : `<div data-candidate-decisions><table><caption>Saved candidate verdicts · clashes</caption>
+            <tbody><tr><td data-decision="undecided">Undecided</td></tr></tbody></table></div>
+            <section data-catalogue-history><ul><li><strong>ensembl_paralog</strong> (reported). Entry</li>
+              <li><strong>fastsolv</strong> (skipped). No result</li></ul></section>`}
+        </article>`).join('')}</section>`,
+      outcomes: `<section data-screening-methods>
+        ${['gravy','protein_charge','bond_length','esmfold2','fastsolv','contact_surface'].map(key =>
+          `<label><input type="checkbox" name="screen_method" value="${key}"><strong>${key}</strong></label>`).join('')}
+        </section><section class="screen-board-page"><article class="axis-board"><h3>First</h3>
+          <ul class="status-grid"><li class="chip chip-clear"><span>Paralog</span><strong>Clear</strong></li></ul>
+          <div class="axis-panels" data-saved-methods='{"bond_length":"partial"}'>
+            <article class="axis-panel"><h3>Paralog</h3><p class="axis-status">Clear</p></article>
+          </div>
+          ${Object.entries({gravy: ['pass'], protein_charge: ['fail'], bond_length: ['pass'],
+            esmfold2: ['pass','pass'], fastsolv: ['pass','undecided'], contact_surface: ['pass','fail']})
+            .map(([key, rows]) => `<div data-candidate-decisions><table><caption>Saved candidate verdicts · ${key}</caption>
+              <tbody>${rows.map(state => `<tr><td><strong data-decision="${state}">${state}</strong></td></tr>`).join('')}</tbody>
+            </table></div>`).join('')}
+        </article></section>`,
       checks: '<div class="results-save">Downloads</div><section class="screen-board-page"><h2>Panel closed</h2></section>' +
         '<section data-retired-screen-history>History</section><section data-screening-methods><input type="checkbox" name="sample"></section>' +
         '<section data-validation-checks><select data-validation-scope><option>Example</option></select></section>',
@@ -99,8 +171,8 @@ function workflowPage(path, report) {
     return `<!doctype html><main><form class="landing" method="post" action="/workflow/live/step/restart">
       <div class="title-row"><h1>Standalone</h1><nav class="step-nav">
         <button type="submit" name="__nav" value="back" formnovalidate>Back</button>
-      </nav></div><p class="step-title">Options</p>
-      ${bodies[step]}
+      </nav></div><p class="step-title">${step === 'target' ? 'Choose a biological target' : ['boards', 'overview'].includes(step) ? '' : 'Options'}</p>
+      ${step === 'overview' ? bodies.boards : bodies[step]}
       <div class="page-actions-top"><button type="submit" name="__nav" value="fresh" formnovalidate>Restart</button>
       <button type="submit">Continue</button></div></form></main>`;
   }
@@ -130,7 +202,7 @@ function workflowPage(path, report) {
     <a href="/other" download="other.txt">Another file</a></form>`;
   const review = path.endsWith('/step/1') || path.endsWith('/step/2');
   const retry = path.endsWith('/step/retry');
-  const setup = review ? '' : `<div class="title-row"><nav class="step-nav">
+  const setup = review ? '<p class="step-title">Confirm inference</p>' : `<div class="title-row"><nav class="step-nav">
     <button type="button" class="nav" disabled>Back</button>
     <button type="submit" class="nav" name="__nav" value="forward" formnovalidate>Forward</button>
     </nav></div><div data-disease-only>
@@ -480,6 +552,13 @@ async function smoke(binary, url) {
           assert.equal(new URLSearchParams(request.postData).get('__nav'), 'fresh');
           if (target.pathname.endsWith('/conflict')) stub('<p data-workflow-conflict>Changed</p>', 409, 'text/html');
           else stub(workflowPage('/step/0', initialReport), 200, 'text/html');
+        } else if (target.origin === url.origin && target.pathname === '/workflow/live/demo/viewer/3dmol.js') {
+          send('Fetch.continueRequest', {requestId, url: url.origin + '/assets/3dmol.js'});
+        } else if (target.origin === url.origin && request.method === 'GET' && target.pathname.startsWith('/workflow/live/demo/structure/view/')) {
+          stub({cif: ['data_test', 'loop_', '_atom_site.group_PDB', '_atom_site.id', '_atom_site.type_symbol',
+            '_atom_site.label_atom_id', '_atom_site.label_comp_id', '_atom_site.label_asym_id', '_atom_site.label_seq_id',
+            '_atom_site.Cartn_x', '_atom_site.Cartn_y', '_atom_site.Cartn_z', '_atom_site.pdbx_PDB_model_num',
+            'HETATM 1 C C LIG A 1 1.0 0.0 0.0 1', '#', ''].join('\n')});
         } else if (target.origin === url.origin && request.method === 'GET' && target.pathname.startsWith('/workflow/live/')) {
           const report = target.pathname.endsWith('/step/1') ? {enabled: true, rows: [benchmarks.edited]} : initialReport;
           const resume = independent && target.searchParams.get('session') === 'b'.repeat(32);
@@ -686,10 +765,10 @@ async function smoke(binary, url) {
         assert.equal(result.value, 'ok', result.value);
         console.log('Viewer layers, multiple files, forward frame ranges, PNG and MP4 exports passed');
         const picker = await call('Runtime.evaluate', {
-          expression: `(${checkLongevityStructures})()`, returnByValue: true, awaitPromise: true,
+          expression: `(${checkStructureBrowser})(${selectWindow})`, returnByValue: true, awaitPromise: true,
         });
         assert.equal(picker.result.value, 'ok', picker.result.value);
-        console.log('Longevity structure selection and preview passed');
+        console.log('Structures import and preview preserve Longevity citations');
       }
       if (width === 1366) {
         await load('about:blank');
@@ -913,65 +992,48 @@ async function archivePerformance(size) {
     if (!box.checked || el('generation-run').value !== box.value) throw Error('Language change lost the selection');
   }
   // Exercise both sides of the grouping threshold, including a partial last group.
-  const lists = {};
-  for (const [tab, list, query] of [
-    ['longevity', 'longevity-structure-list', 'longevity-structure-search'],
-    ['structures', 'structure-results', 'structure-search'],
-    ['disease', 'disease-results', 'disease-search'],
-  ]) {
-    const rows = el(list);
-    const show = await time(() => el('tab-' + tab).click(), () => rows.childElementCount === size);
-    const end = rows.lastElementChild;
-    if (tab === 'disease') {
-      const panel = el('panel-scroll');
-      const reachEnd = async () => {
-        panel.scrollTop = panel.scrollHeight;
-        await frame();
-        await frame();
-        await wait(() => end.checkVisibility({contentVisibilityAuto: true}) &&
-          end.getBoundingClientRect().bottom <= panel.getBoundingClientRect().bottom + 1);
-      };
-      await reachEnd();
-      panel.scrollTop = 0;
-      filter(query, 'group');
-      await frame();
-      if (!end.open) throw Error('Matching the full archive should expand every card');
-      await reachEnd();
-    }
-    const control = end.querySelector('input, summary') || end;
-    control.focus();
-    await wait(() => document.activeElement === control && control.checkVisibility({contentVisibilityAuto: true}));
-    if (tab === 'longevity') control.click();
-    const narrow = await time(() => filter(query, 'group7'), () => rows.childElementCount === size / 10);
-    const first = rows.firstElementChild;
-    filter(query, 'GROUP7 ');
-    if (first !== rows.firstElementChild) throw Error('Rebuilt unchanged rows in ' + tab);
-    if (tab === 'longevity') {
-      el('longevity-structure-only').click();
-      if (rows.childElementCount) throw Error('Hidden selection included in filtered choices');
-      filter(query, '');
-      if (rows.childElementCount !== 1 || rows.firstElementChild !== end || !control.checked)
-        throw Error('Lost the last selection while filtering');
-      el('longevity-structure-only').click();
-      filter(query, 'group7');
-    } else if (tab === 'disease') {
-      filter(query, 'group7 second');
-      if (!first.open || first.querySelectorAll('button').length !== 1 || first.lastElementChild.textContent !== 'Second')
-        throw Error('Target filter included a sibling');
-    }
-    const restore = await time(() => filter(query, ''), () => rows.childElementCount === size);
-    if (rows.lastElementChild !== end || (rows.shadowRoot && !end.assignedSlot))
-      throw Error('Last row was not restored in ' + tab);
-    if (tab === 'disease') {
-      if (first.open || first.querySelectorAll('button').length !== 2) throw Error('Target list was not restored');
-      first.open = true;
-      first.lastElementChild.click();
-      const files = el('structure-results');
-      if (files.childElementCount !== 1 || files.firstElementChild.firstChild.data !== 'Sample 7.cif')
-        throw Error('Wrong scope after restoring targets');
-    }
-    lists[tab] = {show, narrow, restore};
-  }
+  el('tab-longevity').click();
+  await frame();
+  if (!el('longevity-library').checkVisibility() || el('longevity-structures') ||
+      el('longevity-structure-list') || el('longevity').textContent.includes('Sample 7.cif'))
+    throw Error('Longevity should open the reading list without duplicating the file archive');
+  const rows = el('structure-results'), query = 'structure-search';
+  const show = await time(() => el('tab-structures').click(), () => rows.childElementCount === size);
+  const end = rows.lastElementChild;
+  const panel = el('panel-scroll');
+  const reachEnd = async () => {
+    panel.scrollTop = panel.scrollHeight;
+    await frame();
+    await frame();
+    await wait(() => end.checkVisibility({contentVisibilityAuto: true}) &&
+      end.getBoundingClientRect().bottom <= panel.getBoundingClientRect().bottom + 1);
+  };
+  await reachEnd();
+  panel.scrollTop = 0;
+  filter(query, 'group');
+  await frame();
+  if (rows.childElementCount !== size) throw Error('Missing files when matching the full archive');
+  await reachEnd();
+  end.focus();
+  await wait(() => document.activeElement === end && end.checkVisibility({contentVisibilityAuto: true}));
+  const narrow = await time(() => filter(query, 'group7'), () => rows.childElementCount === size / 10);
+  const first = rows.firstElementChild;
+  filter(query, 'GROUP7 ');
+  if (first !== rows.firstElementChild) throw Error('Rebuilt unchanged rows in Structures');
+  filter(query, 'group7 second');
+  if (rows.childElementCount !== size / 10 || rows.firstElementChild !== first ||
+      first.firstChild.data !== 'Sample 7.cif') throw Error('Wrong files for the disease and target');
+  filter(query, 'group7 first');
+  if (rows.childElementCount) throw Error('Target filter included a sibling');
+  const restore = await time(() => filter(query, ''), () => rows.childElementCount === size);
+  if (rows.lastElementChild !== end || (rows.shadowRoot && !end.assignedSlot))
+    throw Error('Last row was not restored in Structures');
+  const lists = {structures: {show, narrow, restore}};
+  el('tab-disease').click();
+  await frame();
+  if (el('tab-disease').ariaSelected !== 'true' || !el('workflow-open').checkVisibility() ||
+      el('disease').querySelector('#disease-results, .disease-card') || el('disease').textContent.includes('group7 folder'))
+    throw Error('Opening Disease should show the workflow without archived targets');
   return {startup, firstResults, firstPDF, tabs: summary(tabs), search: summary(search), same: summary(same), lists,
     toggles: summary(toggles), pdfFilter: summary(pdfFilter), firstHandlers, french,
     tabHandlers: summary(tabHandlers), toggleHandlers: summary(toggleHandlers)};
@@ -1014,13 +1076,13 @@ async function checkLanguage(selectWindow, reload) {
     return 'quick PDF follows the active run before opening the archive';
   const pickers = [...document.querySelectorAll('[data-records] select[translate=no]')];
   if (pickers.length !== 3 || pickers.some(p => p.length !== 1 || p.value !== 'fixture') ||
-      ['run-results', 'structure-results', 'longevity-structure-list', 'longevity-list', 'pdf-runs'].some(id => el(id).childElementCount) ||
+      ['run-results', 'structure-results', 'longevity-list', 'pdf-runs'].some(id => el(id).childElementCount) ||
       window.createWetLabHandoff || window.createLongevityReferences || document.querySelectorAll('script[src]').length > 4)
     return 'startup should keep only saved captions and defer unopened lists';
   const frame = el('workflow-frame');
   const inside = selector => frame.contentDocument?.querySelector(selector);
   el('workflow-open').click();
-  if (!await waitFor(() => inside('[data-open-longevity]') && !el('workflow-outline').hidden &&
+  if (!await waitFor(() => inside('[data-open-longevity]') && el('workflow-outline').hidden &&
       el('workflow-stage').hidden && inside('[data-workflow-close]')?.checkVisibility() &&
       !el('workflow-close').checkVisibility())) return 'open draft';
   const page = frame.contentDocument;
@@ -1079,7 +1141,8 @@ async function checkLanguage(selectWindow, reload) {
   card.innerHTML = '<label><input type="checkbox" name="screen_method" value="example" checked>' +
     '<strong>ChEMBL structure checker</strong></label><small>Stored evidence review</small>' +
     '<p id="screen-reason-example"></p><a aria-label="Validation source for ChEMBL structure checker">Validation source</a>' +
-    '<div class="chip-clear"><strong>Clear</strong></div><button type="button">Clear</button>';
+    '<div class="chip-clear"><strong>Clear</strong></div><button type="button">Clear</button>' +
+    '<div class="chip-clear"><button type="button" class="screen-card"><strong>Clear</strong></button></div>';
   const purpose = 'Review the supplied method, study and measurement scale.';
   const reason = card.querySelector('p');
   const originalReason = purpose + ' The run folder needs a file named A.csv or B.tsv. Links cannot be used here.';
@@ -1090,6 +1153,7 @@ async function checkLanguage(selectWindow, reload) {
       card.querySelector('small').textContent === catalog['Stored evidence review'] &&
       card.querySelector('a').ariaLabel.endsWith(methodName) && card.querySelector('strong').textContent === methodName &&
       card.querySelector('.chip-clear strong').textContent === 'Aucun signal' &&
+      card.querySelector('.screen-card strong').textContent === 'Aucun signal' &&
       card.querySelector('button').textContent === 'Effacer')) return 'French screening card, status and accessibility';
   reason.textContent = '1 saved observation in this selection. ' + purpose;
   if (!await waitFor(() => reason.textContent === catalog['1 saved observation in this selection.'] + ' ' + catalog[purpose]))
@@ -1101,6 +1165,7 @@ async function checkLanguage(selectWindow, reload) {
   choose('en');
   if (linkLabel.textContent !== 'Home' || linkLabel.ariaLabel !== 'Home') return 'restore latest caption and name';
   if (card.querySelector('.chip-clear strong').textContent !== 'Clear' ||
+      card.querySelector('.screen-card strong').textContent !== 'Clear' ||
       reason.textContent !== '1 saved observation in this selection. ' + purpose ||
       !card.querySelector('input').checked || new FormData(form).get('screen_method') !== 'example')
     return 'English screening selection and descriptions';
@@ -1163,9 +1228,10 @@ async function checkLanguage(selectWindow, reload) {
   frame.contentWindow.location.replace('/workflow/live/step/choose');
   if (!await waitFor(() => frame.contentDocument !== page && frame.contentDocument?.documentElement?.lang === 'fr-CA' &&
       el('workflow-current').textContent === 'Choisir des structures')) return 'French next page';
-  if (!el('workflow-finder').hidden) return 'unexpected Disease control finder';
+  if (!el('workflow-finder').hidden || !el('workflow-current').hidden) return 'unexpected Disease finder or chooser heading';
   selectWindow(el('tab-structures'));
-  if (!el('workflow-finder').checkVisibility()) return 'missing Structures control finder';
+  if (!el('workflow-finder').checkVisibility() || !el('workflow-current').checkVisibility() ||
+      el('workflow-current').textContent !== 'Choisir des structures') return 'missing Structures control finder or translated heading';
   el('workflow-finder').open = true;
   el('workflow-find').value = 'continuer';
   el('workflow-find').dispatchEvent(new Event('input'));
@@ -1740,7 +1806,7 @@ async function checkIndependentWorkflows(selectWindow, checkViewer) {
     if (el('generation-pdf').checked !== originalPDF || longevityPDF.checked !== originalPDF)
       return 'returning to Longevity lost the PDF setting';
     if (current() !== longevity || !progress('longevity', 4) || study.value !== 'second' || !study.isConnected || !study.checkVisibility() ||
-        checkpoint.value === 'Disease only') return 'Longevity results lost or settings mixed';
+        !el('longevity-library').hidden || checkpoint.value === 'Disease only') return 'Longevity results lost or settings mixed';
     const background = disease.defaultView.frameElement;
     if (!background.inert || background.checkVisibility({visibilityProperty: true}) ||
         el('workflow-frame').inert) return 'background workflow must be inert and invisible';
@@ -1787,7 +1853,8 @@ async function checkIndependentWorkflows(selectWindow, checkViewer) {
   current().querySelector('[name=model]').click();
   const checked = el('ai-llm-models').querySelector('[name=model]:checked');
   select('disease');
-  if (!el('power-llm').hidden || current() !== disease) return 'Longevity controls leaked into Disease';
+  if (!el('power-llm').hidden || current() !== disease || !el('disease-intro').checkVisibility())
+    return 'Disease setup did not return with its own instructions';
   current().querySelector('[data-workflow-close]').click();
   if (!await wait(() => el('workflow-frame').hidden)) return 'close Disease';
   select('longevity');
@@ -1836,8 +1903,10 @@ async function checkWorkflowPages(selectWindow) {
     return waitFor(() => previous !== current() && current()?.documentElement?.classList.contains('game-workflow') &&
       !visible(inside('.title-row h1')) && visible(inside('.page-actions-top button:last-child')));
   }
+  const intro = el('disease-intro');
+  if (!visible(intro)) return 'missing Disease instructions before setup';
   el('workflow-open').click();
-  if (!await waitFor(() => inside('[data-open-longevity]') && !el('workflow-outline').hidden &&
+  if (!await waitFor(() => inside('[data-open-longevity]') && visible(intro) && el('workflow-outline').hidden &&
       el('workflow-stage').hidden && !visible(el('workflow-current'))) ||
       new URL(frame.src).searchParams.get('session') !== 'a'.repeat(32)) return 'session-bound workflow setup';
   const drafts = ['output-directory', 'modified-checkpoint', 'machine-remote-dir'].map(el);
@@ -1853,8 +1922,12 @@ async function checkWorkflowPages(selectWindow) {
   const retained = () => drafts.every(field => field.value === 'draft') && pdf.checked;
   editDrafts();
   if (!retained()) return 'edit workflow drafts';
-  if (!await step('choose') || !visible(route('structures'))) return 'structure chooser missing';
-  if (route('structures').textContent !== 'Structures · 07') return 'Structures workflow link number';
+  if (el('disease-workflow').querySelector(':scope > h2') || !await step('target') ||
+      el('panel-title').textContent !== 'Disease workflow' || !el('workflow-stage').hidden ||
+      visible(intro) || visible(el('workflow-current')) || visible(inside('.step-title')) ||
+      !visible(inside('[name=target_name]'))) return 'Disease target page headings or fields';
+  if (!await step('choose') || visible(el('workflow-current')) || route('structures') ||
+      !el('workflow-stage').hidden || !visible(inside('[name=pick]'))) return 'Disease chooser shortcut or missing selection';
   // Exercise the fallback against detached controls. Never replace a method
   // on the page or the live workflow frame.
   const copy = el('workflow-session').cloneNode(true);
@@ -1884,9 +1957,10 @@ async function checkWorkflowPages(selectWindow) {
   const draft = inside('[name=draft]');
   draft.value = 'Saved text';
   inside('[name=pick]').click();
-  route('structures').click();
+  selectWindow(el('tab-structures'));
   if (!el('structures').contains(frame) || location.hash !== '#structures' || chooser !== current() ||
-      el('workflow-current').textContent !== 'Choose structures') return 'host the actual chooser in Structures';
+      !visible(el('workflow-current')) || el('workflow-current').textContent !== 'Choose structures')
+    return 'host the actual chooser in Structures';
   const finder = el('workflow-finder');
   const find = el('workflow-find');
   const match = value => {
@@ -1925,6 +1999,7 @@ async function checkWorkflowPages(selectWindow) {
   finder.open = false;
   const jump = el('workflow-jump');
   const label = text => [...jump.options].find(option => option.text === text);
+  if (!visible(jump) || !visible(el('workflow-top'))) return 'missing Structures navigation';
   if (!label('Research replies') || !label('Structures')) return 'chooser sections missing';
   jump.value = label('Structures').value;
   jump.dispatchEvent(new Event('change'));
@@ -1932,6 +2007,36 @@ async function checkWorkflowPages(selectWindow) {
   el('workflow-owner').click();
   if (chooser !== current() || !el('disease').contains(frame) || draft.value !== 'Saved text' ||
       !inside('[name=pick]').checked) return 'lost chooser state';
+  // Long steps and replies should use the same scrollbar as the Disease toolbar.
+  const panel = el('panel-scroll'), inner = chooser.scrollingElement;
+  const replies = inside('.llm-results');
+  const fits = () => inner.scrollHeight === inner.clientHeight && inner.scrollTop === 0;
+  replies.style.minHeight = '2400px';
+  if (!await waitFor(() => fits() && inner.clientHeight >= 2400 && panel.scrollHeight > panel.clientHeight))
+    return 'Disease chooser has a competing scrollbar';
+  if (visible(jump) || visible(el('workflow-top'))) return 'Disease should omit section navigation';
+  panel.scrollTop = panel.scrollHeight;
+  const inPanel = () => {
+    const box = inside('.structure-rows').getBoundingClientRect();
+    const y = frame.getBoundingClientRect().top + frame.clientTop + box.top;
+    const bounds = panel.getBoundingClientRect();
+    return y >= bounds.top - 1 && y + box.height <= bounds.bottom + 1;
+  };
+  if (!await waitFor(() => fits() && panel.scrollTop > 2000 && inPanel()))
+    return 'Cannot reach the last Disease row using the panel scrollbar';
+  selectWindow(el('tab-structures'));
+  if (!await waitFor(() => inner.clientHeight < 2400 && inner.scrollHeight > inner.clientHeight))
+    return 'Disease frame height leaked into Structures';
+  jump.value = label('Structures').value;
+  jump.dispatchEvent(new Event('change'));
+  if (!await waitFor(() => inner.scrollTop > 1500)) return 'Structures section jump did not scroll';
+  el('workflow-top').click();
+  if (!await waitFor(() => inner.scrollTop === 0)) return 'Structures back to top';
+  el('workflow-owner').click();
+  if (!await waitFor(() => fits() && inner.clientHeight >= 2400 && el('workflow-outline').hidden))
+    return 'Disease did not recover its full height without section navigation';
+  replies.style.removeProperty('min-height');
+  if (!await waitFor(() => fits() && inner.clientHeight < 2400)) return 'Disease retained empty space after filtering';
   selectWindow(el('tab-home'));
   const search = el('option-search');
   search.value = 'Choose structures';
@@ -1945,13 +2050,30 @@ async function checkWorkflowPages(selectWindow) {
       el('workflow-current').textContent !== 'Review structures') return 'review shows stale research controls';
   if (find.value || el('workflow-matches').childElementCount || finder.open) return 'old controls retained';
   selectWindow(el('tab-home'));
-  if (live()) return 'Home retained a stale workflow search result';
+  if (live() || visible(el('workflow-current'))) return 'Home retained a stale workflow search result or heading';
   selectWindow(el('tab-disease'));
+  if (!visible(route('structures')) || route('structures').textContent !== 'Structures · 07' ||
+      !visible(el('workflow-current'))) return 'missing Structures review link or heading';
+  inside('.campaign').style.minHeight = '2400px';
+  if (!await waitFor(() => current().scrollingElement.clientHeight >= 2400)) return 'Disease review did not expand';
+  panel.scrollTop = 1500;
+  selectWindow(el('tab-home'));
+  selectWindow(el('tab-disease'));
+  if (panel.scrollTop !== 1500) return 'Disease review lost its position on a tab switch';
   route('structures').click();
   if (!await step('checks') || !el('disease').contains(frame) || !route('results') ||
       route('structures') || route('screening') || route('refolding')) return 'move to recommendations after selection review';
+  if (panel.scrollTop !== 0) return 'New Disease step kept the previous scroll position';
   const checks = current();
-  if (inside('.screen-board-page > h2').textContent !== 'Results board') return 'misleading closed panel heading';
+  if (inside('.screen-board-page > h2').textContent !== 'Results board' || visible(intro))
+    return 'incorrect Results board heading or Disease instructions';
+  const createReport = el('workflow-create-pdf');
+  if (!visible(createReport) || route('results').nextElementSibling !== createReport ||
+      createReport.textContent !== 'Create PDF report') return 'missing PDF action beside Results';
+  createReport.click();
+  if (!visible(el('pdf-form')) || document.activeElement !== el('pdf-title')) return 'workflow PDF action missed the saved report form';
+  selectWindow(el('tab-disease'));
+  if (current() !== checks) return 'PDF action replaced the live results';
   selectWindow(el('tab-home'));
   for (const [term, anchor] of [['Downloads', 'workflow-current'], ['Previous screens', 'workflow-history'],
                                ['Validation', 'workflow-validation']]) {
@@ -1971,7 +2093,8 @@ async function checkWorkflowPages(selectWindow) {
     return 'direct screening shortcut lost the live section';
   el('workflow-owner').click();
   route('results').click();
-  if (!el('results').contains(frame)) return 'recommendations in Generation Results';
+  if (!el('results').contains(frame) || !visible(jump) || !visible(el('workflow-top')))
+    return 'recommendations and section navigation in Generation Results';
   for (const [title, selector] of [['Screening recommendations', '[data-screening-methods]'],
                                    ['Previous screens', '[data-retired-screen-history]'],
                                    ['Validation recommendations', '[data-validation-checks]']]) {
@@ -1983,7 +2106,145 @@ async function checkWorkflowPages(selectWindow) {
   }
   if (checks !== current() || !el('results').contains(frame) || !inside('[name=sample]').checked)
     return 'check states lost between recommendation sections';
-  if (!await step('options') || !el('disease').contains(frame) || visible(el('workflow-destinations')))
+  el('workflow-owner').click();
+  if (!await step('boards')) return 'missing saved reports page';
+  const tabs = el('workflow-result-tabs'), picker = inside('#atom-sample');
+  const articles = [...current().querySelectorAll('.axis-board')];
+  const selected = i => tabs.children[i]?.ariaSelected === 'true' && visible(articles[i]) && !visible(articles[1-i]);
+  if (!visible(tabs) || tabs.children.length !== 2 || !selected(0) || tabs.previousElementSibling !== el('workflow-current') ||
+      inside('.screen-board-page').getBoundingClientRect().top >= inside('.atom-views').getBoundingClientRect().top ||
+      articles.some(article => !article.querySelector('h3 + div caption')?.textContent.endsWith('Element-dependent bond lengths')))
+    return 'missing per-structure tabs or misplaced board';
+  const rendered = () => current().querySelectorAll('.atom-stage canvas').length === 3 &&
+    [...current().querySelectorAll('.atom-status')].every(status => status.textContent.startsWith('1 atom.'));
+  if (!await waitFor(rendered)) return 'read-only structure views did not load';
+  picker.value = '1';
+  picker.dispatchEvent(new Event('change'));
+  tabs.firstElementChild.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight'}));
+  if (!selected(1) || picker.value !== '2' || !await waitFor(rendered)) return 'structure tab and saved view disagree';
+  inside('.atom-reset').click();
+  route('results').click();
+  if (visible(tabs) || !articles.every(visible) || !inside('.axis-board h3 + p')) return 'Disease tabs leaked into Results';
+  el('workflow-owner').click();
+  if (!selected(1)) return 'lost current structure returning to Disease';
+  tabs.firstElementChild.click();
+  if (!selected(0) || picker.value !== '1') return 'lost sample within the structure';
+  picker.value = '2';
+  picker.dispatchEvent(new Event('change'));
+  if (!selected(1)) return 'picker did not update the selected report';
+  if (!await step('overview') || !await waitFor(rendered)) return 'missing status overview';
+  const gallery = inside('.atom-grid');
+  const statusLayout = name => {
+    const article = inside('#' + name + '-one').parentElement;
+    const sequence = 'h3 + .status-grid + .report-gallery + input + label + input + label + .axis-panels + [data-candidate-decisions]';
+    const position = selector => article.querySelector(selector).getBoundingClientRect();
+    const controls = position('.report-view-options'), side = position('.atom-refine');
+    return visible(article) && article.querySelector(sequence + ' caption')?.textContent.endsWith('Element-dependent bond lengths') &&
+      article.querySelector('.atom-grid') === gallery && gallery.querySelectorAll('canvas').length === 3 &&
+      position('.status-grid').bottom <= position('.atom-grid').top &&
+      position('.atom-grid').bottom <= controls.top && position('#atom-sample').height < 34 &&
+      (article.clientWidth < 760 ? controls.bottom <= side.top : controls.right <= side.left) &&
+      position('.report-gallery').bottom <= position(':scope > label:first-of-type').top &&
+      position(':scope > label:last-of-type').bottom <= position('.axis-panels').top;
+  };
+  if (!statusLayout('First')) return 'overview and views missing above the first verdict';
+  const views = [...gallery.querySelectorAll('.atom-stage')];
+  const sameRow = () => views.length === 3 && views.every((view, i) => visible(view) &&
+    view.offsetTop === views[0].offsetTop && (!i || view.getBoundingClientRect().left >= views[i-1].getBoundingClientRect().right)) &&
+    gallery.scrollWidth <= gallery.clientWidth + 1;
+  if (!sameRow()) return 'three structure views must fit on one row';
+  const full = el('panel-fullscreen');
+  full.click();
+  if (!await waitFor(() => full.ariaPressed === 'true' && el('workspace-panel').offsetWidth === innerWidth &&
+      el('workspace-panel').offsetHeight === innerHeight && sameRow())) return 'failed to expand the active workflow';
+  full.click();
+  if (!await waitFor(() => full.ariaPressed === 'false' && sameRow())) return 'failed to restore workflow size';
+  const expand = gallery.querySelector('.atom-full');
+  if (!visible(expand) || gallery.querySelectorAll('.atom-full:not([hidden])').length !== 3) return 'missing full screen views';
+  expand.click();
+  if (!await waitFor(() => expand.textContent === 'Exit full screen' && views[0].clientWidth > innerWidth * .8))
+    return 'individual view did not fill the screen';
+  expand.click();
+  if (!await waitFor(() => expand.textContent === 'Full screen' && sameRow() && statusLayout('First')))
+    return 'failed to restore the three views';
+  const colors = inside('#atom-color-mode');
+  colors.value = 'role';
+  colors.dispatchEvent(new Event('change'));
+  if (!visible(inside('[data-role-colors]')) || visible(inside('[data-secondary-colors]'))) return 'wrong compact display legend';
+  inside('label[for=First-two]').click();
+  if (visible(inside('.axis-panel:first-child')) || !visible(inside('.axis-panel:last-child')))
+    return 'selected saved result did not open beneath the tabs';
+  const detail = inside('.axis-panel:last-child .axis-full');
+  if (!visible(detail)) return 'missing result tab expansion';
+  detail.click();
+  if (!await waitFor(() => detail.textContent === 'Exit full screen' && !visible(gallery))) return 'failed to expand selected tab';
+  inside('label[for=First-one]').click();
+  const first = inside('.axis-panel:first-child .axis-full');
+  if (!visible(first) || first.textContent !== 'Exit full screen' || visible(detail)) return 'cannot switch full screen results';
+  inside('label[for=First-two]').click();
+  detail.click();
+  if (!await waitFor(() => detail.textContent === 'Full screen' && inside('#First-two').checked && sameRow()))
+    return 'restoring the view lost the selected result';
+  tabs.lastElementChild.click();
+  if (!statusLayout('Second') || !inside('#Second-one').checked || !await waitFor(rendered))
+    return 'second structure lost its status or views';
+  tabs.firstElementChild.click();
+  if (!statusLayout('First') || !inside('#First-two').checked) return 'first structure lost its selected status';
+  route('results').click();
+  if (inside('.axis-board .atom-grid') || !inside('.atom-views > .atom-options #atom-sample') ||
+      !inside('.atom-grid figure > .atom-refine') ||
+      !inside('.axis-board h3 + p') || !inside('#First-two').checked ||
+      !inside('.axis-board [data-candidate-decisions] + .status-grid')) return 'overview changed Generation Results';
+  el('workflow-owner').click();
+  if (!statusLayout('First') || !inside('#First-two').checked) return 'overview lost on returning to Disease';
+  if (!await step('categories')) return 'missing categorized results';
+  const saved = inside('.axis-board');
+  const cards = [...saved.querySelectorAll('.screen-card')], categories = [...saved.querySelectorAll('.screen-tab')];
+  const methodIds = [...saved.querySelectorAll('.screen-method')].map(node => node.dataset.screenId).sort();
+  if (methodIds.join() !== 'clashes,ensembl_paralog,gravy,protein_charge' ||
+      categories.map(t => t.textContent).join() !== 'Paralog,Protein properties,Structure quality' ||
+      cards.length !== categories.length || visible(inside('label[for=First-original]'))) return 'wrong saved screen categories';
+  if (cards.some(card => !card.closest('.chip-untested') || card.querySelector('strong').textContent !== 'Not decided'))
+    return 'measurements without decisions must stay grey';
+  for (const [index, card] of cards.entries()) {
+    card.click();
+    const shown = [...saved.querySelectorAll('.screen-category')].filter(visible);
+    if (shown.length !== 1 || categories[index].ariaPressed !== 'true' ||
+        shown[0].querySelector('h3').textContent !== categories[index].textContent)
+      return 'screen card does not open its own detail';
+  }
+  const groupFull = saved.querySelector('.screen-category:not([hidden]) .axis-full');
+  groupFull.click();
+  if (!await waitFor(() => groupFull.textContent === 'Exit full screen' && visible(categories[0])))
+    return 'missing full screen category switcher';
+  categories[0].click();
+  const chart = saved.querySelector('.scale-chart');
+  if (!chart?.checkVisibility() || !chart.getBoundingClientRect().width || !visible(saved.querySelector('[data-screen-id=ensembl_paralog]')))
+    return 'lost a measurement or history entry in the same category';
+  saved.querySelector('.screen-category:not([hidden]) .axis-full').click();
+  if (!await waitFor(() => groupFull.textContent === 'Full screen')) return 'cannot restore grouped results';
+  tabs.lastElementChild.click();
+  const empty = inside('.axis-board:not([data-other-structure])');
+  if (!visible(empty.querySelector('.no-screens')) || visible(empty.querySelector('.status-grid')) ||
+      visible(empty.querySelector('.screen-tabs')) || visible(empty.querySelector('.axis-panels')) ||
+      current().querySelectorAll('[name=screen_method]:checked').length !== 6) return 'unrun screens or changed selection';
+  tabs.firstElementChild.click();
+  if (!visible(categories[0]) || categories[0].ariaPressed !== 'true') return 'lost selected category between structures';
+  if (!await step('outcomes')) return 'missing outcome colors';
+  const outcomeCards = new Map([...current().querySelectorAll('.screen-card')].map(card =>
+    [card.querySelector('span').textContent, card]));
+  for (const [title, color, word] of [
+    ['Paralog', 'clear', 'Clear'], ['Protein properties', 'hit', 'Hit'], ['Structure quality', 'untested', 'Not decided'],
+    ['Folds & alignment', 'clear', 'Clear'], ['Solubility', 'untested', 'Not decided'], ['Binding & interfaces', 'hit', 'Hit'],
+  ]) {
+    const card = outcomeCards.get(title);
+    if (!card?.closest('.chip-' + color) || card.querySelector('strong').textContent !== word)
+      return 'wrong result color for ' + title;
+  }
+  if (outcomeCards.get('Protein properties').querySelector('small').textContent !== '2 screens' ||
+      current().querySelectorAll('.screen-method [data-decision]').length !== 9) return 'lost separate method results';
+  route('results').click();
+  if (!await step('options') || !el('disease').contains(frame) || visible(el('workflow-destinations')) || visible(tabs))
     return 'optional page route cleanup';
   const form = inside('form');
   const fresh = inside('[value=fresh]');
@@ -1997,7 +2258,7 @@ async function checkWorkflowPages(selectWindow) {
     inside('form').requestSubmit(button);
   }
   restart();
-  if (!await waitFor(() => inside('[data-open-longevity]') && !el('binder-setup').disabled) ||
+  if (!await waitFor(() => inside('[data-open-longevity]') && visible(intro) && !el('binder-setup').disabled) ||
       !drafts.every((field, index) => field.value === initial[index]) || pdf.checked)
     return 'accepted restart did not restore setup defaults';
   editDrafts();
@@ -2044,12 +2305,17 @@ async function checkDynamicViews(selectWindow) {
     return false;
   };
   if (!await waitFor(() => find('#longevity-list').childElementCount === 100)) return 'direct Longevity reading list';
+  if (find('#panel-title').textContent !== 'Life Extensions/Longevity Search' ||
+      find('#longevity-workflow > h2') || !visible(find('#longevity-library'))) return 'Longevity first page heading';
   find('#longevity-open').click();
   if (!await waitFor(() => embedded('[data-open-longevity]') && visible(find('#longevity-start'))))
     return 'open workflow for tab 05';
   frame.contentWindow.location.replace('/workflow/live/step/llm');
   if (!await waitFor(() => embedded('.llm-search')?.hidden && !find('#power-llm').hidden))
     return 'connect the Longevity model list';
+  if (!find('#workflow-stage').hidden || visible(find('#workflow-current')) || find('[data-workflow-tab="structures"]') ||
+      !find('#longevity-library').hidden || find('#panel-title').textContent !== 'Life Extensions/Longevity Search')
+    return 'unexpected Longevity chooser shortcut, reading list or title';
   const form = embedded('form');
   const posts = [];
   form.addEventListener('submit', event => {
@@ -2120,11 +2386,13 @@ async function checkDynamicViews(selectWindow) {
       posts.some(data => data.getAll('model').join() !== 'openrouter|test,grokbot|chief-of-staff' ||
         data.has('all_models') || data.get('llm_question') !== 'Draft #1?' || data.get('pick') !== '1') ||
       find('#ai-text').value !== 'Separate draft') return 'one native post per action and independent AI draft';
-  find('[data-workflow-tab="structures"]').click();
-  if (!visible(embedded('.llm-search')) || !visible(find('#workflow-finder')) || !visible(find('#workflow-model')))
+  selectWindow(find('#tab-structures'));
+  if (!visible(find('#workflow-current')) || !visible(embedded('.llm-search')) ||
+      !visible(find('#workflow-finder')) || !visible(find('#workflow-model')))
     return 'preserve the native chooser and shortcuts in Structures';
   find('#workflow-owner').click();
-  if (visible(embedded('.llm-search')) || visible(find('#workflow-finder')) || visible(find('#workflow-model')))
+  if (!find('#workflow-stage').hidden || visible(find('#workflow-current')) || find('[data-workflow-tab="structures"]') ||
+      visible(embedded('.llm-search')) || visible(find('#workflow-finder')) || visible(find('#workflow-model')))
     return 'restore the compact Longevity chooser';
   // The provider fixture now offers two different providers. Neither was
   // on this form, so only the independent Grok Bot choice should remain.
@@ -2147,7 +2415,13 @@ async function checkDynamicViews(selectWindow) {
   const finished = frame.contentDocument;
   const resultsRoute = find('[data-workflow-tab="results"]');
   if (!visible(resultsRoute)) return 'missing live Results link';
+  const shortcuts = [resultsRoute, find('#workflow-create-pdf'), find('#workflow-dynamics')];
+  if (!shortcuts.every(visible) || shortcuts.some((item, i) =>
+      item.getBoundingClientRect().top !== resultsRoute.getBoundingClientRect().top ||
+      (i && item.previousElementSibling !== shortcuts[i-1]))) return 'Results, PDF and Forward must share a row';
   resultsRoute.click();
+  if (find('#workflow-create-pdf') || !find('.workflow-tools #workflow-dynamics'))
+    return 'workflow shortcuts left behind on the borrowed Results page';
   if (!find('#results').contains(frame) || frame.contentDocument !== finished || !visible(embedded('a[download]')))
     return 'Results tab did not preserve the live document';
   if (find('#workflow-owner').textContent !== 'Longevity · 03') return 'Longevity return link number';
@@ -2791,45 +3065,45 @@ async function checkMovie(selectWindow) {
 }
 
 // Executed inside the test page. Only return test labels, never form values or archive data.
-async function checkLongevityStructures() {
+async function checkStructureBrowser(selectWindow) {
   const el = id => document.getElementById(id);
   const waitFor = async name => {
     for (let i = 0; i < 80 && el('specimen-title').textContent !== name; i++)
       await new Promise(resolve => setTimeout(resolve, 50));
     return el('specimen-title').textContent === name;
   };
-  el('tab-longevity').click();
+  selectWindow(el('tab-longevity'));
+  if (el('longevity-structures') || el('longevity-files') || el('longevity-structure-list'))
+    return 'Longevity still has a second file browser';
   const run = window.gameRecords.selectedId();
   for (let i = 0; i < 80 && !el('longevity-list').firstElementChild; i++)
     await new Promise(resolve => setTimeout(resolve, 25));
   const references = el('longevity-list').querySelector('input');
   if (!references) return 'load Longevity reading list';
   references.click();
-  const checked = references.checked;
+  if (!references.checked) return 'select a Longevity citation';
+  selectWindow(el('tab-structures'));
+  if (el('local-file').length) el('forget-folder').click();
   const files = new DataTransfer();
   const point = 'HETATM    1  C   LIG A   1       0.000   0.000   0.000  1.00  0.00           C  \nEND';
   for (const name of ['view-01.pdb', 'view-02.pdb', 'skip.txt']) files.items.add(new File([point], name));
-  el('longevity-files').files = files.files;
-  el('longevity-files').dispatchEvent(new Event('change'));
-  const choices = el('longevity-structure-list');
-  if (!await waitFor('view-01.pdb') || !el('longevity-file-status').textContent ||
-      choices.querySelectorAll(':checked').length !== 2) return 'Longevity import';
-  el('longevity-structure-only').click();
-  if (choices.childElementCount !== 2) return 'Longevity selected only';
-  const query = el('longevity-structure-search');
+  el('structure-file').files = files.files;
+  el('structure-file').dispatchEvent(new Event('change'));
+  const choices = el('structure-results');
+  if (!await waitFor('view-01.pdb') || !el('file-status').textContent ||
+      choices.childElementCount !== 2 || el('local-file').length !== 2) return 'Structures import';
+  const query = el('structure-search');
   query.value = 'view-02';
   query.dispatchEvent(new Event('input'));
-  if (choices.childElementCount !== 1) return 'Longevity file filter';
+  if (choices.childElementCount !== 1) return 'Structures file filter';
   choices.querySelector('button').click();
-  if (!await waitFor('view-02.pdb') || !choices.querySelector('button[aria-current="true"]')) return 'Longevity preview';
-  el('longevity-structure-clear').click();
-  if (choices.querySelector(':checked') || references.checked !== checked || window.gameRecords.selectedId() !== run)
-    return 'independent Longevity selections';
+  if (!await waitFor('view-02.pdb') || el('local-file').selectedIndex !== 1) return 'Structures preview';
   query.value = '';
   query.dispatchEvent(new Event('input'));
-  if (choices.querySelector(':checked')) return 'clear selections hidden by the filter';
-  if (!choices.querySelector('button[aria-current="true"]')?.textContent.includes('view-02.pdb'))
-    return 'retain the current preview when clearing the filter';
+  if (choices.childElementCount !== 2 || el('local-file').selectedIndex !== 1) return 'retain preview after filtering';
+  selectWindow(el('tab-longevity'));
+  if (!references.isConnected || !references.checked || window.gameRecords.selectedId() !== run ||
+      el('specimen-title').textContent !== 'view-02.pdb') return 'independent file preview and citation selection';
   return 'ok';
 }
 
@@ -2958,7 +3232,14 @@ async function checkDesktopWindows(checkArtwork) {
   if (el('maximize-panel').ariaPressed !== 'true' || panel.offsetWidth < innerWidth * 0.6 ||
       panel.offsetHeight <= size.height || !reachable(el('tab-home')) || !reachable(toggle) || !marked(homeButton))
     return 'maximize keeps the Workspace tabs accessible';
+  const railToggle = el('rail-toggle');
+  const compact = () => el('workspace').dataset.rail === 'compact' && railToggle.ariaExpanded === 'false';
+  if (!compact()) return 'maximize should compact the Workspace list';
+  railToggle.click();
+  if (railToggle.ariaExpanded !== 'true') return 'cannot open the rail while maximized';
+  railToggle.click();
   key(el('maximize-panel'), 'Escape');
+  if (railToggle.ariaExpanded !== 'true') return 'restore should reopen the original Workspace list';
   if (!sameSize() || !el('stage').checkVisibility({visibilityProperty: true}) ||
       el('scene-page').ariaPressed !== 'true') return 'Escape restores the window and wide viewer';
   el('scene-page').click();
@@ -2968,8 +3249,14 @@ async function checkDesktopWindows(checkArtwork) {
     return 'close maximized window from Workspace tab while preserving others';
   toggle.click();
   if (!active('viewer') || el('maximize-panel').ariaPressed !== 'true') return 'reopen maximized window';
+  if (!compact()) return 'returning to a maximized window did not compact the rail';
   el('maximize-panel').click();
   if (!sameSize() || el('maximize-panel').ariaPressed !== 'false') return 'restore custom size';
+  railToggle.click();
+  el('maximize-panel').click();
+  el('maximize-panel').click();
+  if (!compact()) return 'restore lost the compact Workspace preference';
+  railToggle.click();
   el('minimize-panel').click();
   if (!active('structures') || !behind('home') || !reachable(toggle) || toggle.ariaExpanded !== 'false' || marked(toggle))
     return 'minimize only one window';
@@ -3006,6 +3293,11 @@ async function checkDesktopWindows(checkArtwork) {
     if (!reachable(tab)) return 'unreachable Workspace tab ' + id;
     tab.click();
     if (!active(id)) return 'open from Workspace tab ' + id;
+    if (!reachable(el('panel-fullscreen'))) return 'missing full screen button for ' + id;
+    el('maximize-panel').click();
+    if (!compact()) return 'Workspace did not compact for ' + id;
+    el('maximize-panel').click();
+    if (railToggle.ariaExpanded !== 'true') return 'Workspace did not restore for ' + id;
     tab.click();
     if (!closed() || !reachable(tab) || marked(tab)) return 'close from Workspace tab ' + id;
   }
@@ -3238,6 +3530,13 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     if (document.activeElement !== shortcut || search.value !== 'saved') return 'return to Home review ' + name;
   }
   input(search, '');
+  const archiveLink = find('#option-list [data-tool="results"][data-jump="run-search"]');
+  if (!archiveLink || find('[data-jump="disease-search"]')) return 'Home archive shortcut destination';
+  archiveLink.click();
+  if (!active(home) || !visible(find('#run-search')) || document.activeElement !== find('#run-search'))
+    return 'Home archive shortcut opens saved run search';
+  input(find('#run-search'), 'saved filter');
+  find('#home-back').click();
   const browse = find('#option-page');
   const filterPage = value => {
     browse.value = value;
@@ -3256,13 +3555,14 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   filterPage('viewer');
   input(search, 'reticle');
   selectWindow(disease);
-  input(find('#disease-search'), 'saved filter');
   if (!active(disease) || !sharedRuns.open) return 'tab keeps its controls when shared runs are open';
+  if (!visible(find('#workflow-open')) || find('#disease-search, #disease-results, #disease-status, #disease [data-refresh], #disease [data-jump="structure-file"]') ||
+      find('#disease').textContent.includes('Saved diseases & targets')) return 'Disease should only show workflow controls';
   selectWindow(home);
   if (browse.value !== 'viewer' || search.value !== 'reticle') return 'Home retains its directory filter';
   selectWindow(disease);
-  if (find('#disease-search').value !== 'saved filter') return 'tab keeps its own filter';
-  input(find('#disease-search'), '');
+  if (find('#run-search').value !== 'saved filter') return 'saved runs keep their own filter';
+  input(find('#run-search'), '');
   runSummary.click();
 
   // Model's session draft must be independent of provider defaults.
@@ -3419,6 +3719,14 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   const longevity = find('#tab-longevity');
   const longevityOpen = find('#longevity-open');
   const longevityStart = find('#longevity-start');
+  function reviewHeader(label) {
+    const title = find('#panel-title'), step = find('#workflow-current');
+    const main = title.getBoundingClientRect(), subtitle = step.getBoundingClientRect();
+    return visible(step) && step.closest('.panel-head') === title.closest('.panel-head') &&
+      title.textContent === label && step.textContent === 'Confirm inference' &&
+      main.right <= subtitle.left && main.top < subtitle.bottom && subtitle.top < main.bottom &&
+      find('#workflow-stage').hidden && !visible(embedded('.step-title'));
+  }
   const workflowIn = tab => active(tab) && ['frame', 'close', 'machines', 'directories', 'power', 'pdf', 'model', 'edits', 'finder'].every(name => {
     const control = find('#workflow-' + name);
     if (name === 'close' && embedded('[data-workflow-close]')) {
@@ -3477,11 +3785,12 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       buttons.map(button => button.textContent.trim()).join('|') === 'Back|Forward|Restart Server|Return to start page' &&
       buttons[0].disabled && buttons.slice(1).every(button => button.formNoValidate && button.form === confirm.form) &&
       confirm === embedded('[name=confirm_inference]') && report === embedded('[data-report-settings]') &&
-      rect(frame).top < rect(find('#workflow-imports')).top && rect(frame).top < rect(find('#workflow-outline')).top &&
+      rect(frame).top < rect(find('#workflow-imports')).top && find('#workflow-outline').hidden &&
+      !visible(find('#workflow-jump')) && !visible(find('#workflow-top')) &&
       rect(nav).bottom <= rect(confirm).top && rect(nav).bottom <= rect(report).top &&
       (!visible(embedded('[name=disease]')) || (rect(report).bottom <= rect(embedded('[name=disease]')).top &&
         rect(frame).bottom <= rect(find('#disease-uploads')).top &&
-        rect(find('#disease-start')).bottom <= rect(find('#workflow-outline')).top));
+        rect(find('#disease-start')).bottom <= rect(find('#disease-uploads')).bottom));
   };
   if (!await waitFor(headerReady) || confirm.checked || posted().has('confirm_inference'))
     return 'Disease navigation and settings should lead the form without changing defaults';
@@ -3716,17 +4025,18 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       posted().get('modified_ckpt') !== 'Draft checkpoint' || submissions.length)
     return 'return from Longevity restores the same Disease draft';
   const restored = Array.from(find('#workflow-jump').options, option => option.text);
-  if (['Machines', 'Directories', 'Model and manual edits'].some(label => restored.includes(label)) ||
+  if (!find('#workflow-outline').hidden || ['Machines', 'Directories', 'Model and manual edits'].some(label => restored.includes(label)) ||
       !restored.includes('PDF report'))
-    return 'Disease section menu must include only available sections after returning from Longevity';
+    return 'Disease should keep the section index current and hidden after returning from Longevity';
   draft.removeEventListener('submit', interceptSearch, true);
   frame.contentWindow.location.replace('/workflow/live/step/1');
   if (!await waitFor(() => embedded('[data-machine-settings="workers"]') && settings.where.disabled))
     return 'review locks generation machines';
+  if (!await waitFor(() => reviewHeader('Disease workflow'))) return 'Disease confirmation heading is not beside the window title';
   if (!output.matches(':disabled') || !download.matches(':disabled') || !followOutput.matches(':disabled') ||
       posted().has('out_dir') || posted().has('download_dir')) return 'review locks setup directories';
   embedded('[data-open-model]').click();
-  if (!active(power) || setupFields.some(editable) || !visible(reviewModel) || !editable(reviewModel) ||
+  if (!active(power) || visible(find('#workflow-current')) || setupFields.some(editable) || !visible(reviewModel) || !editable(reviewModel) ||
       reviewModel.value !== 'modified') return 'review locks setup fields and enables only the Model choice';
   pickModelOption(reviewModel, 'original');
   const reviewFields = posted();
@@ -3805,6 +4115,10 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       visible(longevityStart) && !longevityStart.disabled) || visible(embedded('[name="disease"]')))
     return 'open setup directly in Longevity';
   const direct = embedded('form');
+  const readingList = find('#longevity-library');
+  if (!visible(readingList) || !await waitFor(() => find('#longevity-list input'))) return 'reading list on Longevity setup';
+  const citation = find('#longevity-list input');
+  citation.click();
   if (!reportMatches(posted(), false, benchmarks.initial)) return 'new Longevity session starts with a fresh report';
   direct.addEventListener('submit', interceptSearch, true);
   const manualIds = find('#workflow-ids');
@@ -3865,6 +4179,9 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!await waitFor(() => find('#longevity-evidence [data-longevity-question]')) ||
       !workflowIn(longevity) || !find('#longevity-evidence #longevity-papers')?.textContent.includes('Sample paper') ||
       !visible(reviews('first')) || visible(reviews('second'))) return 'import Longevity reviews and papers from the frame';
+  if (!readingList.hidden || !citation.checked) return 'hide the reading list while keeping selections on later pages';
+  if (!await waitFor(() => reviewHeader('Life Extensions/Longevity Search')))
+    return 'Longevity confirmation heading is not beside the window title';
   const longevityEditIssue = await reviewEdits(longevity);
   if (longevityEditIssue) return longevityEditIssue;
   choose(find('#longevity-evidence [data-longevity-question]'), 'second');
@@ -3876,6 +4193,8 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!await waitFor(() => embedded('[data-longevity-retry]') && !longevityStart.hidden) ||
       !find('#workflow-status').textContent.includes('Check your files.') || !posted().has('longevity_search') ||
       !find('#longevity-evidence').hidden) return 'Longevity retry shows its notice and clears old reviews';
+  if (!visible(readingList) || !citation.isConnected || !citation.checked) return 'restore the reading list on retry';
+  citation.click();
   find('#longevity-switch-disease').click();
   if (!workflowIn(disease) || posted().has('longevity_search') || !visible(embedded('[name="disease"]')))
     return 'Disease must not submit a previous Longevity retry';
@@ -3902,6 +4221,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   find('#workflow-close').click();
   if (!await waitFor(() => frame.hidden && !settings.where.disabled && visible(longevityOpen)))
     return 'close the shared workflow from Longevity';
+  if (!visible(readingList)) return 'return to the reading list when closing Longevity';
   if (sitesDraft.value || !editable(sitesDraft)) return 'discard the closed session’s Manual Edits draft';
   if (!find('#longevity-evidence').hidden || find('#longevity-evidence').childElementCount)
     return 'clear previous Longevity results on close';
@@ -3959,10 +4279,9 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!find('#machine-browser').hidden || tree.childElementCount) return 'release folder';
   find('#home-back').click();
   filterPage('longevity');
-  find('#option-list [data-tool="longevity"][data-jump="longevity-structure-search"]').click();
-  if (!active(home) || !visible(find('#longevity-files')) ||
-      document.activeElement !== find('#longevity-structure-search')) return 'inline Longevity structures';
-  find('#home-back').click();
+  if (find('#option-list [data-jump^="longevity-structure"], #option-list [data-jump="longevity-files"]') ||
+      find('#longevity-structures, #longevity-files, #longevity-structure-list'))
+    return 'Longevity directory includes a removed file shortcut';
   find('#option-list [data-tool="longevity"][data-jump="longevity-search"]').click();
   const references = find('#longevity-list');
   if (!await waitFor(() => references.childElementCount === 100) || !visible(references) || references.querySelectorAll('a').length !== 200)

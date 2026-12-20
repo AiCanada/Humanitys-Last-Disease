@@ -14,6 +14,7 @@ that looks like a full one reads as a result.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from collections.abc import Mapping, Sequence
@@ -693,7 +694,8 @@ def candidate_decisions_html(
         )
         context += f'<p class="hint">{_esc(label)} prediction coverage · {_esc(rate)}</p>'
     return (
-        f'<div data-candidate-decisions role="region" tabindex="0" aria-label="{_esc(title)}">'
+        f'<div data-candidate-decisions role="region" tabindex="0" aria-label="{_esc(title)}" '
+        f'data-method-key="{_esc(method)}">'
         f'{context}'
         f'<table><caption>{_esc(title)}</caption><thead><tr><th scope="col">Candidate</th>{endpoint_header}'
         '<th scope="col">Verdict</th><th scope="col">Basis</th><th scope="col">Reason</th>'
@@ -752,7 +754,8 @@ def catalogue_snapshot_html(screen: Mapping, candidate_id: str | None = None) ->
             reading = _esc(" ".join(catalogue_result_lines(key, record)))
             if key == "tox21_interference":
                 reading += tox21_conditions_html(record)
-        items.append(f"<li><strong>{_esc(heading)}</strong> ({_esc(status)}). {reading}</li>")
+        items.append(f'<li data-method-key="{_esc(key)}" data-result-status="{_esc(status)}">'
+                     f'<strong>{_esc(heading)}</strong> ({_esc(status)}). {reading}</li>')
     if not items:
         return verdicts
     return (verdicts + '<section data-catalogue-history><h4>Previously recorded screening results</h4><ul>'
@@ -2060,6 +2063,26 @@ def refold_summary_html(summary: Mapping, candidate_id: str | None = None, *, sa
     )
 
 
+def _saved_method_statuses(screen: Mapping[str, object]) -> dict[str, str]:
+    """Identify saved readings that may have no candidate verdict table."""
+    from rfproteina.disease.screen_decisions import cli_measurement
+    from rfproteina.disease.screen_selection import METHOD_IDS
+
+    selection = _dict(screen.get("method_selection"))
+    attempted = selection.get("attempted")
+    if not isinstance(attempted, list):
+        return {}
+    skipped = _dict(selection.get("skipped"))
+    statuses = {}
+    for key in METHOD_IDS:
+        if key not in attempted or key in skipped:
+            continue
+        status = cli_measurement(screen, key).get("status")
+        if status in ("reported", "partial", "recorded"):
+            statuses[key] = status
+    return statuses
+
+
 def _board(index: int, report: Mapping[str, object]) -> str:
     from rfproteina.disease.binder_refold_summary import from_screen
 
@@ -2096,7 +2119,8 @@ def _board(index: int, report: Mapping[str, object]) -> str:
         f"{_summary(screen, prefix)}"
         f"{_status_grid(states)}"
         f"{''.join(tabs)}"
-        f'<div class="axis-panels">{"".join(panels)}</div></article>'
+        f'<div class="axis-panels" data-saved-methods="{_esc(json.dumps(_saved_method_statuses(screen)))}">'
+        f'{"".join(panels)}</div></article>'
     )
 
 

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.error import HTTPError
 
 from rfproteina.disease.publish import scrubbed_json
 
@@ -334,25 +335,36 @@ def download_selected(
     """Write one CIF per selected structure. ``fetch`` is called only for those rows.
 
     ``progress`` receives the count already written, the selection size, and the
-    structure being fetched. The last call reports the full count.
+    structure being fetched. The last call reports the full count on success.
+    Keep other downloads if an entry is missing, but never return a partial batch.
     """
     directory.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
+    unavailable: list[str] = []
     total = len(selected)
     label = ""
-    for index, record in enumerate(selected):
+    for record in selected:
         label = f"{record.entry_id} chain {record.chain}"
         if progress is not None:
-            progress(index, total, label)
+            progress(len(written), total, label)
         kept = (reuse or {}).get(structure_selector(record))
         if kept is not None:
             written.append(kept)
             continue
         dest = directory / f"{record.group}_{record.entry_id}_{record.chain}.cif"
-        payload = fetch(record)
+        try:
+            payload = fetch(record)
+        except HTTPError as exc:
+            message = f"{label} (HTTP {exc.code})"
+            if exc.code not in {404, 410}:
+                raise ValueError(message) from exc
+            unavailable.append(message)
+            continue
         dest.write_bytes(payload)
         _write_source_record(dest, record, payload)
         written.append(dest)
+    if unavailable:
+        raise ValueError(f"Unavailable: {', '.join(unavailable)}. Saved {len(written)} of {total} selected files.")
     if progress is not None and total:
         progress(total, total, label)
     return written

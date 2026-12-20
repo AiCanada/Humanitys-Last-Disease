@@ -11,6 +11,8 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
+from io import BytesIO
+from typing import TypeVar
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -23,6 +25,7 @@ OPENTARGETS_URL = "https://api.platform.opentargets.org/api/v4/graphql"
 RCSB_SEARCH_URL = "https://search.rcsb.org/rcsbsearch/v2/query"
 RCSB_ENTRY_URL = "https://data.rcsb.org/rest/v1/core/entry"
 RCSB_CIF_URL = "https://files.rcsb.org/download"
+RCSB_MODELS_URL = "https://models.rcsb.org"
 UNIPROT_ATTRIBUTE = "rcsb_polymer_entity_container_identifiers.reference_sequence_identifiers.database_accession"
 GENE_ATTRIBUTE = "rcsb_entity_source_organism.rcsb_gene_name.value"
 MAX_ASSOCIATIONS = 8
@@ -71,6 +74,7 @@ PostJson = Callable[[str, dict], dict]
 GetJson = Callable[[str], dict]
 GetBytes = Callable[[str], bytes]
 ReadValue = Callable[[str], object]
+_Response = TypeVar("_Response")
 
 CONTEXT_TARGETS = """
 query DiseaseContext($id: String!) {
@@ -255,7 +259,7 @@ def _json_object(url: str, raw: bytes) -> dict:
     return body
 
 
-def _retry(url: str, attempt: Callable[[], dict], *, attempts: int = 5) -> dict:
+def _retry(url: str, attempt: Callable[[], _Response], *, attempts: int = 5) -> _Response:
     """Call ``attempt`` until it returns JSON or the blank-body retries are spent.
 
     Live search calls sometimes return HTTP 200 with an empty body. Those are
@@ -316,6 +320,11 @@ _FASTA_ID = re.compile(
 def is_alphafold_id(entry_id: str) -> bool:
     """True when ``entry_id`` is an AlphaFold Database id such as ``AF-P00533-F1``."""
     return _AF_ID.fullmatch(entry_id.strip()) is not None
+
+
+def is_rcsb_model_id(entry_id: str) -> bool:
+    """RCSB computed-model identifiers use an archive prefix and a compact ID."""
+    return re.fullmatch(r"(?:AF_AF[A-Z0-9]+F[0-9]+|MA_[A-Z0-9]+)", entry_id.strip().upper()) is not None
 
 
 def alphafold_uniprot(entry_id: str) -> str:
@@ -562,6 +571,30 @@ def rcsb_options_from_results(
     return found
 
 
+def _rcsb_model_cif(entry_id: str, read: GetBytes) -> bytes:
+    """Read an RCSB computed model by its full search ID and retain every CIF category."""
+    from biotite.file import DeserializationError, SerializationError
+    from biotite.structure.io.pdbx import BinaryCIFFile, CIFBlock, CIFCategory, CIFFile
+
+    raw = read(f"{RCSB_MODELS_URL}/{entry_id}.bcif")
+    try:
+        binary = BinaryCIFFile.read(BytesIO(raw))
+        if len(binary) != 1 or entry_id not in binary:
+            raise ValueError("Unexpected BinaryCIF block.")
+        block = binary[entry_id]
+        if block["entry"]["id"].as_item() != entry_id or not block["atom_site"].row_count:
+            raise ValueError("Missing or mismatched entry.")
+        # Converting through an atom array would lose metadata. String columns
+        # also retain the distinction between missing (?) and inapplicable (.).
+        text = CIFFile()
+        text[entry_id] = output = CIFBlock()
+        for name, category in block.items():
+            output[name] = CIFCategory({key: col.as_array(str) for key, col in category.items()})
+        return text.serialize().encode("utf-8")
+    except (DeserializationError, SerializationError, KeyError, IndexError, TypeError, ValueError) as exc:
+        raise ValueError(f"RCSB did not return a valid model for {entry_id}.") from exc
+
+
 def fetch_structure_cif(
     option: StructureOption,
     *,
@@ -575,10 +608,21 @@ def fetch_structure_cif(
     signed-in paste of sequence or FASTA at https://alphafoldserver.com/ and is
     not requested here.
     """
-    if is_alphafold_id(option.entry_id):
+    entry_id = option.entry_id.strip().upper()
+    # RCSB's AF_ and MA_ search identifiers belong to the computed-model
+    # archive. The ordinary PDB file service returns 404 for these IDs.
+    if is_rcsb_model_id(entry_id):
+        return _rcsb_model_cif(entry_id, read)
+    if is_alphafold_id(entry_id):
         reader = get_json_value if read_json is None else read_json
-        url = alphafold_cif_url(option.entry_id, reader)
-        payload = read(url)
+        try:
+            payload = read(alphafold_cif_url(entry_id, reader))
+        except HTTPError as exc:
+            # Some long entries are available only as individual fragments.
+            # Never drop an isoform suffix or substitute the first fragment.
+            if exc.code != 404 or entry_id.count("-") != 2:
+                raise
+            return _rcsb_model_cif("AF_" + entry_id.replace("-", ""), read)
         if not payload:
             raise ValueError(f"AlphaFold returned an empty structure for {option.entry_id}.")
         return payload
@@ -779,20 +823,9 @@ def get_json_value(url: str) -> object:
                 return body
             raise ValueError(f"Expected a JSON object or list from {url}.")
 
-    last = "empty response"
-    for index in range(5):
-        try:
-            return attempt()
-        except OSError as exc:
-            last = str(exc)
-        except ValueError as exc:
-            message = str(exc)
-            if not message.startswith("Could not read JSON"):
-                raise
-            last = message
-        if index + 1 < 5:
-            time.sleep(2**index)
-    raise ValueError(f"Could not read JSON from {url}: {last}")
+    # Preserve permanent HTTP errors so the download can resolve an exact
+    # archived fragment immediately when the parent accession is unavailable.
+    return _retry(url, attempt)
 
 
 def _related_identifiers(

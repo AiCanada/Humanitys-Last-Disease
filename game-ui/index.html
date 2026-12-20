@@ -53,7 +53,7 @@
       <div class="rail-head"><span>Workspace</span><button id="rail-toggle" class="square-button" type="button" aria-expanded="true" aria-controls="tabs" aria-label="Collapse navigation" title="Collapse navigation"><canvas class="icon" data-icon="rail" aria-hidden="true"></canvas></button></div>
       <div class="tabs" id="tabs" role="tablist" aria-label="Workspace tabs" aria-orientation="vertical">
         <button type="button" role="tab" id="tab-home" aria-selected="true" aria-controls="home" data-icon-name="atom" data-title="All options" aria-label="Home" title="Home"><canvas class="icon" data-icon="atom" aria-hidden="true"></canvas><span>Home</span></button>
-        <button type="button" role="tab" id="tab-disease" aria-selected="false" aria-controls="disease" data-icon-name="search" data-title="Disease archive" aria-label="Disease" title="Disease" tabindex="-1"><canvas class="icon" data-icon="search" aria-hidden="true"></canvas><span>Disease</span></button>
+        <button type="button" role="tab" id="tab-disease" aria-selected="false" aria-controls="disease" data-icon-name="search" data-title="Disease workflow" aria-label="Disease" title="Disease" tabindex="-1"><canvas class="icon" data-icon="search" aria-hidden="true"></canvas><span>Disease</span></button>
         <button type="button" role="tab" id="tab-longevity" aria-selected="false" aria-controls="longevity" data-icon-name="longevity" data-title="Longevity / Anti-aging" aria-label="Longevity / Anti-aging" title="Longevity / Anti-aging" tabindex="-1"><canvas class="icon" data-icon="longevity" aria-hidden="true"></canvas><span>Longevity / Anti-aging</span></button>
         <button type="button" role="tab" id="tab-viewer" aria-selected="false" aria-controls="viewer" data-icon-name="viewer" data-title="Atomic Viewer" aria-label="Atomic Viewer" title="Atomic Viewer" tabindex="-1"><canvas class="icon" data-icon="viewer" aria-hidden="true"></canvas><span>Atomic Viewer</span></button>
         <button type="button" role="tab" id="tab-dynamics" aria-selected="false" aria-controls="dynamics" data-icon-name="movie" data-title="Forward Simulation / iid / MP4" aria-label="Forward Simulation / iid / MP4" title="Forward Simulation / iid / MP4" tabindex="-1"><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas><span>Forward Simulation / iid / MP4</span></button>
@@ -70,7 +70,11 @@
     <aside class="panel" id="workspace-panel" aria-labelledby="panel-title">
       <header class="panel-head">
         <span class="emblem"><canvas class="icon" id="panel-icon" data-icon="atom" aria-hidden="true"></canvas></span>
-        <h2 id="panel-title">All options</h2>
+        <div class="panel-titles">
+          <h2 id="panel-title">All options</h2>
+          <h3 id="workflow-current" tabindex="-1" aria-live="polite" hidden></h3>
+          <div id="workflow-result-tabs" aria-label="Results by structure" hidden></div>
+        </div>
         <div class="page-nav" role="group" aria-label="Panel history">
           <button type="button" class="square-button" id="panel-back" aria-label="Previous panel" title="Back" disabled>←</button>
           <button type="button" class="square-button" id="panel-forward" aria-label="Next panel" title="Forward" disabled>→</button>
@@ -78,6 +82,12 @@
         <button class="square-button" id="minimize-panel" type="button" aria-label="Minimize window" title="Minimize window">−</button>
         <button class="square-button" id="maximize-panel" type="button" aria-label="Maximize window" title="Maximize window" aria-pressed="false">+</button>
         <button class="square-button" id="expand-panel" type="button" aria-label="Expand panel" title="Expand panel" aria-pressed="false"><canvas class="icon" data-icon="expand" aria-hidden="true"></canvas></button>
+        <button class="square-button" id="panel-fullscreen" type="button" aria-label="Full screen" title="Full screen" aria-pressed="false">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M2 7V2H7M11 2H16V7M16 11V16H11M7 16H2V11"/>
+            <path d="M7 2V7H2M16 7H11V2M11 16V11H16M2 11H7V16"/>
+          </svg>
+        </button>
         <button class="square-button" id="close-panel" type="button" aria-label="Close panel" title="Close window"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
       </header>
       <div id="workflow-progress">
@@ -181,18 +191,14 @@
 
         <section class="panel-content" id="disease" role="tabpanel" aria-labelledby="tab-disease" tabindex="0" hidden>
           <div id="disease-workflow" class="workflow">
-            <h2>Disease</h2>
             <div class="workflow-actions">
               <button type="button" class="action primary" id="workflow-open">Open disease workflow</button>
               <button type="button" class="action" id="workflow-close" hidden>Close workflow</button>
             </div>
-            <p class="input-help">Enter a disease or biological condition, or use a local catalog JSON file. To search only by file or ID, leave the disease and catalog fields blank.</p>
+            <p class="input-help" id="disease-intro">Enter a disease or biological condition, or use a local catalog JSON file. To search only by file or ID, leave the disease and catalog fields blank.</p>
             <div id="workflow-session" data-disease>
               <div id="workflow-stage" hidden>
-                <div class="field-head">
-                  <h3 id="workflow-current" tabindex="-1" aria-live="polite"></h3>
-                  <button type="button" id="workflow-owner" class="text-button" hidden></button>
-                </div>
+                <button type="button" id="workflow-owner" class="text-button" hidden></button>
                 <div id="workflow-destinations" role="group" aria-label="Open this workflow in another tab" hidden></div>
               </div>
               <div class="workflow-tools">
@@ -226,18 +232,11 @@
               </details>
             </div>
           </div>
-          <div class="field-head"><label class="field" for="disease-search">Saved diseases &amp; targets</label>
-            <button type="button" class="square-button" data-refresh aria-label="Refresh archive" title="Refresh archive"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
-          </div>
-          <input type="search" id="disease-search" placeholder="Search the local archive" autocomplete="off">
-          <button type="button" class="text-button" data-open="structures" data-jump="structure-file">Open local PDB or mmCIF files</button>
-          <p class="feedback" id="disease-status" role="status">Loading saved research…</p>
-          <div class="results" id="disease-results"></div>
         </section>
 
-        <section class="panel-content" id="longevity" role="tabpanel" aria-labelledby="tab-longevity" tabindex="0" hidden>
-          <section id="longevity-workflow" class="workflow" aria-labelledby="longevity-heading">
-            <h2 id="longevity-heading">Life Extensions/Longevity Search</h2>
+        <section class="panel-content" id="longevity" role="tabpanel" aria-labelledby="tab-longevity" tabindex="0"
+                 data-panel-title="Life Extensions/Longevity Search" hidden>
+          <section id="longevity-workflow" class="workflow" aria-labelledby="tab-longevity">
             <div class="workflow-actions">
               <button type="button" class="action primary" id="longevity-open">Open longevity workflow</button>
             </div>
@@ -262,21 +261,6 @@
             </div>
             <div id="longevity-evidence" hidden></div>
           </section>
-          <details id="longevity-structures" open>
-            <summary>Structures <span id="longevity-structure-count" role="status">Loading…</span></summary>
-            <div class="structure-tools">
-              <input type="search" id="longevity-structure-search" aria-label="Search saved and local structures" placeholder="Find structure" autocomplete="off">
-              <label class="action file-action">Open files<input type="file" id="longevity-files" multiple accept=".pdb,.cif,.mmcif" aria-label="Open local structures for viewing"></label>
-            </div>
-            <div class="field-head">
-              <label class="check-line"><input type="checkbox" id="longevity-structure-only" disabled>Selected only</label>
-              <button type="button" id="longevity-structure-clear" class="action" disabled>Clear</button>
-            </div>
-            <p class="feedback" id="longevity-file-status" role="status"></p>
-            <p class="feedback" id="longevity-structure-status" role="status"></p>
-            <div id="longevity-structure-list" role="group" aria-label="Structure selection"></div>
-            <p class="input-help">Choose a filename to view it. Tick files to keep a shortlist separate from the reading list.</p>
-          </details>
           <div id="longevity-library">
             <h3>Longevity &amp; anti-aging reading list</h3>
             <label class="field" for="longevity-search">Search references</label>

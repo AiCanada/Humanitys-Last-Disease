@@ -426,6 +426,7 @@
   "Record selected refold": "Enregistrer le repliement sélectionné",
   "Read designed sequence": "Lire la séquence conçue",
   "Refine geometry": "Affiner la géométrie",
+  "Proteina can noise and denoise the binder while the target stays fixed.": "Proteina peut ajouter du bruit au liant, puis le débruiter, en gardant la cible fixe.",
   "Diversify variants": "Diversifier les variantes",
   "Downloading {0} of {1}": "Téléchargement de {0} sur {1}",
   "Downloading {0} of {1}: {2}": "Téléchargement de {0} sur {1} – {2}",

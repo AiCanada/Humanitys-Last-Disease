@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from workflow import (
@@ -49,6 +50,38 @@ class WorkflowTest(unittest.TestCase):
             self.assertNotIn("127.0.0.1:9", str(opened))
             self.assertEqual(workflow.stop(), {"running": False, "ready": False, "url": ""})
             self.assertIsNone(workflow.upstream())
+
+    def test_stop_and_reopen_while_another_process_inherits_panel_output(self) -> None:
+        with tempfile.TemporaryDirectory() as raw, ThreadPoolExecutor(max_workers=1) as pool:
+            root = Path(raw)
+            script = root / "panel.py"
+            script.write_text(
+                "import subprocess, sys, time\n"
+                "from pathlib import Path\n"
+                "if 'writer' in sys.argv:\n"
+                "    deadline = time.monotonic() + 15\n"
+                "    while not Path('release').exists() and time.monotonic() < deadline:\n"
+                "        time.sleep(0.02)\n"
+                "else:\n"
+                "    if not Path('started').exists():\n"
+                "        Path('started').touch()\n"
+                "        subprocess.Popen([sys.executable, '-B', __file__, 'writer'])\n"
+                "    print('Option panel: http://127.0.0.1:4174/', flush=True)\n"
+                "    time.sleep(20)\n",
+                encoding="utf-8",
+            )
+            workflow = DiseaseWorkflow([sys.executable, "-B", str(script)], cwd=root)
+            try:
+                workflow.open(timeout=5)
+                first = workflow.status()["session"]
+                # The launcher holds its shared workflow lock until stop returns.
+                stopped = pool.submit(workflow.stop).result(timeout=2)
+                self.assertFalse(stopped["running"])
+                self.assertTrue(workflow.open(timeout=5)["ready"])
+                self.assertNotEqual(workflow.status()["session"], first)
+            finally:
+                (root / "release").touch()
+                workflow.stop()
 
     def test_link_rewrite_preserves_non_panel_urls_and_quote_boundaries(self) -> None:
         session = "a" * 32

@@ -51,13 +51,13 @@
 
   // Keep every row in the light DOM for find, keyboard navigation, translation
   // and form submission. Let the browser skip layout for offscreen groups.
-  function groupRows(list, rows, rowHeight, assign = true) {
+  function groupRows(list, rows, rowHeight) {
     if (rows.length < 256 && !list.shadowRoot) return;
     if (!window.HTMLSlotElement?.prototype.assign || !CSS.supports("content-visibility", "auto")) return;
     const root = list.shadowRoot || list.attachShadow({ mode: "open", slotAssignment: "manual" });
     const chunk = 64;
     const count = Math.ceil(rows.length / chunk);
-    const measureEnd = list.matches("#disease-results, #structure-results, #longevity-structure-list");
+    const measureEnd = list.id === "structure-results";
     while (root.childElementCount > count) root.lastElementChild.remove();
     for (let i = 0; i < count; ++i) {
       let group = root.children[i];
@@ -73,21 +73,17 @@
         root.append(group);
       }
       const page = rows.slice(i * chunk, (i + 1) * chunk);
-      const height = typeof rowHeight === "function" ? rowHeight(page) : page.length * rowHeight;
+      const height = page.length * rowHeight;
       group.style.containIntrinsicBlockSize = "auto " + height + "px";
       // Measure the last screen up front so dragging to the bottom reaches
       // the final item even when the last group contains just one row.
       if (measureEnd) group.style.contentVisibility = i >= count - 2 ? "visible" : "auto";
-      if (assign) group.firstChild.assign(...page);
+      group.firstChild.assign(...page);
     }
   }
 
   function showRows(list, rows, rowHeight) {
-    if (rows.length === list.childElementCount && rows.every((row, i) => list.children[i] === row)) {
-      // Filtering can expand cards without changing which cards are listed.
-      if (list.shadowRoot && typeof rowHeight === "function") groupRows(list, rows, rowHeight, false);
-      return;
-    }
+    if (rows.length === list.childElementCount && rows.every((row, i) => list.children[i] === row)) return;
     // A major filter or sort change is cheaper as one fragment. Preserve a
     // focused row and avoid removing neighbours for incremental changes.
     const oldCount = list.childElementCount;

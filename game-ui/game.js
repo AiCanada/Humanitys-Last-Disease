@@ -9,6 +9,7 @@
   const compact = matchMedia("(max-width: 1130px)");
   const railToggle = element("rail-toggle");
   const expandPanel = element("expand-panel");
+  const fullPanel = element("panel-fullscreen");
   const panelScroll = element("panel-scroll");
   const optionSearch = element("option-search");
   const optionPage = element("option-page");
@@ -77,6 +78,21 @@
     railToggle.title = label;
   }
 
+  // Collapse once on entry. A manual toggle still works while maximized,
+  // and returning to the ordinary window restores the previous preference.
+  let railBeforeExpand = null;
+  function fitRail() {
+    const expanded = !panel.inert && (panel.matches("[data-maximized], :fullscreen, [data-fill-window]") ||
+      (!desktop.matches && workspace.classList.contains("expanded")));
+    if (expanded && railBeforeExpand === null) {
+      railBeforeExpand = workspace.dataset.rail === "full";
+      setRail(false);
+    } else if (!expanded && railBeforeExpand !== null) {
+      setRail(railBeforeExpand);
+      railBeforeExpand = null;
+    }
+  }
+
   function openPanel(tab, { focus = false, jump = "", push = true, top = false, revealTab = true } = {}) {
     const id = tab.getAttribute("aria-controls");
     restoreSection();
@@ -96,7 +112,6 @@
     if (content.parentElement !== panelScroll) moveSection(panelScroll, content);
     content.hidden = false;
     openList(id);
-    element("panel-title").textContent = tab.dataset.title;
     window.previewArt.drawIcon(element("panel-icon"), tab.dataset.iconName);
     workspace.dataset.panel = "open";
     panel.hidden = false;
@@ -112,6 +127,7 @@
 
   function activate(content, jump) {
     const id = content.id;
+    element("panel-title").textContent = content.dataset.panelTitle || activeTab.dataset.title;
     const hotspots = workflow?.activate(id, jump);
     void window.gameRecords.show(id, reportOption(jump)?.value);
     activateOptional(id);
@@ -127,6 +143,10 @@
   function focusPanel(content, focus, jump) {
     if (focus) content.focus({ preventScroll: true });
     let destination = jump ? element(jump) : null;
+    if (jump === "workflow-current") {
+      if (!destination.hidden) return destination.focus({ preventScroll: true });
+      destination = element("workflow-frame");
+    }
     if (destination?.parentElement?.id === "workflow-jump" && content.contains(destination)) {
       destination.selected = true;
       destination.parentElement.dispatchEvent(new Event("change"));
@@ -359,6 +379,7 @@
         maximize.setAttribute("aria-pressed", String(large));
         grip.disabled = large;
       }
+      fitRail();
       applySize(current);
 
       // Keep the viewport of a live workflow behind a maximized window.
@@ -490,7 +511,10 @@
   }
 
   setRail(!compact.matches);
-  compact.addEventListener("change", (event) => setRail(!event.matches));
+  compact.addEventListener("change", event => {
+    if (railBeforeExpand !== null) railBeforeExpand = !event.matches;
+    setRail(!event.matches && railBeforeExpand === null);
+  });
   railToggle.addEventListener("click", () => setRail(workspace.dataset.rail === "compact"));
   element("close-panel").addEventListener("click", windows.close);
   function setExpanded(expanded) {
@@ -498,8 +522,33 @@
     expandPanel.title = expanded ? "Shrink panel" : "Expand panel";
     expandPanel.setAttribute("aria-label", expandPanel.title);
     workspace.classList.toggle("expanded", expanded);
+    fitRail();
   }
   expandPanel.addEventListener("click", () => setExpanded(!workspace.classList.contains("expanded")));
+  // Full screen uses the shared panel without changing any tab's saved size.
+  function syncPanelScreen() {
+    const full = panel.matches(":fullscreen, [data-fill-window]");
+    fullPanel.setAttribute("aria-pressed", String(full));
+    fullPanel.title = full ? "Exit full screen" : "Full screen";
+    fullPanel.setAttribute("aria-label", fullPanel.title);
+    fitRail();
+  }
+  fullPanel.onclick = async () => {
+    if (document.fullscreenElement === panel) return document.exitFullscreen();
+    if (panel.hasAttribute("data-fill-window")) {
+      panel.removeAttribute("data-fill-window");
+    } else {
+      if (document.fullscreenEnabled) {
+        try {
+          await panel.requestFullscreen();
+          return;
+        } catch { /* Fill the viewport if the browser denies full screen. */ }
+      }
+      panel.setAttribute("data-fill-window", "");
+    }
+    syncPanelScreen();
+  };
+  panel.addEventListener("fullscreenchange", syncPanelScreen);
   for (const tab of tabs) {
     tab.addEventListener("click", () => {
       windows.toggle(tab);
@@ -649,7 +698,7 @@
     ["Saved results", "Longevity / Anti-aging", "longevity", "", "aging antiaging citations studies bibliography library structures"],
     ["Saved results", "Wet Lab Handoff / PDF reports", "pdf", "", "laboratory delivery handoff shortlist ZIP Excel create export PDF print maker benchmarks review classic layout"],
     ["Library", "Disease workflow", "disease", "workflow-open", "condition catalog pathway mechanism generation PDB CIF structure IDs"],
-    ["Library", "Disease archive", "disease", "disease-search", "search target condition", "diseases"],
+    ["Library", "Disease archive", "results", "run-search", "search target condition", "diseases", "search"],
     ["Library", "Saved structures", "structures", "structure-search", "search library directory PDB CIF mmCIF", "structures"],
     ["Library", "Open local files", "structures", "structure-file", "multiple import PDB CIF mmCIF", "", "import"],
     ["Library", "Open local folder", "structures", "structure-folder", "directory files PDB CIF mmCIF", "", "folder"],
@@ -677,10 +726,6 @@
     ["Library", "Generation archive", "structures", "generation-archive", "saved generations folder"],
     ["Library", "Search output files", "structures", "output-search", "find folders select directory"],
     ["Saved results", "Saved results from previous runs", "structures", "directory-history", "output directory"],
-    ["Library", "Longevity structures", "longevity", "longevity-structure-search", "find browse PDB CIF shortlist"],
-    ["Library", "Open files in Longevity", "longevity", "longevity-files", "local structures PDB mmCIF"],
-    ["Library", "Selected structures only", "longevity", "longevity-structure-only", "shortlist filter"],
-    ["Library", "Clear structure shortlist", "longevity", "longevity-structure-clear", "deselect files"],
     ["Saved results", "Search studies", "longevity", "longevity-search", "citations bibliography pubmed pmid doi"],
     ["Saved results", "Publication year", "longevity", "longevity-year", "filter date"],
     ["Saved results", "Order studies", "longevity", "longevity-sort", "sort year citation"],
@@ -842,9 +887,7 @@
   let searchText = new WeakMap();
   let optionRows = new WeakMap();
   let fileRows = new WeakMap();
-  const diseaseRows = new WeakMap();
   const runRows = new WeakMap();
-  let choiceRows = new WeakMap();
   let iconScale = devicePixelRatio;
 
   function optionRow(entry, tab) {
@@ -923,7 +966,6 @@
     searchText = new WeakMap();
     optionRows = new WeakMap(); // Detached rows missed the language change.
     fileRows = new WeakMap();
-    choiceRows = new WeakMap();
     if (optionSearch.value && !inlineSection) renderOptions();
     if (!pendingLists.has("results") || runSearch.value.trim()) renderRuns();
   });
@@ -962,9 +1004,11 @@
       renderOptions();
       optionSearch.select();
     } else if (event.key === "Escape" && workspace.dataset.panel === "open") {
+      if (document.fullscreenElement) return; // The browser restores the previous view.
       if (event.target.type === "search" && event.target.value) return;
       event.preventDefault();
-      if (desktop.matches && windows.maximized()) windows.toggleSize();
+      if (panel.hasAttribute("data-fill-window")) fullPanel.click();
+      else if (desktop.matches && windows.maximized()) windows.toggleSize();
       else if (inlineSection) returnToMenu();
       else closePanel();
     }
@@ -1310,7 +1354,6 @@
     feedback("directory-context", "Restart the Game UI launcher to enable directory browsing.", true);
   }
   const structureSearch = element("structure-search");
-  const diseaseSearch = element("disease-search");
   const runSearch = element("run-search");
   const binderFilter = element("binder-filter");
   const runOrder = element("run-order");
@@ -1357,6 +1400,11 @@
     workflow = window.createGameWorkflow({
       element, node, button, request, feedback, moveSection, connectWorkflowSettings, aiSearch,
       customModels: () => customModels,
+      resetPageScroll(id) {
+        const tab = element("tab-" + id);
+        scrollPositions.delete(tab);
+        if (activeTab === tab || inlineSection?.id === id) panelScroll.scrollTop = 0;
+      },
       refreshOptions() {
         if (activeTab === tabs[0] && !inlineSection && (optionSearch.value || optionPage.value)) renderOptions();
       },
@@ -1446,58 +1494,15 @@
   // Render on first use, before focus or scroll restoration. Once used,
   // even empty filters and background previews stay current on refresh.
   const pendingLists = new Map([
-    ["disease", renderDiseases], ["results", renderRuns],
+    ["results", renderRuns],
     // A preview may already have replaced the loading message with a file name.
     ["structures", () => renderStructures(!selection || !element("structure-status").textContent)],
-    ["longevity", renderLongevityStructures],
   ]);
   function openList(id) {
     const render = pendingLists.get(id);
     if (!render) return;
     pendingLists.delete(id);
     if (library || localFiles.length) render();
-  }
-
-  // Keep archive names and their buttons until the library is replaced.
-  // A disease name match shows every target. Otherwise filter each target
-  // against the combined disease and target name.
-  function diseaseRow(disease) {
-    const card = node("details", "", "disease-card");
-    const heading = node("summary", disease.name);
-    const targets = disease.targets.map(target => ({
-      text: fold(disease.name + " " + target),
-      item: button(target, () => browseScope({ disease: disease.name, target }), "result-button"),
-    }));
-    const all = [heading, ...targets.map(target => target.item)];
-    card.append(...all);
-    return { card, heading, name: fold(disease.name), targets, all };
-  }
-
-  function diseaseGroupHeight(cards) {
-    // Estimate a summary and each expanded target without forcing layout.
-    return cards.reduce((height, card) => height + 50 + (card.open ? (card.childElementCount - 1) * 43 : 0), 0);
-  }
-
-  function renderDiseases() {
-    pendingLists.delete("disease");
-    if (!library) return;
-    const match = matcher(diseaseSearch.value);
-    const rows = [];
-    for (const disease of library.diseases) {
-      if (!diseaseRows.has(disease)) diseaseRows.set(disease, diseaseRow(disease));
-      const { card, heading, name, targets, all } = diseaseRows.get(disease);
-      if (match && !match(name)) {
-        const found = targets.filter(target => match(target.text));
-        if (!found.length) continue;
-        showRows(card, [heading, ...found.map(target => target.item)]);
-      } else if (card.childElementCount !== all.length) {
-        showRows(card, all);
-      }
-      if (card.open !== Boolean(match)) card.open = Boolean(match);
-      rows.push(card);
-    }
-    showRows(element("disease-results"), rows, diseaseGroupHeight);
-    feedback("disease-status", rows.length ? `${rows.length} archived ${rows.length === 1 ? "disease" : "diseases"}` : "No matching disease folders.");
   }
 
   // The run data is fixed between archive refreshes. Sort each requested
@@ -1622,107 +1627,18 @@
     feedback("structure-status", label + (library?.truncated ? " · Structure index limited" : ""));
   }
 
-  // The bibliography contains no structure IDs. Keep the view-only shortlist
-  // independent of both citation checkboxes and the current saved run.
-  const longevityFiles = element("longevity-files");
-  const longevitySearch = element("longevity-structure-search");
-  const longevityList = element("longevity-structure-list");
-  const longevityOnly = element("longevity-structure-only");
-  const longevityClear = element("longevity-structure-clear");
-  const longevityStatus = "longevity-structure-status";
-  const shortlist = new Set();
-  const viewButtons = new Map();
-  let viewedKey;
-
-  function markViewed(key) {
-    viewButtons.get(viewedKey)?.removeAttribute("aria-current");
-    viewedKey = key;
-    viewButtons.get(key)?.setAttribute("aria-current", "true");
-  }
-
-  function updateShortlist() {
-    longevityClear.disabled = longevityOnly.disabled = !shortlist.size;
-    if (!shortlist.size) longevityOnly.checked = false;
-    const count = viewButtons.size;
-    const summary = !library && !localFiles.length ? "Library unavailable" :
-      count ? count + " shown" : "No matching structures";
-    feedback("longevity-structure-count", summary + " · " + shortlist.size + " selected" +
-      (library?.truncated ? " · Limited index" : ""));
-  }
-
-  // Local ordinals and saved labels change with the collection, not the query.
+  // Cache file rows and search text until the local collection or archive changes.
   let fileEntries;
   function listFiles() {
-    return fileEntries ??= [...localFiles, ...(library?.structures || [])].map((entry, index) => {
-      const local = entry instanceof File;
-      const source = local
-        ? ["Local " + (index + 1), entry.webkitRelativePath].filter(Boolean).join(" · ")
-        : [entry.disease, entry.target, library.byId.get(entry.runId)?.name].filter(Boolean).join(" · ") || "Project example";
-      return {entry, index, local, source, key: entry.id ?? entry};
-    });
+    return fileEntries ??= [...localFiles, ...(library?.structures || [])].map((entry, index) => ({
+      entry, index, local: entry instanceof File,
+    }));
   }
 
   function refreshFiles() {
     fileEntries = undefined;
-    if (shortlist.size || viewedKey !== undefined) {
-      const available = new Set(listFiles().map(file => file.key));
-      for (const key of shortlist) if (!available.has(key)) shortlist.delete(key);
-      if (!available.has(viewedKey)) markViewed(undefined);
-    }
     if (!pendingLists.has("structures")) renderStructures();
-    if (!pendingLists.has("longevity")) renderLongevityStructures();
   }
-
-  function choiceRow({entry, key, source, local, index}) {
-    const row = node("div", "", "structure-choice");
-    const check = node("input");
-    check.type = "checkbox";
-    check.setAttribute("aria-label", "Select " + entry.name + " · " + source);
-    check.onchange = () => {
-      if (check.checked) shortlist.add(key);
-      else shortlist.delete(key);
-      if (longevityOnly.checked) renderLongevityStructures();
-      else updateShortlist();
-    };
-    const view = button(entry.name, () => void showStructure(entry, longevityStatus), "result-button");
-    const caption = local ? localCaption(index, entry.webkitRelativePath) : node("span", source);
-    caption.translate = local || source === "Project example";
-    view.append(caption);
-    row.append(check, view);
-    return {row, check, view};
-  }
-
-  function renderLongevityStructures() {
-    pendingLists.delete("longevity");
-    if (!shortlist.size) longevityOnly.checked = false;
-    const match = matcher(longevitySearch.value);
-    const rows = [];
-    viewButtons.clear();
-    for (const file of listFiles()) {
-      const {key} = file;
-      if (longevityOnly.checked && !shortlist.has(key)) continue;
-      if (match && !match(file.choiceSearch ??= fold(file.entry.name + " " + file.source))) continue;
-      if (!choiceRows.has(file)) choiceRows.set(file, choiceRow(file));
-      const {row, check, view} = choiceRows.get(file);
-      const selected = shortlist.has(key);
-      if (check.checked !== selected) check.checked = selected;
-      const current = key === viewedKey ? "true" : null;
-      if (view.ariaCurrent !== current) view.ariaCurrent = current;
-      viewButtons.set(key, view);
-      rows.push(row);
-    }
-    showRows(longevityList, rows, 60);
-    updateShortlist();
-  }
-  longevitySearch.oninput = () => {
-    renderLongevityStructures();
-    longevityList.scrollTop = 0;
-  };
-  longevityOnly.onchange = renderLongevityStructures;
-  longevityClear.onclick = () => {
-    shortlist.clear();
-    renderLongevityStructures();
-  };
 
   function canSwitchFile(status = "structure-status") {
     if (!window.gameMovie.recording) return true;
@@ -1730,32 +1646,25 @@
     return false;
   }
 
-  async function showStructure(entry, status = "structure-status") {
-    if (!canSwitchFile(status)) return;
+  async function showStructure(entry) {
+    if (!canSwitchFile()) return;
     const { name } = entry;
     const local = entry instanceof File;
     const format = local ? localFormat(entry) : entry.format;
     const current = nextView(local ? undefined : entry.id);
     if (local) pendingLocalRead = current;
     window.gameViewer.setLoading(true);
-    if (status !== longevityStatus) feedback(longevityStatus, "");
-    else feedback("structure-status", "");
-    feedback(status, "Loading coordinates…");
+    feedback("structure-status", "Loading coordinates…");
     try {
       const coordinates = local ? await entry.text() : await readView(entry.id);
       if (current !== selection) return;
       await window.gameViewer.load(coordinates, format, name, () => current === selection);
       if (current !== selection) return;
-      markViewed(entry.id ?? entry);
-      if (local && status === longevityStatus) {
-        localPicker.selectedIndex = localIndex = localFiles.indexOf(entry);
-      }
       cageButton.hidden = false;
       setExpanded(false);
-      feedback(status, `Viewing ${name}`);
-      if (status === longevityStatus) feedback("structure-status", `Viewing ${name}`);
+      feedback("structure-status", `Viewing ${name}`);
     } catch (error) {
-      if (current === selection) feedback(status, error.message, true);
+      if (current === selection) feedback("structure-status", error.message, true);
     } finally {
       if (pendingLocalRead === current) pendingLocalRead = undefined;
       if (current === selection) window.gameViewer.setLoading(false);
@@ -1856,7 +1765,6 @@
       if (selection !== current) return;
       await window.gameViewer.loadPair(...files, () => current === selection);
       if (selection !== current) return;
-      markViewed(undefined);
       cageButton.hidden = false;
       feedback(pairStatus, "Two frames loaded in file order.");
       element("frame-pair").open = false;
@@ -1871,26 +1779,15 @@
     }
   };
 
-  function addLocal(entries, fromLongevity = false) {
-    if (!entries.length || !canSwitchFile(fromLongevity ? longevityStatus : "structure-status")) return;
+  function addLocal(entries) {
+    if (!entries.length || !canSwitchFile()) return;
     const files = entries.filter(validStructureFile);
     const skipped = entries.length - files.length;
-    feedback(fromLongevity ? "longevity-file-status" : "file-status",
+    feedback("file-status",
       skipped ? `Skipped ${skipped}. Choose nonempty PDB or mmCIF files up to 12 MiB each.` : "", Boolean(skipped));
-    if (!files.length) {
-      return;
-    }
+    if (!files.length) return;
     const index = localFiles.length;
     localFiles = localFiles.concat(files);
-    if (fromLongevity) {
-      for (const file of files) shortlist.add(file);
-      element("longevity-structures").open = true;
-      longevitySearch.value = "";
-      refreshLocal(index);
-      longevityList.scrollTop = 0;
-      void showStructure(files[0], longevityStatus);
-      return;
-    }
     archiveScope = null;
     structureSearch.value = "";
     sourceFilter.value = "local";
@@ -1898,11 +1795,11 @@
     visitLocal(index);
   }
 
-  for (const picker of [filePicker, folderPicker, longevityFiles]) {
+  for (const picker of [filePicker, folderPicker]) {
     picker.onchange = () => {
       const files = Array.from(picker.files);
       picker.value = "";
-      addLocal(files, picker === longevityFiles);
+      addLocal(files);
     };
   }
   const scene = document.querySelector(".scene");
@@ -1939,7 +1836,6 @@
     if (!canSwitchFile()) return;
     if (pendingLocalRead === selection) {
       ++selection;
-      feedback(longevityStatus, "");
       window.gameViewer.setLoading(false);
     }
     localFiles = [];
@@ -1954,14 +1850,11 @@
     const current = nextView();
     await window.gameViewer.showCage(() => current === selection);
     if (current !== selection) return;
-    markViewed(undefined);
-    feedback(longevityStatus, "");
     window.gameViewer.setLoading(false);
     cageButton.hidden = true;
     setExpanded(false);
     renderStructures();
   });
-  diseaseSearch.addEventListener("input", renderDiseases);
   runSearch.addEventListener("input", renderRuns);
   binderFilter.addEventListener("change", renderRuns);
   runOrder.addEventListener("change", renderRuns);
@@ -1976,7 +1869,6 @@
         // when report contents change without changing any library entries.
         window.gameRecords.setLibrary(library.runs);
         if (archiveRefreshFailed) {
-          if (!pendingLists.has("disease")) renderDiseases();
           if (!pendingLists.has("results")) renderRuns();
           if (!pendingLists.has("structures")) renderStructures();
         }
@@ -1995,7 +1887,6 @@
       binderFilter.replaceChildren(option("", "All binder kinds"), ...[...kinds].sort().map((kind) => option(kind, kind)));
       if (kinds.has(previous)) binderFilter.value = previous;
       updateCounts();
-      if (!pendingLists.has("disease")) renderDiseases();
       if (pendingLists.has("results") && !runSearch.value && !binderFilter.value) {
         window.gameRecords.setMatches(library.runs.map(run => run.id));
       } else renderRuns();
@@ -2005,10 +1896,8 @@
       if (!selection && example) void showSaved(example);
     } catch (error) {
       archiveRefreshFailed = true;
-      feedback("disease-status", error.message, true);
       feedback("run-status", error.message, true);
       feedback("structure-status", error.message, true);
-      if (!library) renderLongevityStructures();
     } finally {
       if (!selection) window.gameViewer.setLoading(false);
       for (const control of refreshButtons) control.disabled = false;
