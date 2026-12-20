@@ -41,7 +41,7 @@
         <div class="local-signal" id="local-signal" data-status="loading"><span aria-hidden="true"></span><span>Connecting</span></div>
         <div class="language-switch" id="language-switch" role="group" aria-label="Language / Langue" translate="no" hidden>
           <button type="button" lang="en" data-language="en" title="English" aria-label="English" aria-pressed="true"><span>EN</span><span>English</span></button>
-          <button type="button" lang="fr-CA" data-language="fr-CA" title="Français (Québec)" aria-label="Français (Québec)" aria-pressed="false"><span>FR</span><span>Français (Québec)</span></button>
+          <button type="button" lang="fr-CA" data-language="fr-CA" title="Français" aria-label="Français" aria-pressed="false"><span>FR</span><span>Français</span></button>
         </div>
         <button type="button" class="square-button" id="theme-switch" aria-label="Dark theme" aria-pressed="true" title="Switch to original colors"></button>
       </div>
@@ -195,7 +195,7 @@
               <div class="workflow-tools">
                 <button type="button" class="action" id="workflow-model" data-open="model" data-jump="binder-kind"><canvas class="icon" data-icon="layers" aria-hidden="true"></canvas>Model</button>
                 <button type="button" class="action" id="workflow-edits" data-open="edits" data-jump="target-hotspots"><canvas class="icon" data-icon="pin" aria-hidden="true"></canvas>Hotspots</button>
-                <button type="button" class="action" id="workflow-dynamics" data-open="dynamics" data-jump="dynamic-rbase" hidden><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas>Forward Simulation / iid / MP4</button>
+                <button type="button" class="action" id="workflow-dynamics" data-open="dynamics" data-jump="dynamic-title" hidden><canvas class="icon" data-icon="movie" aria-hidden="true"></canvas>Forward Simulation / iid / MP4</button>
                 <button type="button" class="action" id="workflow-directories" data-open="structures" data-jump="output-directory"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas>Directories</button>
                 <button type="button" class="action" id="workflow-power" data-open="power"><canvas class="icon" data-icon="bolt" aria-hidden="true"></canvas>API keys</button>
                 <button type="button" class="action" id="workflow-machines" data-open="machines" data-jump="machine-where"><canvas class="icon" data-icon="chip" aria-hidden="true"></canvas>Machines</button>
@@ -506,7 +506,6 @@
         <section class="panel-content" id="results" role="tabpanel" aria-labelledby="tab-results" tabindex="0" hidden>
           <div class="workflow workflow-host" id="results-workflow" hidden></div>
           <div id="saved-reports">
-            <button type="button" class="text-button" id="results-human" data-open="dynamics" data-jump="dynamic-human">HUMAN in Forward Simulation / iid / MP4 · 05</button>
             <div data-records="generation"></div>
           </div>
           <button type="button" class="action primary" data-open="pdf" data-jump="pdf-title">Create PDF report</button>
@@ -588,6 +587,45 @@
         </section>
 
         <section class="panel-content" id="power" role="tabpanel" aria-labelledby="tab-power" tabindex="0" hidden>
+          <section id="power-llm" aria-labelledby="power-llm-title" tabindex="-1" hidden>
+            <div class="field-head">
+              <h3 id="power-llm-title">LLM search</h3>
+              <button type="button" class="text-button" id="power-ai-search" aria-controls="ai-panel">AI search</button>
+            </div>
+            <div class="llm-models" id="power-llm-models"></div>
+          </section>
+          <section id="custom-models">
+            <details class="shortcuts" id="custom-editor">
+              <summary>Add custom LLM</summary>
+              <form id="custom-form" method="post" autocomplete="off">
+                <fieldset id="custom-fields" disabled>
+                  <label class="field" for="custom-provider">Model provider</label>
+                  <select id="custom-provider"><option value="custom">Custom API server</option></select>
+                  <div id="custom-connection">
+                    <label class="field section-label" for="custom-name">Display name (optional)</label>
+                    <input id="custom-name" type="text" maxlength="80" autocomplete="off">
+                    <label class="field section-label" for="custom-url">API server URL</label>
+                    <input id="custom-url" type="url" required maxlength="2048" spellcheck="false" autocomplete="off" placeholder="http://localhost:1234/v1" translate="no">
+                    <p class="input-help">Use an OpenAI-compatible chat server. Enter the API base URL or the full chat completions URL.</p>
+                    <label class="field section-label" for="custom-secret">Server API key (optional)</label>
+                    <input id="custom-secret" type="password" autocomplete="new-password" maxlength="8192">
+                    <p class="input-help">This key is used only for this server. Leave it blank for a server without authentication.</p>
+                  </div>
+                  <button type="button" class="action" id="account-load" hidden>List account models</button>
+                  <div id="account-choices" hidden>
+                    <label class="field section-label" for="account-models">Account models</label>
+                    <select id="account-models" size="5" translate="no"></select>
+                    <p class="input-help">Choose a model that supports chat. The account list also includes models for other tasks.</p>
+                  </div>
+                  <label class="field section-label" for="custom-id">Model ID</label>
+                  <input id="custom-id" type="text" maxlength="256" required spellcheck="false" autocapitalize="off" autocomplete="off">
+                  <button type="submit" class="action primary" id="custom-add">Add model</button>
+                </fieldset>
+              </form>
+            </details>
+            <p id="custom-status" class="feedback" role="status"></p>
+            <div id="custom-saved"></div>
+          </section>
           <div class="field-head">
             <h3>API keys</h3>
             <button type="button" class="text-button" id="power-return" data-open="disease" data-jump="workflow-frame" hidden>Disease workflow</button>
@@ -893,12 +931,11 @@
           </div>
         </section>
         <section class="panel-content" id="dynamics" role="tabpanel" aria-labelledby="tab-dynamics" tabindex="0" hidden>
-          <div class="edit-views" role="group" aria-label="Forward Simulation / iid / MP4">
-            <button type="button" id="dynamic-playback" aria-pressed="true" aria-controls="dynamic-motion">Playback</button>
-            <button type="button" id="dynamic-human" aria-pressed="false" aria-controls="dynamic-results">HUMAN</button>
-            <button type="button" id="dynamic-rbase" aria-pressed="false" aria-controls="dynamic-results">RBase</button>
+          <div id="dynamic-results">
+            <div class="field-head"><h3 id="dynamic-title" tabindex="-1">H.U.M.A.N / Forward / iid / MP4</h3><span id="dynamic-mode" hidden></span></div>
+            <button type="button" id="dynamic-return" class="text-button" data-open="disease" data-jump="workflow-frame" hidden>Disease workflow</button>
+            <div id="dynamic-live"></div>
           </div>
-          <div id="dynamic-motion" data-tool-view>
           <div class="active-file"></div>
           <h3>Camera</h3>
           <div class="viewer-switches">
@@ -947,15 +984,58 @@
           <div class="divider"></div>
           <h3>MP4 maker</h3>
           <label class="field section-label" for="movie-mode">Motion</label>
-          <select id="movie-mode"><option value="turn">360° turn</option><option value="frames" disabled>Frame playback</option></select>
-          <label class="field section-label" for="movie-duration">Clip duration</label>
-          <select id="movie-duration" disabled><option value="3">3 seconds</option><option value="6" selected>6 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="custom">Custom duration</option></select>
-          <div id="movie-custom" hidden>
-            <label class="field section-label" for="movie-seconds">Seconds (1–30)</label>
-            <input type="number" id="movie-seconds" min="1" max="30" step="1" value="6">
+          <select id="movie-mode"><option value="turn">360° turn</option><option value="frames" disabled>Frame playback</option><option value="generations">Generation files</option></select>
+          <label class="action file-action" id="movie-picker">Choose generation files<input type="file" id="movie-files" accept=".pdb,.cif,.mmcif" multiple disabled aria-describedby="movie-file-help"></label>
+          <p class="input-help" id="movie-file-help">Select multiple single-model CIF or PDB files for one MP4. Each file adds one frame in numeric filename order at 24 fps.</p>
+          <details id="movie-explorer" class="shortcuts">
+            <summary>MP4 file explorer</summary>
+            <p class="input-help" id="movie-source-folder-help">Add files to the current MP4 or browse a folder for CIF and PDB files up to 12 MiB each.</p>
+            <div class="folder-tools">
+              <label class="action file-action">Add files<input type="file" id="movie-add-files" accept=".pdb,.cif,.mmcif" multiple></label>
+              <label class="action file-action"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas>Choose local folder<input type="file" id="movie-source-folder" webkitdirectory multiple></label>
+            </div>
+            <div id="movie-source-browser" hidden>
+              <div class="folder-tools">
+                <button type="button" class="action" id="movie-source-root">Root</button>
+                <button type="button" class="action" id="movie-source-up">↑ Up</button>
+                <bdi id="movie-source-path" translate="no"></bdi>
+                <button type="button" class="text-button" id="movie-source-close-folder">Close folder</button>
+              </div>
+              <input type="search" id="movie-source-file-search" placeholder="Find files in this folder and below" aria-label="Search filenames in this folder and subfolders" aria-controls="movie-source-files" autocomplete="off">
+              <p class="feedback" id="movie-source-file-count" role="status"></p>
+              <div id="movie-source-files" role="group" aria-label="Folders and files"></div>
+              <button type="button" class="text-button" id="movie-source-more" hidden>Show more</button>
+              <div class="folder-tools">
+                <button type="button" class="action" id="movie-source-select-matching">Select listed files</button>
+                <button type="button" class="action" id="movie-source-clear-selection">Clear selection</button>
+              </div>
+              <details class="shortcuts" id="movie-source-selected">
+                <summary aria-live="polite">0 files selected</summary>
+                <pre id="movie-source-selection" tabindex="0"></pre>
+              </details>
+              <button type="button" class="action" id="movie-source-add" disabled>Add selected files to MP4</button>
+            </div>
+            <p class="feedback" id="movie-source-status" role="status"></p>
+            <div id="movie-source-order" hidden>
+              <label class="field section-label" for="movie-sources">MP4 frame order</label>
+              <select id="movie-sources" translate="no"></select>
+              <div class="folder-tools">
+                <button type="button" class="action" id="movie-remove-file">Remove file</button>
+                <button type="button" class="action" id="movie-clear-files">Clear files</button>
+              </div>
+            </div>
+          </details>
+          <p id="movie-file-count" class="feedback" role="status" hidden></p>
+          <div id="movie-timing">
+            <label class="field section-label" for="movie-duration">Clip duration</label>
+            <select id="movie-duration" disabled><option value="3">3 seconds</option><option value="6" selected>6 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="custom">Custom duration</option></select>
+            <div id="movie-custom" hidden>
+              <label class="field section-label" for="movie-seconds">Seconds (1–30)</label>
+              <input type="number" id="movie-seconds" min="1" max="30" step="1" value="6">
+            </div>
+            <label class="field section-label" for="movie-cycles">Turns or playback cycles per clip</label>
+            <select id="movie-cycles"><option value="1">Once</option><option value="2">Twice</option><option value="3">3 times</option><option value="4">4 times</option></select>
           </div>
-          <label class="field section-label" for="movie-cycles">Turns or playback cycles per clip</label>
-          <select id="movie-cycles"><option value="1">Once</option><option value="2">Twice</option><option value="3">3 times</option><option value="4">4 times</option></select>
           <label class="check-line"><input type="checkbox" id="movie-loop">Loop video preview</label>
           <p class="input-help" id="movie-sampling" role="status" hidden></p>
           <div class="form-actions">
@@ -965,17 +1045,13 @@
           </div>
           <p id="movie-status" class="feedback" role="status"></p>
           <video id="movie-preview" aria-label="MP4 preview" hidden controls playsinline preload="metadata"></video>
-          </div>
-          <div id="dynamic-results" data-tool-view hidden>
-            <div class="field-head"><h3 id="dynamic-title"></h3><span id="dynamic-mode" hidden></span></div>
+          <div id="dynamic-guide">
             <p id="dynamic-context" class="input-help" role="status"></p>
-            <dl id="rbase-modes" hidden>
+            <dl id="rbase-modes">
               <dt>iid</dt><dd>Independent snapshots. Two snapshots show endpoints without a time sequence.</dd>
               <dt>forward</dt><dd>A trajectory that starts at one structure and follows it over time.</dd>
               <dt>interp</dt><dd>A path between two supplied states.</dd>
             </dl>
-            <button type="button" id="dynamic-return" class="text-button" data-open="disease" data-jump="workflow-frame" hidden>Disease workflow</button>
-            <div id="dynamic-live"></div>
           </div>
           <details class="shortcuts" id="saved-dynamics"><summary>Saved dynamics records</summary><div data-records="dynamics"></div></details>
         </section>
@@ -1093,7 +1169,22 @@
             <button type="button" id="ai-resize" class="square-button" aria-label="Resize message panel with arrow keys" title="Drag or use arrow keys to resize">↗</button>
             <button type="button" id="ai-close" class="square-button" aria-label="Close message panel"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
           </header>
-          <div class="ai-content panel-content">
+          <div class="edit-views" id="ai-views" role="group" aria-label="AI search" hidden>
+            <button type="button" id="ai-show-message" aria-pressed="true" aria-controls="ai-composer">Send a message</button>
+            <button type="button" id="ai-show-longevity" aria-pressed="false" aria-controls="ai-longevity">Longevity / Anti-aging</button>
+          </div>
+          <div class="ai-content panel-content" id="ai-longevity" hidden>
+            <div class="field-head">
+              <h3 class="field">LLM search</h3>
+              <button type="button" class="text-button" id="ai-power" data-open="power" data-jump="power-llm">Power-Ups</button>
+            </div>
+            <p id="ai-model-notice" class="feedback" data-error="true" role="status" hidden>Tick a model for the search.</p>
+            <div class="llm-models" id="ai-llm-models"></div>
+            <label for="ai-question" class="field section-label">Question for the checked models</label>
+            <textarea id="ai-question" rows="4"></textarea>
+            <button type="button" id="ai-ask" class="action primary">Submit question</button>
+          </div>
+          <div class="ai-content panel-content" id="ai-composer">
             <form id="ai-form" autocomplete="off">
               <label for="ai-provider" class="field">AI provider</label>
               <select id="ai-provider" required disabled><option value="">Choose a provider</option></select>

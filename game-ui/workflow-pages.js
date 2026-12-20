@@ -1,6 +1,6 @@
 // Route a live workflow by the sections present in the current document.
 // Keep one form and one set of native submit buttons, uploaded files and drafts.
-window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => {
+window.createWorkflowPages = ({ element, button, navigate, refreshOptions, search }) => {
   const ui = name => element("workflow-" + name);
   const session = ui("session"), frame = ui("frame"), current = ui("current");
   const destinations = ui("destinations"), back = ui("owner"), jump = ui("jump");
@@ -281,6 +281,9 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     // Switching between unrelated tabs leaves the workflow's routes intact.
     if (shownDestination === destination) return;
     shownDestination = destination;
+    search?.place(destination);
+    session.toggleAttribute("data-longevity", destination === "longevity");
+    finder.hidden = !form || destination === "longevity";
     for (const [id] of hosts) element(id + "-workflow").hidden = destination !== id;
     back.hidden = !here;
     back.textContent = owner === "longevity" ? "Longevity · 03" : "Disease · 02";
@@ -309,7 +312,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions }) => 
     form = next;
     owner = state.owner;
     longevitySetup = owner === "longevity" && Boolean(form?.querySelector("[data-open-longevity]"));
-    ui("stage").hidden = finder.hidden = !form;
+    ui("stage").hidden = !form;
     if (changed) {
       find.value = "";
       finder.open = false;

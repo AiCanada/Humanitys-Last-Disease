@@ -202,8 +202,24 @@ class WorkflowNavigationTest(unittest.TestCase):
         for value in ("binder", "combined", "human", "dynamics"):
             self.assertIn("results-tab-" + value, tools.ids)
             self.assertIn("results-panel-" + value, tools.classes)
-        for name in ("dynamic-human", "dynamic-rbase", "dynamic-live", "workflow-recover", "workflow-jump"):
+        self.assertNotIn("dynamic-human", self.game.ids)
+        self.assertNotIn("results-human", self.game.ids)
+        self.assertNotIn("dynamic-playback", self.game.ids)
+        self.assertNotIn("dynamic-rbase", self.game.ids)
+        for name in (
+            "dynamic-title",
+            "dynamic-live",
+            "frame-play",
+            "movie-explorer",
+            "movie-start",
+            "workflow-recover",
+            "workflow-jump",
+        ):
             self.assertIn(name, self.game.ids)
+        for name in ("movie-files", "movie-add-files", "movie-source-folder"):
+            self.assertEqual(self.game.ids[name]["type"], "file")
+            self.assertIn("multiple", self.game.ids[name])
+        self.assertIn("webkitdirectory", self.game.ids["movie-source-folder"])
 
 
 if __name__ == "__main__":

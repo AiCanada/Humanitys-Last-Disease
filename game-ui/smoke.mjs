@@ -11,7 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 const chrome = process.argv[2] ?? process.env.CHROME_BINARY;
 const port = Number(process.argv[3] ?? 4174);
 if (!chrome || chrome === '--help') {
-  console.log('Usage: node game-ui/smoke.mjs <chromium executable> [port] [--movie] [--edits] [--models] [--performance]');
+  console.log('Usage: node game-ui/smoke.mjs <chromium executable> [port] [--movie] [--generations] [--edits] [--models] [--performance]');
   if (!chrome) process.exitCode = 2;
 } else {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Expected a local port number');
@@ -47,6 +47,40 @@ function handoffV2Fixture() {
 // Match the shared setup and review pages without starting a workflow or submitting a job.
 function workflowPage(path, report) {
   if (path.endsWith('/step/unavailable')) return '<!doctype html><p>Temporarily unavailable</p>';
+  if (/\/step\/llm(-notice)?$/.test(path)) return `<!doctype html><form class="landing">
+    <div class="title-row"><nav class="step-nav">
+      <button type="submit" name="__nav" value="back">Back</button>
+      <button type="submit" name="__nav" value="forward">Forward</button>
+    </nav></div>
+    <section>
+      <div class="llm-ask"><textarea name="llm_question" class="llm-question">Draft</textarea><div class="llm-ask-actions">
+        <button type="button" class="llm-add-structures">Add selected structures</button>
+        <button type="submit" name="next" value="ask" formnovalidate>Submit question</button></div></div>
+      <h2>LLM search</h2>
+      <div class="ticks llm-search">
+        <label><input type="checkbox" name="all_models" value="yes">Search every listed model (With saved API Key)</label>
+        <label><input type="checkbox" name="model" value="nvidia|test" data-saved="yes">NVIDIA Test</label>
+        <label><input type="checkbox" name="model" value="openrouter|test" data-saved="yes">OpenRouter Test</label>
+      </div>
+      <div class="ticks llm-grok-bot"><label><input type="checkbox" name="model" value="grokbot|chief-of-staff"
+        data-saved="no">Grok Bot</label><p class="hint">No API key. Submit question pastes this box into the open Chief of Staff chat in Grok Bot and returns the reply here.</p></div>
+      <p class="llm-searches">
+        <button type="submit" name="next" value="missing" formnovalidate>First search: find structures the program search missed</button>
+        <button type="submit" name="next" value="rank" formnovalidate>Research: All found structures by highest value targets for generation</button>
+      </p>
+      ${path.endsWith('-notice') ? '<p class="notice">Tick a model for the search.</p>' : ''}
+      <p class="notice">Other notice</p>
+      <ul class="campaign"></ul><div class="structure-rows"><input type="checkbox" name="pick" value="1" checked></div>
+    </section>
+    <div class="page-actions-top"><button type="submit" name="__nav" value="start">Return to start page</button>
+      <button type="submit" name="__nav" value="fresh">Restart Server</button>
+      <button type="submit">Download Structures</button></div>
+    </form><script>
+      document.querySelector('[name=all_models]').onchange = event => {
+        for (const box of document.querySelectorAll('.llm-search [name=model]')) box.checked = event.target.checked;
+      };
+      document.querySelector('.llm-add-structures').onclick = () => document.querySelector('textarea').value += ' #1';
+    </script>`;
   if (/\/step\/(choose|review|checks|options)$/.test(path)) {
     const step = path.split('/').pop();
     const list = `<ul class="campaign"><li>Options</li></ul>
@@ -288,6 +322,7 @@ async function smoke(binary, url) {
             {id: 'd', category: 'screening', name: 'Screen.txt'},
             {id: 'e', category: 'refolding', name: 'Confidence.txt'},
             {id: 'f', category: 'human', name: 'Protocol.txt'},
+            {id: 'g', category: 'dynamics', name: 'Dynamics.txt'},
           ]});
         } else if (testLanguage && target.origin === url.origin && /^\/api\/reports\/fixture\/[de]$/.test(target.pathname)) {
           stub({preview: target.pathname.endsWith('/d') ? 'First preview' : 'Second preview'});
@@ -358,6 +393,23 @@ async function smoke(binary, url) {
           stub({}, 404);
         } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/settings') {
           stub(settings);
+        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/account-models') {
+          const {provider} = JSON.parse(request.postData);
+          stub({models: [provider + '-extra', provider + '-other']});
+        } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/custom-models') {
+          const data = JSON.parse(request.postData);
+          settings.customModels ??= [];
+          const rows = settings.customModels;
+          if (data.remove) {
+            const [removed] = rows.splice(rows.findIndex(item => item.id === data.remove), 1);
+            const provider = settings.providers.find(item => item.id === removed.provider);
+            if (provider) provider.choices = provider.choices.filter(item => item.id !== removed.model);
+          } else {
+            const {provider, model, label = model, url = ''} = data;
+            rows.push({id: 'custom-' + rows.length, provider, model, label, url, hasKey: Boolean(data.secret)});
+            settings.providers.find(item => item.id === provider)?.choices.push({id: model, label: model});
+          }
+          stub({providers: settings.providers, customModels: rows});
         } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/models') {
           const changes = JSON.parse(request.postData);
           modelRequests.push(changes);
@@ -413,7 +465,8 @@ async function smoke(binary, url) {
           stub(workflowPage(attached ? '/step/retry' : target.pathname, report), 200, 'text/html');
         } else if (target.origin === url.origin && request.method === 'GET' && target.pathname === '/api/ai/providers') {
           stub({providers: [{id: 'openai', label: 'OpenAI', model: 'test-openai'},
-            {id: 'claude', label: 'Claude', model: 'test-claude'}]});
+            {id: 'claude', label: 'Claude', model: 'test-claude'},
+            ...(settings.customModels || []).filter(item => item.provider === 'custom')]});
         } else if (target.origin === url.origin && request.method === 'POST' && target.pathname === '/api/ai/message') {
           aiRequests.push(JSON.parse(request.postData));
           if (aiRequests.length === 1) stub({error: 'Provider unavailable. Try again.'}, 502);
@@ -441,6 +494,22 @@ async function smoke(binary, url) {
         once(events, 'Page.loadEventFired', {signal: AbortSignal.timeout(20000)}),
         address ? call('Page.navigate', {url: address}) : call('Page.reload'),
       ]);
+    }
+    if (process.argv.includes('--generations')) {
+      settings = testSettings();
+      await call('Emulation.setDeviceMetricsOverride', {width: 1366, height: 820, deviceScaleFactor: 1, mobile: false});
+      await load(url.href + '#dynamics');
+      for (const [count, format] of [[50, 'pdb'], [1000, 'cif']]) {
+        const {result, exceptionDetails} = await call('Runtime.evaluate', {
+          expression: `(${checkGenerationMovie})(${count}, "${format}")`, returnByValue: true, awaitPromise: true,
+        }, 300000);
+        assert.equal(result.value, 'ok', exceptionDetails?.exception?.description || result.value);
+        assert.equal(errors, 0);
+        console.log(`${count} ${format} files → one ${count}-frame MP4 at 24 fps passed`);
+      }
+      send('Browser.close');
+      await Promise.race([closed, delay(1500)]);
+      return;
     }
     if (process.argv.includes('--performance')) {
       await call('Emulation.setDeviceMetricsOverride', {width: 1366, height: 820, deviceScaleFactor: 1, mobile: false});
@@ -506,13 +575,16 @@ async function smoke(binary, url) {
         ['remove', 'openrouter', 1, '', '', 'r2'],
       ]);
       await load('about:blank');
+      settings.customModels = [{id: 'custom-local', provider: 'custom', label: 'Local', model: 'local-chat',
+        url: 'http://localhost:1234/v1/chat/completions'}];
       await load(url.href + '#longevity');
       const dynamicCheck = await call('Runtime.evaluate', {
         expression: `(${checkDynamicViews})(${selectWindow})`, returnByValue: true, awaitPromise: true,
       });
       assert.equal(dynamicCheck.result.value, 'ok', dynamicCheck.result.value);
       assert.deepEqual(workflowRequests.slice(4), ['open', 'close'], 'Reuse the single document in tab 05');
-      console.log(width + 'px HUMAN and RBase view switching passed');
+      console.log(width + 'px combined simulation, playback and MP4 controls passed');
+      settings.customModels = [];
       await load('about:blank');
       await load(url.href + '#disease');
       const workflowCheck = await call('Runtime.evaluate', {
@@ -823,6 +895,11 @@ function selectWindow(tab) {
 
 async function checkLanguage(selectWindow, reload) {
   const el = id => document.getElementById(id);
+  for (const [code, name] of [['en', 'English'], ['fr-CA', 'Français']]) {
+    const button = document.querySelector('[data-language="' + code + '"]');
+    if (button.title !== name || button.ariaLabel !== name || button.lastElementChild.textContent !== name)
+      return 'top language name for ' + code;
+  }
   const choose = lang => document.querySelector('[data-language="' + lang + '"]').click();
   const active = lang => document.documentElement.lang === lang &&
     document.querySelector('[data-language="' + lang + '"]').ariaPressed === 'true';
@@ -1046,7 +1123,7 @@ async function checkLanguage(selectWindow, reload) {
     reports.querySelector('input').click();
   }
   chooseReport('all');
-  if (!await waitFor(() => reports.childElementCount === 6 && reports.querySelectorAll('input').length === 2 &&
+  if (!await waitFor(() => reports.childElementCount === 7 && reports.querySelectorAll('input').length === 2 &&
       reports.querySelectorAll('input:checked').length === 2 && !el('results-print').disabled))
     return 'preserve both print selections and exclude other report types';
   const originalPrint = window.print;
@@ -1068,10 +1145,12 @@ async function checkLanguage(selectWindow, reload) {
         reports.childElementCount === 1 && reports.querySelector('button')?.textContent === filename))
       return 'saved reports from legacy bookmark #' + category;
   }
-  if (!el('results-human').checkVisibility()) return 'visible HUMAN shortcut in Results';
-  el('results-human').click();
-  if (el('tab-dynamics').ariaSelected !== 'true' || el('dynamic-human').ariaPressed !== 'true')
-    return 'open HUMAN in tab 05 from saved reports';
+  if (el('results-human') || el('dynamic-human')) return 'obsolete HUMAN link to tab 05';
+  selectWindow(el('tab-dynamics'));
+  if (el('tab-dynamics').ariaSelected !== 'true' || !el('frame-play').checkVisibility() ||
+      el('dynamic-title').textContent !== catalog['H.U.M.A.N / Forward / iid / MP4'] ||
+      el('movie-explorer').querySelector('summary').textContent !== catalog['MP4 file explorer'])
+    return 'open combined simulation and MP4 controls in French';
   if (el('dynamics-run').length !== 3 || el('generation-run').value !== 'fixture' ||
       pickers.filter(p => p.length === 3).length !== 1) return 'keep one full run picker and the preview caption';
   if (el('dynamics-run').options[2] !== savedChoice || pickers.some(select =>
@@ -1082,8 +1161,8 @@ async function checkLanguage(selectWindow, reload) {
     return 'restore the picker and preserve the background caption';
   selectWindow(el('tab-dynamics'));
   if (!await waitFor(() => el('saved-dynamics').open &&
-      el('saved-dynamics').querySelector('.results button')?.textContent === 'Protocol.txt'))
-    return 'saved HUMAN records in tab 05';
+      el('saved-dynamics').querySelector('.results button')?.textContent === 'Dynamics.txt'))
+    return 'saved dynamics records in tab 05';
   const files = new DataTransfer();
   files.items.add(new File(['Home\nÉté'], 'Home.txt'));
   files.items.add(new File(['{'], 'not-json.json'));
@@ -1608,8 +1687,102 @@ async function checkDynamicViews(selectWindow) {
   find('#longevity-open').click();
   if (!await waitFor(() => embedded('[data-open-longevity]') && visible(find('#longevity-start'))))
     return 'open workflow for tab 05';
+  frame.contentWindow.location.replace('/workflow/live/step/llm');
+  if (!await waitFor(() => embedded('.llm-search')?.hidden && !find('#power-llm').hidden))
+    return 'connect the Longevity model list';
+  const form = embedded('form');
+  const posts = [];
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    posts.push(new FormData(form, event.submitter));
+  }, true);
+  if (visible(embedded('h2')) || visible(embedded('.llm-grok-bot')) ||
+      !['back', 'forward', 'start', 'fresh'].every(value => visible(embedded('[name=__nav][value=' + value + ']'))) ||
+      !visible(embedded('.page-actions-top > button:last-child')) || !visible(embedded('.llm-add-structures')) ||
+      embedded('[value=rank]').textContent !== 'Ask selected models to rank structures separately from the longevity studies' ||
+      !['ask', 'missing', 'rank'].every(value => visible(embedded('[name=next][value=' + value + ']'))))
+    return 'Longevity must retain the native question, searches, download and navigation';
+  const ai = selector => find('#ai-llm-models ' + selector);
+  const power = selector => find('#power-llm-models ' + selector);
+  const question = find('#ai-question');
+  const modelNotice = find('#ai-search #ai-model-notice');
+  embedded('[name=next][value=missing]').click();
+  if (posts.length || !visible(modelNotice) || modelNotice.textContent !== 'Tick a model for the search.' ||
+      !visible(ai('[name=all_models]'))) return 'prompt for a model in bottom AI search without submitting';
+  ai('[data-saved=no]').click();
+  if (!visible(modelNotice)) return 'Grok Bot is question-only';
+  ai('[data-saved=no]').click();
+  ai('[data-saved=yes]').click();
+  if (!modelNotice.hidden || posts.length) return 'choosing a model clears the search prompt without submitting';
+  ai('[data-saved=yes]').click();
+  find('#ai-close').click();
+  embedded('[name=next][value=rank]').click();
+  if (!visible(modelNotice) || posts.length) return 'rank also prompts for a keyed model';
+  find('#ai-power').click();
+  power('[data-saved=yes]').click();
+  if (!modelNotice.hidden || posts.length) return 'Power-Ups clears the same model prompt';
+  power('[data-saved=yes]').click();
+  find('#power-return').click();
+  find('#ai-toggle').click();
+  if (!visible(ai('[name=all_models]')) || !visible(ai('.llm-grok-bot .hint')) ||
+      question.value !== 'Draft' || visible(find('#ai-send'))) return 'show the workflow in AI search';
+  ai('[name=all_models]').click();
+  if (ai('[data-saved=no]').checked || !power('[name=all_models]').checked ||
+      new FormData(form).getAll('model').join() !== 'nvidia|test,openrouter|test') return 'select only keyed models';
+  if (!visible(ai('[name=custom_model]')) || new FormData(form).has('custom_model'))
+    return 'select all must exclude custom servers';
+  ai('[name=custom_model]').click();
+  if (!power('[name=custom_model]').checked || new FormData(form).get('custom_model') !== 'custom-local')
+    return 'custom server selection sync';
+  power('[name=custom_model]').click();
+  if (new FormData(form).has('custom_model')) return 'clear custom server selection';
+  find('#ai-show-message').click();
+  find('#ai-text').value = 'Separate draft';
+  find('#ai-show-longevity').click();
+  find('#ai-power').click();
+  if (!active(find('#tab-power')) || !visible(power('[data-saved=yes]')) || visible(question))
+    return 'open Power-Ups from Longevity search';
+  power('[data-saved=yes]').click();
+  power('[data-saved=no]').click();
+  if (!ai('[name=all_models]').indeterminate || !ai('[data-saved=no]').checked || posts.length)
+    return 'Power-Ups selection must sync without sending';
+  find('#power-return').click();
+  if (embedded('form') !== form || !visible(embedded('.llm-question'))) return 'lost Longevity form';
+  embedded('.llm-add-structures').click();
+  embedded('.llm-ask-actions button.nav').click();
+  if (!visible(question) || question.value !== 'Draft #1') return 'selected structures in AI search';
+  question.value += '?';
+  question.dispatchEvent(new Event('input'));
+  find('#ai-ask').click();
+  find('#ai-close').click();
+  for (const value of ['ask', 'missing', 'rank']) embedded('[name=next][value=' + value + ']').click();
+  if (posts.map(data => data.get('next')).join() !== 'ask,ask,missing,rank' ||
+      posts.some(data => data.getAll('model').join() !== 'openrouter|test,grokbot|chief-of-staff' ||
+        data.has('all_models') || data.get('llm_question') !== 'Draft #1?' || data.get('pick') !== '1') ||
+      find('#ai-text').value !== 'Separate draft') return 'one native post per action and independent AI draft';
+  find('[data-workflow-tab="structures"]').click();
+  if (!visible(embedded('.llm-search')) || !visible(find('#workflow-finder')) || !visible(find('#workflow-model')))
+    return 'preserve the native chooser and shortcuts in Structures';
+  find('#workflow-owner').click();
+  if (visible(embedded('.llm-search')) || visible(find('#workflow-finder')) || visible(find('#workflow-model')))
+    return 'restore the compact Longevity chooser';
+  // The provider fixture now offers two different providers. Neither was
+  // on this form, so only the independent Grok Bot choice should remain.
+  window.dispatchEvent(new Event('game-providers-changed'));
+  if (!await waitFor(() => ai('[name=all_models]').disabled && power('[name=all_models]').disabled) ||
+      !power('.provider-update') || new FormData(form).getAll('model').join() !== 'grokbot|chief-of-staff')
+    return 'removed keys or new, unlisted providers in the current selection';
+  embedded('[name=next][value=rank]').click();
+  if (!visible(modelNotice) || posts.length !== 4 || document.activeElement !== find('#ai-power'))
+    return 'Grok Bot alone cannot start a search';
+  find('#ai-close').click();
+  frame.contentWindow.location.replace('/workflow/live/step/llm-notice');
+  if (!await waitFor(() => embedded('form') !== form && visible(modelNotice)) ||
+      embedded('.notice')?.textContent !== 'Other notice') return 'move only the server model warning to AI search';
   frame.contentWindow.location.replace('/workflow/live/step/finished');
   if (!await waitFor(() => find('#generation-downloads a'))) return 'load tab 05 fixture';
+  if (!modelNotice.hidden || !find('#ai-views').hidden || !find('#power-llm').hidden || question.value || ai('input') || power('input'))
+    return 'stale workflow controls after leaving Longevity search';
   const dynamics = find('#tab-dynamics');
   const finished = frame.contentDocument;
   const resultsRoute = find('[data-workflow-tab="results"]');
@@ -1620,37 +1793,42 @@ async function checkDynamicViews(selectWindow) {
   if (find('#workflow-owner').textContent !== 'Longevity · 03') return 'Longevity return link number';
   find('#workflow-owner').click();
   const resultsArchive = find('#saved-dynamics [data-records]');
-  if (tabs[4] !== dynamics || !visible(find('#workflow-dynamics')) ||
-      !embedded('[data-dynamic-view="human"]')) return 'tab 05 result shortcuts';
-  embedded('[data-dynamic-view="human"]').click();
+  const title = 'H.U.M.A.N / Forward / iid / MP4';
+  const link = embedded('[data-dynamic-view="dynamics"]');
+  if (tabs[4] !== dynamics || !visible(find('#workflow-dynamics')) || !visible(link) ||
+      link.textContent !== title + ' · 05' || embedded('[data-dynamic-view="human"]') || find('#dynamic-human') ||
+      find('#dynamic-playback') || find('#dynamic-rbase') || find('#dynamics .edit-views') ||
+      find('#dynamic-title').textContent !== title) return 'tab 05 result shortcuts';
+  embedded('label[for=results-tab-human]').click();
   const textDraft = embedded('[name="human_names"]');
-  if (!active(dynamics) || find('#panel-title').textContent !== 'Forward Simulation / iid / MP4' ||
-      !visible(textDraft) || resultsArchive.dataset.recordCategory !== 'human' ||
-      !find('#dynamic-live').contains(frame) || !await waitFor(() => !visible(embedded('a[download]'))))
-    return 'HUMAN in tab 05';
+  if (!visible(textDraft) || active(dynamics)) return 'HUMAN stays in the original results';
   textDraft.value = 'Sample draft';
   textDraft.dispatchEvent(new Event('input', {bubbles: true}));
-  find('#dynamic-rbase').click();
+  link.click();
+  if (!active(dynamics) || find('#panel-title').textContent !== 'Forward Simulation / iid / MP4' ||
+      find('#dynamic-title').textContent !== title || !find('#dynamic-live').contains(frame) ||
+      !await waitFor(() => !visible(embedded('a[download]')))) return 'simulation panel in tab 05';
   const iid = embedded('[name="dynamics_task"][value="iid"]');
   const forward = embedded('[name="dynamics_task"][value="forward"]');
   if (!visible(iid) || !visible(forward) || !forward.checked || visible(textDraft) ||
-      resultsArchive.dataset.recordCategory !== 'dynamics') return 'separate RBase options in tab 05';
+      resultsArchive.dataset.records !== 'dynamics') return 'simulation options in tab 05';
   iid.click();
   if (!iid.checked || forward.checked || find('#dynamic-mode').textContent !== 'iid' ||
       embedded('form').dispatchEvent(new Event('submit', {cancelable: true})))
-    return 'RBase choice or implicit submit';
-  find('#dynamic-playback').click();
-  if (!visible(find('#frame-start')) || !find('#workflow-steps').contains(frame) ||
-      !embedded('#results-tab-binder').checked) return 'return to independent playback';
-  find('#dynamic-rbase').click();
-  if (frame.contentDocument !== finished || !iid.checked || !visible(iid)) return 'retain RBase draft';
-  find('#dynamic-human').click();
-  if (textDraft.value !== 'Sample draft' || !visible(textDraft)) return 'retain HUMAN draft';
+    return 'simulation choice or implicit submit';
+  if (!visible(find('#frame-start')) || !visible(find('#frame-play')) || !visible(find('#movie-start')) ||
+      !visible(find('#movie-explorer summary')) || visible(find('#rbase-modes'))) return 'combined playback controls';
+  find('#movie-explorer summary').click();
+  if (!visible(find('#movie-add-files')) || !visible(find('#movie-source-folder')) ||
+      frame.contentDocument !== finished || !iid.checked || !visible(iid)) return 'retain simulation draft while browsing';
   find('#dynamic-return').click();
+  if (!find('#workflow-steps').contains(frame) || !embedded('#results-tab-human').checked ||
+      textDraft.value !== 'Sample draft' || !visible(textDraft)) return 'retain HUMAN draft';
   if (!active(find('#tab-longevity')) || !find('#longevity').contains(frame) || frame.contentDocument !== finished || !visible(embedded('a[download]')))
     return 'tab 05 restores original result document';
   find('#workflow-dynamics').click();
-  if (!find('#dynamic-live').contains(frame)) return 'reopen the borrowed view';
+  if (!find('#dynamic-live').contains(frame) || frame.contentDocument !== finished ||
+      !visible(iid) || !iid.checked || !find('#movie-explorer').open) return 'reopen the combined view';
   frame.contentWindow.location.replace('/workflow/live/step/unavailable');
   if (!await waitFor(() => active(find('#tab-longevity')) && visible(find('#workflow-recover')) &&
       find('#workflow-steps').contains(frame))) return 'missing recovery from borrowed view';
@@ -1658,10 +1836,9 @@ async function checkDynamicViews(selectWindow) {
   if (!await waitFor(() => frame.hidden && find('#workflow-dynamics').hidden && !find('#dynamic-live iframe')))
     return 'release closed result panels';
   selectWindow(dynamics);
-  find('#dynamic-rbase').click();
   if (!active(dynamics) || !find('#dynamic-mode').hidden || !find('#dynamic-return').hidden ||
-      !visible(find('#rbase-modes')) ||
-      !find('#saved-dynamics').open) return 'closed workflow must leave only the archive and mode guide';
+      !visible(find('#rbase-modes')) || !visible(find('#frame-play')) || !visible(find('#movie-mode')) ||
+      !find('#saved-dynamics').open) return 'closed workflow must leave playback, MP4, archive and mode guide';
   return 'ok';
 }
 
@@ -1784,6 +1961,8 @@ async function checkModelChoices(selectWindow) {
   for (let i = 0; !el('model-openai') && i < 100; i++) await new Promise(done => setTimeout(done, 25));
   if (el('tab-model').ariaSelected !== 'true') return 'Model bookmark';
   for (const [provider, value, label] of [
+    ['openai', 'gpt-6.1-terra', 'Terra'], ['openai', 'gpt-6-luna', 'Luna'], ['openai', 'gpt-6.1-sol', 'Sol'],
+    ['claude', 'claude-fable-5-1', 'Fable 5.1'], ['claude', 'claude-opus-5-5', 'Opus 5.5'], ['claude', 'claude-opus-5', 'Opus 5'],
     ['openai', 'gpt-6.3-astra', 'Astra 6.3'], ['openai', 'gpt-6.2-sol', 'Sol 6.2'],
     ['openai', 'gpt-6.2-astra', 'Astra 6.2'], ['grok', 'grok-4.8', 'Grok 4.8'],
   ]) {
@@ -1791,9 +1970,45 @@ async function checkModelChoices(selectWindow) {
     if (!picker?.offsetWidth || picker.disabled) return 'missing model picker for ' + provider;
     picker.value = value;
     picker.dispatchEvent(new Event('change', {bubbles: true}));
-    if (picker.selectedOptions[0]?.text !== label || el('power-model-' + provider).value !== value)
+    if (picker.selectedOptions[0]?.text !== label || el('power-model-' + provider).value !== value ||
+        el('power-model-' + provider).size < 2)
       return 'Model and Power-Ups must offer ' + label;
   }
+  selectWindow(el('tab-power'));
+  el('custom-editor').open = true;
+  const waitFor = async test => {
+    for (let i = 0; i < 200 && !test(); i++) await new Promise(done => setTimeout(done, 25));
+    return test();
+  };
+  const change = (id, value) => {
+    el(id).value = value;
+    el(id).dispatchEvent(new Event('change'));
+  };
+  for (const provider of ['openai', 'claude']) {
+    change('custom-provider', provider);
+    el('account-load').click();
+    if (!await waitFor(() => !el('account-choices').hidden && el('account-models').length === 2))
+      return 'account model listing';
+    change('account-models', provider + '-extra');
+    el('custom-add').click();
+    if (!await waitFor(() => [...el('power-model-' + provider).options].some(o => o.value === provider + '-extra')))
+      return 'add provider model';
+  }
+  change('custom-provider', 'custom');
+  el('custom-id').value = 'sample-local';
+  el('custom-name').value = 'My server';
+  el('custom-url').value = 'http://localhost:1234/v1';
+  el('custom-secret').value = 'test-local-value';
+  el('custom-add').click();
+  if (!await waitFor(() => el('custom-saved').childElementCount === 3) || el('custom-secret').value ||
+      el('custom-saved').textContent.includes('test-local-value') || el('power-model-grok').value !== 'grok-4.8')
+    return 'custom server and pending provider defaults';
+  el('ai-toggle').click();
+  if (!await waitFor(() => [...el('ai-provider').options].some(o => o.text.includes('My server (sample-local)'))))
+    return 'server in AI search';
+  el('ai-close').click();
+  el('custom-saved').lastElementChild.querySelector('button').click();
+  if (!await waitFor(() => el('custom-saved').childElementCount === 2)) return 'remove a custom server';
   selectWindow(el('tab-home'));
   const search = el('option-search');
   search.value = 'Astra 6.3';
@@ -1824,6 +2039,134 @@ async function checkMachinesZoom() {
   restore.click();
   if (ring.hidden || restore.ariaPressed !== 'false' || location.hash !== '#machines' ||
       el('tab-machines').ariaSelected !== 'true') return 'restore keeps Machines selected';
+  return 'ok';
+}
+
+async function checkGenerationMovie(count, format) {
+  const el = id => document.getElementById(id);
+  const pause = () => new Promise(done => setTimeout(done, 50));
+  const start = el('movie-start');
+  const picker = el('movie-files');
+  const video = el('movie-preview');
+  const download = el('movie-download');
+  for (let i = 0; i < 500 && (start.disabled || !el('specimen-detail').textContent.includes('Alternate Display')); i++)
+    await pause();
+  if (start.disabled || !picker.multiple || !picker.checkVisibility()) return 'generation recorder unavailable';
+  const before = el('specimen-title').textContent;
+
+  // Use two distinct colors so decoding the endpoints also catches blank or stale frames.
+  const file = i => {
+    const atom = i === count ? 'O' : 'C';
+    const pdb = 'HETATM    1  ' + atom + '   LIG A   1       1.000   0.000   0.000  1.00  0.00           ' + atom + '  \nEND\n';
+    const cif = ['data_test', 'loop_', '_atom_site.group_PDB', '_atom_site.id', '_atom_site.type_symbol',
+      '_atom_site.label_atom_id', '_atom_site.label_comp_id', '_atom_site.label_asym_id', '_atom_site.label_seq_id',
+      '_atom_site.Cartn_x', '_atom_site.Cartn_y', '_atom_site.Cartn_z', '_atom_site.pdbx_PDB_model_num',
+      'HETATM 1 ' + atom + ' ' + atom + ' LIG A 1 1.0 0.0 0.0 1', '#', ''].join('\n');
+    return new File([format === 'pdb' ? pdb : cif], 'generation-' + i + '.' + format);
+  };
+  const choose = (files, input = picker) => {
+    const transfer = new DataTransfer();
+    for (const entry of files) transfer.items.add(entry);
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+  };
+  choose([file(1)]);
+  if (!start.disabled) return 'single file selected for a sequence';
+  choose([file(1), new File([], 'empty.pdb')]);
+  if (!start.disabled || el('movie-file-count').dataset.error !== 'true') return 'skipped an invalid file';
+  const previous = download.href;
+  choose([file(1), new File(['invalid'], 'unreadable.pdb')]);
+  start.click();
+  while (window.gameMovie.recording) await pause();
+  if (download.href !== previous || !el('movie-status').textContent.includes('unreadable.pdb'))
+    return 'partial video after an unreadable file';
+  const files = Array.from({length: count}, (_, i) => file(i + 1));
+  choose([...files].reverse());
+  if (start.disabled || el('movie-mode').value !== 'generations' || !el('movie-timing').hidden ||
+      !el('movie-file-count').textContent.includes(count + ' frames')) return 'generation timing';
+  const order = el('movie-sources');
+  const explorer = el('movie-explorer');
+  explorer.open = true;
+  if (order.length !== count || !order.options[1].text.endsWith(files[1].name)) return 'initial MP4 order';
+  el('movie-clear-files').click();
+  if (order.length || !start.disabled) return 'clear MP4 sources';
+  choose(files.slice(0, -1).reverse());
+  order.selectedIndex = 1;
+  el('movie-remove-file').click();
+  if (order.length !== count - 2 || !order.options[1].text.endsWith(files[2].name)) return 'remove one MP4 source';
+  choose([new File([], 'empty.cif')], el('movie-add-files'));
+  if (order.length !== count - 2 || el('movie-source-status').dataset.error !== 'true') return 'reject invalid additions';
+  choose([files[1]], el('movie-add-files'));
+  if (order.length !== count - 1 || !order.options[1].text.endsWith(files[1].name)) return 'append individual generation';
+  const folder = el('movie-source-folder');
+  const folderFiles = [file(0), files.at(-1), new File(['skip'], 'notes.txt'), new File([], 'empty.cif')];
+  for (const entry of folderFiles) {
+    const path = 'Extras/' + (entry === files.at(-1) ? 'nested/' : '') + entry.name;
+    Object.defineProperty(entry, 'webkitRelativePath', {value: path});
+  }
+  Object.defineProperty(folder, 'files', {value: folderFiles, configurable: true});
+  folder.dispatchEvent(new Event('change'));
+  delete folder.files;
+  const tree = el('movie-source-files');
+  if (tree.childElementCount !== 2 || tree.querySelectorAll('input').length !== 1 ||
+      !tree.querySelector('button') || !el('movie-source-add').disabled) return 'filter MP4 folder';
+  tree.querySelector('button').click();
+  if (!tree.textContent.includes(files.at(-1).name) || el('movie-source-up').disabled) return 'browse MP4 subfolder';
+  el('movie-source-up').click();
+  const search = el('movie-source-file-search');
+  search.value = files.at(-1).name;
+  search.dispatchEvent(new Event('input'));
+  el('movie-source-select-matching').click();
+  el('movie-source-add').click();
+  if (!el('movie-source-add').disabled || order.length !== count ||
+      !order.options[count - 1].text.endsWith('Extras/nested/' + files.at(-1).name)) return 'add matching MP4 source';
+  el('movie-source-select-matching').click();
+  el('movie-source-add').click();
+  el('movie-source-close-folder').click();
+  if (!el('movie-source-browser').hidden || tree.childElementCount || order.length !== count ||
+      !el('movie-file-count').textContent.includes(count + ' frames')) return 'retain MP4 file order after closing folder';
+  start.click();
+  if (!explorer.inert || !picker.disabled) return 'lock MP4 sources during export';
+  el('movie-cancel').click();
+  if (window.gameMovie.recording || download.href !== previous || picker.disabled) return 'generation cancellation';
+  const reads = [];
+  const read = File.prototype.text;
+  const createURL = URL.createObjectURL;
+  const clips = [];
+  try {
+    File.prototype.text = function() { reads.push(this.name); return read.call(this); };
+    URL.createObjectURL = function(blob) {
+      if (blob.type === 'video/mp4') clips.push(blob);
+      return createURL.call(this, blob);
+    };
+    start.click();
+    while (window.gameMovie.recording) await pause();
+  } finally {
+    File.prototype.text = read;
+    URL.createObjectURL = createURL;
+  }
+  if (clips.length !== 1 || download.hidden || download.href === previous || video.src !== download.href)
+    return 'missing MP4 · ' + el('movie-status').textContent;
+  if (reads.length !== count || files.some((f, i) => reads[i] !== f.name)) return 'numeric file order';
+  if (el('specimen-title').textContent !== before || picker.disabled) return 'preserve viewer after export';
+  // Inspect the actual MP4 sample size box and decode both ends in the browser.
+  const bytes = await clips[0].arrayBuffer();
+  const stsz = new TextDecoder('latin1').decode(bytes.slice(0, 8192)).indexOf('stsz');
+  if (stsz < 0 || new DataView(bytes).getUint32(stsz + 12) !== count) return 'incorrect MP4 sample count';
+  for (let i = 0; video.readyState < 1 && i < 100; i++) await pause();
+  if (!Number.isFinite(video.duration) || Math.abs(video.duration - count / 24) > 0.001) return 'MP4 duration';
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 32;
+  const context = canvas.getContext('2d', {willReadFrequently: true});
+  for (const last of [false, true]) {
+    video.currentTime = (last ? count - 0.5 : 0.5) / 24;
+    for (let i = 0; (video.seeking || video.readyState < 2) && i < 100; i++) await pause();
+    if (video.seeking || video.readyState < 2) return 'video decode';
+    context.drawImage(video, 344, 344, 32, 32, 0, 0, 32, 32);
+    const pixels = context.getImageData(0, 0, 32, 32).data;
+    if (!pixels.some((red, i) => i % 4 === 0 && (last ? red - pixels[i + 1] : pixels[i + 1] - red) > 45))
+      return 'missing or incorrect model in ' + (last ? 'last' : 'first') + ' frame';
+  }
   return 'ok';
 }
 
@@ -2224,10 +2567,19 @@ async function checkDesktopWindows(checkArtwork) {
   const size = panel.getBoundingClientRect();
   if (size.width <= original.width || size.height >= original.height) return 'resize from bottom left';
   const sameSize = () => Math.abs(panel.offsetWidth - size.width) < 1 && Math.abs(panel.offsetHeight - size.height) < 1;
+  el('scene-page').click();
   el('maximize-panel').click();
+  document.dispatchEvent(new PointerEvent('pointermove', {clientX: 1, clientY: 1}));
+  if (el('stage').checkVisibility({visibilityProperty: true}) || el('molecule').checkVisibility({visibilityProperty: true}) ||
+      !reachable(el('maximize-panel')) || !reachable(el('ai-toggle'))) return 'wide viewer overlaps a maximized window';
   if (el('maximize-panel').ariaPressed !== 'true' || panel.offsetWidth < innerWidth * 0.6 ||
       panel.offsetHeight <= size.height || !reachable(el('tab-home')) || !reachable(toggle) || !marked(homeButton))
     return 'maximize keeps the Workspace tabs accessible';
+  key(el('maximize-panel'), 'Escape');
+  if (!sameSize() || !el('stage').checkVisibility({visibilityProperty: true}) ||
+      el('scene-page').ariaPressed !== 'true') return 'Escape restores the window and wide viewer';
+  el('scene-page').click();
+  el('maximize-panel').click();
   toggle.click();
   if (!active('structures') || !behind('home') || !reachable(toggle) || openCount() !== 2)
     return 'close maximized window from Workspace tab while preserving others';
@@ -2678,9 +3030,9 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   const longevity = find('#tab-longevity');
   const longevityOpen = find('#longevity-open');
   const longevityStart = find('#longevity-start');
-  const workflowIn = tab => active(tab) && ['frame', 'close', 'machines', 'directories', 'power', 'pdf', 'model', 'edits'].every(name => {
+  const workflowIn = tab => active(tab) && ['frame', 'close', 'machines', 'directories', 'power', 'pdf', 'model', 'edits', 'finder'].every(name => {
     const control = find('#workflow-' + name);
-    return document.getElementById(id(tab)).contains(control) && visible(control);
+    return document.getElementById(id(tab)).contains(control) && visible(control) === (name === 'frame' || tab !== longevity);
   });
   const submissions = [];
   const interceptSearch = event => {
@@ -2878,7 +3230,8 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     ['workflow-model', model, 'model-return'],
     ['workflow-edits', edits, 'edits-return'],
   ]) {
-    find('#' + control).click();
+    if (visible(find('#' + control))) return 'unexpected Longevity shortcut ' + control;
+    selectWindow(tab);
     if (!active(tab) || !visible(find('#' + back))) return 'open ' + control + ' from Longevity';
     if (tab === model && (checkpointDraft.value !== 'Draft checkpoint' || !setupFields.every(editable)))
       return 'preserve Model draft across workflow tabs';
@@ -2998,12 +3351,12 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (find('#longevity-attachments').textContent || direct.elements.target_structure.files.length)
     return 'clear Longevity upload';
   if (!attach('structures_csv', '#longevity-add-csv', 'list.csv')) return 'Longevity ID CSV';
-  find('#workflow-model').click();
+  selectWindow(model);
   if (!active(model) || !editable(checkpointDraft)) return 'edit Model from a direct Longevity session';
   input(checkpointDraft, 'Direct draft');
   modelReturn.click();
   if (!workflowIn(longevity) || embedded('form') !== direct) return 'Model preserves Longevity form and upload';
-  find('#workflow-edits').click();
+  selectWindow(edits);
   if (!active(edits) || !visible(sitesDraft) || !editable(sitesDraft)) return 'Manual Edits from direct Longevity';
   input(sitesDraft, 'Second draft');
   editsReturn.click();
@@ -3051,7 +3404,7 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
   if (!workflowIn(longevity)) return 'return from Model to Longevity review';
   frame.contentWindow.location.replace('/workflow/live/step/finished');
   if (!await waitFor(() => find('#generation-downloads a'))) return 'completed generation download';
-  find('#workflow-pdf').click();
+  selectWindow(pdf);
   const reportsForRun = document.querySelectorAll('#generation-downloads a');
   if (!active(pdf) || reportsForRun.length !== 1 || reportsForRun[0].download !== 'sample.pdf' ||
       !visible(reportsForRun[0]) || !generationPDF.matches(':disabled')) return 'offer only the completed PDF in tab 09';
@@ -3351,9 +3704,9 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
     const expand = find('#expand-panel');
     const original = panel.offsetHeight;
     expand.click();
-    if (panel.offsetHeight <= original) return 'expand panel';
+    if (panel.offsetHeight <= original || visible(find('#stage')) || visible(find('#molecule'))) return 'expand panel';
     expand.click();
-    if (panel.offsetHeight !== original) return 'restore panel';
+    if (panel.offsetHeight !== original || !visible(find('#stage'))) return 'restore panel';
   }
   home.focus();
   for (const [key, next] of [['End', tabs.at(-1)], ['Home', home], ['ArrowDown', tabs[1]]]) {

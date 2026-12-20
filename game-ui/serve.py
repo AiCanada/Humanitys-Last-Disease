@@ -27,6 +27,7 @@ from urllib.parse import parse_qs
 import yaml
 import zstandard
 
+from rfproteina.disease import custom_llms
 from rfproteina.disease.generation_report_locale import REPORT_LANGUAGES
 from rfproteina.disease.home_start import (
     checkpoint_choices,
@@ -394,12 +395,42 @@ class GameServer(ThreadingHTTPServer):
     def update_models(self, data: dict) -> list[dict]:
         if not data or any(provider not in PROVIDERS for provider in data):
             raise RequestError(HTTPStatus.BAD_REQUEST, "Select a research model.")
-        for provider, choice in data.items():
-            if choice not in tuple(model_id for model_id, _ in model_choices(provider)):
-                raise RequestError(HTTPStatus.BAD_REQUEST, "Select a default research model offered for this provider.")
         with self.settings_lock:
+            for provider, choice in data.items():
+                if choice not in dict(model_choices(provider)):
+                    raise RequestError(
+                        HTTPStatus.BAD_REQUEST, "Select a default research model offered for this provider."
+                    )
             save_model_choices(data)
             return _preferred_models()
+
+    def update_custom_models(self, data: dict) -> dict:
+        with self.settings_lock:
+            if data.keys() == {"remove"}:
+                item = next((row for row in custom_llms.catalog() if row["id"] == data["remove"]), None)
+                if not item:
+                    raise RequestError(HTTPStatus.CONFLICT, "The custom model is no longer available.")
+                provider, model = item["provider"], item["model"]
+                if provider in PROVIDERS and (
+                    load_model_choices().get(provider) == model
+                    or any(slot.model == model for slot in load_key_slots().get(provider, ()))
+                ):
+                    raise RequestError(
+                        HTTPStatus.CONFLICT, "Change the default and any assigned keys before removing this model."
+                    )
+                custom_llms.remove(item["id"])
+            else:
+                provider = data.get("provider")
+                if (
+                    not {"provider", "model"} <= data.keys() <= {"provider", "model", "label", "url", "secret"}
+                    or not all(isinstance(value, str) for value in data.values())
+                    or provider not in (*PROVIDERS, "custom")
+                ):
+                    raise RequestError(HTTPStatus.BAD_REQUEST, "Invalid custom model settings.")
+                if provider in PROVIDERS and data["model"].strip() in dict(model_choices(provider)):
+                    raise RequestError(HTTPStatus.CONFLICT, "This model is already listed.")
+                custom_llms.register(**data)
+            return {"customModels": custom_llms.catalog(), "providers": _preferred_models()}
 
     @staticmethod
     def _validate_model(provider: str, model: object, *, allow_any: bool = False) -> None:
@@ -554,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path not in (
                 "/api/keys", "/api/models", "/api/pdf", "/api/start", "/api/ai/message", "/api/ai/scrub-message",
                 "/api/workflow", "/api/workflow/stop", "/api/machines/browse", "/api/directories",
-                "/api/generation-report",
+                "/api/generation-report", "/api/custom-models", "/api/account-models",
                 "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff",
             ):
                 raise RequestError(HTTPStatus.NOT_FOUND, "Resource unavailable.")
@@ -580,6 +611,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._scrub_ai_message(data)
             elif self.path == "/api/keys":
                 self._json({"keys": self.server.update_key(data)})
+            elif self.path == "/api/custom-models":
+                self._json(self.server.update_custom_models(data))
+            elif self.path == "/api/account-models":
+                provider = data.get("provider")
+                if data.keys() != {"provider"} or provider not in ("openai", "claude"):
+                    raise RequestError(HTTPStatus.BAD_REQUEST, "Select OpenAI or Claude to list account models.")
+                models, slots = self._ai_settings()
+                try:
+                    key = checked_key(provider, key_for_model(provider, panel_model(provider, models), key_slots=slots))
+                except ValueError:
+                    raise RequestError(
+                        HTTPStatus.CONFLICT, "Set a valid API key for the selected provider in Power-Ups."
+                    ) from None
+                self._json({"models": custom_llms.discover(provider, key)})
             elif self.path == "/api/directories":
                 try:
                     view = directory_view(data)
@@ -617,6 +662,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"providers": self.server.update_models(data)})
         except RequestError as error:
             self._json({"error": str(error)}, error.status)
+        except custom_llms.ModelError as error:
+            self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
         except (OSError, ValueError):
             self._json(
                 {"error": "Settings could not be saved. Check the local settings store."},
@@ -632,7 +679,19 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 keys = None
                 key_error = "The encrypted key store could not be read."
-        self._json({"providers": providers, "keys": keys, "keyError": key_error, "checkpoint": _generation_model()})
+            try:
+                custom = custom_llms.catalog()
+            except (OSError, ValueError):
+                custom = None
+        self._json(
+            {
+                "providers": providers,
+                "keys": keys,
+                "keyError": key_error,
+                "checkpoint": _generation_model(),
+                "customModels": custom,
+            }
+        )
 
     def _ai_settings(self) -> tuple[dict[str, str], dict[str, tuple[KeySlot, ...]]]:
         with self.server.settings_lock:
@@ -653,17 +712,24 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 continue
             configured.append({"id": provider, "label": label, "model": model})
+        with suppress(OSError, ValueError):
+            configured.extend(
+                {"id": row["id"], "label": row["label"], "model": row["model"]}
+                for row in custom_llms.catalog()
+                if row["provider"] == "custom"
+            )
         self._json({"providers": configured})
 
     def _ai_message(self, data: dict) -> None:
         provider, model = data.get("provider"), data.get("model")
+        custom = isinstance(provider, str) and provider.startswith("custom-")
         required = {"provider", "model", "message"}
         if (
             data.keys() not in (required, required | {"preset"})
             or not isinstance(provider, str)
-            or provider not in PROVIDERS
+            or (provider not in PROVIDERS and not custom)
             or not isinstance(model, str)
-            or not is_offered_model(provider, model)
+            or (not custom and not is_offered_model(provider, model))
         ):
             raise RequestError(HTTPStatus.BAD_REQUEST, "Select an AI provider and enter a message.")
         preset = _prepared_message(data["preset"]) if "preset" in data else None
@@ -676,28 +742,42 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError(HTTPStatus.BAD_REQUEST, "Replace the bracketed fields before sending.")
             system = str(preset["system"])
 
-        models, slots = self._ai_settings()
-        if model != panel_model(provider, models):
-            raise RequestError(
-                HTTPStatus.CONFLICT, "The provider model changed. Refresh the AI settings and try again."
+        if custom:
+            registered = any(
+                row["provider"] == "custom" and row["id"] == provider and row["model"] == model
+                for row in custom_llms.catalog()
             )
-        try:
-            key = checked_key(provider, key_for_model(provider, model, key_slots=slots))
-        except ValueError:
-            raise RequestError(
-                HTTPStatus.CONFLICT, "Set a valid API key for the selected provider in Power-Ups."
-            ) from None
+            if not registered:
+                raise RequestError(HTTPStatus.CONFLICT, "The custom model is no longer available.")
+            key = ""
+        else:
+            models, slots = self._ai_settings()
+            if model != panel_model(provider, models):
+                raise RequestError(
+                    HTTPStatus.CONFLICT, "The provider model changed. Refresh the AI settings and try again."
+                )
+            try:
+                key = checked_key(provider, key_for_model(provider, model, key_slots=slots))
+            except ValueError:
+                raise RequestError(
+                    HTTPStatus.CONFLICT, "Set a valid API key for the selected provider in Power-Ups."
+                ) from None
         if not self.server.ai_lock.acquire(blocking=False):
             raise RequestError(HTTPStatus.TOO_MANY_REQUESTS, "An AI message is already being sent.")
         try:
-            reply = complete_chat(provider, system, message, api_keys={provider: key}, chat_models={provider: model})
+            if custom:
+                reply = complete_chat("custom", system, message, chat_models={"custom": provider})
+            else:
+                reply = complete_chat(
+                    provider, system, message, api_keys={provider: key}, chat_models={provider: model}
+                )
         except (OSError, ValueError):
             raise RequestError(
                 HTTPStatus.BAD_GATEWAY, "The selected AI could not answer. Check its API key and model settings."
             ) from None
         finally:
             self.server.ai_lock.release()
-        self._json({"provider": provider, "model": model, "reply": reply.replace(key, "[redacted]")})
+        self._json({"provider": provider, "model": model, "reply": reply.replace(key, "[redacted]") if key else reply})
 
     def _scrub_ai_message(self, data: dict) -> None:
         label = data.get("label")

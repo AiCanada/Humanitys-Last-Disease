@@ -22,6 +22,7 @@ from pypdf import PdfReader
 from serve import AI_SYSTEM_MESSAGE, BUNDLES, STATIC, STRUCTURE_EVIDENCE_SYSTEM, DisplayCache, GameServer
 from workflow import WorkflowError
 
+from rfproteina.disease import custom_llms
 from rfproteina.disease.generation_report_controls import ReportForm
 from rfproteina.disease.key_store import (
     KeySlot,
@@ -39,6 +40,7 @@ from rfproteina.disease.research import (
     RANK_PROMPT,
     _missing_prompt,
     _rank_prompt,
+    ask_checked_models,
     model_choices,
     panel_model,
 )
@@ -373,6 +375,119 @@ class SettingsTest(unittest.TestCase):
                 self.assertEqual(selected[provider], model)
         self.assertEqual(load_model_choices(), {"openai": "gpt-6.2-astra", "grok": "grok-4.8"})
         self.assertEqual(self.request("/api/models", {"grok": "gpt-6.3-astra"})[0], 400)
+
+    def test_power_ups_custom_ids_are_persistent_provider_scoped_and_removable(self) -> None:
+        model = "example/new-chat:free"
+        body = {"provider": "openrouter", "model": model}
+        self.assertEqual(self.request("/api/custom-models", body, origin="https://example.org")[0], 403)
+        self.assertEqual(self.request("/api/custom-models", {**body, "model": "invalid|choice"})[0], 400)
+        self.assertEqual(self.request("/api/custom-models", {**body, "model": "grok-4.8", "provider": "grok"})[0], 409)
+        status, saved = self.request("/api/custom-models", body)
+        self.assertEqual(status, 200)
+        self.assertIn((model, model), model_choices("openrouter"))
+        self.assertEqual(self.request("/api/custom-models", body)[0], 409)
+        self.assertEqual(self.request("/api/models", {"claude": model})[0], 400)
+        self.assertEqual(self.request("/api/models", {"openrouter": model})[0], 200)
+        remove = {"remove": saved["customModels"][0]["id"]}
+        self.assertEqual(self.request("/api/custom-models", remove)[0], 409)
+        self.assertEqual(self.request("/api/models", {"openrouter": model_choices("openrouter")[0][0]})[0], 200)
+        self.assertEqual(self.request("/api/custom-models", remove)[0], 200)
+        self.assertNotIn(model, dict(model_choices("openrouter")))
+
+    def test_custom_server_uses_only_its_own_key_and_never_follows_redirects(self) -> None:
+        from rfproteina.disease.ui import research_from_fields
+
+        calls = []
+
+        class Chat(BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append((self.path, self.headers.get("Authorization"), body))
+                if body["model"] == "redirect":
+                    self.send_response(307)
+                    self.send_header("Location", "/unexpected")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"choices":[{"message":{"content":"Hello demo-credential"}}]}')
+
+        local = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Chat))
+        thread = threading.Thread(target=local.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(local.shutdown)
+        save_api_keys({"openai": "unrelated-provider-value"})
+        base = f"http://127.0.0.1:{local.server_port}"
+        connection = {"provider": "custom", "model": "test-local", "label": "Test", "url": base}
+        for url in [
+            "file:///tmp",
+            "http://example.org",
+            "https://a:b@example.org",
+            base + "/?token=value",
+            "http://169.254.169.254",
+            "https://example.org/#data",
+        ]:
+            self.assertEqual(self.request("/api/custom-models", {**connection, "url": url})[0], 400)
+        for model in ["test-local", "test-key", "redirect"]:
+            data = {**connection, "model": model, "secret": "demo-credential" if model == "test-key" else ""}
+            self.assertEqual(self.request("/api/custom-models", data)[0], 200)
+        self.assertEqual(calls, [])
+        _, settings = self.request("/api/settings")
+        self.assertNotIn("demo-credential", json.dumps(settings))
+        self.assertNotIn(b"demo-credential", (key_directory() / "custom_llms.enc.json").read_bytes())
+        items = settings["customModels"]
+        self.assertEqual(len(items), 3)
+        _, available = self.request("/api/ai/providers")
+        self.assertTrue(all(row["id"] in {item["id"] for item in available["providers"]} for row in items))
+        providers, plan = research_from_fields({"all_models": ["yes"]}, saved=("openai",))
+        self.assertNotIn("custom", providers)
+        self.assertNotIn("custom", plan)
+        providers, plan = research_from_fields({"custom_model": [items[0]["id"], "unknown"]})
+        self.assertEqual((providers, plan), (["custom"], {"custom": (items[0]["id"],)}))
+        reply = ask_checked_models("Hello", providers=providers, search_models=plan)
+        self.assertIn("Test", reply)
+        self.assertIn("Hello demo-credential", reply)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls.pop()[2]["model"], "test-local")
+        for item in items:
+            message = {"provider": item["id"], "model": item["model"], "message": "Hello"}
+            self.assertEqual(self.request("/api/ai/message", {**message, "url": base})[0], 400)
+            status, result = self.request("/api/ai/message", message)
+            self.assertEqual(status, 502 if item["model"] == "redirect" else 200)
+            if item["model"] == "test-key":
+                self.assertEqual(result["reply"], "Hello [redacted]")
+            self.assertEqual(self.request("/api/custom-models", {"remove": item["id"]})[0], 200)
+            self.assertEqual(self.request("/api/ai/message", message)[0], 409)
+        self.assertEqual([path for path, _, _ in calls], ["/v1/chat/completions"] * 3)
+        self.assertEqual([auth for _, auth, _ in calls], [None, "Bearer demo-credential", None])
+        self.assertEqual([body["model"] for _, _, body in calls], ["test-local", "test-key", "redirect"])
+        self.assertEqual(load_key_slots()["openai"][0].secret, "unrelated-provider-value")
+
+    def test_list_account_models_uses_the_selected_provider_and_follows_claude_pages(self) -> None:
+        save_api_keys({"openai": "sample-account", "claude": "sample-claude"})
+        with patch.object(
+            custom_llms,
+            "_json",
+            side_effect=[
+                {"data": [{"id": "first"}, {"id": "second"}]},
+                {"data": [{"id": "alpha"}], "has_more": True, "last_id": "alpha"},
+                {"data": [{"id": "beta"}], "has_more": False},
+            ],
+        ) as read:
+            self.assertEqual(
+                self.request("/api/account-models", {"provider": "openai"}), (200, {"models": ["first", "second"]})
+            )
+            self.assertEqual(
+                self.request("/api/account-models", {"provider": "claude"}), (200, {"models": ["alpha", "beta"]})
+            )
+            self.assertEqual(read.call_args_list[0].args[0], "https://api.openai.com/v1/models")
+            self.assertEqual(read.call_args_list[-1].args[0], "https://api.anthropic.com/v1/models?after_id=alpha")
+            self.assertEqual(self.request("/api/account-models", {"provider": "custom"})[0], 400)
+        self.assertEqual(custom_llms.catalog(), [])
 
     def test_ai_lists_configured_defaults_and_sends_with_the_matching_key(self) -> None:
         settings = {"RFD4_KEY_DIR": str(key_directory()), "OPENAI_API_KEY": "test-env-only"}

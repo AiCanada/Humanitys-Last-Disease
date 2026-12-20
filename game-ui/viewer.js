@@ -371,21 +371,7 @@
       space.style.background = "";
       viewer.setViewStyle({});
       viewer.setBackgroundColor(0x070e1b, 0);
-    }
-    if (mode === "cartoon") {
-      model.setStyle({}, { cartoon: { color: "#68ded1" } });
-      model.setStyle({ hetflag: true }, { stick: { radius: 0.12 } }, true);
-    } else if (mode === "space" || mode === "line") {
-      const shape = mode === "space" ? "sphere" : "line";
-      model.setStyle({}, { [shape]: {} });
-      for (const [elem, { color }] of Object.entries(palette)) {
-        model.setStyle({ elem }, { [shape]: { color } });
-      }
-    } else if (mode !== "alternate") {
-      model.setStyle({}, { sphere: { scale: 0.21 }, stick: { radius: 0.078 } });
-      for (const [elem, sphere] of Object.entries(palette)) {
-        model.setStyle({ elem }, { sphere, stick: { radius: 0.078, colorscheme: { prop: "elem", map: { [elem]: sphere.color } } } });
-      }
+      styleAtoms(model, mode);
     }
     el("atomic-legend").hidden = !ribbons;
     fitPadding = ribbons || mode === "cartoon" || mode === "space" ? 3.5 : 0.7;
@@ -403,6 +389,24 @@
     const option = style.querySelector(`[value="${mode}"]`);
     const display = window.gameLocale?.original(option) ?? option.textContent;
     el("specimen-detail").textContent = `${atoms.length.toLocaleString()} atoms · ${display}`;
+  }
+
+  function styleAtoms(model, mode) {
+    if (mode === "cartoon") {
+      model.setStyle({}, { cartoon: { color: "#68ded1" } });
+      model.setStyle({ hetflag: true }, { stick: { radius: 0.12 } }, true);
+    } else if (mode === "space" || mode === "line") {
+      const shape = mode === "space" ? "sphere" : "line";
+      model.setStyle({}, { [shape]: {} });
+      for (const [elem, { color }] of Object.entries(palette)) {
+        model.setStyle({ elem }, { [shape]: { color } });
+      }
+    } else {
+      model.setStyle({}, { sphere: { scale: 0.21 }, stick: { radius: 0.078 } });
+      for (const [elem, sphere] of Object.entries(palette)) {
+        model.setStyle({ elem }, { sphere, stick: { radius: 0.078, colorscheme: { prop: "elem", map: { [elem]: sphere.color } } } });
+      }
+    }
   }
 
   function validAtoms(model) {
@@ -528,7 +532,7 @@
     modelSelect.replaceChildren(choices.cloneNode(true));
     frameSelect.replaceChildren(choices);
     frameIndex.max = Math.max(0, frameIds.length - 1);
-    movieMode.lastElementChild.disabled = frameIds.length < 2;
+    movieMode.querySelector('[value="frames"]').disabled = frameIds.length < 2;
     movieMode.value = "turn";
     resetFrameRange();
     updateFrames();
@@ -1016,6 +1020,9 @@
   el("dynamic-spin").onchange = event => setRotation(event.target.checked);
 
   function connectRecorder() {
+    // Reuse a single square render surface. Fitting each file here leaves the
+    // open model, its frame range, camera and annotations untouched.
+    let studio;
     movie.connect({
       canvas: host.querySelector("canvas"),
       get canRecord() { return movieMode.value !== "frames" || Boolean(playRange); },
@@ -1029,6 +1036,27 @@
         spinning = false;
         updateControls();
       },
+      generation(text, format, size) {
+        if (!studio) {
+          const surface = document.createElement("div");
+          surface.style.cssText = `position:fixed;left:0;top:0;visibility:hidden;width:${size}px;height:${size}px`;
+          document.body.append(surface);
+          studio = window.$3Dmol.createViewer(surface, {
+            nomouse: true, backgroundAlpha: 0, antialias: true, disableFog: true,
+          });
+        }
+        studio.removeAllModels();
+        const model = studio.addModelsAsFrames(text, format);
+        if (model.getNumFrames() !== 1) throw new Error("Expected a single model.");
+        const atoms = validAtoms(model);
+        const polymer = atoms.some(atom => atom.atom === "CA" && !atom.hetflag);
+        styleAtoms(model, polymer && atoms.length > 900 ? "cartoon" : "ball");
+        studio.zoomTo();
+        studio.zoom(defaultFit);
+        studio.setView([...studio.getView().slice(0, 4), ...capture.view.slice(4)]);
+        studio.render();
+        return studio.getCanvas();
+      },
       turn(delta, offset) {
         if (capture.range) {
           const index = capture.range.first + offset;
@@ -1041,6 +1069,7 @@
         }
       },
       end() {
+        studio?.removeAllModels();
         showFrame(capture.frame);
         viewer.setView(capture.view);
         spinning = capture.spinning;
@@ -1264,7 +1293,8 @@
   for (const panel of [home, homeMenu]) homeVisibility.observe(panel, {attributeFilter: ["hidden"]});
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape" || (!expandedView && !wideView) || document.querySelector("dialog[open]")) return;
-    if (!expandedView && event.target.closest("#ai-search, input, textarea, select")) return;
+    if (!expandedView && (getComputedStyle(scene).visibility === "hidden" ||
+        event.target.closest("#ai-search, input, textarea, select"))) return;
     event.stopPropagation();
     if (!expandedView) {
       event.preventDefault();

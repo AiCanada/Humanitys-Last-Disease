@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Put a "Game UI" icon on your desktop that opens the game UI.
+  Put a "Humanity's Last Disease" icon on your desktop that opens the game UI.
 
 .DESCRIPTION
   One shortcut, pointing at Start-GameUI.ps1 in this folder. Nothing else is
@@ -8,13 +8,13 @@
   -Remove takes it out again. The Human shortcut is left as it is.
 
 .PARAMETER StartMenu
-  Also add it to the Start menu, so it is reachable by typing "Game UI".
+  Also add it to the Start menu, so it is reachable by typing "Humanity's Last Disease".
 
 .PARAMETER Distro
   Pin the shortcut to one WSL distribution. Default: the default one.
 
 .PARAMETER Name
-  The shortcut's name. Default "Game UI".
+  The shortcut's name. Default "Humanity's Last Disease".
 
 .PARAMETER Remove
   Delete the shortcuts this put there.
@@ -28,7 +28,7 @@
 param(
     [switch]$StartMenu,
     [string]$Distro = "",
-    [string]$Name = "Game UI",
+    [string]$Name = "Humanity's Last Disease",
     [switch]$Remove
 )
 

@@ -115,7 +115,7 @@
     const hotspots = workflow?.activate(id, jump);
     void window.gameRecords.show(id, reportOption(jump)?.value);
     activateOptional(id);
-    const resultView = id === "dynamics" && !element("dynamic-results").hidden;
+    const resultView = id === "dynamics" && element("dynamic-live").contains(element("workflow-frame"));
     if ((hotspots || resultView) && !desktop.matches) setExpanded(true);
     else if (["edits", "dynamics", "viewer"].includes(id)) setExpanded(false);
     window.gameViewer.editing(id === "edits" && !hotspots);
@@ -682,6 +682,7 @@
     ["Settings", "Remote directory", "machines", "machine-remote-dir", "inputs designs disease_runs"],
     ["Settings", "Search for remote machines", "machines", "machine-search", "SSH known_hosts search machines"],
     ["Settings", "Windows File Explorer", "machines", "machine-browse", "network remote computer"],
+    ["Providers", "Add custom LLM", "power", "custom-editor", "OpenAI Claude Grok local hosted API server model URL"],
     ["Settings", "File explorer", "machines", "machine-explorer-title", "browse local directory folder"],
     ["Settings", "Choose local directory", "machines", "machine-folder", "file explorer open folder"],
     ["Settings", "Find local files", "machines", "machine-file-search", "search filename explorer"],
@@ -743,8 +744,8 @@
     ["Viewer", "Start frame", "dynamics", "frame-start", "forward playback start structure range"],
     ["Viewer", "Start and end structures", "dynamics", "frame-pair", "two saved files endpoints playback frames"],
     ["Viewer", "End frame", "dynamics", "frame-end", "forward playback end structure range"],
-    ["Viewer", "HUMAN in Forward Simulation / iid / MP4", "dynamics", "dynamic-human", "H.U.M.A.N. protocol results dynamic viewer"],
-    ["Viewer", "RBase in Forward Simulation / iid / MP4", "dynamics", "dynamic-rbase", "ConfRover dynamics results dynamic viewer"],
+    ["Viewer", "H.U.M.A.N / Forward / iid / MP4", "dynamics", "dynamic-title", "ConfRover dynamics results dynamic viewer"],
+    ["Viewer", "MP4 file explorer", "dynamics", "movie-explorer", "add generation files search folder CIF PDB"],
     ["Viewer", "Frame number", "dynamics", "frame-index", "scrub coordinates"],
     ["Viewer", "Playback speed", "dynamics", "frame-rate", "fps frames"],
     ["Viewer", "MP4 motion", "dynamics", "movie-mode", "turn frame playback movie"],
@@ -960,6 +961,7 @@
   const saveKey = element("save-key");
   const removeKey = element("remove-key");
   let keys = null;
+  let customModels = [];
   let keyEdit = null;
   let savingKey = false;
 
@@ -998,6 +1000,7 @@
       const power = card.querySelector("select");
       power.id = "power-" + select.id;
       power.setAttribute("aria-label", provider.label + " default model");
+      if (["openai", "claude", "grok"].includes(id)) power.size = Math.min(6, choices.length);
       for (const control of [select, power]) {
         control.replaceChildren(...provider.choices.map(choice => option(choice.id, choice.label)));
         control.value = provider.selected;
@@ -1106,7 +1109,101 @@
   function setModelsBusy(busy) {
     for (const field of document.querySelectorAll("#model-fields select, .provider-model select")) field.disabled = busy;
     element("save-models").disabled = element("save-power-models").disabled = busy || !providers.length;
+    element("custom-fields").disabled = busy || !providers.length;
+    element("custom-saved").inert = busy;
   }
+
+  const customProvider = element("custom-provider");
+  const customID = element("custom-id");
+  const customKey = element("custom-secret");
+  const accountList = element("account-models");
+  function setupConnection() {
+    const external = customProvider.value === "custom";
+    element("custom-connection").hidden = !external;
+    element("custom-url").disabled = !external;
+    element("account-load").hidden = !["openai", "claude"].includes(customProvider.value);
+    element("account-choices").hidden = true;
+    accountList.replaceChildren();
+    customID.value = customKey.value = "";
+    feedback("custom-status", "");
+  }
+  customProvider.onchange = setupConnection;
+  element("custom-editor").ontoggle = event => { if (!event.target.open) customKey.value = ""; };
+  accountList.onchange = () => { customID.value = accountList.value; };
+  element("account-load").onclick = async () => {
+    const provider = customProvider.value;
+    const load = element("account-load");
+    load.disabled = true;
+    feedback("custom-status", "Loading account models…");
+    try {
+      const {models} = await request("/api/account-models", {body: {provider}});
+      if (provider !== customProvider.value) return;
+      accountList.replaceChildren(...models.map(id => option(id, id)));
+      accountList.selectedIndex = -1;
+      element("account-choices").hidden = !models.length;
+      feedback("custom-status", models.length ? "" : "No account models were returned.");
+    } catch (error) {
+      if (provider === customProvider.value) feedback("custom-status", error.message, true);
+    } finally { load.disabled = false; }
+  };
+
+  function renderCustomModels(items) {
+    customModels = items || [];
+    const list = element("custom-saved");
+    list.replaceChildren();
+    if (items === null) feedback("custom-status", "Custom model settings could not be read.", true);
+    for (const item of customModels) {
+      const row = node("div", "", "key-row");
+      const provider = providers.find(entry => entry.id === item.provider);
+      const name = node("strong", provider?.label || item.label);
+      const detail = node("span", item.url ? item.model + " · " + item.url : item.model);
+      name.translate = detail.translate = false;
+      const remove = button("Remove from list", () => changeCustomModels({remove: item.id}));
+      row.append(name, detail, remove);
+      list.append(row);
+    }
+    window.dispatchEvent(new Event("game-custom-models-changed"));
+  }
+
+  async function changeCustomModels(body) {
+    const draft = new FormData(modelForm);
+    setModelsBusy(true);
+    feedback("custom-status", "Saving…");
+    try {
+      const saved = await request("/api/custom-models", {body});
+      providers = saved.providers;
+      renderProviders();
+      // Adding a connection does not save or discard a pending default.
+      for (const {id, choices} of providers) {
+        const value = draft.get(id);
+        if (choices.some(choice => choice.id === value)) {
+          modelForm.elements[id].value = element("power-model-" + id).value = value;
+        }
+      }
+      renderCustomModels(saved.customModels);
+      if (!body.remove) {
+        customID.value = element("custom-name").value = "";
+        accountList.selectedIndex = -1;
+      }
+      feedback("custom-status", body.remove ? "Model removed." : body.provider === "custom" ?
+        "Model added to AI search." : "Model added. Choose it on the provider card to change your default.");
+      window.dispatchEvent(new Event("game-providers-changed"));
+    } catch (error) {
+      feedback("custom-status", error.message, true);
+    } finally { setModelsBusy(false); }
+  }
+
+  element("custom-form").onsubmit = event => {
+    event.preventDefault();
+    const body = {provider: customProvider.value, model: customID.value.trim()};
+    if (body.provider === "custom") {
+      body.label = element("custom-name").value.trim();
+      body.url = element("custom-url").value.trim();
+      body.secret = customKey.value;
+    }
+    customKey.value = "";
+    void changeCustomModels(body);
+  };
 
   modelForm.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1137,6 +1234,9 @@
       const settings = await request("/api/settings");
       providers = settings.providers;
       keys = settings.keys;
+      for (const provider of providers) customProvider.append(option(provider.id, provider.label));
+      setupConnection();
+      renderCustomModels(settings.customModels);
       element("checkpoint-name").translate = settings.checkpoint.checkpoint === "Native checkpoint";
       element("checkpoint-name").textContent = settings.checkpoint.checkpoint;
       element("checkpoint-revision").textContent = settings.checkpoint.revision ? `Revision ${settings.checkpoint.revision}` : "";
@@ -1205,9 +1305,11 @@
   if (!generationReport) {
     feedback("generation-report-status", "Restart the Game UI launcher to load generation report settings.", true);
   }
+  const aiSearch = setupAI(request, feedback);
   if (window.createGameWorkflow) {
     workflow = window.createGameWorkflow({
-      element, node, button, request, feedback, moveSection, connectWorkflowSettings,
+      element, node, button, request, feedback, moveSection, connectWorkflowSettings, aiSearch,
+      customModels: () => customModels,
       refreshOptions() {
         if (activeTab === tabs[0] && !inlineSection && (optionSearch.value || optionPage.value)) renderOptions();
       },
@@ -1621,6 +1723,40 @@
   const localFormat = file => /\.pdb$/i.test(file.name) ? "pdb" : "cif";
   const validStructureFile = file => /\.(?:mmcif|cif|pdb)$/i.test(file.name) &&
     file.size > 0 && file.size <= structureLimit;
+  const movieOrder = new Intl.Collator("en", { numeric: true });
+  const movieList = element("movie-sources");
+  let movieFiles = [];
+  function setMovieFiles(files, append = false) {
+    if (window.gameMovie.recording) return;
+    const invalid = !files.every(validStructureFile);
+    feedback("movie-source-status", append && invalid ? "Choose nonempty PDB or mmCIF files up to 12 MiB each." : "", invalid);
+    if (append && invalid) return;
+    // File identity avoids adding a checked row twice, while keeping identically
+    // named files from separate folders. Use the exact same order for encoding.
+    if (append) files = Array.from(new Set([...movieFiles, ...files]));
+    movieFiles = invalid ? [] : files.sort((a, b) => movieOrder.compare(a.name, b.name) ||
+      movieOrder.compare(a.webkitRelativePath, b.webkitRelativePath));
+    const choices = document.createDocumentFragment();
+    movieFiles.forEach((file, i) => choices.append(option(i, (i + 1) + " · " + (file.webkitRelativePath || file.name))));
+    movieList.replaceChildren(choices);
+    element("movie-source-order").hidden = !movieFiles.length;
+    window.gameMovie.setGenerations(movieFiles.map(file => ({ file, format: localFormat(file) })), invalid);
+    updateMovie();
+  }
+  for (const id of ["movie-files", "movie-add-files"]) {
+    element(id).onchange = event => {
+      const files = Array.from(event.target.files);
+      event.target.value = "";
+      if (files.length) setMovieFiles(files, id === "movie-add-files");
+    };
+  }
+  element("movie-remove-file").onclick = () => {
+    const index = movieList.selectedIndex;
+    setMovieFiles(movieFiles.filter((_, i) => i !== index));
+    movieList.selectedIndex = Math.min(index, movieFiles.length - 1);
+  };
+  element("movie-clear-files").onclick = () => setMovieFiles([]);
+  setupFolderExplorer("movie-source", validStructureFile, files => setMovieFiles(files, true));
   const pairInputs = [element("pair-start"), element("pair-end")];
   const pairShow = element("pair-show");
   const pairStatus = "pair-status";
@@ -2217,7 +2353,6 @@
   }
   renderOptions();
   restoreTab();
-  setupAI(request, feedback);
   void loadSettings();
   void loadLibrary();
   void loadStarts();
@@ -2474,18 +2609,41 @@ function setupAI(request, feedback) {
     }
   });
 
-  function setOpen(open) {
+  // The workflow question and the ordinary single-provider draft stay separate.
+  const views = ui("views"), longevity = ui("longevity");
+  function showLongevity(show) {
+    longevity.hidden = !show;
+    ui("composer").hidden = show;
+    ui("show-message").setAttribute("aria-pressed", String(!show));
+    ui("show-longevity").setAttribute("aria-pressed", String(show));
+    if (!panel.hidden) {
+      if (show) {
+        longevity.scrollTop = 0;
+        longevity.querySelector("input:enabled, textarea")?.focus({preventScroll: true});
+      } else {
+        message.focus({preventScroll: true});
+        void loadProviders();
+        void loadPresets();
+      }
+    }
+  }
+
+  function setOpen(open, workflow = false) {
     panel.hidden = !open;
     toggle.setAttribute("aria-expanded", String(open));
     if (open) {
-      message.focus({preventScroll: true});
-      void loadProviders();
-      void loadPresets();
+      showLongevity(!views.hidden && (workflow || !!document.querySelector(
+        "#workspace-panel :is(#longevity, #power):not([hidden])"
+      )));
     } else {
       toggle.focus({preventScroll: true});
     }
   }
 
+  ui("show-message").onclick = () => showLongevity(false);
+  ui("show-longevity").onclick = () => showLongevity(true);
+  ui("power").onclick = () => setOpen(false);
+  document.getElementById("power-ai-search").onclick = () => setOpen(true, true);
   toggle.onclick = () => setOpen(panel.hidden);
   ui("close").onclick = () => setOpen(false);
   ui("keys").onclick = () => setOpen(false);
@@ -2523,11 +2681,25 @@ function setupAI(request, feedback) {
     const full = root.classList.toggle("maximized");
     ui("fit").setAttribute("aria-label", full ? "Restore message panel" : "Maximize message panel");
   };
+  return {
+    openLongevity: () => setOpen(true, true),
+    enableLongevity(available) {
+      if (available === !views.hidden) return;
+      views.hidden = !available;
+      ui("heading").textContent = available ? "AI search" : "Send a message";
+      if (!available && !longevity.hidden) {
+        if (!panel.hidden) setOpen(false);
+        showLongevity(false);
+      }
+    },
+  };
 }
 
-// Keep only names and sizes from the directory picker. No file contents are read.
-(() => {
-  const el = id => document.getElementById("machine-" + id);
+// Machines keeps metadata only. The MP4 browser retains eligible files for
+// explicit selection, and the recorder reads them only when export starts.
+setupFolderExplorer("machine");
+function setupFolderExplorer(prefix, accept, addFiles) {
+  const el = id => document.getElementById(prefix + "-" + id);
   const fold = window.gameLocale?.fold ?? (text => text.toLowerCase());
   const picker = el("folder");
   const search = el("file-search");
@@ -2559,6 +2731,7 @@ function setupAI(request, feedback) {
 
   function showSelection() {
     el("clear-selection").disabled = !selected.size;
+    if (addFiles) el("add").disabled = !selected.size;
     el("select-matching").disabled = matches.every(file => selected.has(file));
     el("selected").querySelector("summary").textContent = selected.size + (selected.size === 1 ? " file selected" : " files selected");
     el("selection").toggleAttribute("data-ui-notice", !selected.size);
@@ -2574,6 +2747,7 @@ function setupAI(request, feedback) {
       const name = file ? file.path.slice(folder.length) : entry;
       const row = document.createElement(file ? "label" : "button");
       const text = document.createElement("bdi");
+      text.translate = false;
       text.textContent = name;
       if (file) {
         row.className = "check-line";
@@ -2636,12 +2810,15 @@ function setupAI(request, feedback) {
 
   picker.onchange = () => {
     if (!picker.files.length) return;
-    files = Array.from(picker.files, file => ({
-      name: file.name, path: file.webkitRelativePath || file.name, size: file.size, key: undefined,
+    const chosen = Array.from(picker.files);
+    files = (accept ? chosen.filter(accept) : chosen).map(file => ({
+      name: file.name, path: file.webkitRelativePath || file.name, size: file.size,
+      source: addFiles ? file : undefined,
     }));
+    const path = chosen[0].webkitRelativePath || chosen[0].name;
     picker.value = "";
     files.sort((a, b) => comparePaths(a.path, b.path));
-    root = files[0].path.slice(0, files[0].path.indexOf("/") + 1);
+    root = path.slice(0, path.indexOf("/") + 1);
     selected.clear();
     el("browser").hidden = el("close-folder").hidden = false;
     navigate(root);
@@ -2661,6 +2838,10 @@ function setupAI(request, feedback) {
     for (const box of list.querySelectorAll("input")) box.checked = false;
     showSelection();
   };
+  if (addFiles) el("add").onclick = () => {
+    addFiles(Array.from(selected, entry => entry.source));
+    el("clear-selection").click();
+  };
   el("close-folder").onclick = () => {
     files = rows = matches = [];
     folder = root = search.value = el("path").textContent = "";
@@ -2671,4 +2852,4 @@ function setupAI(request, feedback) {
     el("browser").hidden = el("close-folder").hidden = true;
     picker.focus();
   };
-})();
+}

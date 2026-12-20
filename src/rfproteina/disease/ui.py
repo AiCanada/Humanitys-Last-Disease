@@ -4660,6 +4660,14 @@ def research_from_fields(
         names.append(GROK_BOT)
     if plan is not None:
         plan = {name: models for name, models in plan.items() if name in allowed}
+    # Server connections are separate from the provider-wide key list. Only
+    # explicitly selected, still registered IDs can receive a request.
+    selected = set(fields.get("custom_model", []))
+    if selected:
+        custom = tuple(identifier for identifier, _ in model_choices("custom") if identifier in selected)
+        if custom:
+            names.append("custom")
+            plan = {**(plan or {}), "custom": custom}
     return names, plan or None
 
 

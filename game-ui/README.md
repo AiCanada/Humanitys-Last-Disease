@@ -29,23 +29,23 @@ A separate desktop icon does the same launch. From the repository root:
 powershell -ExecutionPolicy Bypass -File scripts\Install-GameUIShortcut.ps1
 ```
 
-**Game UI** reuses a compatible busy server on port 4174. If an older version
+**Humanity's Last Disease** reuses a compatible busy server on port 4174. If an older version
 is busy there, leave its tab open. The default Windows launcher checks 4175
 for a separate compatible window. The existing workflow stays on its original
 port. An explicit `-Port` always selects that port. The launcher verifies the
 running server and page before opening the browser. It leaves busy instances,
 other programs and unrelated checkouts alone. Closing the shortcut window
-leaves the server running. `-Remove` deletes the Game UI icon.
+leaves the server running. `-Remove` deletes the Humanity's Last Disease icon.
 
 ## Language / Langue
 
-Choose **English** or **Français (Québec)** in the top bar. On small screens
+Choose **English** or **Français** in the top bar. On small screens
 and inside the key editor and report preview, use **EN** or **FR**. You can
 switch with a form open. Your browser keeps your draft, files and selections
 and remembers the language for this local address. You can search for controls,
 local files and reports with or without accents.
 
-Dans la barre du haut, choisissez **Français (Québec)** ou **English**.
+Dans la barre du haut, choisissez **Français** ou **English**.
 Sur un petit écran, dans l’éditeur de clés ou dans l’aperçu d’un rapport,
 utilisez **FR** ou **EN**. Vous conservez vos saisies, vos fichiers et vos
 sélections. Le navigateur mémorise votre choix pour cette adresse locale.
@@ -115,7 +115,7 @@ Use the Workspace tabs on the left to open multiple windows. A yellow mark on th
 | [Disease](http://127.0.0.1:4174/#disease) | Open the disease workflow for a disease or biological condition, local catalog, PDB or CIF upload or structure-ID CSV. The saved-disease list remains below it. **Open in Longevity** moves the current setup to tab 03. |
 | [Longevity / Anti-aging](http://127.0.0.1:4174/#longevity) | Open Life Extensions/Longevity Search and review matched studies. Search saved and local files, preview structures and keep a viewing shortlist. Collapse **Structures** to browse the 100 references and export selected citations. |
 | [Atomic Viewer](http://127.0.0.1:4174/#viewer) | Choose a representation or coordinate model. For annotated structures, show atoms, ribbons or both and switch ribbon colors. Adjust rotation, overlays and framing. |
-| [Forward Simulation / iid / MP4](http://127.0.0.1:4174/#dynamics) | Play a saved frame range, view a pair of structures, export an MP4 or open the HUMAN and RBase results panels. |
+| [Forward Simulation / iid / MP4](http://127.0.0.1:4174/#dynamics) | Work with the simulation controls, play a saved frame range or a pair of structures, and export one MP4 from many files. |
 | [Manual Edits / Hotspots](http://127.0.0.1:4174/#edits) | Manage workflow hotspots or switch to visual highlights for the current viewer. |
 | [Structures](http://127.0.0.1:4174/#structures) | Set workflow directories and search output files. Under **View structures**, filter by source, open files or folders, or drop PDB and mmCIF files on the viewer. Use the arrows to step through local files. Clearing the browser list leaves the files on disk. |
 | [Generation Results](http://127.0.0.1:4174/#results) | Browse saved reports by type or filename. Print screening and refolding previews together. Find runs by name, disease or target. Filter by binder kind, sort by date, name or disease, and use the filtered list for a PDF. |
@@ -168,13 +168,17 @@ Open **Structures** (tab 07) before starting the Disease workflow, or choose **E
 
 ### Forward Simulation / iid / MP4 in tab 05
 
-**Playback** shows existing coordinates. Set **Start frame** and **End frame** using positions in file order, starting at 1. Playback, stepping and frame-based MP4 capture include both endpoints. **All frames** resets the range. You can still inspect any frame with the slider or the Atomic Viewer model list.
+**H.U.M.A.N / Forward / iid / MP4** combines simulation controls, the camera, forward playback and the MP4 maker in one view. Set **Start frame** and **End frame** using positions in file order, starting at 1. Playback, stepping and frame-based MP4 capture include both endpoints. **All frames** resets the range. You can still inspect any frame with the slider or the Atomic Viewer model list.
 
 For separate files, expand **Open start and end structures**. Choose a single-model PDB or mmCIF for each, then select **View two frames**. The files stay in the browser. The viewer keeps the supplied coordinates and adds no alignment or intermediate poses. Turn off **Repeat playback continuously** to stop at the end.
 
-**HUMAN** and **RBase** share the current Disease or Longevity results form. Their original controls appear when the open workflow provides them. Use the workflow link to return. Under **HUMAN**, expand **Saved HUMAN records** to browse a saved run or open local reports. Older browsers that cannot move a live frame keep the controls on the original results page.
+To start a new video, use **MP4 maker → Choose generation files**. Select two or more single-model `.cif`, `.mmcif` or `.pdb` files up to 12 MiB each. **MP4 file explorer → Add files** appends files to the current selection. To browse subfolders, use **Choose local folder**, tick the files you want and choose **Add selected files to MP4**. Searching a folder includes its subfolders. Review **MP4 frame order** and remove unwanted files.
 
-RBase offers distinct modes. `iid` describes independent snapshots, `forward` describes a trajectory and `interp` describes a path between two supplied states. Choosing two playback frames changes only what the viewer displays. It neither runs a simulation nor changes the RBase mode.
+Check the frame count, select **Record MP4**, keep the tab visible, then select **Download MP4**. The browser reads one file at a time in numeric filename order (1, 2, 10). Each structure is fitted to the frame with the same camera orientation. Every file contributes one frame at 24 fps. A 50-file clip lasts 2.08 seconds and a 1,000-file clip lasts 41.67 seconds. An unreadable file stops the export.
+
+The current Disease or Longevity simulation controls appear above the camera when available. Use the workflow link to return. Older browsers that cannot move a live frame keep the controls on the original results page. **HUMAN Protocol** remains in **Generation Results**.
+
+The `iid` mode describes independent snapshots, `forward` describes a trajectory and `interp` describes a path between two supplied states. Choosing playback files changes only what the viewer displays.
 
 ### Manual Edits / Hotspots in tab 06
 
@@ -210,6 +214,14 @@ Choose **Edit / remove** beside a saved key to change its assignment, replace it
 
 **Save model defaults** updates both Power-Ups and Model. Key assignments are saved separately. Use **Disease workflow** to return to the open form. It reads saved changes when you continue.
 
+### Custom models in Power-Ups
+
+Use **Add custom LLM** as often as needed. For an existing provider, select its name and enter the exact model ID. **List account models** requests the OpenAI or Claude catalog using your configured key. Choose a chat model, then select **Add model**. Set the provider default separately to use it in the AI message composer.
+
+For a local or hosted server, select **Custom API server**. Enter its API base URL (for example, `http://localhost:1234/v1`), model ID, and any key required by that server. The launcher must be able to reach the server from its own environment, including WSL for the Windows launcher. Hosted servers use HTTPS. HTTP is available for localhost and private IP addresses. The server must support OpenAI-compatible chat completions and return a text response.
+
+The launcher stores these connections in a separate encrypted file. A custom server receives only the key assigned to its own entry. Select the server in **AI search** to send a message. In an open Longevity search, tick each custom server individually in **AI search** or **Power-Ups**. Selecting all keyed models leaves custom servers unchecked. To change a server address or its key, remove that entry and add it again.
+
 ### Machines for the Disease workflow
 
 Open **Machines** (tab 12) before starting the workflow, or choose **Edit in Machines** on the first Disease page. The tab keeps your edits as you switch pages. Choose **Disease workflow** to return. Check the summary and select **Continue** to apply the settings.
@@ -234,7 +246,7 @@ On desktop, you can also select **Expand across page** (diagonal arrows beside *
 
 The local file list lasts until you clear it or reload the page. You can add more files without replacing the list. The interface imposes no file count limit. Browser memory and the per-file size limit still apply.
 
-To make a video, choose a complete turn or frame playback in **Forward Simulation / iid / MP4**. Frame playback uses a multi-model file or a pair of saved structures. The selected model stays in sync with Atomic Viewer. Choose 1–4 cycles within a clip of 1–30 seconds. The preview can repeat indefinitely. Keep the tab visible during export. The browser encodes the MP4 locally at 720 × 720 and 24 frames per second. A browser with WebCodecs H.264 encoding support is required. Rendering can take longer than the finished clip.
+For a timed video, choose a complete turn or frame playback in **Forward Simulation / iid / MP4**. Frame playback uses a multi-model file or a pair of saved structures. The selected model stays in sync with Atomic Viewer. Choose 1–4 cycles within a clip of 1–30 seconds. **Generation files** sets the duration automatically from the file count. The preview can repeat indefinitely. Keep the tab visible during export. The browser encodes the MP4 locally at 720 × 720 and 24 frames per second. A browser with WebCodecs H.264 encoding support is required. Rendering can take longer than the finished clip.
 
 Manual highlights are temporary. They clear when changing models or frames and leave coordinates and model inputs unchanged. The report browser in **Generation Results** reads saved outputs. **Run from any page** is where a run starts, on every page. **Generation checkpoint** chooses Original RFD4 or, when a checkpoint file was given to the launcher, Modified Low Toxic. Select Proteina, refinement, diversification, sequence redesign, any screens, any refolds, any results action, and any validation check, then **Run selected**. **Generations per structure** is a positive whole number, default 1. Each selected structure is generated that many times. Proteina writes that many designs into `home-proteina` inside the selected saved run. Refinement and sequence redesign start from the one generated structure in that run. Each selected screen, refold, results action, or validation check runs that one method. The status stays on Running until each execution reports back. Saved text previews are limited to 96 KiB and CSV previews to 50 rows. Local text reports of up to 2 MiB can be opened in the browser.
 
@@ -355,3 +367,5 @@ node game-ui/smoke.mjs "$CHROME_BINARY" 4174
 ```
 
 Append `--models` to test the running launcher's model choices in Model, Power-Ups and Home search with simulated keys. Append `--movie` to check automatic zoom expansion and restore from Machines, Alternate Display, PNG capture, multi-file navigation, paired files, forward playback ranges and MP4 frame order across cycles. The movie check requires WebGL and H.264 encoding support. The browser test blocks file downloads.
+
+Run the smoke command separately with `--generations` to verify the MP4 sample count, duration and decoded endpoints for 50 synthetic PDB files and 1,000 synthetic CIF files.

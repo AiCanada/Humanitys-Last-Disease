@@ -1,6 +1,9 @@
-// Record the displayed model only. No screen, microphone or server access.
+// Render the current view or a sequence of local files without screen or microphone access.
 (() => {
   const control = (name) => document.getElementById("movie-" + name);
+  const mode = control("mode");
+  const picker = control("files");
+  const fileCount = control("file-count");
   const duration = control("duration");
   const custom = control("custom");
   const customSeconds = control("seconds");
@@ -23,6 +26,8 @@
   let viewer;
   let active = null;
   let clipURL = "";
+  let generations = [];
+  let invalidFiles = false;
 
   function message(text, error = false) {
     status.textContent = text;
@@ -30,6 +35,7 @@
   }
 
   function clipSeconds() {
+    if (mode.value === "generations") return generations.length >= 2 ? Number((generations.length / fps).toFixed(2)) : null;
     const value = Number(duration.value === "custom" ? customSeconds.value : duration.value);
     return Number.isInteger(value) && value >= 1 && value <= 30 ? value : null;
   }
@@ -47,10 +53,19 @@
     start.hidden = Boolean(active);
     cancel.hidden = !active;
     const locked = loading || !available || !viewer || Boolean(active);
-    start.disabled = locked || !viewer.canRecord;
-    duration.disabled = cycles.disabled = locked;
+    const sequence = mode.value === "generations";
+    picker.disabled = locked;
+    control("explorer").inert = locked;
+    fileCount.hidden = !sequence;
+    fileCount.dataset.error = String(invalidFiles);
+    fileCount.textContent = !sequence ? "" : invalidFiles ? "Choose nonempty PDB or mmCIF files up to 12 MiB each." :
+      generations.length < 2 ? "Choose at least two generation files." :
+      `${generations.length} files · ${generations.length} frames · ${clipSeconds()}s`;
+    start.disabled = locked || !viewer.canRecord || (sequence && generations.length < 2);
+    control("timing").hidden = sequence;
+    duration.disabled = cycles.disabled = locked || sequence;
     custom.hidden = duration.value !== "custom";
-    customSeconds.disabled = locked || custom.hidden;
+    customSeconds.disabled = locked || sequence || custom.hidden;
     loop.disabled = locked && !clipURL;
     download.hidden = !clipURL || Boolean(active);
     preview.hidden = download.hidden;
@@ -73,13 +88,15 @@
 
   async function record() {
     if (loading || !available || !viewer?.canRecord || active) return;
+    const files = mode.value === "generations" ? generations : null;
+    if (files && files.length < 2) return;
     const seconds = clipSeconds();
     if (seconds === null) {
       message("Enter a whole number of seconds from 1 to 30.", true);
       customSeconds.focus();
       return;
     }
-    const repeats = Number(cycles.value);
+    const repeats = files ? 1 : Number(cycles.value);
     if (!Number.isInteger(repeats) || repeats < 1 || repeats > 4) {
       message("Choose 1 to 4 cycles.", true);
       return;
@@ -118,7 +135,7 @@
         error: fail,
       });
       encoder.configure(config);
-      const count = Math.round(seconds * fps);
+      const count = files ? files.length : Math.round(seconds * fps);
       // At 24 fps every allowed cycle count divides a whole second evenly.
       const perCycle = count / repeats;
       const frames = viewer.frameCount;
@@ -133,14 +150,28 @@
           } while (encoder.encodeQueueSize > 5);
           yieldAt = performance.now() + 8;
         }
-        // Downsampling still shows both selected endpoints. Longer clips hold
-        // saved frames for equal intervals without inventing intermediate poses.
-        const sample = i % perCycle;
-        const offset = frames > perCycle
-          ? Math.round(sample * (frames - 1) / (perCycle - 1))
-          : Math.floor(sample * frames / perCycle);
-        viewer.turn(i ? 360 * repeats / count : 0, offset);
-        const source = viewer.canvas;
+        let source;
+        if (files) {
+          // Read only the next generation. Never sample, skip or repeat files.
+          const {file, format} = files[i];
+          try {
+            const text = await file.text();
+            if (active !== job) return;
+            source = viewer.generation(text, format, size);
+          } catch {
+            finish(job, `Cannot read ${file.name}. Choose one model with valid coordinates per file.`, true);
+            return;
+          }
+        } else {
+          // Downsampling still shows both selected endpoints. Longer clips hold
+          // saved frames for equal intervals without inventing intermediate poses.
+          const sample = i % perCycle;
+          const offset = frames > perCycle
+            ? Math.round(sample * (frames - 1) / (perCycle - 1))
+            : Math.floor(sample * frames / perCycle);
+          viewer.turn(i ? 360 * repeats / count : 0, offset);
+          source = viewer.canvas;
+        }
         if (!source.width || !source.height) throw new Error("Viewer canvas unavailable");
         const scale = size / Math.max(source.width, source.height);
         const width = source.width * scale;
@@ -174,7 +205,7 @@
   cancel.addEventListener("click", stop);
   duration.addEventListener("change", controls);
   cycles.addEventListener("change", showSampling);
-  control("mode").addEventListener("change", controls);
+  mode.addEventListener("change", controls);
   customSeconds.addEventListener("input", showSampling);
   loop.addEventListener("change", () => { preview.loop = loop.checked; });
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
@@ -193,6 +224,14 @@
   void checkSupport();
   window.gameMovie = {
     refresh: controls,
+    setGenerations(files, invalid) {
+      if (active) return;
+      generations = files;
+      invalidFiles = invalid;
+      mode.value = "generations";
+      controls();
+      if (available && viewer) message("Keep this tab visible while recording.");
+    },
     setLoading(value) {
       loading = value;
       controls();

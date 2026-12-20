@@ -29,7 +29,7 @@ _UNWRITABLE = "Saved API keys could not be written."
 #: Closed for the same reason :data:`_PROVIDERS` is: a misspelled name would
 #: write a second file that nothing ever reads, and the caller would be told the
 #: secret was saved.
-_SECRET_FILES = ("af3_session",)
+_SECRET_FILES = ("af3_session", "custom_llms")
 _SECRET_UNREADABLE = "A saved credential could not be read. Sign in again."
 _SECRET_UNWRITABLE = "A credential could not be written."
 

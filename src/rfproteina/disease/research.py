@@ -31,6 +31,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from rfproteina.disease import custom_llms
 from rfproteina.disease.grok_bot import GROK_BOT, GROK_BOT_LABEL, AskDesktop, ask_grok_bot
 from rfproteina.disease.key_store import KeySlot, load_model_choices
 from rfproteina.disease.limits import slot
@@ -1124,6 +1125,8 @@ def model_display(key: str) -> str:
     """
     text = str(key).strip()
     provider, _space, model_id = text.partition(" ")
+    if provider == "custom":
+        return dict(custom_llms.choices(provider)).get(model_id, "Custom LLM")
     shown = dict(PROVIDER_LABELS).get(provider, provider)
     if not model_id:
         return shown
@@ -1950,11 +1953,12 @@ def chosen_providers(
         if name in {"all", "every"}:
             chosen.extend(PROVIDERS)
             continue
-        if name not in PROVIDERS:
+        if name not in PROVIDERS and not (name == "custom" and custom_llms.choices(name)):
             known = ", ".join(("all", *PROVIDERS))
             raise ValueError(f"Unknown research provider {name!r}. Expected one of {known}.")
         chosen.append(name)
-    return tuple(name for name in PROVIDERS if name in chosen)
+    # A custom server is always an explicit selection, never part of "all".
+    return tuple(name for name in (*PROVIDERS, "custom") if name in chosen)
 
 
 def providers_with_keys(api_keys: dict[str, str] | None = None) -> tuple[str, ...]:
@@ -1981,6 +1985,9 @@ def usable_providers(
     usable: list[str] = []
     unavailable: dict[str, str] = {}
     for name in chosen:
+        if name == "custom" and custom_llms.choices(name):
+            usable.append(name)
+            continue
         try:
             api_key(name, api_keys)
         except ValueError as exc:
@@ -2340,6 +2347,8 @@ def complete_chat(
 
     When several keys are saved, the one tied to the model being sent is used.
     """
+    if provider == "custom":
+        return custom_llms.complete((chat_models or {}).get(provider, ""), system, user, timeout=chat_timeout())
     model = resolve_chat_model(provider, chat_models)
     key = checked_key(provider, key_for_model(provider, model, api_keys, key_slots))
     try:
@@ -3190,11 +3199,14 @@ def _usable_identifier(text: str) -> str:
 
 def model_choices(provider: str) -> tuple[tuple[str, str], ...]:
     """The landing-page model list for one provider. Each item is an id and a label."""
+    if provider == "custom":
+        return custom_llms.choices(provider)
     choices = MODEL_CHOICES.get(provider)
     if choices is None:
         known = ", ".join(PROVIDERS)
         raise ValueError(f"Unknown research provider {provider!r}. Expected one of {known}.")
-    return choices
+    builtins = {model_id for model_id, _ in choices}
+    return choices + tuple(item for item in custom_llms.choices(provider) if item[0] not in builtins)
 
 
 def panel_model(provider: str, stored: dict[str, str] | None = None) -> str:

@@ -1,7 +1,8 @@
 // The launcher owns one session. Both tabs use the same form, files, progress
 // stream and history. Only an explicit Search submits the Longevity action.
 window.createGameWorkflow = ({
-  element, node, button, request, feedback, moveSection, navigate, connectWorkflowSettings, switchView, refreshOptions,
+  element, node, button, request, feedback, moveSection, navigate, connectWorkflowSettings, switchView, refreshOptions, aiSearch,
+  customModels = () => [],
 }) => {
   const ui = name => element("workflow-" + name);
   const frame = ui("frame"), recover = ui("recover"), steps = ui("steps"), close = ui("close");
@@ -9,11 +10,12 @@ window.createGameWorkflow = ({
   const switchBack = element("longevity-switch-disease"), start = element("longevity-start");
   const evidence = element("longevity-evidence"), attachments = element("longevity-attachments");
   const returns = ["directory", "machine", "power", "report", "model", "edits", "dynamic"].map(id => element(id + "-return"));
-  const pages = window.createWorkflowPages?.({ element, button, navigate, refreshOptions });
+  const search = createLongevitySearch({ element, button, request, aiSearch, customModels });
+  const pages = window.createWorkflowPages?.({ element, button, navigate, refreshOptions, search });
   const binderSettings = window.createBinderSettings?.({ element, feedback });
   if (!binderSettings) feedback("binder-status", "Restart the Game UI launcher to load Model settings.", true);
   const edits = window.createManualEdits?.({ element, feedback, switchEditView: jump => switchView("edits", jump) });
-  const dynamics = window.createDynamicViewer?.({ element, navigate, switchView });
+  const dynamics = window.createDynamicViewer?.({ element, navigate });
   if (!edits) {
     element("hotspot-mode").disabled = true;
     feedback("workflow-status", "Restart the Game UI launcher to load Manual Edits.", true);
@@ -51,7 +53,10 @@ window.createGameWorkflow = ({
   function mount(id) {
     if (owner === id) return;
     owner = id;
-    if (frame.hidden || !pages) moveSection(element(id + "-workflow"), ui("session"));
+    if (frame.hidden || !pages) {
+      ui("session").toggleAttribute("data-longevity", id === "longevity");
+      moveSection(element(id + "-workflow"), ui("session"));
+    }
     frame.title = id === "longevity" ? "Longevity workflow" : "Disease workflow";
   }
 
@@ -94,7 +99,7 @@ window.createGameWorkflow = ({
     const canSwitch = Boolean(shortcut) && !submitting;
     const open = !frame.hidden;
     const state = { open, owner, submitting };
-    for (const panel of [binderSettings, edits, dynamics]) panel?.connect(form, state);
+    for (const panel of [binderSettings, edits, dynamics, search]) panel?.connect(form, state);
     fitSettings.disconnect();
     if (setup) fitSettings.observe(form.ownerDocument.body);
     else frame.style.removeProperty("height");
@@ -402,9 +407,207 @@ window.createGameWorkflow = ({
     options: () => pages?.options() || [],
     activate(id, jump) {
       const hotspots = edits?.activate(id, jump);
-      dynamics?.activate(id, jump);
+      dynamics?.activate(id);
       pages?.activate(id, jump);
       return hotspots;
     },
   };
 };
+
+// Keep the original checkboxes in the multipart form. Both external pickers
+// use the workflow's keyed list and its separate, question-only Grok Bot.
+function createLongevitySearch({ element, button, request, aiSearch, customModels }) {
+  const power = element("power-llm");
+  const lists = [element("ai-llm-models"), element("power-llm-models")];
+  const question = element("ai-question"), ask = element("ai-ask");
+  const modelNotice = element("ai-model-notice");
+  let current = null, busy = false, refresh = 0;
+  let sync, place, updateProviders, updateCustom;
+  window.addEventListener("game-custom-models-changed", () => updateCustom?.());
+
+  // A key can be removed in Power-Ups while this step is open. The server
+  // only accepts providers that were listed when it issued the form.
+  window.addEventListener("game-providers-changed", async () => {
+    const update = updateProviders;
+    if (!update) return;
+    const revision = ++refresh;
+    try {
+      const { providers } = await request("/api/ai/providers");
+      if (revision === refresh && update === updateProviders) update(new Set(providers.map(provider => provider.id)));
+    } catch { /* The workflow rechecks keys on submit. Keep its original list. */ }
+  });
+
+  function bind(form) {
+    const checkedModels = '[name="model"]:checked, [name="custom_model"]:checked';
+    const selected = new Set(Array.from(current?.querySelectorAll(checkedModels) || [], box => box.value));
+    current = form;
+    sync = place = updateProviders = updateCustom = null;
+    modelNotice.hidden = true;
+    for (const list of lists) list.replaceChildren();
+    power.hidden = !form;
+    aiSearch.enableLongevity(Boolean(form));
+    question.value = "";
+    question.oninput = ask.onclick = null;
+    if (!form) return;
+
+    const keyed = form.querySelector(".llm-search");
+    const grok = form.querySelector(".llm-grok-bot");
+    const original = form.querySelector(".llm-question");
+    const submit = form.querySelector('button[name="next"][value="ask"]');
+    const rank = form.querySelector('.llm-searches [value="rank"]');
+    const rankLabel = rank?.textContent;
+    const all = keyed.querySelector('[name="all_models"]');
+    const custom = form.ownerDocument.createElement("div");
+    custom.className = "llm-custom";
+    keyed.after(custom);
+    let models = [...keyed.querySelectorAll('[name="model"]')];
+    const listedProviders = new Set(models.map(box => box.value.split("|")[0]));
+    const groups = [keyed, custom, grok].filter(Boolean);
+    const copies = [];
+    let registered = new Set();
+    updateCustom = () => {
+      const items = customModels();
+      const next = new Set(items.map(item => item.provider + "|" + item.model));
+      for (const box of models) {
+        if (registered.has(box.value) && !next.has(box.value)) box.closest("label").remove();
+      }
+      registered = next;
+      const kept = new Set(Array.from(custom.querySelectorAll(":checked"), box => box.value));
+      custom.replaceChildren();
+      const existing = new Set(models.map(box => box.value));
+      for (const item of items) {
+        const server = item.provider === "custom";
+        const value = server ? item.id : item.provider + "|" + item.model;
+        if (!server && (!listedProviders.has(item.provider) || existing.has(value))) continue;
+        const label = form.ownerDocument.createElement("label");
+        const box = form.ownerDocument.createElement("input");
+        box.type = "checkbox";
+        box.name = server ? "custom_model" : "model";
+        box.value = value;
+        box.checked = kept.has(value);
+        if (!server) box.dataset.saved = "yes";
+        label.translate = false;
+        const name = item.label === item.model ? item.model : item.label + " (" + item.model + ")";
+        label.append(box, " " + (server ? name + " · " + new URL(item.url).host : item.provider + " " + item.model));
+        (server ? custom : keyed).append(label);
+      }
+      models = [...keyed.querySelectorAll('[name="model"]')];
+      copies.length = 0;
+      for (const list of lists) list.replaceChildren();
+      for (const group of groups) {
+        const sources = group.querySelectorAll('input[type="checkbox"]');
+        for (const source of sources) if (selected.has(source.value)) source.checked = true;
+        for (const list of lists) {
+          const copy = document.importNode(group, true);
+          copy.hidden = false;
+          for (const label of copy.querySelectorAll("label")) label.classList.add("check-line");
+          copy.querySelector(".hint")?.classList.add("input-help");
+          copy.querySelectorAll('input[type="checkbox"]').forEach((box, index) => {
+            const source = sources[index];
+            box.onchange = () => { if (source.checked !== box.checked) source.click(); };
+            copies.push({ source, box });
+          });
+          list.append(copy);
+        }
+      }
+      selected.clear();
+      sync?.();
+    };
+    updateCustom();
+    const heading = keyed.previousElementSibling;
+    const open = button("AI search", aiSearch.openLongevity, "nav");
+    const count = document.createElement("span");
+    open.append(" · ", count);
+    const actions = form.querySelector(".llm-ask-actions");
+    if (actions) actions.append(open);
+    else keyed.before(open);
+    place = destination => {
+      const compact = destination === "longevity";
+      for (const group of groups) group.hidden = compact;
+      if (heading?.matches("h2")) heading.hidden = compact;
+      // With no matched studies the shared page uses the generic rank label.
+      if (rank && !rank.hasAttribute("aria-busy")) rank.textContent = compact
+        ? "Ask selected models to rank structures separately from the longevity studies" : rankLabel;
+      open.hidden = !compact;
+    };
+    place("longevity");
+
+    const readQuestion = () => { question.value = original.value; };
+    readQuestion();
+    original.addEventListener("input", readQuestion);
+    form.querySelector(".llm-add-structures")?.addEventListener("click", readQuestion);
+    question.oninput = () => { original.value = question.value; };
+    ask.onclick = () => submit.click();
+
+    // Custom servers require an individual tick, outside the keyed select-all.
+    const hasSearchModel = () => models.some(box => box.checked && !box.disabled) || custom.querySelector(":checked");
+    function promptForModel() {
+      modelNotice.hidden = false;
+      aiSearch.openLongevity();
+      if (!models.some(box => !box.disabled)) element("ai-power").focus({ preventScroll: true });
+    }
+    form.addEventListener("submit", event => {
+      if (open.hidden || hasSearchModel() ||
+          !event.submitter?.matches('.llm-searches [name="next"]:is([value="missing"], [value="rank"])')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      promptForModel();
+    }, true);
+
+    // The server can also report a key that disappeared after selection.
+    const notice = form.querySelector(".llm-searches + .notice");
+    if (notice?.textContent.trim() === (window.gameLocale?.original(modelNotice) ?? modelNotice.textContent)) {
+      notice.remove();
+      if (!hasSearchModel()) promptForModel();
+    }
+
+    sync = () => {
+      for (const model of models) if (model.disabled) model.checked = false;
+      const available = models.filter(box => !box.disabled);
+      const checked = available.filter(box => box.checked).length;
+      if (hasSearchModel()) modelNotice.hidden = true;
+      if (all) all.checked = checked > 0 && checked === available.length;
+      for (const { source, box } of copies) {
+        box.checked = source.checked;
+        box.indeterminate = source === all && checked > 0 && !all.checked;
+        box.disabled = busy || source.disabled || (source === all && !available.length);
+        box.closest("label").hidden = source.disabled;
+      }
+      count.textContent = form.querySelectorAll(checkedModels).length + " selected";
+      open.disabled = question.readOnly = busy;
+      ask.disabled = busy || submit.disabled;
+      ask.textContent = submit.hasAttribute("aria-busy") ? "Processing" : "Submit question";
+    };
+    for (const group of groups) group.addEventListener("change", sync);
+    updateProviders = providers => {
+      const listed = new Set();
+      for (const model of models) {
+        const provider = model.value.split("|")[0];
+        listed.add(provider);
+        model.disabled = !providers.has(provider);
+        model.closest("label").hidden = model.disabled;
+      }
+      const added = [...providers].some(provider => !provider.startsWith("custom-") && !listed.has(provider));
+      for (const list of lists) {
+        list.querySelector(".provider-update")?.remove();
+        if (!added) continue;
+        const note = document.createElement("p");
+        note.className = "provider-update input-help";
+        note.textContent = "New providers appear the next time you open Choose structures.";
+        list.prepend(note);
+      }
+      sync();
+    };
+  }
+
+  return {
+    place: destination => place?.(destination),
+    connect(form, { owner, submitting }) {
+      const next = owner === "longevity" && form?.querySelector(".llm-search") &&
+        form.querySelector(".llm-question") && form.querySelector('button[name="next"][value="ask"]') ? form : null;
+      busy = submitting;
+      if (current !== next) bind(next);
+      sync?.();
+    },
+  };
+}
