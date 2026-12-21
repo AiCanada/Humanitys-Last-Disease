@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -28,6 +28,8 @@ _AA = dict(
 )
 _NA = {**{base: base for base in "ACGTU"}, **{f"D{base}": base for base in "ACGT"}}
 _UNKNOWN = {"UNK", "UNL", "UNX", "XAA", "N", "DN", "?", ".", ""}
+DisulfideEndpoint = tuple[str, int]
+DisulfidePair = tuple[DisulfideEndpoint, DisulfideEndpoint]
 
 
 def _value(value: object) -> str:
@@ -59,6 +61,8 @@ class Component:
     chemistry_source: str = ""
     mol: str = field(default="", repr=False)
     nominations: list[tuple[Path, str]] = field(default_factory=list, repr=False)
+    disulfide_pairs: tuple[DisulfidePair, ...] = ()
+    disulfide_basis: str = ""
 
 
 @dataclass
@@ -194,6 +198,106 @@ def _component(block: gemmi.cif.Block, chain: str, atoms: list[dict], text: str)
     else:
         result.monomers = tuple(sorted(names))
     return result
+
+
+def _disulfide_annotation(row: dict[str, str]) -> bool:
+    kind = row.get("conn_type_id", "").casefold()
+    return kind in {"disulf", "disulfide"} or (
+        kind == "covale"
+        and all(
+            (row.get(f"{side}_label_comp_id") or row.get(f"{side}_auth_comp_id", "")).upper() == "CYS"
+            and (row.get(f"{side}_label_atom_id") or row.get(f"{side}_auth_atom_id", "")).upper() == "SG"
+            for side in ("ptnr1", "ptnr2")
+        )
+    )
+
+
+def _disulfide_partner(
+    row: dict[str, str], side: str, proteins: dict[str, Component], by_chain: dict[str, list[dict]]
+) -> tuple[DisulfideEndpoint | None, set[str]]:
+    """Resolve a named endpoint to the model's native label sequence numbering."""
+    label_chain = row.get(f"{side}_label_asym_id", "")
+    auth_chain = row.get(f"{side}_auth_asym_id", "")
+    if label_chain:
+        chains = {label_chain} & proteins.keys()
+    elif auth_chain:
+        chains = {
+            chain for chain in proteins if any(atom.get("auth_asym_id") == auth_chain for atom in by_chain[chain])
+        }
+    else:
+        chains = set()
+    label_seq = row.get(f"{side}_label_seq_id", "")
+    if label_seq:
+        try:
+            positions = {(chain, int(label_seq)) for chain in chains}
+        except ValueError:
+            return None, chains
+    else:
+        auth_seq = row.get(f"{side}_auth_seq_id", "")
+        ins_code = row.get(f"pdbx_{side}_PDB_ins_code", "")
+        positions = {
+            (chain, int(atom["label_seq_id"]))
+            for chain in chains
+            if not proteins[chain].blocker
+            for atom in by_chain[chain]
+            if auth_seq
+            and atom.get("auth_seq_id") == auth_seq
+            and (not auth_chain or atom.get("auth_asym_id") == auth_chain)
+            and (not ins_code or atom.get("pdbx_PDB_ins_code") == ins_code)
+        }
+    if len(positions) != 1:
+        return None, chains
+    ((chain, pos),) = positions
+    item = proteins[chain]
+    if (
+        item.blocker
+        or not 1 <= pos <= len(item.monomers)
+        or item.monomers[pos - 1] != "CYS"
+        or any(row.get(f"{side}_{field}", "").upper() not in {"", "CYS"} for field in ("label_comp_id", "auth_comp_id"))
+        or any(row.get(f"{side}_{field}", "").upper() not in {"", "SG"} for field in ("label_atom_id", "auth_atom_id"))
+        or row.get(f"{side}_symmetry", "1_555") != "1_555"
+        or row.get(f"pdbx_{side}_label_alt_id", "")
+    ):
+        return None, chains
+    return (chain, pos), chains
+
+
+def _record_disulfides(block: gemmi.cif.Block, components: list[Component], by_chain: dict[str, list[dict]]) -> None:
+    """Record explicit bonds only. Missing connection records leave bonding untested."""
+    proteins = {item.chain: item for item in components if item.modality in {"protein", "peptide"}}
+    if not proteins:
+        return
+    pairs: set[DisulfidePair] = set()
+    ambiguous: set[str] = set()
+    for row in _rows(block, "_struct_conn."):
+        if not _disulfide_annotation(row):
+            continue
+        left, left_chains = _disulfide_partner(row, "ptnr1", proteins, by_chain)
+        right, right_chains = _disulfide_partner(row, "ptnr2", proteins, by_chain)
+        if left is None or right is None or left == right:
+            ambiguous.update(left_chains | right_chains)
+            continue
+        pairs.add((left, right) if left < right else (right, left))
+
+    # A cysteine can have at most one disulfide partner. Reversed and repeated
+    # annotations are deduplicated above; distinct partners are conflicting.
+    occurrences = Counter(endpoint for pair in pairs for endpoint in pair)
+    for pair in sorted(pairs):
+        chains = {endpoint[0] for endpoint in pair}
+        if any(occurrences[endpoint] > 1 for endpoint in pair):
+            ambiguous.update(chains)
+        else:
+            for chain in chains:
+                proteins[chain].disulfide_pairs += (pair,)
+    for chain, item in proteins.items():
+        if chain in ambiguous:
+            item.disulfide_basis = "ambiguous"
+        elif item.disulfide_pairs:
+            item.disulfide_basis = "cif_annotated"
+        elif item.sequence_status == "exact" and not item.blocker and "C" not in item.sequence:
+            item.disulfide_basis = "no_cysteine"
+        else:
+            item.disulfide_basis = "unrecorded"
 
 
 def _ligand_graph(
@@ -550,6 +654,7 @@ def identify(
                 item.chemistry_source = "explicit CIF component graph"
             except (ImportError, ValueError, RuntimeError, KeyError):
                 item.blocker = "context_chemistry_graph_unverified"
+    _record_disulfides(block, components, by_chain)
     blockers = sorted({item.blocker for item in result.designed if item.blocker})
     if blockers:
         result.blocker = ", ".join(blockers)

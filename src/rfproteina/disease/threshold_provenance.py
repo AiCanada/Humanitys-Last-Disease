@@ -307,6 +307,51 @@ INTERFACE_PROVENANCE: dict[str, Provenance] = {
 #: Each entry is classified from the ``status`` or ``source`` string the
 #: defining module already carries, not from this file's own judgement.
 SCREEN_BAR_PROVENANCE: dict[str, Provenance] = {
+    # --- bond_angle_calibration.CALIBRATION_BARS ------------------------
+    "bond_angle_calibration.outlier_abs_z_max": Provenance(
+        kind=RECOMMENDED,
+        source="molprobity_next_cctbx_geometry_restraint_outlier",
+        caveat=(
+            "MolProbity Next flags a covalent bond angle deviating by more than four standard "
+            "deviations from its expectation (https://molprobity.lbl.gov/help/). CCTBX 2025.11 "
+            "mmtbx.validation.restraints.angles uses this strict inequality. The local calculation "
+            "uses installed geostd angle means and ESDs for canonical L-protein heavy-atom "
+            "intracomponent angles only. It excludes cross-component restraints and unsupported "
+            "chemistry. This threshold applies to the standardized restraint deviations, not to "
+            "CCD degree deviations or wwPDB Dangle's separate five-sigma reporting scale."
+        ),
+    ),
+    "bond_angle_calibration.outlier_count_max": Provenance(
+        kind=CONVENTION,
+        source="canonical_protein_bond_angle_geometry_gate",
+        caveat=(
+            "This program requires zero four-sigma outliers for the measured geometry gate and "
+            "withholds a verdict when coverage is incomplete. That zero-count rule is a local "
+            "screening convention, without calibration for biochemical or therapeutic qualification."
+        ),
+    ),
+    # --- pdbcheck_screen.PDBCHECK_BARS ---------------------------------
+    "pdbcheck.steric_max": Provenance(
+        kind=CONVENTION,
+        source="pdbcheck_0_1_0_local_contact_rule",
+        caveat=(
+            "The local screen requires zero steric contacts. PDBCheck 0.1.0 flags inter-chain "
+            "heavy-atom contacts below 2.2 angstroms involving carbon as steric. The provider "
+            "documents this rule at https://pypi.org/project/pdbcheck/0.1.0/. The zero-count bar "
+            "is a local screening convention with unverified calibration for success in the lab."
+        ),
+    ),
+    "pdbcheck.tight_max": Provenance(
+        kind=CONVENTION,
+        source="pdbcheck_0_1_0_local_contact_rule",
+        caveat=(
+            "The local screen requires zero tight contacts for a clear verdict. PDBCheck 0.1.0 "
+            "flags inter-chain heavy-atom contacts below 2.2 angstroms without carbon as tight. "
+            "A nonzero count calls for review because an extreme salt bridge or metal site may "
+            "explain a close contact. The provider documents this rule at "
+            "https://pypi.org/project/pdbcheck/0.1.0/. The zero-count bar is a local convention."
+        ),
+    ),
     # --- novelty.NOVELTY_THRESHOLDS -------------------------------------
     "novelty.same_fold_tmscore": Provenance(
         kind=PUBLISHED,

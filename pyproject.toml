@@ -58,6 +58,7 @@ dependencies = [
     # Data / numerics
     "numpy>=1.25.0",
     "scipy>=1.13.1",
+    "pdbcheck==0.1.0",  # Local inter-chain heavy-atom contact screen.
     "pandas>=2,<3",
     "filelock>=3.12",  # Coordinate metric writers and aggregation across processes.
     "reportlab>=4.4,<5",  # Local PDF generation reports.

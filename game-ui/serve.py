@@ -898,8 +898,11 @@ class Handler(BaseHTTPRequestHandler):
             import wet_lab_handoff as handoff
 
         ids, title, review_layout, benchmarks, language = self._pdf_settings(data)
+        lookup = data.get("lookup_missing_references", False)
+        if type(lookup) is not bool:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose whether to check public target references.")
         if preview:
-            if data.keys() != {"runs"}:
+            if data.keys() - {"runs", "lookup_missing_references"}:
                 raise RequestError(HTTPStatus.BAD_REQUEST, "Choose saved runs to review handoff candidates.")
             revision, candidates = None, []
         else:
@@ -911,7 +914,8 @@ class Handler(BaseHTTPRequestHandler):
                 or len(set(candidates)) != len(candidates)
                 or ("brief" in data and not isinstance(data["brief"], dict))
                 or data.keys() - {
-                    "runs", "candidates", "archive_revision", "title", "review", "benchmarks", "language", "brief"
+                    "runs", "candidates", "archive_revision", "title", "review", "benchmarks", "language", "brief",
+                    "lookup_missing_references",
                 }
             ):
                 raise RequestError(HTTPStatus.BAD_REQUEST, "Choose one or more available handoff candidates.")
@@ -922,7 +926,7 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.NOT_FOUND, "Refresh the archive and select the runs again.") from error
         reviewed = None
         try:
-            reviewed = handoff.review_runs(selected, revision=revision)
+            reviewed = handoff.review_runs(selected, revision=revision, lookup_missing_references=lookup)
             if preview:
                 self._json(handoff.preview(reviewed))
                 return
@@ -933,7 +937,8 @@ class Handler(BaseHTTPRequestHandler):
                         reviewed, candidates, output, title=title, review_layout=review_layout,
                         benchmarks=benchmarks, language=language, brief=data.get("brief"),
                     )
-                self._send_file(output, "application/zip", note=note)
+                    inventory = handoff.package_inventory(output)
+                self._send_file(output, "application/zip", note=note, inventory=inventory)
         except handoff.ArchiveChangedError as error:
             raise RequestError(HTTPStatus.CONFLICT, str(error)) from None
         except (handoff.InvalidSelectionError, handoff.InvalidBriefError) as error:
@@ -1159,7 +1164,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(json.dumps(value, separators=(",", ":")).encode(), _JSON, status)
 
     def _response_headers(self, size: int, mime: str, status: HTTPStatus, *, etag: str = "",
-                          note: tuple[int, int, int] | None = None) -> None:
+                          note: tuple[int, int, int] | None = None,
+                          inventory: dict[str, int] | None = None) -> None:
         self.send_response(status)
         self.send_header("X-Game-UI-Protocol", GAME_UI_PROTOCOL)
         self.send_header("Content-Type", mime)
@@ -1169,6 +1175,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", 'attachment; filename="Wet-Lab-Handoff.zip"')
             if note:
                 self.send_header("X-Handoff-Note", ",".join(map(str, note)))
+            if inventory is not None:
+                self.send_header("X-Handoff-Inventory", json.dumps(inventory, ensure_ascii=True, separators=(",", ":")))
         if status != HTTPStatus.NOT_MODIFIED:
             self.send_header("Content-Length", str(size))
         if etag:
@@ -1195,9 +1203,10 @@ class Handler(BaseHTTPRequestHandler):
         with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.wfile.write(data)
 
-    def _send_file(self, path: Path, mime: str, *, note: tuple[int, int, int] | None = None) -> None:
+    def _send_file(self, path: Path, mime: str, *, note: tuple[int, int, int] | None = None,
+                   inventory: dict[str, int] | None = None) -> None:
         with path.open("rb") as stream:
-            self._response_headers(path.stat().st_size, mime, HTTPStatus.OK, note=note)
+            self._response_headers(path.stat().st_size, mime, HTTPStatus.OK, note=note, inventory=inventory)
             with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 shutil.copyfileobj(stream, self.wfile, length=1024 * 1024)
 

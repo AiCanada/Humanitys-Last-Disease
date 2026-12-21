@@ -42,11 +42,11 @@ def finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_coverage_has_a_unique_selection_for_every_active_method() -> None:
-    additions = {"bbbscope", "liability_predictor", "metapredict", "amesformer",
+    additions = {"pdbcheck", "bond_angle", "bbbscope", "liability_predictor", "metapredict", "amesformer",
                  "aiki_sol", "carcpnu", "lilly_medchem_rules", "picalculax"}
     assert additions <= set(screen_selection.NATIVE_IDS)
     assert len(set(screen_selection.METHOD_IDS) - additions) == 71
-    assert len(screen_selection.METHOD_IDS) == len(set(screen_selection.METHOD_IDS)) == 79
+    assert len(screen_selection.METHOD_IDS) == len(set(screen_selection.METHOD_IDS)) == 81
     assert {"esmfold2", "boltz2_msa", "opendde"}.issubset(screen_selection.NATIVE_IDS)
     assert "cellgemma" in screen_selection.NATIVE_IDS
     assert "toxscan_fingerprint_ames" in screen_selection.METHOD_IDS
@@ -1009,6 +1009,245 @@ def test_molprobity_cli_is_advisory_and_mcp_runs_only_the_selected_model(finishe
     assert report["candidate_id"] == "binder_1"
     assert report["metrics"]["clashscore"]["clashes_per_1000_atoms"] == 1.25
     assert (finished / "screen.json").read_bytes() == before
+
+
+def test_pdbcheck_picker_and_selected_receipt_are_candidate_scoped(finished, monkeypatch):
+    import jsonschema
+
+    from rfproteina.disease import catalogue_history, corpus_provenance, home_start, screen, screen_decisions
+    from rfproteina.disease import pdbcheck_screen as pc
+    from rfproteina.disease.generation_screen_results import native_history_readings
+    from rfproteina.disease.handoff_evidence import observations
+    from tests.helpers.disease import load_mcp_server
+
+    method = pc.METHOD_ID
+    called = []
+
+    def fake_run(directory, *, candidate=None, candidate_key=None):
+        assert directory == finished
+        assert candidate_key == (second.key if candidate is not None else None)
+        called.append(candidate)
+        names = [candidate] if candidate is not None else ["binder_0", "binder_1"]
+        models = [{"candidate_id": name, "status": "reported", "input_sha256": hashlib.sha256(
+                       (directory / "inference_samples" / f"{name}_generated.cif").read_bytes()).hexdigest(),
+                   "steric": int(name == "binder_0"), "tight": 2, "polar": 3, "carbon": 4,
+                   "eligible_atoms": 20, "eligible_chains": 2} for name in names]
+        return {"method": pc.METHOD, "model_scope": pc.MODEL_SCOPE, "scope": "candidate" if candidate else "run",
+                "status": "reported", "attempted": len(models), "reported": len(models), "complete": len(models),
+                "samples": models, "provider": pc.PROVIDER, "corpus_provenance": corpus_provenance.declare(pc.METHOD)}
+
+    monkeypatch.setattr(pc, "screen_run", fake_run)
+    (finished / "generation.json").write_text('{"binder_kind":"protein"}', encoding="utf-8")
+    choice, = screen_selection.plan(finished, "protein", example="binder_1", available={method: True})
+    assert choice.applicable and choice.recommended and not called
+    choice, = screen_selection.plan(finished, "protein", available={method: True})
+    assert choice.applicable and not choice.recommended and not called
+    monkeypatch.setattr(screen, "_sample_measurements", lambda *a, **k: ([], [], []))
+    ordinary = screen.screen_generation(finished, binder_kind="protein", target_id="")
+    assert method not in ordinary and not called
+    record = screen.screen_generation(finished, binder_kind="protein", target_id="", screen_methods=[method])
+    assert called == [None] and record[method]["reported"] == 2
+    assert all(ordinary[key] == record[key] for key in ("call", "hits", "states", "cuts"))
+    persisted = screen_decisions.recorded(record)[method]
+    assert [row["decision"] for row in persisted] == ["fail", "undecided", "undecided", "undecided",
+                                                       "pass", "undecided", "undecided", "undecided"]
+    projected = mcp_api._verdict(record, include_record=False)
+    jsonschema.validate(projected, load_mcp_server()._VERDICT_SCHEMA)
+    assert projected["method_selection"]["candidate_decisions"][method] == persisted
+    extracted = observations(finished, record, {"binder_0", "binder_1"})
+    assert any(row.method == method and row.example == "binder_1" and row.record.get("steric") == 0
+               for row in extracted if isinstance(row.record, dict))
+    before = (finished / "screen.json").read_bytes()
+    candidates, _ = candidate_validation_plan((finished,), None)
+    second = next(candidate for candidate in candidates if candidate.example_id == "binder_1")
+    response = mcp_api.call_tool("run_selected_screens", {"directory": str(finished), "candidate_id": second.key,
+                                                         "methods": [method], "save_history": True})
+    result, = response["results"]
+    assert called == [None, "binder_1"] and result["status"] == "reported"
+    assert result["measurement"]["samples"][0]["candidate_id"] == "binder_1"
+    assert result["candidate_decisions"][0]["decision"] == "pass"
+    assert response.get("history_recorded_at") and not response.get("history_error")
+    saved, = catalogue_history.latest(finished, second.key)
+    assert saved["measurement"] == result["measurement"] and saved["candidate_decisions"] == result["candidate_decisions"]
+    reopened, = mcp_api.call_tool("read_screening_history", {"directory": str(finished),
+                                                             "candidate_id": second.key})["results"]
+    assert reopened["measurement"] == result["measurement"]
+    assert home_start.start_screen(finished, method).endswith("finished with status reported.")
+    assert called == [None, "binder_1", None]
+    run_saved, = catalogue_history.latest(finished, None)
+    assert run_saved["measurement"]["reported"] == 2
+    extracted = observations(finished, {}, {"binder_0", "binder_1"})
+    expected_digest = result["measurement"]["samples"][0]["input_sha256"]
+    assert any(row.method == method and row.example == "binder_1" and row.context.get("input_sha256") == expected_digest
+               and row.source.startswith("screen_picker_history/") for row in extracted)
+    readings = native_history_readings(finished, ("binder_0", "binder_1"))
+    assert any(reading.scope == "Sample 2" and reading.outcome == "reported" and "steric = 0" in reading.details
+               for reading in readings)
+    (finished / "inference_samples" / "binder_1_generated.cif").write_text("data_changed\n")
+    stale = native_history_readings(finished, ("binder_0", "binder_1"))
+    assert any(reading.scope == "Sample 2" and reading.outcome == "untested" for reading in stale)
+    assert not any(reading.scope == "Sample 2" and reading.outcome == "pass" for reading in stale)
+    assert (finished / "screen.json").read_bytes() == before
+
+
+def test_pdbcheck_projection_preserves_untested_models_and_rejects_inconsistent_counts():
+    from rfproteina.disease import pdbcheck_screen as pc
+    from rfproteina.disease import screen_decisions
+
+    row = {"candidate_id": "binder", "status": "reported", "input_sha256": "1" * 64,
+           "steric": 0, "tight": 0, "polar": 1, "carbon": 1, "eligible_atoms": 20, "eligible_chains": 2}
+    monomer = {"candidate_id": "monomer", "status": "untested", "blocker": "pdbcheck_no_eligible_contacts"}
+    report = {"method": pc.METHOD, "model_scope": pc.MODEL_SCOPE, "scope": "run", "status": "partial",
+              "provider": pc.PROVIDER, "attempted": 2, "reported": 1, "complete": 1, "samples": [row, monomer]}
+    assert mcp_api._pdbcheck_view(report)["samples"][1] == monomer
+    decisions = screen_decisions.evaluate(pc.METHOD_ID, report)
+    assert [row["decision"] for row in decisions] == ["pass", "pass", "undecided", "undecided", "undecided"]
+    for altered in ({**report, "reported": 2}, {**report, "provider": {"version": "wrong"}},
+                    {**report, "samples": [{**row, "steric": -1}, monomer]},
+                    {**report, "samples": [{**row, "eligible_chains": 1}, monomer]},
+                    {**report, "samples": [row, {**monomer, "candidate_id": "binder"}]}):
+        assert mcp_api._pdbcheck_view(altered)["status"] == "untested"
+        assert not screen_decisions.evaluate(pc.METHOD_ID, altered)
+    only = {**report, "status": "untested", "attempted": 1, "reported": 0, "complete": 0,
+            "samples": [monomer], "blocker": "pdbcheck_no_measurements"}
+    only.pop("provider")
+    result, = screen_decisions.evaluate(pc.METHOD_ID, only)
+    assert result["decision"] == "undecided"
+
+
+def test_bond_angle_picker_history_and_report_preserve_descriptive_coverage(finished, monkeypatch):
+    import jsonschema
+
+    from rfproteina.disease import bond_angle_screen as ba
+    from rfproteina.disease import catalogue_history, corpus_provenance, home_start, screen
+    from rfproteina.disease.generation_screen_results import native_history_readings
+    from rfproteina.disease.handoff_evidence import observations
+    from tests.helpers.disease import load_mcp_server
+
+    method = ba.METHOD_ID
+    called = []
+
+    def fake_run(directory, *, candidate=None, candidate_key=None):
+        assert candidate_key is None and candidate is None
+        called.append(candidate)
+        names = [candidate] if candidate else ["binder_0", "binder_1"]
+        rows = []
+        for name in names:
+            gaps = int(name == "binder_0")
+            rows.append({
+                "candidate_id": name, "status": "partial" if gaps else "reported",
+                "input_sha256": hashlib.sha256((directory / "inference_samples" / f"{name}_generated.cif").read_bytes()).hexdigest(),
+                "reference_sha256": "a" * 64, "angle_count": 10, "measured_angle_count": 10 - gaps,
+                "missing_reference_count": gaps, "missing_connectivity_count": 0, "unmeasurable_count": 0,
+                "intercomponent_angle_count": 2, "components_without_reference": gaps,
+                "mean_absolute_deviation_deg": 1.0, "rms_deviation_deg": 1.2, "max_absolute_deviation_deg": 2.1,
+            })
+        complete = sum(row["status"] == "reported" for row in rows)
+        return {"method": ba.METHOD, "model_scope": ba.MODEL_SCOPE, "scope": "candidate" if candidate else "run",
+                "status": "reported" if complete == len(rows) else "partial", "attempted": len(rows),
+                "reported": len(rows), "complete": complete, "samples": rows,
+                "provider": ba.PROVIDER, "corpus_provenance": corpus_provenance.declare(ba.METHOD)}
+
+    monkeypatch.setattr(ba, "screen_run", fake_run)
+    (finished / "generation.json").write_text('{"binder_kind":"protein"}', encoding="utf-8")
+    choice, = screen_selection.plan(finished, "protein", example="binder_1", available={method: True})
+    assert choice.applicable and choice.recommended and not called
+    monkeypatch.setattr(screen, "_sample_measurements", lambda *a, **k: ([], [], []))
+    record = screen.screen_generation(finished, binder_kind="protein", target_id="", screen_methods=[method])
+    assert called == [None] and record[method]["complete"] == 1
+    verdict = mcp_api._verdict(record, include_record=False)
+    jsonschema.validate(verdict, load_mcp_server()._VERDICT_SCHEMA)
+    assert verdict[method]["samples"][0]["status"] == "partial"
+    decisions = verdict["method_selection"]["candidate_decisions"][method]
+    assert [row["decision"] for row in decisions] == ["undecided", "undecided"]
+    before = (finished / "screen.json").read_bytes()
+    assert home_start.start_screen(finished, method).endswith("finished with status partial.")
+    assert called == [None, None]
+    saved, = catalogue_history.latest(finished, None)
+    assert saved["measurement"]["samples"][1]["reference_sha256"] == "a" * 64
+    assert saved["candidate_decisions"] == decisions
+    extracted = observations(finished, {}, {"binder_0", "binder_1"})
+    assert any(row.method == method and row.example == "binder_1" and row.record.get("angle_count") == 10
+               for row in extracted if row.source.startswith("screen_picker_history/") and isinstance(row.record, dict))
+    readings = native_history_readings(finished, ("binder_0", "binder_1"))
+    assert any(item.scope == "Sample 2" and item.outcome == "reported" and "mean_absolute_deviation_deg = 1" in item.details
+               for item in readings)
+    assert (finished / "screen.json").read_bytes() == before
+
+
+def test_bond_angle_projection_preserves_missing_coverage_and_withholds_inconsistent_record():
+    from rfproteina.disease import bond_angle_screen as ba
+    from rfproteina.disease import screen_decisions
+
+    row = {"candidate_id": "binder", "status": "partial", "input_sha256": "1" * 64, "reference_sha256": "2" * 64,
+           "angle_count": 3, "measured_angle_count": 2, "missing_reference_count": 1, "missing_connectivity_count": 0,
+           "unmeasurable_count": 0, "intercomponent_angle_count": 4, "components_without_reference": 1,
+           "mean_absolute_deviation_deg": 3.0, "rms_deviation_deg": 3.0, "max_absolute_deviation_deg": 3.0}
+    report = {"method": ba.METHOD, "model_scope": ba.MODEL_SCOPE, "scope": "run", "status": "partial",
+              "provider": ba.PROVIDER, "attempted": 1, "reported": 1, "complete": 0, "samples": [row]}
+    assert mcp_api._bond_angle_view(report)["samples"] == [row]
+    decision, = screen_decisions.evaluate(ba.METHOD_ID, report)
+    assert decision["decision"] == "undecided" and "2 of 3" in decision["reason"]
+    for altered in ({**report, "complete": 1}, {**report, "status": "reported"},
+                    {**report, "samples": [{**row, "measured_angle_count": 3}]},
+                    {**report, "samples": [{**row, "reference_sha256": "invalid"}]},
+                    {**report, "samples": [{**row, "mean_absolute_deviation_deg": -1.0}]}):
+        assert mcp_api._bond_angle_view(altered)["status"] == "untested"
+        assert not screen_decisions.evaluate(ba.METHOD_ID, altered)
+
+
+def test_calibrated_bond_angle_receipt_keeps_scale_and_verdict_separate(finished):
+    import math
+
+    from rfproteina.disease import bond_angle_calibration as bc
+    from rfproteina.disease import bond_angle_screen as ba
+    from rfproteina.disease import catalogue_history, home_start, screen_decisions
+    from rfproteina.disease.handoff_evidence import native_history_observations
+
+    path = finished / "inference_samples/binder_0_generated.cif"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    row = {"candidate_id": "binder_0", "status": "reported", "input_sha256": digest,
+           "reference_sha256": "2" * 64, "angle_count": 2, "measured_angle_count": 2,
+           "missing_reference_count": 0, "missing_connectivity_count": 0, "unmeasurable_count": 0,
+           "intercomponent_angle_count": 1, "components_without_reference": 0,
+           "mean_absolute_deviation_deg": 3.0, "rms_deviation_deg": 3.0, "max_absolute_deviation_deg": 3.0}
+    old = {"method": ba.METHOD, "model_scope": ba.MODEL_SCOPE, "scope": "run", "status": "reported",
+           "provider": ba.PROVIDER, "attempted": 1, "reported": 1, "complete": 1, "samples": [row]}
+    old_decisions = screen_decisions.evaluate(ba.METHOD_ID, old)
+    assert len(old_decisions) == 1 and old_decisions[0]["decision"] == "undecided"
+    calibrated = {**bc._identity(), "status": "reported", "reference_sha256": "3" * 64,
+                  "angle_count": 2, "measured_angle_count": 2, "missing_reference_count": 0,
+                  "missing_connectivity_count": 0, "unmeasurable_count": 0, "components_without_reference": 0,
+                  "outlier_count": 1, "rms_z": math.sqrt(13), "max_absolute_z": 5.0}
+
+    def report(values):
+        return {**old, "samples": [{**row, "calibrated": values}]}
+
+    current = report(calibrated)
+    assert mcp_api._bond_angle_view(current)["samples"][0]["calibrated"] == calibrated
+    decisions = screen_decisions.evaluate(ba.METHOD_ID, current)
+    assert decisions[0] == old_decisions[0]
+    assert decisions[1]["endpoint"] == bc.CALIBRATION_METHOD and decisions[1]["decision"] == "fail"
+    message = home_start._outcome("Bond-angle geometry", [{"id": ba.METHOD_ID, "status": "reported",
+                                                          "candidate_decisions": decisions}])
+    assert "Calibrated geometry recorded 0 passing, 1 failing, 0 unresolved." in message
+    assert screen_decisions.replay(ba.METHOD_ID, old, old_decisions) == old_decisions
+    assert screen_decisions.replay(ba.METHOD_ID, current, old_decisions) == []
+    passing = report({**calibrated, "outlier_count": 0, "rms_z": math.sqrt(2.5), "max_absolute_z": 2.0})
+    assert screen_decisions.evaluate(ba.METHOD_ID, passing)[1]["decision"] == "pass"
+    partial = report({**calibrated, "status": "partial", "angle_count": 3, "missing_reference_count": 1})
+    assert screen_decisions.evaluate(ba.METHOD_ID, partial)[1]["decision"] == "undecided"
+    assert mcp_api._bond_angle_view(report({**calibrated, "outlier_count": 0}))["status"] == "untested"
+
+    catalogue_history.save(finished, None, [{"id": ba.METHOD_ID, "status": "reported",
+                                               "measurement": current, "candidate_decisions": decisions}])
+    readings = native_history_observations(finished, {"binder_0"})
+    degree = [item for item in readings if item.method == ba.METHOD_ID]
+    calibrated_readings = [item for item in readings if item.method == bc.CALIBRATION_METHOD]
+    assert all("calibrated" not in str(item.record) for item in degree)
+    assert any(item.record.get("outlier_count") == 1 and item.context["input_sha256"] == digest
+               for item in calibrated_readings if isinstance(item.record, dict))
+    assert any(item.record.get("decision") == "fail" for item in calibrated_readings if isinstance(item.record, dict))
 
 
 def test_httk_picker_checks_installation_and_scope_without_calculating(finished, monkeypatch):

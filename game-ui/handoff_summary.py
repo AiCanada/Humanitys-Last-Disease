@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
-from functools import partial
+from functools import cache, partial
 from io import BytesIO
+from pathlib import Path
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle
@@ -55,6 +57,7 @@ _DESCRIPTIONS = {
     "component_index": ("Molecular components", "Composants moléculaires"),
     "evidence_status": ("Evidence status and blockers", "État des données et obstacles"),
     "recorded_metrics": ("Recorded metrics", "Mesures enregistrées"),
+    "candidate_assessments": ("Automated candidate reviews", "Examens automatisés des candidats"),
     "experimental_records": ("Experimental records", "Données expérimentales"),
     "method_evidence": ("Method-specific evidence", "Données par méthode"),
     "conditioning_input": ("Conditioning input", "Entrée de conditionnement"),
@@ -79,6 +82,10 @@ _STATUSES = {
     "missing": ("Missing", "Manquant"),
     "pass": ("Pass", "Conforme"),
     "fail": ("Fail", "Non conforme"),
+    "verified_fail": ("Verified failure", "Échec vérifié"),
+    "verified_pass": ("Documented criteria passed", "Critères documentés satisfaits"),
+    "review": ("Review required", "Examen requis"),
+    "reviewed": ("Reviewed", "Examiné"),
     "unresolved": ("Unresolved", "Indéterminé"),
     "untested": ("Untested", "Non testé"),
     "not_recorded": ("Not recorded", "Non consigné"),
@@ -110,6 +117,44 @@ def status_label(value: str, *, identity: bool = False) -> str:
 def recorded_status(value: str, *, identity: bool = False) -> str:
     """Preserve the original English codes in the workbook index and README."""
     return tr(value, status_label(value, identity=identity))
+
+
+def qualification_totals(candidates: list[dict], *, with_label: bool = True) -> str:
+    """Count one verdict per shortlisted record. File gaps can overlap any verdict."""
+    passed = sum(row.get("scientific_qualification_status") == "verified_pass" for row in candidates)
+    failed = sum(row.get("scientific_qualification_status") == "verified_fail" for row in candidates)
+    incomplete = len(candidates) - passed - failed
+    totals = tr(
+        f"Documented passes {passed} · Verified failures {failed} · Incomplete {incomplete}",
+        f"Réussites documentées {passed} · Échecs vérifiés {failed} · Incomplets {incomplete}",
+    )
+    if with_label:
+        return tr("Scientific qualification", "Qualification scientifique") + " · " + totals
+    return totals
+
+
+def measurement_totals(candidates: list[dict]) -> str:
+    count = sum(row.get("computational_review_status") == "reviewed" for row in candidates)
+    return tr(
+        f"Automated screen review · {count} of {len(candidates)} records with candidate measurements",
+        f"Examen automatisé du criblage · {count} dossiers sur {len(candidates)} avec mesures du candidat",
+    )
+
+
+@cache
+def _qualification_french() -> dict[str, str]:
+    path = Path(__file__).parent / "locales" / "screening-availability.fr-CA.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def qualification_blocker_label(code: str) -> str:
+    from rfproteina.disease.screen_board import blocker_description
+
+    description = blocker_description(code)
+    if not description:
+        return code
+    label = description["explanation"]
+    return tr(label, _qualification_french().get(label, label))
 
 
 def experimental_label(value: str) -> str:
@@ -224,7 +269,7 @@ def _contents(
     totals = [
         (runs, tr("Selected runs", "Exécutions choisies")),
         (len(candidates), tr("Selected records", "Dossiers sélectionnés")),
-        (sum(bool(row["gaps"]) for row in candidates), tr("Incomplete records", "Dossiers incomplets")),
+        (sum(bool(row["gaps"]) for row in candidates), tr("Records with gaps", "Dossiers avec lacunes")),
         (len(delivered), tr("Files in ZIP", "Fichiers dans le ZIP")),
     ]
     story = [
@@ -241,6 +286,8 @@ def _contents(
             ],
             spaceAfter=9,
         ),
+        _text(qualification_totals(candidates)),
+        _text(measurement_totals(candidates)),
         _text(
             tr(
                 "Extract the ZIP and open Start-Here.html to check your copy. The workbook covers the shortlist. "
@@ -295,7 +342,7 @@ def _contents(
             _text(tr("Selected records", "Dossiers sélectionnés"), _HEADING),
         ]
     )
-    records, gaps = [], []
+    records, gaps, qualification = [], [], []
     for row in candidates:
         identity = [_text(row["example_id"], _LABEL), _text(row["candidate_id"], _CELL)]
         if locations:
@@ -312,14 +359,36 @@ def _contents(
                     for label, key in (
                         (tr("Identity", "Identité"), "identity_status"),
                         (tr("Refolding", "Repliement"), "refold_status"),
+                        ("PDBCheck", "pdbcheck_status"),
+                        (tr("Calibrated angles", "Angles étalonnés"), "calibrated_bond_angle_status"),
+                        (tr("Computational verdict", "Verdict de calcul"), "computational_verdict"),
+                        (tr("Experimental review", "Examen expérimental"), "experimental_review_status"),
+                        (tr("Scientific qualification", "Qualification scientifique"),
+                         "scientific_qualification_status"),
                         (tr("Screening", "Criblage"), "screen_status"),
                         (tr("Record", "Dossier"), "completeness"),
                     )
+                    if key in row
                 ],
             ]
         )
+        if row.get("calibrated_bond_angle_summary"):
+            records[-1][-1].append(_text(row["calibrated_bond_angle_summary"], _CELL))
+        if row.get("public_reference_accession"):
+            deposited = row["public_reference_deposited"] or "—"
+            public = row["public_reference_accession"]
+            records[-1][-1].append(_text(tr(
+                f"Target context only · Deposited {deposited} · RCSB SIFTS {public}",
+                f"Contexte de la cible uniquement · Dépôt {deposited} · RCSB SIFTS {public}",
+            ), _CELL))
         if row["gaps"]:
             gaps.append([_text(row["candidate_id"], _CELL), [_text(gap, _CELL) for gap in row["gaps"].splitlines()]])
+        if row.get("scientific_qualification_blockers"):
+            qualification.append([
+                _text(row["candidate_id"], _CELL),
+                [_text(f"{qualification_blocker_label(reason)} ({reason})", _CELL)
+                 for reason in row["scientific_qualification_blockers"].splitlines()],
+            ])
     story.append(
         _table(
             (
@@ -331,6 +400,12 @@ def _contents(
             records,
         )
     )
+    if qualification:
+        story.append(CondPageBreak(115))
+        story.append(_text(tr("Scientific qualification blockers", "Obstacles à la qualification scientifique"),
+                           _HEADING))
+        story.append(_table((tr("Candidate ID", "ID du candidat"), tr("Recorded blockers", "Obstacles consignés")),
+                            (225, 293), qualification))
     story.append(CondPageBreak(115))
     story.append(_text(tr("Missing information", "Renseignements manquants"), _HEADING))
     if gaps:

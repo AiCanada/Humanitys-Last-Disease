@@ -1,5 +1,48 @@
 # Cell
 
+**Android installation:** [download H.U.M.A.N APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) · [installation guide](android/README.md).
+
+**Browser-only mirror:** follow [Shared Game UI on 4177](#shared-game-ui-on-4177), then open the printed address in the phone's browser.
+
+## Shared Game UI on 4177
+
+With Game UI already running on loopback port 4175, run
+`.\Cell\Start-SharedCell.ps1 -Phone <phone-tailscale-ipv4>` from the repository
+root in Windows PowerShell. Omit `-Phone` only when exactly one same-account
+Android device is online. This uses Tailscale, Node.js 24.2+ and Chrome or Edge.
+Open the printed address on the selected phone. No USB connection is needed.
+
+The phone loads the same Game UI and backend as the shared desktop window.
+Both use the existing 4175 server. The app sizes its controls for each screen.
+The phone can operate the application, including starting jobs and changing
+settings. Only select a trusted phone. Sharing uses a direct
+Tailscale IPv4 listener and checks the peer identity and owner. No public listener
+or Tailscale Serve rule is installed.
+
+Tab selection follows the shared window in both directions. Unsaved fields,
+scroll position, downloads and local browser preferences stay on each device.
+Commands go directly to the backend once. Reconnecting does not replay them.
+Other desktop tabs keep their own page state. The phone can reconnect while
+the shared window is open. Closing the shared window or pressing Ctrl+C in
+the launcher ends sharing and removes its temporary browser profile.
+
+Run `node --test Cell/tests/shared.test.mjs` for the relay checks.
+
+### Standalone Android app
+
+Install the [portable APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) on Android 10 or later. Open **H.U.M.A.N** from the app drawer, enter the desktop's Tailscale IPv4 address or mirror link, and connect. The app displays the Game UI full screen, with generation and screening running in the desktop environment. See [Android installation and source build](android/README.md) for the complete steps.
+
+To download the APK from the selected Android device, run
+`.\Cell\Start-AndroidDownload.ps1` while Tailscale is connected. It serves the
+latest local APK, or the repository APK if no local build exists, at
+`http://<desktop-tailscale-ipv4>:4179/HUMAN-Cell.apk` and
+admits only the selected same-owner Android device. Use `-Phone` to select the
+same device as Shared Cell and `-Apk` for a particular signed build. The browser
+mirror remains at `http://<desktop-tailscale-ipv4>:4177/`. The download server
+can run independently of the shared desktop window and stops with Ctrl+C.
+
+## Compatibility client on 8765
+
 Cell lets you start the program, read its output and stop it from an Android phone
 or an iPhone. It uses the shared form service through a compatibility client.
 The desktop now uses the Game UI. Automatic discovery skips its embedded forms

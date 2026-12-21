@@ -31,6 +31,19 @@ class HandoffV2Test(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
+    def test_qualification_totals_keep_gaps_and_missing_verdicts_distinct(self) -> None:
+        records = [
+            {"scientific_qualification_status": "verified_pass", "gaps": "optional_file_missing"},
+            {"scientific_qualification_status": "verified_fail", "gaps": "experimental_record_missing"},
+            {"scientific_qualification_status": "incomplete", "gaps": ""},
+            {"scientific_qualification_status": "unknown", "gaps": ""},
+            {"gaps": ""},
+        ]
+        self.assertEqual(
+            handoff.qualification_totals(records),
+            "Scientific qualification · Documented passes 1 · Verified failures 1 · Incomplete 3",
+        )
+
     def test_shortlist_and_final_inventory_in_both_languages(self) -> None:
         first = archive_run(self.root, source_run(self.root, "one", legacy=True), "TARGET1")
         second = archive_run(self.root, source_run(self.root, "two"), "TARGET2")
@@ -115,6 +128,17 @@ class HandoffV2Test(unittest.TestCase):
                     pdf = PdfReader(io.BytesIO(archive.read("Handoff-Summary.pdf")))
                     pages = [page.extract_text() for page in pdf.pages]
                     text = "\n".join(pages)
+                    totals = (
+                        "Documented passes 0 · Verified failures 0 · Incomplete 1"
+                        if language == "en"
+                        else "Réussites documentées 0 · Échecs vérifiés 0 · Incomplets 1"
+                    )
+                    self.assertIn(totals, " ".join(pages[0].split()))
+                    self.assertIn("Records with gaps" if language == "en" else "Dossiers avec lacunes", pages[0])
+                    self.assertIn(totals, note)
+                    self.assertIn(totals, archive.read("Start-Here.html").decode())
+                    self.assertIn(totals, archive.read("README.md").decode())
+                    self.assertIn(totals, [cell.value for cell in workbook["Start Here"]["B"]])
                     if language == "fr-CA":
                         self.assertEqual(pdf.root_object["/Lang"], "fr-CA")
                         self.assertIn("Étude locale", pages[0])

@@ -7,6 +7,7 @@ import math
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 from rfproteina.disease import local_screen_readings, local_screens
 from rfproteina.disease.binder_refold_summary import METHODS
@@ -39,6 +40,8 @@ _RUN_BLOCKS = (
     "ligand_microsomal_clearance",
     "delphi_psr",
     "molprobity_geometry",
+    "pdbcheck",
+    "bond_angle",
     "peptide_rbc_evidence",
     "qupkake",
     "sygma",
@@ -314,6 +317,11 @@ def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = 
                 continue
             child = _token(item.get("name")) if row_number.startswith("criteria ") else ""
             results.extend(_result_rows(label or row_number, f"{name} / {child}" if child else name, item))
+            if key == "bond_angle" and "calibrated" in item:
+                from rfproteina.disease.bond_angle_screen import CALIBRATION_METHOD, validate_calibration
+
+                if calibrated := validate_calibration(item["calibrated"]):
+                    results.extend(_result_rows(label or row_number, CALIBRATION_METHOD, calibrated))
 
     present = set(_record(screen.get("states")))
     for key in _RUN_BLOCKS:
@@ -339,4 +347,54 @@ def screen_readings(screen: Mapping, summary: Mapping | None, *, legacy: bool = 
         for key in selected:
             if _token(key) and key not in present and key not in skipped:
                 results.append(ScreenReading(scope, key, "Selected", ("No separate method record",)))
+    return tuple(results)
+
+
+def native_history_readings(directory: Path, sample_order: tuple[str, ...]) -> tuple[ScreenReading, ...]:
+    """Render saved picker receipts separately after checking their model digests."""
+    from rfproteina.disease import catalogue_history
+    from rfproteina.disease.archive_redaction import digest_matches
+    from rfproteina.disease.handoff_evidence import native_history_observations
+    from rfproteina.disease.screen import _design_text, sample_cifs
+
+    if not catalogue_history.native_scopes(directory):
+        return ()
+    files = sample_cifs(directory)
+    names = tuple(dict.fromkeys((*sample_order, *files)))
+    positions = {name: f"Sample {i}" for i, name in enumerate(names, 1)}
+    digests = {}
+    results = []
+    for observation in native_history_observations(directory, set(files)):
+        if not isinstance(record := observation.record, Mapping):
+            continue
+        name = observation.example
+        scope = positions.get(name, "Run")
+        method = f"Saved structure screen / {observation.method}"
+        if not name:
+            results.extend(_result_rows(scope, method, record))
+            continue
+        if name not in digests:
+            try:
+                text = _design_text(files[name])
+            except (OSError, ValueError, RuntimeError):
+                text = None
+            digests[name] = hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+        digest = observation.context.get("input_sha256")
+        if not digest_matches(directory, files[name], digest, digests[name], decoded=True,
+                              record_path=directory / observation.source):
+            reason = "Saved structure identity could not be verified."
+            results.append(ScreenReading(scope, method, "untested", (reason,)))
+            continue
+        if observation.locator.endswith("/candidate_decisions") or "/candidate_decisions/" in observation.locator:
+            if (endpoint := _token(record.get("endpoint"))) and endpoint != observation.method:
+                method += f" / {endpoint}"
+            details = tuple(f"{key} = {scrub_for_upload(record[key])}" for key in ("basis", "reason")
+                            if isinstance(record.get(key), str))
+            results.append(ScreenReading(scope, method, _token(record.get("decision")) or "Unavailable", details))
+        elif record.get("scope") == "candidate" and isinstance(record.get("samples"), list):
+            for child in record["samples"]:
+                if isinstance(child, Mapping) and child.get("candidate_id") == name:
+                    results.extend(_result_rows(scope, method, child))
+        else:
+            results.extend(_result_rows(scope, method, record))
     return tuple(results)

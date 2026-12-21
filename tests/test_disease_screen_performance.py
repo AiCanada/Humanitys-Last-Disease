@@ -167,6 +167,8 @@ def test_admet_display_matches_the_installed_release_when_available():
     ("jazzy", "published_benchmark", "9.19 kJ/mol", "gas-to-water"),
     ("crest", "reference_dependent", "quick conformer search", "shapes of this one molecule"),
     ("espsim", "published_benchmark", "charge", "prealigned"),
+    ("pdbcheck", "source_evidence", "different chains", "a tight contact requires review"),
+    ("bond_angle", "reference_dependent", "CCTBX geostd angle restraints", "requires zero such outliers with complete"),
 ])
 def test_new_screens_keep_benchmark_scope_and_experimental_application(key, status, scope, application):
     method = next(method for method in screen_selection.METHODS if method.key == key)

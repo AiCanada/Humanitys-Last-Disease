@@ -16,6 +16,7 @@ from pathlib import Path
 from rfproteina.disease import (
     badapple2,
     binder_refolds,
+    bond_angle_screen,
     catalogue_methods,
     crest,
     cypstrate,
@@ -35,6 +36,7 @@ from rfproteina.disease import (
     ligand_solubility,
     local_screens,
     molprobity_geometry,
+    pdbcheck_screen,
     qupkake,
     screen_assays,
     screen_criteria,
@@ -236,6 +238,22 @@ METHODS = (
         "Review Ramachandran angles, side-chain rotamers and all-atom clashes in the whole coordinate model.",
     ),
     Method(
+        pdbcheck_screen.METHOD_ID,
+        "PDBCheck interchain contacts",
+        (),
+        (),
+        "Local CPU interchain contact validation",
+        "Check heavy-atom contacts between chains for steric clashes and close polar or carbon contacts.",
+    ),
+    Method(
+        bond_angle_screen.METHOD_ID,
+        "Bond-angle geometry",
+        (),
+        (),
+        "Local CPU bond-angle measurement",
+        "Compare observed bond angles with CCD ideal geometry and calibrated CCTBX geostd restraints when available.",
+    ),
+    Method(
         "esmfold2", "ESMFold2 binder refold", PROTEIN, (), "CPU complex prediction in float32",
         "Check whether ESMFold2 reproduces the generated binder pose on its target.",
     ),
@@ -325,6 +343,10 @@ _REQUIREMENTS = {
     espsim.METHOD_ID: "Requires the verified ESP-Sim 0.0.1 scoring sources and the local scientific Python runtime.",
     delphi_psr.METHOD_ID: "Requires the verified DELPHI PSR checkpoint and local CPU antibody runtime.",
     molprobity_geometry.METHOD_ID: "Requires the local MolProbity CCTBX runtime and its geometry reference data.",
+    pdbcheck_screen.METHOD_ID: "Requires the local PDBCheck 0.1.0 runtime.",
+    bond_angle_screen.METHOD_ID: (
+        "Requires readable structures and local Chemical Component Dictionary reference coordinates."
+    ),
     "ligand_solubility": "Requires the ADMET-AI regression ensemble and its endpoint definitions.",
     ligand_ames.METHOD_ID: "Requires the verified local ADMET-AI classification ensemble and AMES definition.",
     ligand_caco2.METHOD_ID: "Requires the verified local AstraZeneca checkpoint and a compatible CPU runtime.",
@@ -483,6 +505,8 @@ def installations(keys: set[str] | None = None) -> dict[str, bool]:
         httk.METHOD_ID: httk.asset_available,
         delphi_psr.METHOD_ID: delphi_psr.asset_available,
         molprobity_geometry.METHOD_ID: molprobity_geometry.asset_available,
+        pdbcheck_screen.METHOD_ID: pdbcheck_screen.asset_available,
+        bond_angle_screen.METHOD_ID: bond_angle_screen.asset_available,
         "ligand_alerts": rdkit_alerts,
         "ligand_solubility": lambda: admet(ligand_solubility.verified_assets),
         ligand_ames.METHOD_ID: lambda: admet(ligand_ames.verified_assets),
@@ -569,7 +593,8 @@ def _input_requirement(directory: Path, method: Method, kind: str, example: str 
             return str(exc)
         return None
     inputs = method.inputs
-    if method.key in {delphi_psr.METHOD_ID, molprobity_geometry.METHOD_ID}:
+    if method.key in {delphi_psr.METHOD_ID, molprobity_geometry.METHOD_ID, pdbcheck_screen.METHOD_ID,
+                      bond_angle_screen.METHOD_ID}:
         return None  # These readers check their authoritative input and its own bounds.
     if method.key in {"posebusters", "qupkake", "sygma"}:
         return None  # Each provider inspects its manifest and selected molecular source together.
@@ -598,6 +623,7 @@ def plan(
     kind: str,
     *,
     example: str | None = None,
+    candidate_key: str | None = None,
     available: dict[str, bool] | None = None,
     evidence: screen_inventory.Evidence | None = None,
 ) -> tuple[Choice, ...]:
@@ -610,7 +636,9 @@ def plan(
     evidence = evidence if evidence is not None else screen_inventory.Evidence(directory, example, kind=kind)
     from rfproteina.disease.validation_checks import _candidates, _inventory
 
-    needs_structure = screen_physical.METHODS | {"solubility", "protein_sol", "posebusters"}
+    needs_structure = screen_physical.METHODS | {
+        "solubility", "protein_sol", "posebusters", pdbcheck_screen.METHOD_ID, bond_angle_screen.METHOD_ID,
+    }
     if kind in PROTEIN:
         needs_structure = needs_structure | {molprobity_geometry.METHOD_ID}
     candidates = () if needs_structure.isdisjoint(available) else _candidates(_inventory(directory))
@@ -737,6 +765,14 @@ def plan(
                     decision = screen_criteria.supplied_solubility(directory, example, generated_ids)
                 elif missing is None and method.key == molprobity_geometry.METHOD_ID:
                     decision = screen_criteria.molprobity_geometry_inputs(directory, example, candidates)
+                elif missing is None and method.key == pdbcheck_screen.METHOD_ID:
+                    decision = screen_criteria.pdbcheck_inputs(
+                        directory, example, candidates, candidate_key=candidate_key
+                    )
+                elif missing is None and method.key == bond_angle_screen.METHOD_ID:
+                    decision = screen_criteria.bond_angle_inputs(
+                        directory, example, candidates, candidate_key=candidate_key
+                    )
                 elif missing is None and method.key == "protein_sol":
                     if example is not None and candidate is None:
                         missing = "No generated sample matches this candidate."
@@ -766,6 +802,7 @@ def execution_plan(
     requested: Sequence[str],
     *,
     example: str | None = None,
+    candidate_key: str | None = None,
     evidence: screen_inventory.Evidence | None = None,
 ) -> tuple[tuple[Choice, ...], tuple[str, ...]]:
     """Check only providers whose installation can change this execution decision."""
@@ -775,13 +812,15 @@ def execution_plan(
             return (), ()
         keys = set(requested if mode == "explicit" else METHOD_IDS)
         found = installations(keys)
-        choices = plan(directory, kind, example=example, available={k: found[k] for k in keys}, evidence=evidence)
+        choices = plan(directory, kind, example=example, candidate_key=candidate_key,
+                       available={k: found[k] for k in keys}, evidence=evidence)
         return choices, select(choices, mode, requested)
     from rfproteina.disease.screen import _canonical_kind
 
     kind = _canonical_kind(kind)
     evidence = evidence if evidence is not None else screen_inventory.Evidence(directory, example, kind=kind)
-    draft = plan(directory, kind, example=example, available=dict.fromkeys(METHOD_IDS, True), evidence=evidence)
+    draft = plan(directory, kind, example=example, candidate_key=candidate_key,
+                 available=dict.fromkeys(METHOD_IDS, True), evidence=evidence)
     keys = set(select(draft, mode, requested))
     # Some methods can read saved results when their producing tool is absent. In particular,
     # well-attributed saved pose checks can be recommended even if fresh inputs fail the pose criteria.
@@ -794,7 +833,8 @@ def execution_plan(
     }
     saved = {}
     if saved_keys:
-        offline = plan(directory, kind, example=example, available=dict.fromkeys(saved_keys, False), evidence=evidence)
+        offline = plan(directory, kind, example=example, candidate_key=candidate_key,
+                       available=dict.fromkeys(saved_keys, False), evidence=evidence)
         saved = {c.method.key: c for c in offline}
     keys.update(key for key, c in saved.items() if c.recommended)
     available = installations(keys)

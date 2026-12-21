@@ -248,9 +248,11 @@ def test_every_bar_inside_a_screen_has_a_provenance() -> None:
     gains a bar the registry does not know, or keeps one the registry still
     describes, so the two cannot drift apart.
     """
+    from rfproteina.disease.bond_angle_calibration import CALIBRATION_BARS
     from rfproteina.disease.ligand_alerts import PROPERTY_BARS
     from rfproteina.disease.novelty import NOVELTY_THRESHOLDS
     from rfproteina.disease.offtarget import OFFTARGET_THRESHOLDS
+    from rfproteina.disease.pdbcheck_screen import PDBCHECK_BARS
     from rfproteina.disease.stability import STABILITY_BARS
 
     owned = {
@@ -258,12 +260,24 @@ def test_every_bar_inside_a_screen_has_a_provenance() -> None:
         "offtarget": OFFTARGET_THRESHOLDS,
         "stability": STABILITY_BARS,
         "ligand_alerts": PROPERTY_BARS,
+        "pdbcheck": PDBCHECK_BARS,
+        "bond_angle_calibration": CALIBRATION_BARS,
     }
     expected = {f"{module}.{bar}" for module, bars in owned.items() for bar in bars}
     missing = sorted(expected - set(SCREEN_BAR_PROVENANCE))
     assert missing == [], f"bars with no provenance: {missing}"
     stale = sorted(set(SCREEN_BAR_PROVENANCE) - expected)
     assert stale == [], f"provenance for bars that no longer exist: {stale}"
+
+
+def test_pdbcheck_zero_count_cutoffs_are_local_conventions():
+    from rfproteina.disease.pdbcheck_screen import PDBCHECK_BARS
+
+    assert PDBCHECK_BARS == {"steric_max": 0, "tight_max": 0}
+    for name in PDBCHECK_BARS:
+        found = provenance_of(f"pdbcheck.{name}")
+        assert found.kind == CONVENTION
+        assert "https://pypi.org/project/pdbcheck/0.1.0/" in found.caveat
 
 
 def test_the_colliding_evalue_bars_are_kept_apart() -> None:

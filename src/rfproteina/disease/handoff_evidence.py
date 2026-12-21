@@ -361,6 +361,102 @@ def _partition(method: str, source: str, record: object, known: set[str], *, loc
     return found
 
 
+def _structure_observations(method: str, source: str, report: object, known: set[str], *,
+                            locator: str) -> list[Observation]:
+    """Keep calibrated angle restraints in their own method artifact and preserve historical CCD records."""
+    if method == "pdbcheck" and isinstance(report, Mapping) and "samples" in report:
+        from rfproteina.disease.mcp_api import _pdbcheck_view
+
+        verified = _pdbcheck_view(report)
+        if "samples" not in verified:
+            return [Observation(method, source, locator, "", verified)]
+        by_id = {sample["candidate_id"]: sample for sample in verified["samples"]}
+        # Only validated fields can enter a verdict. A nested samples field in
+        # the raw input must never replace the provider's actual measurement.
+        if verified["scope"] == "candidate" and verified["samples"]:
+            verified["candidate_id"] = verified["samples"][0]["candidate_id"]
+        entries = _partition(method, source, verified, known, locator=locator)
+        for item in entries:
+            if item.example and (sample := by_id.get(item.example)):
+                item.context.update(native_screen_receipt=True, input_sha256=sample.get("input_sha256"),
+                                    pdbcheck_measurement=True)
+        return entries
+    if (method != "bond_angle" or not isinstance(report, Mapping) or not isinstance(report.get("samples"), list)
+            or not any(isinstance(row, Mapping) and "calibrated" in row for row in report["samples"])):
+        return _partition(method, source, report, known, locator=locator)
+    from rfproteina.disease.bond_angle_screen import CALIBRATION_METHOD, validate_calibration
+    from rfproteina.disease.mcp_api import _bond_angle_view
+
+    # Validate the parent scope, producer, counters and uniqueness as well as
+    # each nested receipt. A valid-looking child cannot repair a malformed report.
+    validated = _bond_angle_view(report)
+    if "samples" not in validated:
+        return [Observation(method, source, locator, "", validated)]
+    if validated["scope"] == "candidate" and validated["samples"]:
+        validated["candidate_id"] = validated["samples"][0]["candidate_id"]
+
+    samples, calibrated = [], []
+    for index, row in enumerate(validated["samples"]):
+        if not isinstance(row, Mapping) or "calibrated" not in row:
+            samples.append(row)
+            continue
+        samples.append({key: value for key, value in row.items() if key != "calibrated"})
+        example = row.get("candidate_id")
+        result = validate_calibration(row["calibrated"])
+        if isinstance(example, str) and example in known and result:
+            calibrated.append(Observation(CALIBRATION_METHOD, source, f"{locator}/samples/{index}/calibrated",
+                                          example, result, {"input_sha256": row.get("input_sha256"),
+                                                            "native_screen_receipt": True}))
+    return [*_partition(method, source, {**validated, "samples": samples}, known, locator=locator), *calibrated]
+
+
+def _decision_observations(method: str, source: str, records: object, known: set[str], *,
+                           locator: str) -> list[Observation]:
+    blocks = _partition(method, source, records, known, locator=locator)
+    if method == "bond_angle":
+        from rfproteina.disease.bond_angle_screen import CALIBRATION_METHOD
+
+        for item in blocks:
+            if isinstance(item.record, Mapping) and item.record.get("endpoint") == CALIBRATION_METHOD:
+                item.method = CALIBRATION_METHOD
+    return blocks
+
+
+def native_history_observations(directory: Path, known: set[str]) -> list[Observation]:
+    """Keep independently saved structure-screen receipts and their exact model identities."""
+    from rfproteina.disease import catalogue_history
+
+    found = []
+    for scope in sorted(catalogue_history.native_scopes(directory)):
+        rows = catalogue_history.latest(directory, None if scope == "run" else scope, include_source=True)
+        for row in rows:
+            method = row["id"]
+            if method not in catalogue_history.NATIVE_METHODS:
+                continue
+            source, locator = row["source"], row["source_locator"]
+            report = row.get("measurement")
+            if not isinstance(report, Mapping):
+                if scope == "run":
+                    found.append(Observation(method, source, locator, "", {"status": row["status"],
+                                             "blocker": row.get("reason", "")},
+                                             {"recorded_at": row["recorded_at"], "native_screen_receipt": True}))
+                continue
+            by_id = {sample["candidate_id"]: sample.get("input_sha256") for sample in report.get("samples", [])}
+            if report.get("scope") == "candidate":
+                if len(by_id) != 1 or next(iter(by_id)) not in known:
+                    continue
+                report = {**report, "candidate_id": next(iter(by_id))}
+            blocks = _structure_observations(method, source, report, known, locator=locator + "/measurement")
+            blocks.extend(_decision_observations(method, source, row.get("candidate_decisions", []), known,
+                                                  locator=locator + "/candidate_decisions"))
+            for item in blocks:
+                item.context.update(recorded_at=row["recorded_at"], native_screen_receipt=True)
+                if item.example and (digest := by_id.get(item.example)):
+                    item.context["input_sha256"] = digest
+            found.extend(blocks)
+    return found
+
+
 def observations(directory: Path, saved: Mapping, known: set[str]) -> list[Observation]:
     """Retain per-method records and their saved units, scales and corpus provenance."""
     result = []
@@ -383,7 +479,7 @@ def observations(directory: Path, saved: Mapping, known: set[str]) -> list[Obser
         "replaced",
     ):
         if method in saved:
-            result.extend(_partition(method, source, saved[method], known, locator=f"/{method}"))
+            result.extend(_structure_observations(method, source, saved[method], known, locator=f"/{method}"))
     if saved:
         result.append(
             Observation(
@@ -435,7 +531,8 @@ def observations(directory: Path, saved: Mapping, known: set[str]) -> list[Obser
     selection = _mapping(saved.get("method_selection"))
     for group in _SOURCES:
         for method, record in _mapping(selection.get(group)).items():
-            result.extend(_partition(method, source, record, known, locator=f"/method_selection/{group}/{method}"))
+            result.extend(_structure_observations(method, source, record, known,
+                                                  locator=f"/method_selection/{group}/{method}"))
     for method, reason in _mapping(selection.get("skipped")).items():
         result.append(
             Observation(method, source, "/method_selection/skipped", "", {"status": "skipped", "blocker": reason})
@@ -443,7 +540,8 @@ def observations(directory: Path, saved: Mapping, known: set[str]) -> list[Obser
     if selection:
         for method, decisions in _mapping(selection.get("candidate_decisions")).items():
             result.extend(
-                _partition(method, source, decisions, known, locator=f"/method_selection/candidate_decisions/{method}")
+                _decision_observations(method, source, decisions, known,
+                                       locator=f"/method_selection/candidate_decisions/{method}")
             )
         for field in ("decisions", "selected", "candidate_id"):
             if field in selection:
@@ -466,6 +564,7 @@ def observations(directory: Path, saved: Mapping, known: set[str]) -> list[Obser
             )
     for method, block in _mapping(record).items():
         result.extend(_partition(method, attached.name, block, known, locator=f"/{method}"))
+    result.extend(native_history_observations(directory, known))
     return result
 
 

@@ -30,7 +30,7 @@ if (!chrome || chrome === '--help' || process.argv.includes('--help')) {
   }
   const modes = ['--layout', '--performance', '--generations'].filter(enabled);
   if (!modes.length || ['--models', '--edits', '--movie'].some(enabled)) modes.unshift('workspace');
-  const archive = (isolated || audit || modes.includes('--layout')) && sampleArchive(isolated?.split('=')[1]);
+  const archive = isolated || audit || modes.includes('--layout') ? sampleArchive(isolated?.split('=')[1]) : undefined;
   if (archive) console.log('Sample archive', ...archive.names, 'replay with --isolated=' + archive.seed);
   const url = new URL(`http://127.0.0.1:${port}/`);
   // Each suite has a fresh profile. Navigation, locale and download state
@@ -49,20 +49,57 @@ function handoffV2Fixture() {
     const id = i === 101 ? 'one' : i === 102 ? 'two' : 'fixture';
     return {
       candidate_id: id + '-id-' + i, run_id: id, example_id: [0, 101].includes(i) ? 'Été' : 'Sample ' + i,
+      decoded_design_sha256: i.toString(16).padStart(64, 'a'),
       original_run_name: run_files[id].name, original_run_id: 'saved-' + id, target: run_files[id].target,
       disease: 'Étude', entry_id: 'TEST', target_chain: 'A', modality: 'protein', designed_chains: 'B',
       identity_status: i === 1 ? 'blocked' : 'verified', identity_blocker: i === 1 ? 'unreadable' : '',
-      selectable: i !== 1, suggested: i === 0, components: [], metrics: [], refolds: [], refold_status: 'unresolved',
+      selectable: i !== 1, suggested: i === 0, components: i === 0 ? [{
+        chain: 'B', role: 'designed', modality: 'protein', synthesis_method: 'Recombinant (E. coli pET)',
+        aa_seq_native: 'AC', aa_seq_tagged: 'MGSSHHHHHHSSGENLYFQGAC',
+        length_aa: 22, mw_da_tagged: 2460.6, pi_theoretical: 6.58, ext_coeff_m1cm1: 1490, disulfide_basis: 'unrecorded',
+        redox_guidance: 'Disulfide status requires confirmation. Review DTT/TCEP use.',
+        tagged_sequence_file: 'sequences_tagged.fasta', auto_qc_flags: 'WARN: Odd number of Cysteines (1)',
+      }] : i === 101 ? [{
+        chain: 'B', role: 'designed', modality: 'protein', synthesis_method: '',
+        aa_seq_native: 'AC', aa_seq_tagged: '', tagged_sequence_file: '',
+        auto_qc_flags: 'WARN: Confirm synthesis method before assigning tag and construct metrics',
+      }] : [], metrics: [], refolds: [], refold_status: 'unresolved',
       screen_status: 'unverified', evidence: [], experimental: {scope: 'none', status: 'not_recorded'},
+      pdbcheck_status: i === 1 ? 'unresolved' : i === 102 ? 'review' : 'pass',
+      pdbcheck_steric: i === 1 ? '' : 0, pdbcheck_tight: i === 102 ? 1 : 0,
+      calibrated_bond_angle_status: i === 101 ? 'fail' : i === 1 ? 'unresolved' : 'pass',
+      calibrated_bond_angle_measured: i === 1 ? 3 : 4, calibrated_bond_angle_total: 4,
+      calibrated_bond_angle_unmeasurable: i === 1 ? 1 : 0,
+      calibrated_bond_angle_outliers: i === 101 ? 1 : 0, calibrated_bond_angle_threshold_sigma: 4,
+      calibrated_bond_angle_outlier_limit: 0, calibrated_bond_angle_reference_match: i === 1 ? '' : true,
+      computational_review_status: i === 1 ? 'untested' : 'reviewed',
+      computational_verdict: i === 101 ? 'fail' : i === 1 ? 'untested' : 'unresolved',
+      computational_measurement_sets: i === 1 ? 0 : 2,
+      computational_review: {scope: 'computational', measurements: i === 1 ? [] : [{method: 'pdbcheck'}, {method: 'geometry'}]},
+      scientific_qualification_status: i === 101 ? 'verified_fail' : 'incomplete',
+      scientific_qualification_blockers: i === 101 ? 'target_interface_carrier_only' : 'refold_criterion_unresolved',
+      target_interface_accession: i === 101 ? 'TEST' : '', target_interface_intended_pairs: i === 101 ? 0 : '',
+      target_interface_carrier_pairs: i === 101 ? 17 : '',
       completeness: i === 0 || i === 1 || i >= 101 ? 'incomplete' : 'complete',
       gaps: i === 0 || i === 1 || i >= 101 ? ['fixture_gap'] : [], available_inputs: [], artifacts: [],
-      available_files: i === 1 ? [] : ['generated_design'], design_file: 'design.cif',
+      available_files: i === 1 ? [] : i === 0 ? ['generated_design', 'proposed_production_sequences'] : ['generated_design'],
+      design_file: 'design.cif',
       missing_files: i === 1 || i === 101 ? ['fixture_file_missing'] : [],
     };
   });
   return {runs, run_files, candidates, archive_revision: 'b'.repeat(64),
     response_fields: {Review: {'Review.review_notes': 'Review notes', 'Review.reviewer': 'Reviewer'}},
     counts: {total: candidates.length, suggested: 1, incomplete: 4, blocked: 1}};
+}
+
+function handoffV2Receipt() {
+  return {candidate_index: 1, component_index: 1, generated_design: 2, designed_sequence: 2,
+    proposed_production_sequences: 1, cif_derived_molecular_graph: 0, isomeric_smiles: 0, laboratory_workbook: 1,
+    package_guide: 1, full_run_generation_report: 1, evidence_status: 1, recorded_metrics: 2, method_evidence: 0,
+    conditioning_input: 0, refold_prediction: 0, refold_confidence: 0, research_trace: 0,
+    submission_note: 1, handoff_summary: 1, recipient_guide: 1, manifest: 1,
+    run_provenance: 5, refold_record: 1, experimental_records: 1, candidate_assessments: 1,
+    matched_saved_molecular_graph: 1, saved_ligand_nomination: 0, other_verified_artifacts: 2};
 }
 
 // Match the shared setup and review pages without starting a workflow or submitting a job.
@@ -345,6 +382,7 @@ async function smoke(binary, url, mode, archive) {
     let outage;
     let previewPDF;
     const handoffModes = [];
+    const referenceLookups = [];
     const validationRequests = [];
     const benchmarks = {
       initial: {name: 'Sample comparison', method: 'Original method', passed: '2', total: '7',
@@ -413,7 +451,29 @@ async function smoke(binary, url, mode, archive) {
             responseHeaders: [{name: 'Content-Type', value: 'application/pdf'}]});
         } else if (testHandoffV2 && target.pathname === '/api/wet-lab-handoff/preview' && request.method === 'POST') {
           const data = handoffV2Fixture();
-          assert.deepEqual(JSON.parse(request.postData), {runs: data.runs});
+          const payload = JSON.parse(request.postData);
+          referenceLookups.push(payload.lookup_missing_references);
+          if (payload.lookup_missing_references === true) {
+            assert.deepEqual(payload, {runs: data.runs, lookup_missing_references: true});
+            data.archive_revision = 'c'.repeat(64);
+            const candidate = data.candidates[101];
+            candidate.public_reference_status = 'alternate_mapping';
+            candidate.computational_review.public_target_reference = {
+              status: 'alternate_mapping', scope: 'deposited_target_only',
+              deposited_accessions: ['P12345'], sifts_accession: 'Q12345',
+            };
+          } else {
+            assert.deepEqual(payload, {runs: data.runs});
+          }
+          if (referenceLookups.length >= 5) {
+            const candidate = data.candidates[101];
+            candidate.computational_review.measurements.push({method: 'newly_saved_screen'});
+            candidate.computational_measurement_sets = candidate.computational_review.measurements.length;
+          }
+          if (referenceLookups.length >= 6) {
+            data.archive_revision = 'e'.repeat(64);
+            data.candidates[0].decoded_design_sha256 = 'f'.repeat(64);
+          }
           stub(data);
         } else if (testHandoffV2 && target.pathname === '/api/wet-lab-handoff' && request.method === 'POST') {
           const {runs, archive_revision} = handoffV2Fixture();
@@ -437,19 +497,23 @@ async function smoke(binary, url, mode, archive) {
             language: 'fr-CA', review: true, benchmarks: true, title: ''});
           const cover = Buffer.from('PROJECT H.U.M.A.N.\nÉtude témoin\n');
           const note = Buffer.concat([cover, Buffer.from('Record index')]);
+          const inventory = handoffV2Receipt();
           send('Fetch.fulfillRequest', {requestId, responseCode: 200, responseHeaders: [
             {name: 'Content-Type', value: 'application/zip'},
             {name: 'X-Handoff-Note', value: [2, note.length, cover.length].join(',')},
+            {name: 'X-Handoff-Inventory', value: JSON.stringify(inventory)},
           ], body: Buffer.concat([Buffer.from('PK'), note]).toString('base64')});
         } else if (testLanguage && target.pathname === '/api/wet-lab-handoff/preview' && request.method === 'POST') {
           assert.deepEqual(JSON.parse(request.postData), {runs: ['fixture']});
-          const candidate = (id, suggested, selectable) => ({candidate_id: id, example_id: id, original_run_name: 'Example',
+          const candidate = (id, suggested, selectable) => ({candidate_id: id, run_id: 'fixture', example_id: id, original_run_name: 'Example',
             target: 'X', disease: 'Demo', entry_id: 'TEST', target_chain: 'A', modality: 'protein', designed_chains: 'B',
             identity_status: selectable ? 'verified' : 'blocked', identity_basis: 'fixed_target_sequence', identity_blocker: selectable ? '' : 'unreadable',
             selectable, suggested, components: [], metrics: [], refolds: [], refold_status: suggested ? 'pass' : 'unresolved',
             screen_status: suggested ? 'verified' : 'unverified', evidence: [], experimental: {scope: 'none', status: 'not_recorded'},
-            completeness: 'incomplete', gaps: ['fixture_gap'], available_inputs: [], artifacts: [], design_file: 'design.cif'});
+            completeness: 'incomplete', gaps: ['fixture_gap'], available_inputs: [], artifacts: [], design_file: 'design.cif',
+            available_files: selectable ? ['generated_design'] : [], missing_files: []});
           stub({archive_revision: 'a'.repeat(64), runs: ['fixture'], counts: {total: 3, suggested: 1, incomplete: 3, blocked: 1},
+            run_files: {fixture: {name: 'Example', target: 'X', available: ['run_provenance'], missing: []}},
             candidates: [candidate('passer', true, true), candidate('manual', false, true), candidate('blocked', false, false)]});
         } else if (testLanguage && target.pathname === '/api/wet-lab-handoff' && request.method === 'POST') {
           const payload = JSON.parse(request.postData);
@@ -772,10 +836,11 @@ async function smoke(binary, url, mode, archive) {
       }
       testHandoffV2 = true;
       const handoff = await call('Runtime.evaluate', {
-        expression: `(${checkHandoffV2})(${selectWindow})`, returnByValue: true, awaitPromise: true,
+        expression: `(${checkHandoffV2})(${selectWindow}, ${JSON.stringify(handoffV2Receipt())})`, returnByValue: true, awaitPromise: true,
       });
       assert.equal(handoff.result.value, 'ok', handoff.result.value);
       assert.deepEqual(handoffModes.splice(0), [undefined, 'workbook', 'reference', 'workbook']);
+      assert.deepEqual(referenceLookups.splice(0), [undefined, undefined, true, undefined, undefined, undefined, undefined, undefined]);
       testHandoffV2 = false;
       console.log(width + 'px bilingual handoff search, pagination, selection and ZIP review passed');
       assert.deepEqual(workflowRequests.slice(10), ['open', 'close'], 'Language changes must reuse the same session');
@@ -1460,17 +1525,31 @@ async function checkLanguage(selectWindow, reload) {
   if (!await waitFor(() => el('project-review').textContent === catalog['Edit record']) ||
       ![catalog['For manual review'], catalog['Expected files'], catalog.Unchecked, '26 au total', 'Computational team',
         'Wet lab team', 'IL6R-Binder-v2'].every(text => previewText().includes(text))) return 'French project preview';
+  if (![catalog['Campaign goal'], catalog['Candidate summary & ordering specs'], catalog['Expression & purification notes'],
+        catalog['Primary screening assay (Octet BLI)'], 'IL6R_des_089', 'CTRL_POS_01', 'CTRL_NEG_01',
+        el('project-goal').value, el('project-host').value, el('project-single-point').value].every(text => text && previewText().includes(text)))
+    return 'French project sections and original supplied campaign data';
   choose('en');
   if (!previewText().includes('For manual review') || previewText().includes('26 au total')) return 'preview language change';
   choose('fr-CA');
   if (!await waitFor(() => previewText().includes(catalog['For manual review']))) return 'restore French preview';
   el('project-review').click();
+  // With no existing review, acquisition must use the current run selection and
+  // choose its readable candidates, excluding molecular identities that are blocked.
+  el('project-acquire').click();
+  const candidateBox = id => el('handoff-candidates').querySelector(`input[value="${id}"]`);
+  if (!await waitFor(() => !el('project-acquired-inventory').hidden && candidateBox('passer')?.checked && candidateBox('manual')?.checked) ||
+      !candidateBox('blocked')?.disabled || candidateBox('blocked').checked || el('project-name').value.includes('IL6R-Binder-v2') ||
+      el('project-goal').value.includes('Site I')) return 'acquire saved run without a prior review';
+  el('project-manual').click();
+  if (!await waitFor(() => el('project-name').value === 'IL6R-Binder-v2' && el('project-acquired-inventory').hidden))
+    return 'restore original manual project after first acquisition';
+  el('handoff-clear').click();
   el('handoff-project').open = false;
   el('handoff-preview').click();
   if (!await waitFor(() => el('handoff-candidates').children.length === 3 && !el('handoff-passers').disabled))
     return 'handoff candidate review';
   if (el('handoff-preview').textContent !== catalog['Review handoff candidates']) return 'localized handoff controls';
-  const candidateBox = id => el('handoff-candidates').querySelector(`input[value="${id}"]`);
   if (!candidateBox('blocked').disabled || candidateBox('manual').checked) return 'blocked and manual handoff candidates';
   el('handoff-passers').click();
   if (!candidateBox('passer').checked || candidateBox('manual').checked) return 'verified-only suggestions';
@@ -1500,7 +1579,7 @@ async function checkLanguage(selectWindow, reload) {
   return 'ok';
 }
 
-async function checkHandoffV2(selectWindow) {
+async function checkHandoffV2(selectWindow, inventoryReceipt) {
   const el = id => document.getElementById(id);
   const waitFor = async test => {
     for (let i = 0; i < 160; i++) {
@@ -1527,12 +1606,42 @@ async function checkHandoffV2(selectWindow) {
   if (el('project-date').value !== '2026-12-20' || el('project-total').textContent !== '26 total' ||
       el('project-files').querySelectorAll('li').length !== 5 || record.querySelector('[data-found]') ||
       !el('project-clear').hidden || record.scrollWidth > record.clientWidth + 1) return 'project record at first open';
+  const priority = el('project-priority-rows');
+  if (el('project-priority-title').textContent !== 'Top priority candidates (Tier 1 — test first if batching)')
+    return 'manual project priority heading';
+  const priorityValues = row => ['id', 'length', 'mw', 'pi', 'iptm', 'epitope', 'notes'].map(column =>
+    row.querySelector(`[data-project-column="${column}"]`)?.value);
+  if (priority.children.length !== 5 ||
+      JSON.stringify([...priority.children].map(priorityValues)) !== JSON.stringify([
+        ['IL6R_des_014', '68', '9.82', '6.4', '0.89', 'Site I', 'High solubility score; no unpaired Cys'],
+        ['IL6R_des_089', '72', '10.31', '7.1', '0.87', 'Site I', 'Contains 1 internal disulfide bond'],
+        ['IL6R_des_102', '65', '9.45', '5.9', '0.86', 'Site I', 'Hydrophobic patch near C-term; add 5% glycerol'],
+        ['CTRL_POS_01', '70', '10.05', '6.8', 'N/A', 'Site I', 'Known literature binder (KD ~ 12 nM)'],
+        ['CTRL_NEG_01', '68', '9.82', '6.4', '0.21', 'None', 'Sequence-scrambled version of des_014'],
+      ])) return 'supplied tier-one candidates and controls';
+  const projectFields = ['goal', 'deliverable-manifest', 'deliverable-genbank', 'deliverable-fasta', 'deliverable-structures',
+    'deliverable-protocol', 'gene-synthesis', 'tag', 'tag-note', 'host', 'scale', 'lysis', 'elution', 'qc',
+    'biochemical-qc', 'target', 'sensors', 'assay-buffer', 'single-point', 'hit-criteria', 'review-notes'];
+  const supplied = projectFields.map(field => el('project-' + field).value.trim());
+  if (supplied.some(value => !value) || !el('project-goal').value.includes('KD < 50 nM') ||
+      !el('project-gene-synthesis').value.includes('NdeI') || !el('project-gene-synthesis').value.includes('XhoI') ||
+      !el('project-tag').value.includes('MGSSHHHHHHSSGENLYFQG') || !el('project-host').value.includes('SHuffle T7') ||
+      !el('project-scale').value.includes('50 mL') || !el('project-lysis').value.includes('0.5 mM TCEP') ||
+      !el('project-lysis').value.includes('omit TCEP for IL6R_des_089') || !el('project-elution').value.includes('300 mM Imidazole') ||
+      !el('project-qc').value.includes('>85% purity') || !el('project-sensors').value.includes('Streptavidin') ||
+      !el('project-single-point').value.includes('500 nM') || !el('project-hit-criteria').value.includes('0.2 nm') ||
+      !el('project-hit-criteria').value.includes('4.1 nM')) return 'supplied ordering, purification and BLI settings';
   const preview = el('project-preview'), toggle = el('project-review');
   toggle.click();
   if (preview.hidden || toggle.ariaExpanded !== 'true' || preview.querySelectorAll('.sheet-files dd').length !== 5 ||
       ![...preview.querySelectorAll('.sheet-files dd')].every(item => item.textContent === 'Unchecked') ||
       !['Computational team', 'Wet lab team', 'No folder checked', '26 total'].every(text => preview.textContent.includes(text)) ||
       preview.scrollWidth > preview.clientWidth + 1 || preview.querySelector('input')) return 'default project record preview';
+  if (!supplied.every(text => preview.textContent.includes(text)) ||
+      ![...priority.children].flatMap(priorityValues).every(text => preview.textContent.includes(text)) ||
+      preview.querySelectorAll('.sheet-priority tbody tr').length !== 5 ||
+      !preview.textContent.includes('Top priority candidates (Tier 1 — test first if batching)'))
+    return 'complete local project document preview';
   toggle.click();
   if (!preview.hidden || preview.childElementCount || toggle.ariaExpanded !== 'false' ||
       document.activeElement !== el('project-name')) return 'return to editing project record';
@@ -1543,6 +1652,13 @@ async function checkHandoffV2(selectWindow) {
   el('project-designs').value = '5';
   el('project-designs').dispatchEvent(new Event('input'));
   el('project-lab').value = 'Lab <example>';
+  el('project-goal').value = 'Manual target <50 nM';
+  el('project-deliverable-manifest').value = 'Manifest review <pending>';
+  el('project-priority-add').click();
+  const added = priority.lastElementChild;
+  if (priority.children.length !== 6) return 'add local priority candidate';
+  added.querySelector('[data-project-column="id"]').value = 'MANUAL_001';
+  added.querySelector('[data-project-column="notes"]').value = '<img src=x> pending QC';
   const checkFolder = paths => {
     const entries = new DataTransfer();
     for (const path of paths) {
@@ -1559,18 +1675,27 @@ async function checkHandoffV2(selectWindow) {
   toggle.click();
   if (preview.hidden || preview.querySelectorAll('[data-match=true]').length !== 2 ||
       preview.querySelectorAll('[data-match=false]').length !== 3) return 'preview filename matches';
+  if (preview.querySelectorAll('.sheet-priority tbody tr').length !== 6 || preview.querySelector('img') ||
+      !['Manual target <50 nM', 'Manifest review <pending>', 'MANUAL_001', '<img src=x> pending QC'].every(text => preview.textContent.includes(text)))
+    return 'edited project goal, description and added candidate remain literal in preview';
   const previousPrint = window.print;
   let receipt;
   window.print = () => { receipt = el('record-print-document')?.cloneNode(true); };
   try { el('project-print').click(); } finally { window.print = previousPrint; }
   if (!receipt?.textContent.includes('Lab <example>') || !receipt.textContent.includes('2 of 5 matched') ||
       receipt.textContent !== preview.textContent ||
-      receipt.querySelector('example') || receipt.textContent.includes('private-folder') || receipt.textContent.includes('Saved runs') ||
+      receipt.querySelector('example,img,pending') || receipt.textContent.includes('private-folder') || receipt.textContent.includes('Saved runs') ||
+      !['MANUAL_001', 'IL6R_des_089', 'CTRL_NEG_01', 'Manual target <50 nM', '0.5 mM TCEP', '500 nM'].every(text => receipt.textContent.includes(text)) ||
       el('record-print-document') || document.documentElement.classList.contains('printing-records'))
     return 'project print isolation or cleanup';
   toggle.click();
   if (el('project-lab').value !== 'Lab <example>' || el('project-total').textContent !== '7 total' ||
       el('project-matches').textContent !== '2 of 5 matched') return 'editing preserves the review draft';
+  if (priority.children.length !== 6 || priorityValues(added)[0] !== 'MANUAL_001' ||
+      el('project-goal').value !== 'Manual target <50 nM') return 'editing preserves project campaign and candidates';
+  added.querySelector('[data-project-remove]').click();
+  if (priority.children.length !== 5 || priorityValues(priority.lastElementChild)[0] !== 'CTRL_NEG_01')
+    return 'remove local priority candidate';
   checkFolder(['other/candidates_manifest.csv','other/structures/a.cif','structures/a.cif.txt']);
   if (el('project-matches').textContent !== '0 of 5 matched') return 'stale or nested project filenames';
   el('project-clear').click();
@@ -1591,6 +1716,21 @@ async function checkHandoffV2(selectWindow) {
   el('pdf-all').click();
   el('handoff-preview').click();
   if (!await waitFor(() => rows() === 50 && !el('handoff-preview').disabled)) return 'bounded review page';
+  const overview = () => el('handoff-count').querySelector('.handoff-qualification');
+  if (!overview() || !['Qualification of visible records', '101 · Pass', '1 · Review required', '1 · Fail',
+    'Automated screen review', 'Records with measurements 102 / 103',
+    '102 · Incomplete', '1 · Scientific qualification failed'].every(text => overview().textContent.includes(text)))
+    return 'qualification totals must include records beyond the first page';
+  if (!['102 · refold_criterion_unresolved', '1 · target_interface_carrier_only'].every(
+    text => overview().querySelector('details')?.textContent.includes(text))) return 'qualification reasons across pages';
+  const firstCandidate = box(first).closest('tr');
+  const qc = [...firstCandidate.querySelectorAll('summary')].find(item => item.textContent.includes('Protein QC flags'));
+  if (!qc?.textContent.includes('1 / 1')) return 'protein construct QC count';
+  qc.click();
+  if (!await waitFor(() => firstCandidate.textContent.includes('Odd number of Cysteines (1)') &&
+      firstCandidate.textContent.includes('Recombinant (E. coli pET)') &&
+      firstCandidate.textContent.includes('MW 2460.6 Da') && firstCandidate.textContent.includes('ε280 1490') &&
+      firstCandidate.textContent.includes('Review DTT/TCEP use.'))) return 'proposed construct QC details';
   if (el('handoff-empty').hidden || !el('handoff-create').disabled || el('handoff-run').length !== 4 ||
       !el('handoff-count').textContent.includes('103 visible records') ||
       !el('handoff-count').textContent.includes('4 incomplete records') ||
@@ -1601,8 +1741,43 @@ async function checkHandoffV2(selectWindow) {
   if (rows() !== 3 || !el('handoff-next').disabled || !box(last)) return 'last handoff page';
   box(last).click();
   if (summary.children.length !== 2 || !summary.textContent.includes(first) || !summary.textContent.includes(last) ||
-      !summary.textContent.includes('Design coordinates') || el('handoff-run-files').children.length !== 3)
+      !summary.textContent.includes('Design coordinates') || !summary.textContent.includes('Proposed production sequences') ||
+      !summary.textContent.includes('Protein QC flags') || el('handoff-run-files').children.length !== 3)
     return 'full shortlist and run-wide files';
+  record.open = true;
+  el('project-acquire').click();
+  const inventory = el('project-acquired-inventory');
+  if (!await waitFor(() => !inventory.hidden && !el('project-manual').hidden) ||
+      el('project-name').value.includes('IL6R-Binder-v2') || el('project-goal').value.includes('Site I') ||
+      el('project-host').value.includes('IL6R_des_089') || el('project-single-point').value.includes('50 nM biotinylated IL-6R'))
+    return 'acquired workflow project must not reuse the example target or manual SOP';
+  if (preview.hidden) toggle.click();
+  if (preview.hidden || ![first, last, 'T-1', 'T-50', '2.4606', '6.58', 'A280 ε 1490', 'Native length'].every(text => preview.textContent.includes(text)) ||
+      preview.textContent.includes('IL6R_des_089') || preview.textContent.includes('CTRL_POS_01') ||
+      preview.textContent.includes('Manual target <50 nM') || summary.children.length !== 2 || !box(last)?.checked)
+    return 'acquired project reflects actual selected shortlist and preserves its selection';
+  if (el('project-priority-title').textContent !== 'Reviewed candidates (up to 5)' ||
+      !preview.textContent.includes('Reviewed candidates (up to 5)') ||
+      preview.textContent.includes('Top priority candidates (Tier 1 — test first if batching)'))
+    return 'acquired project heading describes reviewed candidates without assigning a priority tier';
+  if (!inventory.querySelector('[data-kind~="generated_design"][data-status="Ready to export"]') ||
+      inventory.querySelector('[data-verified=true]') || inventory.textContent.includes('constructs_codon_opt.gb') ||
+      inventory.textContent.includes('protocol_purification_assay.pdf') || preview.querySelector('[data-match=true]'))
+    return 'acquired inventory is planned and does not claim unverified ZIP or example files';
+  record.open = false;
+  const lookup = el('handoff-rcsb');
+  if (lookup.checked || overview().textContent.includes('Public reference checks')) return 'offline preview by default';
+  lookup.click();
+  if (!await waitFor(() => overview()?.textContent.includes('Public reference checks 1') &&
+      !el('project-create').disabled && summary.children.length === 2)) return 'reference lookup lost project selection';
+  set('run', 'one');
+  if (!box(last)?.checked || !['Deposited accession P12345', 'RCSB SIFTS accession Q12345',
+    'Different accessions require review.', 'Scientific qualification failed'].every(
+    text => overview().textContent.includes(text))) return 'public target context must preserve the model verdict';
+  lookup.click();
+  if (!await waitFor(() => !lookup.disabled && overview() && !overview().textContent.includes('Public reference checks') &&
+      !el('project-create').disabled && summary.children.length === 2 && box(first)?.checked))
+    return 'offline re-review retained a public response or lost the shortlist';
   summary.querySelector('summary').click();
   if (!await waitFor(() => summary.textContent.includes('fixture_gap'))) return 'recorded gaps';
   set('search', 'ETE meme nom');
@@ -1610,6 +1785,21 @@ async function checkHandoffV2(selectWindow) {
   set('run', 'one');
   if (rows() !== 1 || !box(last)?.checked || !el('handoff-count').textContent.includes('1 selected outside the filter'))
     return 'duplicate display names need distinct run filters';
+  if (!['Angles measured 4 / 4', 'Outliers 1 (|Z| > 4)', 'Local outlier limit 0', 'Matched 2025.11 reference',
+    'Intended target atom pairs at 4 Å 0', 'Fusion carrier atom pairs at 4 Å 17'].every(
+      text => overview().textContent.includes(text))) return 'qualification measurements filtered by run';
+  overview().querySelector('summary').click();
+  box(last).click();
+  box(last).click();
+  if (!overview().querySelector('details')?.open || !overview().textContent.includes('target_interface_carrier_only'))
+    return 'qualification reasons must remain open on shortlist changes';
+  if (!el('project-create').disabled) return 'changed shortlist must invalidate the project snapshot';
+  el('project-acquire').click();
+  if (!await waitFor(() => !el('project-create').disabled) || !box(last)?.checked || summary.children.length !== 2)
+    return 'reacquire both reviewed records after a shortlist change';
+  if (rows() !== 1 || el('handoff-run').value !== 'one' || el('handoff-search').value !== 'ETE meme nom' ||
+      !overview().textContent.includes('Measurement sets 3'))
+    return 'acquisition must reload new screen results and retain the current filters';
   set('search', 'T-50 SAVED-one id-101');
   if (rows() !== 1 || !box(last)?.checked) return 'target, recorded run and candidate ID';
   set('selection', 'unselected');
@@ -1621,6 +1811,8 @@ async function checkHandoffV2(selectWindow) {
   if (rows() !== 3 || box(first) || !box('two-id-102')) return 'missing file vs missing evidence';
   set('selection', 'blocked');
   if (rows() !== 1 || !box('fixture-id-1')?.disabled) return 'blocked filter';
+  if (!overview().textContent.includes('Unmeasurable angles 1') || overview().textContent.includes('Matched 2025.11'))
+    return 'unmeasured angles and missing reference check';
   set('selection', 'selected');
   selectWindow(el('tab-results'));
   selectWindow(el('tab-pdf'));
@@ -1629,9 +1821,17 @@ async function checkHandoffV2(selectWindow) {
   document.querySelector('[data-language="fr-CA"]').click();
   if (!await waitFor(() => el('handoff-summary-title').textContent === 'Sommaire du dossier') ||
       !summary.textContent.includes('Coordonnées de la conception') || !summary.textContent.includes('Été') ||
+      !summary.textContent.includes('Séquences de production proposées') || !summary.textContent.includes('Alertes QC des protéines') ||
       !el('handoff-count').textContent.includes('2 candidats sélectionnés') ||
       el('handoff-search').placeholder !== 'ID, exécution, cible ou nom') return 'Québec French handoff';
+  if (!await waitFor(() => el('project-priority-title').textContent === 'Candidats examinés (jusqu’à 5)' &&
+      preview.textContent.includes('Candidats examinés (jusqu’à 5)')))
+    return 'French acquired project heading';
   if (!el('handoff-candidates').textContent.includes('Identité vérifiée')) return 'French identity status';
+  if (!await waitFor(() => overview().textContent.includes('Qualification des dossiers visibles') &&
+      overview().textContent.includes('Angles de liaison étalonnés') &&
+      overview().textContent.includes('Paires d’atomes de la cible prévue à 4 Å')))
+    return 'French qualification and source contact summary';
   set('search', 'missing-id');
   if (!await waitFor(() => el('handoff-count').textContent.includes('0 dossier visible')))
     return 'French count with no results';
@@ -1643,6 +1843,25 @@ async function checkHandoffV2(selectWindow) {
   el('handoff-create').click();
   const link = el('handoff-download');
   if (!await waitFor(() => !link.hidden && link.hreflang === 'fr-CA')) return 'export includes hidden selections';
+  if (!await waitFor(() => inventory.querySelector('[data-kind~="generated_design"][data-verified=true]')) ||
+      !inventory.querySelector('[data-kind~="candidate_index"][data-verified=true]') ||
+      !inventory.querySelector('[data-kind~="candidate_assessments"][data-verified=true]') ||
+      !inventory.querySelector('[data-kind~="proposed_production_sequences"][data-verified=true]') ||
+      inventory.querySelector('[data-kind~="refold_prediction"][data-verified=true]') ||
+      !preview.querySelector('[data-match=true]')) return 'verified project inventory follows the actual ZIP receipt';
+  const verifiedRows = [...inventory.querySelectorAll('[data-kind][data-verified=true]')];
+  const verifiedKinds = verifiedRows.flatMap(row => row.dataset.kind.split(' '));
+  const receiptTotal = Object.values(inventoryReceipt).reduce((sum, count) => sum + count, 0);
+  if (Object.keys(inventoryReceipt).some(kind => inventoryReceipt[kind] > 0 && !verifiedKinds.includes(kind)) ||
+      new Set(verifiedKinds).size !== verifiedKinds.length ||
+      verifiedRows.some(row => Number(row.querySelector('small').textContent) !==
+        row.dataset.kind.split(' ').reduce((sum, kind) => sum + inventoryReceipt[kind], 0)) ||
+      verifiedRows.reduce((sum, row) => sum + Number(row.querySelector('small').textContent), 0) !== receiptTotal)
+    return 'verified project inventory covers each positive receipt count exactly once';
+  const sheetCounts = [...preview.querySelectorAll('.sheet-files [data-match=true] dd')];
+  if (sheetCounts.reduce((sum, item) => sum + Number(item.textContent.split('·').at(-1).trim()), 0) !== receiptTotal ||
+      !await waitFor(() => inventory.querySelector('[data-kind~="other_verified_artifacts"]').textContent.includes('Autres fichiers vérifiés')))
+    return 'localized acquired inventory and its preview retain every verified receipt count';
   const href = link.href;
   const message = el('handoff-message'), note = el('handoff-note'), full = el('handoff-note-download');
   if (note.hidden || message.value !== 'PROJECT H.U.M.A.N.\nÉtude témoin\n' || !full.href.startsWith('blob:') ||
@@ -1668,6 +1887,18 @@ async function checkHandoffV2(selectWindow) {
   if (!link.hidden || !note.hidden || message.value || full.hasAttribute('href') || !notes.checked ||
       mode.value !== 'workbook' || task.value !== draft || undo.hidden || !create.disabled ||
       el('handoff-to').value || el('handoff-channel').value) return 'applying the suggested request';
+  if (inventory.querySelector('[data-verified=true]') || preview.querySelector('[data-match=true]'))
+    return 'discarding the current ZIP also clears its verified project inventory';
+  record.open = true;
+  el('project-manual').click();
+  if (!await waitFor(() => el('project-priority-title').textContent === 'Candidats prioritaires (niveau 1 — à tester en premier lors d’essais par lots)') ||
+      !inventory.hidden || el('project-name').value !== 'X'.repeat(100) || el('project-goal').value !== 'Manual target <50 nM' ||
+      el('project-deliverable-manifest').value !== 'Manifest review <pending>' || !preview.textContent.includes('IL6R_des_089') ||
+      !preview.textContent.includes('Candidats prioritaires (niveau 1 — à tester en premier lors d’essais par lots)') ||
+      preview.textContent.includes('Candidats examinés (jusqu’à 5)') || preview.textContent.includes('MANUAL_001') ||
+      summary.children.length !== 2 || !box(first)?.checked)
+    return 'restoring original manual draft does not change the saved-run shortlist';
+  record.open = false;
   undo.click();
   if (mode.value || task.value || notes.checked || create.disabled) return 'undo draft and suggested field';
   set('mode', 'workbook');
@@ -1744,6 +1975,21 @@ async function checkHandoffV2(selectWindow) {
   set('selection', '');
   box('fixture-id-2').click();
   if (task.value !== 'My own request' || !undo.hidden) return 'sender edits take precedence';
+  record.open = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    el('project-acquire').click();
+    if (!await waitFor(() => !el('project-acquire').disabled &&
+        el('project-acquire-status').textContent.includes('shortlist could not be confirmed')) ||
+        summary.children.length || !el('project-create').disabled || !create.disabled || !link.hidden ||
+        box(first)?.checked || box('fixture-id-2')?.checked || !el('project-download').hidden)
+      return 'changed coordinates under the same ID must block the entire previous shortlist and retry';
+  }
+  box('fixture-id-2').click();
+  el('project-acquire').click();
+  if (!await waitFor(() => !el('project-create').disabled && box('fixture-id-2')?.checked) ||
+      summary.children.length !== 1 || box(first)?.checked || task.value !== 'My own request')
+    return 'manual reselection restores only the confirmed candidate and preserves the brief';
+  record.open = false;
   el('pdf-all').click();
   if (rows() || summary.children.length || !el('handoff-create').disabled) return 'changed runs require review';
   if (mode.value || el('handoff-channel').value || el('handoff-task').value) return 'stale return instructions';
@@ -1953,7 +2199,9 @@ async function checkIndependentWorkflows(selectWindow, checkViewer) {
   checkpoint.dispatchEvent(new Event('input', {bubbles: true}));
   for (let i = 0; i < 4; i++) {
     select('longevity');
-    if (results.scrollTop !== 540) return 'opening Disease or switching workflows reset the results list';
+    if (results.scrollTop !== 540) return 'opening Disease or switching workflows reset the results list' +
+      ' on switch ' + (i + 1) + ' (expected 540, got ' + results.scrollTop +
+      ', viewport ' + results.clientHeight + ', content ' + results.scrollHeight + ')';
     if (el('generation-pdf').checked !== originalPDF || longevityPDF.checked !== originalPDF)
       return 'returning to Longevity lost the PDF setting';
     if (current() !== longevity || !progress('longevity', 4) || study.value !== 'second' || !study.isConnected || !study.checkVisibility() ||

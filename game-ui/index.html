@@ -195,7 +195,7 @@
               <button type="button" class="action primary" id="workflow-open">Open disease workflow</button>
               <button type="button" class="action" id="workflow-close" hidden>Close workflow</button>
             </div>
-            <p class="input-help" id="disease-intro">Enter a disease or biological condition, or use a local catalog JSON file. To search only by file or ID, leave the disease and catalog fields blank.</p>
+            <p class="input-help" id="disease-intro">Enter a disease or biological condition to review pathways and choose a mechanism of action. You can also use a local catalog JSON file. To search only by file or ID, leave the disease and catalog fields blank.</p>
             <div id="workflow-session" data-disease>
               <div id="workflow-stage" hidden>
                 <button type="button" id="workflow-owner" class="text-button" hidden></button>
@@ -297,6 +297,13 @@
           </div>
           <details id="handoff-project">
             <summary><span id="project-title">Wet Lab Handoff · Project record</span><small>Local only</small></summary>
+            <div class="project-acquisition">
+              <button type="button" class="action primary" id="project-acquire" aria-controls="project-acquired-inventory" disabled>Acquire from saved runs</button>
+              <button type="button" class="action primary" id="project-create" hidden disabled>Create and verify package</button>
+              <a class="action" id="project-download" download="Wet-Lab-Handoff.zip" hidden>Download verified ZIP</a>
+              <button type="button" class="action" id="project-manual" hidden>Return to manual record</button>
+              <p id="project-acquire-status" class="feedback" role="status"></p>
+            </div>
             <div class="project-columns">
               <div>
                 <div class="project-fields">
@@ -311,6 +318,9 @@
                   </label>
                   <label class="field"><span>Wet lab lead</span>
                     <input type="text" id="project-lab" value="Wet lab team" placeholder="Name" maxlength="100" autocomplete="off">
+                  </label>
+                  <label class="field project-field-wide"><span>Campaign goal</span>
+                    <textarea translate="no" id="project-goal" rows="3" maxlength="1000">De novo miniprotein binders targeting human IL-6R (Site I) with KD &lt; 50 nM.</textarea>
                   </label>
                 </div>
                 <div class="field-head">
@@ -333,19 +343,158 @@
                 <div class="field-head">
                   <h4 class="field" id="project-files-title">Expected files</h4>
                   <output id="project-matches" for="project-folder">No folder checked</output>
+                  <span id="project-deliverable-description" hidden>Deliverable description</span>
                 </div>
                 <ul id="project-files" aria-labelledby="project-files-title">
-                  <li><code>candidates_manifest.csv</code><span>Unchecked</span></li>
-                  <li><code>constructs_codon_opt.gb</code><span>Unchecked</span></li>
-                  <li><code>sequences_aa.fasta</code><span>Unchecked</span></li>
-                  <li><code>structures/*.cif</code><span>Unchecked</span></li>
-                  <li><code>protocol_purification_assay.pdf</code><span>Unchecked</span></li>
+                  <li><code id="project-deliverable-manifest-name">candidates_manifest.csv</code><span>Unchecked</span>
+                    <textarea translate="no" id="project-deliverable-manifest" aria-labelledby="project-deliverable-description project-deliverable-manifest-name" rows="2" maxlength="500">Master metadata, sequences, MW, pI, and in silico metrics for 24 designs + 2 controls.</textarea>
+                  </li>
+                  <li><code id="project-deliverable-genbank-name">constructs_codon_opt.gb</code><span>Unchecked</span>
+                    <textarea translate="no" id="project-deliverable-genbank" aria-labelledby="project-deliverable-description project-deliverable-genbank-name" rows="2" maxlength="500">GenBank files cloned into pET-28a(+) with N-terminal His6-TEV tag.</textarea>
+                  </li>
+                  <li><code id="project-deliverable-fasta-name">sequences_aa.fasta</code><span>Unchecked</span>
+                    <textarea translate="no" id="project-deliverable-fasta" aria-labelledby="project-deliverable-description project-deliverable-fasta-name" rows="2" maxlength="500">Raw amino acid sequences (tag-free and tagged).</textarea>
+                  </li>
+                  <li><code id="project-deliverable-structures-name">structures/*.cif</code><span>Unchecked</span>
+                    <textarea translate="no" id="project-deliverable-structures" aria-labelledby="project-deliverable-description project-deliverable-structures-name" rows="2" maxlength="500">Predicted target-binder complex models (.cif).</textarea>
+                  </li>
+                  <li><code id="project-deliverable-protocol-name">protocol_purification_assay.pdf</code><span>Unchecked</span>
+                    <textarea translate="no" id="project-deliverable-protocol" aria-labelledby="project-deliverable-description project-deliverable-protocol-name" rows="2" maxlength="500">Recommended E. coli expression and BLI screening SOP.</textarea>
+                  </li>
                 </ul>
-                  <p class="input-help">This record stays in this tab until reload. It is separate from saved runs and ZIP exports.</p>
+                  <p class="input-help" id="project-manual-scope">Manual record edits stay in this tab until reload. They do not change saved workflow data.</p>
+                <section id="project-acquired-inventory" aria-labelledby="project-acquired-title" hidden>
+                  <h4 class="field" id="project-acquired-title">Acquired package inventory</h4>
+                  <ul id="project-acquired-files" aria-labelledby="project-acquired-title"></ul>
+                  <p class="input-help" id="project-acquired-scope"></p>
+                </section>
+              </div>
+              <div class="project-section project-field-wide">
+                <h4 class="field" id="project-ordering-title">Candidate summary &amp; ordering specs</h4>
+                <div class="project-fields">
+                  <label class="field project-field-wide"><span>Gene synthesis</span>
+                    <textarea translate="no" id="project-gene-synthesis" rows="3" maxlength="1000">Codon-optimized for E. coli BL21(DE3); 5' NdeI and 3' XhoI flanking sites included for subcloning into pET-28a(+).</textarea>
+                  </label>
+                  <label class="field project-field-wide"><span>Tag architecture</span>
+                    <input id="project-tag" type="text" value="MGSSHHHHHHSSGENLYFQG-[Binder_Sequence]" maxlength="500" autocomplete="off">
+                  </label>
+                  <label class="field project-field-wide"><span>Tag note</span>
+                    <textarea translate="no" id="project-tag-note" rows="3" maxlength="1000">Cleavage with TEV protease leaves a single non-native Glycine at the N-terminus. Keep tag intact for initial Ni-NTA capture and His-capture BLI screening.</textarea>
+                  </label>
+                </div>
+                <div class="field-head">
+                  <h4 class="field" id="project-priority-title">Top priority candidates (Tier 1 — test first if batching)</h4>
+                  <button class="action" id="project-priority-add" type="button">Add candidate</button>
+                </div>
+                <p class="input-help">Project-supplied values. Confirm sequences, metrics, control identity and assay settings before ordering or testing.</p>
+                <div class="project-priority-scroll" role="region" aria-labelledby="project-priority-title" tabindex="0">
+                  <table class="project-priority-table" aria-labelledby="project-priority-title">
+                    <thead><tr><th id="project-priority-col-id" scope="col">Candidate ID</th><th id="project-priority-col-length" scope="col">Length (aa)</th><th id="project-priority-col-mw" scope="col">Tagged MW (kDa)</th><th id="project-priority-col-pi" scope="col">Theoretical pI</th><th id="project-priority-col-iptm" scope="col">ipTM</th><th id="project-priority-col-epitope" scope="col">Target epitope</th><th id="project-priority-col-notes" scope="col">Notes</th><th scope="col">Actions</th></tr></thead>
+                    <tbody id="project-priority-rows">
+                      <tr>
+                        <td><input data-project-column="id" aria-labelledby="project-priority-col-id" type="text" value="IL6R_des_014" maxlength="100"></td>
+                        <td><input data-project-column="length" aria-labelledby="project-priority-col-length" type="text" value="68" maxlength="30"></td>
+                        <td><input data-project-column="mw" aria-labelledby="project-priority-col-mw" type="text" value="9.82" maxlength="30"></td>
+                        <td><input data-project-column="pi" aria-labelledby="project-priority-col-pi" type="text" value="6.4" maxlength="30"></td>
+                        <td><input data-project-column="iptm" aria-labelledby="project-priority-col-iptm" type="text" value="0.89" maxlength="30"></td>
+                        <td><input data-project-column="epitope" aria-labelledby="project-priority-col-epitope" type="text" value="Site I" maxlength="100"></td>
+                        <td><textarea translate="no" data-project-column="notes" aria-labelledby="project-priority-col-notes" rows="2" maxlength="500">High solubility score; no unpaired Cys</textarea></td>
+                        <td><button class="text-button" type="button" data-project-remove>Remove</button></td>
+                      </tr>
+                      <tr>
+                        <td><input data-project-column="id" aria-labelledby="project-priority-col-id" type="text" value="IL6R_des_089" maxlength="100"></td>
+                        <td><input data-project-column="length" aria-labelledby="project-priority-col-length" type="text" value="72" maxlength="30"></td>
+                        <td><input data-project-column="mw" aria-labelledby="project-priority-col-mw" type="text" value="10.31" maxlength="30"></td>
+                        <td><input data-project-column="pi" aria-labelledby="project-priority-col-pi" type="text" value="7.1" maxlength="30"></td>
+                        <td><input data-project-column="iptm" aria-labelledby="project-priority-col-iptm" type="text" value="0.87" maxlength="30"></td>
+                        <td><input data-project-column="epitope" aria-labelledby="project-priority-col-epitope" type="text" value="Site I" maxlength="100"></td>
+                        <td><textarea translate="no" data-project-column="notes" aria-labelledby="project-priority-col-notes" rows="2" maxlength="500">Contains 1 internal disulfide bond</textarea></td>
+                        <td><button class="text-button" type="button" data-project-remove>Remove</button></td>
+                      </tr>
+                      <tr>
+                        <td><input data-project-column="id" aria-labelledby="project-priority-col-id" type="text" value="IL6R_des_102" maxlength="100"></td>
+                        <td><input data-project-column="length" aria-labelledby="project-priority-col-length" type="text" value="65" maxlength="30"></td>
+                        <td><input data-project-column="mw" aria-labelledby="project-priority-col-mw" type="text" value="9.45" maxlength="30"></td>
+                        <td><input data-project-column="pi" aria-labelledby="project-priority-col-pi" type="text" value="5.9" maxlength="30"></td>
+                        <td><input data-project-column="iptm" aria-labelledby="project-priority-col-iptm" type="text" value="0.86" maxlength="30"></td>
+                        <td><input data-project-column="epitope" aria-labelledby="project-priority-col-epitope" type="text" value="Site I" maxlength="100"></td>
+                        <td><textarea translate="no" data-project-column="notes" aria-labelledby="project-priority-col-notes" rows="2" maxlength="500">Hydrophobic patch near C-term; add 5% glycerol</textarea></td>
+                        <td><button class="text-button" type="button" data-project-remove>Remove</button></td>
+                      </tr>
+                      <tr>
+                        <td><input data-project-column="id" aria-labelledby="project-priority-col-id" type="text" value="CTRL_POS_01" maxlength="100"></td>
+                        <td><input data-project-column="length" aria-labelledby="project-priority-col-length" type="text" value="70" maxlength="30"></td>
+                        <td><input data-project-column="mw" aria-labelledby="project-priority-col-mw" type="text" value="10.05" maxlength="30"></td>
+                        <td><input data-project-column="pi" aria-labelledby="project-priority-col-pi" type="text" value="6.8" maxlength="30"></td>
+                        <td><input data-project-column="iptm" aria-labelledby="project-priority-col-iptm" type="text" value="N/A" maxlength="30"></td>
+                        <td><input data-project-column="epitope" aria-labelledby="project-priority-col-epitope" type="text" value="Site I" maxlength="100"></td>
+                        <td><textarea translate="no" data-project-column="notes" aria-labelledby="project-priority-col-notes" rows="2" maxlength="500">Known literature binder (KD ~ 12 nM)</textarea></td>
+                        <td><button class="text-button" type="button" data-project-remove>Remove</button></td>
+                      </tr>
+                      <tr>
+                        <td><input data-project-column="id" aria-labelledby="project-priority-col-id" type="text" value="CTRL_NEG_01" maxlength="100"></td>
+                        <td><input data-project-column="length" aria-labelledby="project-priority-col-length" type="text" value="68" maxlength="30"></td>
+                        <td><input data-project-column="mw" aria-labelledby="project-priority-col-mw" type="text" value="9.82" maxlength="30"></td>
+                        <td><input data-project-column="pi" aria-labelledby="project-priority-col-pi" type="text" value="6.4" maxlength="30"></td>
+                        <td><input data-project-column="iptm" aria-labelledby="project-priority-col-iptm" type="text" value="0.21" maxlength="30"></td>
+                        <td><input data-project-column="epitope" aria-labelledby="project-priority-col-epitope" type="text" value="None" maxlength="100"></td>
+                        <td><textarea translate="no" data-project-column="notes" aria-labelledby="project-priority-col-notes" rows="2" maxlength="500">Sequence-scrambled version of des_014</textarea></td>
+                        <td><button class="text-button" type="button" data-project-remove>Remove</button></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="project-section project-field-wide">
+                <h4 class="field" id="project-expression-title">Expression &amp; purification notes</h4>
+                <div class="project-fields">
+                  <label class="field"><span>Host</span>
+                    <textarea translate="no" id="project-host" rows="3" maxlength="1000">E. coli BL21(DE3) (use SHuffle T7 for IL6R_des_089 to support disulfide formation).</textarea>
+                  </label>
+                  <label class="field"><span>Scale</span>
+                    <textarea translate="no" id="project-scale" rows="3" maxlength="1000">50 mL auto-induction media (24 h at 25°C) for high-throughput small-scale prep.</textarea>
+                  </label>
+                  <label class="field"><span>Lysis &amp; wash buffer</span>
+                    <textarea translate="no" id="project-lysis" rows="4" maxlength="1000">50 mM Tris-HCl pH 8.0, 300 mM NaCl, 20 mM Imidazole, 5% (v/v) glycerol, 0.5 mM TCEP (omit TCEP for IL6R_des_089).</textarea>
+                  </label>
+                  <label class="field"><span>Elution buffer</span>
+                    <textarea translate="no" id="project-elution" rows="4" maxlength="1000">50 mM Tris-HCl pH 8.0, 300 mM NaCl, 300 mM Imidazole, 5% glycerol.</textarea>
+                  </label>
+                  <label class="field project-field-wide"><span>QC gate before assay</span>
+                    <textarea translate="no" id="project-qc" rows="3" maxlength="1000">Confirm monomeric state via analytical SEC (Superdex 75 Increase) and &gt;85% purity via SDS-PAGE. Discard high-molecular-weight aggregates.</textarea>
+                  </label>
+                  <label class="field project-field-wide"><span>Biochemical QC</span>
+                    <textarea translate="no" id="project-biochemical-qc" rows="5" maxlength="2000">Record native and tagged sequences, theoretical MW and pI, A280 extinction coefficients, cysteine count and annotated disulfide pairs in the manifest. Low W/Y content can cause weak A280 even when protein is present. Confirm the appropriate quantification method and redox conditions. Compare the theoretical intact tagged mass with LC-MS and apparent SDS-PAGE mass before tag cleavage.</textarea>
+                  </label>
+                </div>
+              </div>
+              <div class="project-section project-field-wide">
+                <h4 class="field" id="project-assay-title">Primary screening assay (Octet BLI)</h4>
+                <div class="project-fields">
+                  <label class="field"><span>Target antigen</span>
+                    <textarea translate="no" id="project-target" rows="3" maxlength="1000">Recombinant Human IL-6R-Fc (Catalog #XXX-XX), biotinylated.</textarea>
+                  </label>
+                  <label class="field"><span>Sensor tips</span>
+                    <textarea translate="no" id="project-sensors" rows="3" maxlength="1000">Streptavidin (SA) biosensors.</textarea>
+                  </label>
+                  <label class="field"><span>Assay buffer</span>
+                    <textarea translate="no" id="project-assay-buffer" rows="3" maxlength="1000">PBS pH 7.4 + 0.02% Tween-20 + 0.1% BSA.</textarea>
+                  </label>
+                  <label class="field"><span>Single-point screen</span>
+                    <textarea translate="no" id="project-single-point" rows="3" maxlength="1000">Load 50 nM biotinylated IL-6R; test purified binders at 500 nM (300 s association, 300 s dissociation).</textarea>
+                  </label>
+                  <label class="field project-field-wide"><span>Hit criteria (Go/No-Go)</span>
+                    <textarea translate="no" id="project-hit-criteria" rows="5" maxlength="2000">1. Response shift &gt; 0.2 nm at 500 nM with negligible binding to blank reference sensor.
+2. Hits advance to 6-point titration (1 µM down to 4.1 nM, 3-fold serial dilution) to determine k_on, k_off, and K_D.</textarea>
+                  </label>
+                  <label class="field project-field-wide"><span>Review notes</span>
+                    <textarea translate="no" id="project-review-notes" rows="3" maxlength="2000">Confirm IL-6R-Fc catalog and positive control reference. Resolve His-capture vs streptavidin sensor geometry before BLI.</textarea>
+                  </label>
+                </div>
               </div>
             </div>
             <div class="project-footer">
-                <p class="input-help" id="project-scope">The browser compares filenames only. It doesn’t read or upload file contents.</p>
+                <p class="input-help" id="project-scope">Choose the completed package folder to check the expected file names. The browser compares filenames locally and does not read or upload contents.</p>
                 <label class="action file-action">Check folder<input type="file" id="project-folder" aria-describedby="project-scope" webkitdirectory multiple></label>
                 <button type="button" id="project-clear" class="text-button" hidden>Clear check</button>
               <button class="action" type="button" id="project-review" aria-expanded="false" aria-controls="project-preview" disabled>Review record</button>
@@ -438,6 +587,11 @@
           <section id="wet-lab-handoff" aria-labelledby="handoff-title">
             <h3 class="field" id="handoff-title" tabindex="-1">Wet Lab Handoff</h3>
             <p class="input-help">Select saved runs above, then review their individual candidates and evidence.</p>
+            <label class="check-line">
+              <input type="checkbox" id="handoff-rcsb" aria-describedby="handoff-rcsb-help">
+              Check missing target mappings with RCSB PDB
+            </label>
+            <p class="input-help" id="handoff-rcsb-help">Saved results come first. Only public PDB entry and entity IDs are sent. Reference mappings cannot establish a candidate assay result.</p>
             <div class="form-actions handoff-actions">
               <button type="button" class="action primary" id="handoff-preview" disabled>Review handoff candidates</button>
               <button type="button" class="action" id="handoff-passers" disabled>Select verified passers</button>
@@ -481,7 +635,7 @@
                 <tbody id="handoff-candidates"></tbody>
               </table>
             </div>
-            <p class="input-help">Verified suggestions require two qualifying structural refolding methods and verified molecular identity and chain assignments. Other readable candidates can be selected for review.</p>
+            <p class="input-help">Structural suggestions require verified identity and two qualifying refolds. A failed check, conflicting measurements, carrier-only contact or an unresolved PDBCheck review can prevent a suggestion. ZIP verification checks the files. Scientific qualification also requires a matching experimental review.</p>
             <section id="handoff-summary" aria-labelledby="handoff-summary-title">
               <h4 class="field" id="handoff-summary-title">Package Summary</h4>
               <p class="input-help">The workbook and candidate files cover your shortlist. The full generation PDF covers all selected runs.</p>

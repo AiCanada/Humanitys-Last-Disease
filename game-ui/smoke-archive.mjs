@@ -173,6 +173,8 @@ export async function checkFolderPicker({profile, call, checkPageState}) {
     await wait(() => !el('retry-settings').hidden && el('retry-pdf').checkVisibility(), 'Missing load recovery');
     el('handoff-project').open = true;
     edit('project-name', 'Draft before retry');
+    edit('project-goal', 'Draft target < 50 nM before retry');
+    edit('project-review-notes', 'Check target catalog before retry');
     for (const field of ['designs', 'positive', 'negative']) edit('project-' + field, '0');
   });
   const {root: doc} = await call('DOM.getDocument');
@@ -184,7 +186,9 @@ export async function checkFolderPicker({profile, call, checkPageState}) {
     el('retry-pdf').click();
     await wait(() => !el('project-review').disabled && !el('retry-pdf').checkVisibility(), 'Optional script retry');
     el('project-review').click();
-    if (!el('project-preview').textContent.includes('Draft before retry')) throw Error('Draft lost on retry');
+    const preview = el('project-preview').textContent;
+    if (!['Draft before retry', 'Draft target < 50 nM before retry', 'Check target catalog before retry',
+      'IL6R_des_014', 'CTRL_POS_01', 'CTRL_NEG_01'].every(text => preview.includes(text))) throw Error('Draft lost on retry');
   });
   for (const [dir, count] of [[null, 5], ['partial', 2], ['unrelated', 0], ['complete', 5]]) {
     if (dir) await choose(dir);

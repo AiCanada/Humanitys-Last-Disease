@@ -204,7 +204,9 @@ _STRAND = "_entity_poly.pdbx_strand_id"
 # Version 19 adds optional whole-model MolProbity geometry measurements.
 # Version 20 records the GRAVY-only sequence triage basis and retires live instability, AGGRESCAN and TNP.
 # Version 21 records each measured CIF text digest and the native plan count when available.
-SCREEN_VERSION = 21
+# Version 22 adds optional per-model PDBCheck interchain contacts.
+# Version 23 adds optional per-model bond-angle reference geometry.
+SCREEN_VERSION = 23
 #: Keys every screen carries, whatever the kind and whatever was supplied.
 SCREEN_REQUIRED_KEYS = frozenset(
     {
@@ -237,12 +239,14 @@ SCREEN_REQUIRED_KEYS = frozenset(
 SCREEN_OPTIONAL_KEYS = frozenset(
     {
         "chain_blocker",
+        "bond_angle",
         "chemical_liability",
         "delphi_psr",
         "design_diversity",
         "job_mismatch",
         "metrics_blocker",
         "molprobity_geometry",
+        "pdbcheck",
         "modality_screen",
         "nucleic_liability",
         "peptide_rbc_evidence",
@@ -523,11 +527,13 @@ def screen_generation(
         # misspelling of one now in reach should not cost a scan first.
         bar_axes(binder_kind, bar)
     from rfproteina.disease import (
+        bond_angle_screen,
         delphi_psr,
         ligand_ames,
         ligand_caco2,
         ligand_microsomal_clearance,
         molprobity_geometry,
+        pdbcheck_screen,
     )
     from rfproteina.disease import screen_selection as selection
     from rfproteina.disease.catalogue_methods import validate_candidate_selection
@@ -748,6 +754,10 @@ def screen_generation(
         record[delphi_psr.METHOD_ID] = delphi_psr.screen_run(output_dir)
     if kind in ("protein", "peptide") and selection_record is not None and molprobity_geometry.METHOD_ID in active:
         record[molprobity_geometry.METHOD_ID] = molprobity_geometry.screen_run(output_dir)
+    if selection_record is not None and pdbcheck_screen.METHOD_ID in active:
+        record[pdbcheck_screen.METHOD_ID] = pdbcheck_screen.screen_run(output_dir, candidate=screen_candidate)
+    if selection_record is not None and bond_angle_screen.METHOD_ID in active:
+        record[bond_angle_screen.METHOD_ID] = bond_angle_screen.screen_run(output_dir, candidate=screen_candidate)
     from rfproteina.disease import ligand_metabolites, qupkake
 
     pka = (qupkake.screen_run(output_dir, kind=kind, use_defaults=selection_record is not None)
@@ -4429,6 +4439,8 @@ def _measured_line(entry_id: str, chain: str, screen: Mapping[str, object]) -> s
     dili_clause = _dili_clause(screen)
     peptide_rbc_clause = _peptide_rbc_clause(screen)
     molprobity_clause = _molprobity_clause(screen)
+    pdbcheck_clause = _pdbcheck_clause(screen)
+    bond_angle_clause = _bond_angle_clause(screen)
     microsomal_clearance_clause = _microsomal_clearance_clause(screen)
     ligand_solubility = screen.get("ligand_solubility")
     ligand_solubility_clause = None
@@ -4503,6 +4515,8 @@ def _measured_line(entry_id: str, chain: str, screen: Mapping[str, object]) -> s
         and dili_clause is None
         and peptide_rbc_clause is None
         and molprobity_clause is None
+        and pdbcheck_clause is None
+        and bond_angle_clause is None
         and microsomal_clearance_clause is None
         and ligand_solubility_clause is None
         and pka_clause is None
@@ -4555,6 +4569,10 @@ def _measured_line(entry_id: str, chain: str, screen: Mapping[str, object]) -> s
         parts.append(peptide_rbc_clause)
     if molprobity_clause is not None:
         parts.append(molprobity_clause)
+    if pdbcheck_clause is not None:
+        parts.append(pdbcheck_clause)
+    if bond_angle_clause is not None:
+        parts.append(bond_angle_clause)
     if microsomal_clearance_clause is not None:
         parts.append(microsomal_clearance_clause)
     if ligand_solubility_clause is not None:
@@ -4770,6 +4788,37 @@ def _molprobity_clause(screen: Mapping[str, object]) -> str | None:
     ):
         return f"{label} has {reported}/{attempted} models reported, {complete} with all three measurements"
     return None
+
+
+def _pdbcheck_clause(screen: Mapping[str, object]) -> str | None:
+    raw = screen.get("pdbcheck")
+    if not isinstance(raw, Mapping):
+        return None
+    from rfproteina.disease.mcp_api import _pdbcheck_view
+
+    view = _pdbcheck_view(raw)
+    if view["status"] == "untested":
+        return f"PDBCheck interchain contacts untested ({view.get('blocker')})"
+    return f"PDBCheck interchain contacts reported for {view['reported']}/{view['attempted']} models"
+
+
+def _bond_angle_clause(screen: Mapping[str, object]) -> str | None:
+    raw = screen.get("bond_angle")
+    if not isinstance(raw, Mapping):
+        return None
+    from rfproteina.disease.bond_angle_screen import CALIBRATION_BARS
+    from rfproteina.disease.mcp_api import _bond_angle_view
+
+    view = _bond_angle_view(raw)
+    if view["status"] == "untested":
+        return f"Bond-angle geometry untested ({view.get('blocker')})"
+    completed = [row["calibrated"] for row in view["samples"]
+                 if isinstance(row.get("calibrated"), Mapping) and row["calibrated"]["status"] == "reported"]
+    text = f"Bond-angle geometry reported for {view['reported']}/{view['attempted']} models"
+    if any("calibrated" in row for row in view["samples"]):
+        passing = sum(row["outlier_count"] <= CALIBRATION_BARS["outlier_count_max"] for row in completed)
+        text += f". CCTBX geostd criterion met by {passing}/{len(completed)} fully assessed models"
+    return text
 
 
 def _solubility_clause(screen: Mapping[str, object]) -> str | None:

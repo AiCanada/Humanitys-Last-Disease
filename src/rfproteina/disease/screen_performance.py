@@ -1005,6 +1005,42 @@ _METHODS = {
             "needed or the cost."
         ),
     ),
+    "bond_angle": Evidence(
+        "reference_dependent",
+        "CCD ideal-coordinate deviations are reported in degrees. CCTBX geostd angle restraints supply separate "
+        "reference means and standard deviations for supported canonical protein components. The restraint "
+        "assessment reports Z scores, outlier counts and reference coverage.",
+        "Phenix identifies restraint deviations greater than 4 standard deviations as outliers. The local "
+        "geometry criterion requires zero such outliers with complete supported reference coverage. "
+        "CCD degree deviations remain descriptive.",
+        "https://phenix-online.org/version_docs/1.21rc1-5114/reference/validation.html",
+        basis=(
+            "Two separately attributed calculations compare bonded intracomponent atom triplets with CCD ideal "
+            "coordinates and CCTBX geostd angle restraints."
+        ),
+        significance=(
+            "Local bond angles affect molecular geometry. The calibrated result needs complete coverage of "
+            "supported canonical protein triplets. Binding activity requires separately measured evidence."
+        ),
+    ),
+    "pdbcheck": Evidence(
+        "source_evidence",
+        "The provider flags steric and tight contacts below 2.2 angstroms. The polar count covers 2.2 to "
+        "under 2.6 angstroms, and the carbon count covers carbon-involving pairs from 2.6 to under 3.0 "
+        "angstroms. Its documentation supplies no calibrated error rate for design triage.",
+        "Zero steric and tight contacts clears the local inter-chain contact criterion. A steric contact "
+        "fails it, and a tight contact requires review because it can arise at an extreme salt bridge or "
+        "metal site. Polar and carbon counts are descriptive.",
+        "https://pypi.org/project/pdbcheck/0.1.0/",
+        basis=(
+            "PDBCheck 0.1.0 inspects heavy-atom pairs from different chains using distances and element "
+            "rules, with exclusions for modeled bonds and other ineligible atoms."
+        ),
+        significance=(
+            "A single-chain model has no eligible inter-chain pairs. Intrachain geometry requires a separate "
+            "measurement, and this distance heuristic overlaps with other clash screens."
+        ),
+    ),
     "molprobity_geometry": Evidence(
         "reference_dependent",
         "The reference collection, Top8000, defines common and rare angles. Each percentage uses only the "

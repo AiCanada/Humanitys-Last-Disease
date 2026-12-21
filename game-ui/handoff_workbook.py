@@ -21,10 +21,10 @@ from rfproteina.disease.handoff_protein import DEFAULT_TAG
 
 if __package__:
     from .handoff_request import EDITABLE_COLUMNS, RESPONSE_FIELDS, Brief, InvalidBriefError, workbook_label
-    from .handoff_summary import recorded_status
+    from .handoff_summary import qualification_totals, recorded_status
 else:
     from handoff_request import EDITABLE_COLUMNS, RESPONSE_FIELDS, Brief, InvalidBriefError, workbook_label
-    from handoff_summary import recorded_status
+    from handoff_summary import qualification_totals, recorded_status
 
 CellMap = dict[str, dict[str, list[str]]]
 _HEADER = "18394B"
@@ -32,6 +32,9 @@ _EDITABLE = "E4F2FC"
 _RECORDED = "F1F5F5"
 _STATUS = {
     "verified": "CDEBDC",
+    "verified_pass": "CDEBDC",
+    "verified_fail": "F8D8D5",
+    "review": "FFE7B8",
     "pass": "CDEBDC",
     "fail": "F8D8D5",
     "unverified": "FFE7B8",
@@ -239,8 +242,12 @@ def build_workbook(
         {"item": tr("Saved runs in full PDF", "Exécutions du PDF complet"), "detail": run_count},
         {"item": tr("Selected candidates", "Candidats sélectionnés"), "detail": len(candidates)},
         {
-            "item": tr("Selected verified passers", "Candidats conformes vérifiés"),
+            "item": tr("Suggested by structural checks", "Suggestions des contrôles structuraux"),
             "detail": sum(row["suggested"] for row in candidates),
+        },
+        {
+            "item": tr("Scientific qualification", "Qualification scientifique"),
+            "detail": qualification_totals(candidates, with_label=False),
         },
         {
             "item": tr("Selected records with evidence gaps", "Dossiers avec lacunes"),
@@ -280,13 +287,68 @@ def build_workbook(
         {
             "item": tr("Theoretical protein QC", "Contrôle qualité théorique des protéines"),
             "detail": tr(
-                "Construct MW, pI and A280 extinction are theoretical estimates. The selected extinction assumes "
-                "cystine pairing when there are at least two cysteines. Both reduced and oxidized values are supplied. "
-                "Review the automated QC flags. Blank estimates indicate unavailable or inapplicable values.",
+                "MW, pI and A280 extinction are theoretical estimates. Check the extinction basis for the selected "
+                "value. The reduced and maximum cystine-pairing estimates are supplied for comparison. The "
+                "annotated extinction uses validated intrachain pairs only. "
+                "Native values can be calculated before choosing the production route. Review automated QC flags. "
+                "Blank estimates indicate unavailable or inapplicable values.",
                 "La masse moléculaire, le pI et le coefficient d'extinction à 280 nm sont des estimations théoriques. "
-                "Le coefficient retenu suppose la formation de cystine à partir de deux cystéines ou plus. "
-                "Les valeurs réduite et oxydée sont fournies. Examinez les alertes automatiques. Les cellules vides "
-                "indiquent des valeurs indisponibles ou sans objet.",
+                "Vérifiez l'hypothèse du coefficient retenu. Les estimations à l'état réduit et avec le maximum "
+                "d'appariements de cystéines sont fournies à titre comparatif. Le coefficient annoté se fonde "
+                "uniquement sur les paires intrachaînes validées. Les valeurs natives peuvent être "
+                "calculées avant le choix de la voie de synthèse. Examinez les alertes automatiques. "
+                "Les cellules vides indiquent des valeurs indisponibles ou sans objet.",
+            ),
+        },
+        {
+            "item": tr("A280 quantification", "Quantification à 280 nm"),
+            "detail": tr(
+                "For NanoDrop or UV-Vis, use the molar extinction coefficient (M^-1 cm^-1) for your sequence and "
+                "oxidation state. Without Trp (W) and Tyr (Y), A280 may be very weak, also after tag cleavage. "
+                "Low A280 alone does not establish failed purification. Consider A205 or a buffer-compatible "
+                "Bradford/BCA assay.",
+                "Pour NanoDrop ou UV-Vis, utilisez le coefficient d'extinction molaire (M^-1 cm^-1) adapté à votre "
+                "séquence et à son état d'oxydation. Sans Trp (W) et Tyr (Y), l'absorbance à 280 nm peut être très "
+                "faible, y compris après clivage de l'étiquette. Une faible absorbance ne suffit pas à établir "
+                "l'échec d'une purification. Envisagez A205 ou un dosage Bradford/BCA compatible avec le tampon.",
+            ),
+        },
+        {
+            "item": tr("Disulfide evidence", "Données probantes sur les ponts disulfure"),
+            "detail": tr(
+                "Use the CIF pair count and native chain and residue positions to review disulfides. Interchain bonds "
+                "count in each participating component. Blank counts indicate missing evidence, and an ambiguous "
+                "count may be incomplete. The maximum intrachain pair count is a sequence-based estimate.",
+                "Examinez les ponts disulfure à l'aide du nombre de paires consignées dans le CIF, de la chaîne et de "
+                "la position des résidus natifs. Un pont interchaîne est compté pour chaque composant participant. "
+                "Un nombre laissé en blanc indique des données manquantes. Un nombre ambigu peut être incomplet. "
+                "Le maximum intrachaîne est estimé à partir de la séquence.",
+            ),
+        },
+        {
+            "item": tr("Redox review", "Examen de l'état rédox"),
+            "detail": tr(
+                "DTT or TCEP may disrupt required bridges. Review nonreducing conditions for designed bridges and "
+                "consider oxidizing E. coli SHuffle for recombinant expression. Confirm whether potentially "
+                "unpaired cysteines need a compatible reducing agent.",
+                "Le DTT ou le TCEP peuvent rompre les ponts requis. Envisagez des conditions non réductrices et la "
+                "souche oxydante E. coli SHuffle pour une production recombinante avec de tels ponts. Vérifiez si "
+                "les cystéines potentiellement libres nécessitent un réducteur compatible.",
+            ),
+        },
+        {
+            "item": tr("Construct mass and identity", "Masse et identité de la construction"),
+            "detail": tr(
+                "Construct MW is the theoretical average mass of the intact reduced, unmodified production sequence "
+                "before TEV cleavage. Native MW uses the reduced untagged sequence. Verify any residual tag residues "
+                "after cleavage. Oxidized construct mass is available for validated annotated intrachain pairs only. "
+                "SDS-PAGE gives approximate apparent MW. Use LC-MS to verify actual mass, oxidation and processing.",
+                "La masse de la construction est la masse moyenne théorique de la séquence de production intacte, "
+                "réduite et non modifiée avant le clivage TEV. La masse native correspond à la séquence réduite "
+                "sans étiquette. Vérifiez "
+                "les résidus de l'étiquette après clivage. La masse oxydée est estimée uniquement pour les paires "
+                "intrachaînes annotées et validées. La SDS-PAGE donne une masse apparente approximative. Utilisez "
+                "la LC-MS pour vérifier la masse réelle, l'oxydation et la maturation.",
             ),
         },
         {
@@ -390,7 +452,9 @@ def build_workbook(
         {
             "item": row["candidate_id"],
             "detail": f"{row['example_id']} | {row['target']} | "
-            f"{recorded_status(row['identity_status'], identity=True)} | {recorded_status(row['refold_status'])}",
+            f"{recorded_status(row['identity_status'], identity=True)} | {recorded_status(row['refold_status'])} | "
+            f"{tr('Scientific qualification', 'Qualification scientifique')} · "
+            f"{recorded_status(row.get('scientific_qualification_status', 'incomplete'))}",
         }
         for row in candidates
     )
@@ -425,6 +489,27 @@ def build_workbook(
             ("experimental_status", "Recorded experimental status", 31),
             ("design_file", "Design CIF", 58),
             ("gaps", "Evidence gaps", 50),
+            ("calibrated_bond_angle_status", "Calibrated bond-angle verdict", 30),
+            ("calibrated_bond_angle_blocker", "Calibrated bond-angle blocker", 40),
+            ("scientific_qualification_status", "Scientific qualification", 28),
+            ("scientific_qualification_blockers", "Scientific qualification blockers", 49),
+            ("pdbcheck_status", "PDBCheck contact verdict", 28),
+            ("pdbcheck_steric", "PDBCheck steric contacts", 22),
+            ("pdbcheck_tight", "PDBCheck tight contacts", 22),
+            ("calibrated_bond_angle_summary", "Calibrated angle measurements", 54),
+            ("calibrated_bond_angle_reference_match", "Pinned angle reference verified", 26),
+            ("experimental_review_status", "Experimental review", 28),
+            ("experimental_review_id", "Experimental review ID", 32),
+            ("target_interface_accession", "Intended target accession", 28),
+            ("target_interface_intended_pairs", "Intended target atom pairs at 4 Å", 28),
+            ("target_interface_carrier_pairs", "Fusion carrier atom pairs at 4 Å", 28),
+            ("computational_review_status", "Automated screen review", 26),
+            ("computational_verdict", "Computational verdict", 26),
+            ("computational_measurement_sets", "Candidate measurement sets", 28),
+            ("computational_blockers", "Computational blockers", 42),
+            ("public_reference_deposited", "Deposited target accessions", 26),
+            ("public_reference_accession", "SIFTS target accession", 26),
+            ("public_reference_status", "Public target mapping", 26),
         ],
         candidates,
     )
@@ -463,6 +548,17 @@ def build_workbook(
             ("cys_count", "Cysteine count", 17),
             ("auto_qc_flags", "Automated QC flags", 62),
             ("tagged_sequence_file", "Proposed construct FASTA", 36),
+            ("mw_da_native", "Native MW (Da)", 22),
+            ("ext_coeff_native_reduced_m1cm1", "Native reduced extinction (M^-1 cm^-1)", 28),
+            ("ext_coeff_native_oxidized_m1cm1", "Native maximum paired extinction (M^-1 cm^-1)", 32),
+            ("cys_count_native", "Native cysteine count", 20),
+            ("max_intrachain_disulfide_pairs", "Maximum intrachain disulfide pairs", 29),
+            ("disulfide_pairs", "Disulfide pairs (CIF)", 23),
+            ("disulfide_pair_residues", "Disulfide residues (native numbering)", 42),
+            ("disulfide_basis", "Disulfide evidence basis", 28),
+            ("mw_da_tagged_oxidized", "Construct MW with annotated bridges (Da)", 31),
+            ("ext_coeff_annotated_m1cm1", "Annotated disulfide extinction (M^-1 cm^-1)", 32),
+            ("redox_guidance", "Redox guidance", 65),
         ],
         [row for row in components if row["role"] == "designed"],
         editable={key for key, _, _ in production},
@@ -505,6 +601,9 @@ def build_workbook(
             ("gaps", "Recorded blockers / gaps", 58),
             ("synthesis_receipt", "Synthesis-review receipt", 24),
             *review,
+            ("calibrated_bond_angle_status", "Calibrated bond-angle verdict", 30),
+            ("scientific_qualification_status", "Scientific qualification", 28),
+            ("scientific_qualification_blockers", "Scientific qualification blockers", 49),
         ],
         candidates,
         editable={key for key, _, _ in review},

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rfproteina.disease import (
+    bond_angle_screen,
     canagliflozin,
     catalogue_methods,
     delphi_psr,
@@ -22,6 +23,7 @@ from rfproteina.disease import (
     ligand_solubility,
     local_screens,
     molprobity_geometry,
+    pdbcheck_screen,
     qupkake,
     screen,
     screen_assays,
@@ -135,7 +137,7 @@ def choices_for(
     kind, candidate = context(directory, candidate_key, candidates)
     example = (candidate.example_id or "") if candidate else None
     evidence = screen_inventory.Evidence(directory, example, kind=kind)
-    return screen_selection.plan(directory, kind, example=example, evidence=evidence)
+    return screen_selection.plan(directory, kind, example=example, candidate_key=candidate_key, evidence=evidence)
 
 
 def _measure(
@@ -147,6 +149,14 @@ def _measure(
         return delphi_psr.screen_run(directory, candidate=(example or "") if candidate else None)
     if key == molprobity_geometry.METHOD_ID:
         return molprobity_geometry.screen_run(directory, candidate=(example or "") if candidate else None)
+    if key == pdbcheck_screen.METHOD_ID:
+        return pdbcheck_screen.screen_run(
+            directory, candidate=example, candidate_key=candidate.key if candidate else None
+        )
+    if key == bond_angle_screen.METHOD_ID:
+        return bond_angle_screen.screen_run(
+            directory, candidate=example, candidate_key=candidate.key if candidate else None
+        )
     if key == "ligand_alerts":
         if (directory / "ligand_candidates.tsv").is_file():
             return screen_assays.safe_measure(directory, key, example)
@@ -339,7 +349,7 @@ def run(
     example = (candidate.example_id or "") if candidate else None
     evidence = screen_inventory.Evidence(directory, example, kind=kind)
     choices, selected = screen_selection.execution_plan(
-        directory, kind, mode, requested, example=example, evidence=evidence
+        directory, kind, mode, requested, example=example, candidate_key=candidate_key, evidence=evidence
     )
     # A provider can replace its local model manifest during this run. Capture the
     # evidence for the entire selection before starting the first calculation.
@@ -430,7 +440,7 @@ def run(
             report = report or {"blocker": "input_unavailable"}
             measurement = _verdict({key: report}, include_record=False).get(key, {})
         projected = {
-            httk.METHOD_ID, molprobity_geometry.METHOD_ID,
+            httk.METHOD_ID, molprobity_geometry.METHOD_ID, pdbcheck_screen.METHOD_ID, bond_angle_screen.METHOD_ID,
             toxscan.METHOD_ID, toxscan_ames.METHOD_ID, delphi_psr.METHOD_ID,
         }
         status = _status(key, measurement if key in projected else report)
@@ -446,7 +456,8 @@ def run(
             else:
                 decisions = screen_decisions.evaluate(key, measurement, example=example)
             if decisions and key in (
-                molprobity_geometry.METHOD_ID, "usalign", "dssp4", "tox21_interference", "toxicology_table",
+                molprobity_geometry.METHOD_ID, pdbcheck_screen.METHOD_ID, bond_angle_screen.METHOD_ID,
+                "usalign", "dssp4", "tox21_interference", "toxicology_table",
                 "bond_length", "clashes", "ligand_composition", "chembl_panel", "spyrmsd", "cypstrate",
                 "bbbscope", "badapple2", "bayesherg", "scscore", "pybmds", "copairs", "thunor", "pknca", "openfe",
                 "aiki_sol", "metapredict", "alchemlyb", "bindingdb_chemprop", "foldseek_search", "plasma_fold",

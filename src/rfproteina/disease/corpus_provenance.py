@@ -415,6 +415,25 @@ CORPORA: dict[str, Corpus] = {
         ),
         labels=("ramachandran", "rotamers"),
     ),
+    "wwPDB-CCD": Corpus(
+        name="wwPDB Chemical Component Dictionary idealized component geometry",
+        publisher="Worldwide Protein Data Bank",
+        locator="https://www.wwpdb.org/data/ccd",
+        read_from=(
+            "The CCD component definitions include idealized atom coordinates and bonded atom identities. "
+            "The screen reads the bundled ideal coordinates at run time to obtain angle references."
+        ),
+    ),
+    "CCTBX-geostd-2025.11": Corpus(
+        name="CCTBX 2025.11 geostd canonical L-protein covalent geometry restraints",
+        publisher="CCTBX and CCP4 monomer library contributors",
+        locator="https://molprobity.lbl.gov/help/",
+        read_from=(
+            "The verified local CCTBX chem_data 2025.11 install supplies explicit angle means and ESDs "
+            "from the geostd canonical protein monomer files. The calculation reads those exact values "
+            "at run time and preserves their digest. No learned model or independent training corpus is claimed."
+        ),
+    ),
     "IPI-DELPHI-PSR": Corpus(
         name="Institute for Protein Innovation in-house DELPHI PSR training set",
         publisher="Institute for Protein Innovation",
@@ -1001,6 +1020,35 @@ TRAINED_ON: dict[str, TrainedOn] = {
         role="Empirical backbone and side-chain torsion references plus separately computed all-atom contacts.",
         declared_from="CCTBX 2025.11 native Ramalyze, Rotalyze and Reduce2/Probe2.",
         heads=("ramachandran", "rotamers"),
+        unaligned_kind=RUNTIME_LOOKUP,
+    ),
+    "pdbcheck_0_1_0_interchain_heavy_atom": TrainedOn(
+        model="pdbcheck_0_1_0_interchain_heavy_atom",
+        corpora=(),
+        role="Deterministic distance-based inter-chain heavy-atom contact classification.",
+        declared_from="LamarckLab pdbcheck 0.1.0 documentation, https://pypi.org/project/pdbcheck/0.1.0/.",
+        unaligned_kind=NO_TRAINING_CORPUS,
+    ),
+    "target_interface_reference_contacts_v1": TrainedOn(
+        model="target_interface_reference_contacts_v1",
+        corpora=(),
+        role="Deterministic heavy-atom contacts attributed to exact source-model UniProt reference segments.",
+        declared_from="Saved mmCIF _struct_ref_seq residue ranges and unmodified generated coordinate identities, "
+        "using a declared 4 angstrom contact definition.",
+        unaligned_kind=NO_TRAINING_CORPUS,
+    ),
+    "wwpdb_ccd_ideal_bond_angle_v1": TrainedOn(
+        model="wwpdb_ccd_ideal_bond_angle_v1",
+        corpora=("wwPDB-CCD",),
+        role="Deterministic intracomponent bond-angle deviations against CCD ideal coordinates.",
+        declared_from="wwPDB Chemical Component Dictionary, https://www.wwpdb.org/data/ccd.",
+        unaligned_kind=RUNTIME_LOOKUP,
+    ),
+    "cctbx_geostd_intracomponent_bond_angle_v1": TrainedOn(
+        model="cctbx_geostd_intracomponent_bond_angle_v1",
+        corpora=("CCTBX-geostd-2025.11",),
+        role="Standardized deviations from canonical L-protein intracomponent heavy-atom angle restraints.",
+        declared_from="CCTBX 2025.11 geostd installed covalent geometry table and MolProbity Next geometry guide.",
         unaligned_kind=RUNTIME_LOOKUP,
     ),
     "supplied_peptide_rbc_assay_v1": TrainedOn(

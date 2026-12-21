@@ -145,6 +145,8 @@ _SCREEN_OMITTED = frozenset(
         "delphi_psr",
         "peptide_rbc_evidence",
         "molprobity_geometry",
+        "pdbcheck",
+        "bond_angle",
         "ligand_microsomal_clearance",
         "ligand_caco2",
         "ligand_solubility",

@@ -11,11 +11,29 @@ from rfproteina.disease.publish import scrub_for_upload
 if __package__:
     from .handoff_guide import files_by_scope, gap_explanation, record_issues, required_cells
     from .handoff_request import Brief, single_line
-    from .handoff_summary import GUIDE_NAME, SUMMARY_NAME, experimental_label, file_label, modality_label, status_label
+    from .handoff_summary import (
+        GUIDE_NAME,
+        SUMMARY_NAME,
+        experimental_label,
+        file_label,
+        measurement_totals,
+        modality_label,
+        qualification_totals,
+        status_label,
+    )
 else:
     from handoff_guide import files_by_scope, gap_explanation, record_issues, required_cells
     from handoff_request import Brief, single_line
-    from handoff_summary import GUIDE_NAME, SUMMARY_NAME, experimental_label, file_label, modality_label, status_label
+    from handoff_summary import (
+        GUIDE_NAME,
+        SUMMARY_NAME,
+        experimental_label,
+        file_label,
+        measurement_totals,
+        modality_label,
+        qualification_totals,
+        status_label,
+    )
 
 
 def _line(*values: object) -> str:
@@ -65,6 +83,8 @@ def submission_note(
         _line(study),
         "",
         _line(tr("Shortlisted records", "Dossiers présélectionnés"), str(len(candidates))),
+        qualification_totals(candidates),
+        measurement_totals(candidates),
         _line(tr("Runs represented in the shortlist", "Exécutions de la présélection"), str(len(counts))),
         _line(
             tr("Records with known gaps", "Dossiers avec lacunes connues"),

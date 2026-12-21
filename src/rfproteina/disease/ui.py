@@ -3122,7 +3122,6 @@ class BrowserSession:
 
         if action == SCREENING_ACTION:
             from rfproteina.disease import catalogue_history
-            from rfproteina.disease.catalogue_methods import BY_KEY
 
             if len(directories) != 1:
                 raise ValueError("Choose one finished run for scientific screening.")
@@ -3144,7 +3143,7 @@ class BrowserSession:
                 message = "No scientific screens selected."
             else:
                 message = f"Returned {len(results)} screening result{'s' if len(results) != 1 else ''}."
-            catalogue_rows = [row for row in results if row["id"] in BY_KEY]
+            catalogue_rows = [row for row in results if row["id"] in catalogue_history.SAVE_METHODS]
             recorded_at = None
             if catalogue_rows:
                 try:
@@ -7073,6 +7072,8 @@ def _scientific_result_detail(
     from rfproteina.disease.catalogue_methods import HISTORY_BY_KEY as BY_KEY
     from rfproteina.disease.screen_board import (
         COMPOUND_PREDICTION_READERS,
+        _bond_angle_lines,
+        _pdbcheck_lines,
         candidate_decisions_html,
         catalogue_result_lines,
         cellgemma_result_html,
@@ -7084,6 +7085,10 @@ def _scientific_result_detail(
             if "measurement" in outcome else outcome.get("reason", ""))
     method = outcome.get("id")
     read_prediction = COMPOUND_PREDICTION_READERS.get(method)
+    if method == "pdbcheck":
+        read_prediction = _pdbcheck_lines
+    elif method == "bond_angle":
+        read_prediction = _bond_angle_lines
     imported_reference = method in {"hpa", "string_network", "uniref", "ensembl_paralog", "plasma_fold"}
     readable_here = read_prediction is not None or imported_reference or method in local_screens.BY_KEY
     recorded_at = outcome.get("recorded_at")

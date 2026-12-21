@@ -16,10 +16,30 @@ from rfproteina.disease.publish import scrub_for_upload
 
 if __package__:
     from .handoff_request import Brief, workbook_label
-    from .handoff_summary import GUIDE_NAME, NOTE_NAME, SUMMARY_NAME, experimental_label, file_label, status_label
+    from .handoff_summary import (
+        GUIDE_NAME,
+        NOTE_NAME,
+        SUMMARY_NAME,
+        experimental_label,
+        file_label,
+        measurement_totals,
+        qualification_blocker_label,
+        qualification_totals,
+        status_label,
+    )
 else:
     from handoff_request import Brief, workbook_label
-    from handoff_summary import GUIDE_NAME, NOTE_NAME, SUMMARY_NAME, experimental_label, file_label, status_label
+    from handoff_summary import (
+        GUIDE_NAME,
+        NOTE_NAME,
+        SUMMARY_NAME,
+        experimental_label,
+        file_label,
+        measurement_totals,
+        qualification_blocker_label,
+        qualification_totals,
+        status_label,
+    )
 
 # Browser verification uses one Web Crypto digest per block for large files.
 BLOCK_SIZE = 4 * 1024 * 1024
@@ -201,6 +221,28 @@ def _record(
             experimental_label(row["experimental_status"]),
         ),
     ]
+    for label, field in (
+        ("PDBCheck", "pdbcheck_status"),
+        (tr("Calibrated bond-angle verdict", "Verdict des angles de liaison étalonnés"),
+         "calibrated_bond_angle_status"),
+        (tr("Automated screen review", "Examen automatisé du criblage"), "computational_review_status"),
+        (tr("Computational verdict", "Verdict de calcul"), "computational_verdict"),
+        (tr("Experimental review", "Examen expérimental"), "experimental_review_status"),
+        (tr("Scientific qualification", "Qualification scientifique"), "scientific_qualification_status"),
+    ):
+        if field in row:
+            status.append((label, status_label(row[field])))
+    if row.get("calibrated_bond_angle_summary"):
+        status.append((tr("Angle measurements", "Mesures des angles"), row["calibrated_bond_angle_summary"]))
+    if row.get("public_reference_accession"):
+        status.append((tr("Deposited accession", "Numéro d'accès déposé"), row["public_reference_deposited"] or "—"))
+        status.append((tr("RCSB SIFTS accession", "Numéro d'accès SIFTS du RCSB"), row["public_reference_accession"]))
+    qualification = ""
+    if row.get("scientific_qualification_blockers"):
+        reasons = "".join(f"<li>{_text(qualification_blocker_label(reason))}<code>{_text(reason)}</code></li>"
+                          for reason in row["scientific_qualification_blockers"].splitlines())
+        title = tr("Scientific qualification blockers", "Obstacles à la qualification scientifique")
+        qualification = f"<h3>{title}</h3><ul>{reasons}</ul>"
     values = "".join(f"<div><dt>{label}</dt><dd>{_text(value)}</dd></div>" for label, value in status)
     references = "".join(
         _cell_reference(sheet, places, required.get((key, sheet), [])) for sheet, places in cells.items()
@@ -220,6 +262,7 @@ def _record(
 <div class="body">
 <p>{selection} · <a href="#run-{run_number}">{tr("Shared run files", "Fichiers communs de l'exécution")}</a></p>
 <dl class="status">{values}</dl>
+{qualification}
 <div class="split"><section><h3>{tr("Workbook cells", "Cellules du classeur")}</h3>
 <p>{tr(
     "Candidates is for reference. The other ranges are editable.",
@@ -367,7 +410,7 @@ def render_guide(
             language,
             revision,
             exported_on,
-            len(candidates),
+            candidates,
             len(runs),
             "".join(records),
             "".join(shared),
@@ -385,7 +428,7 @@ def _document(
     language: str,
     revision: str,
     date: str,
-    count: int,
+    candidates: list[dict],
     runs: int,
     records: str,
     shared: str,
@@ -429,8 +472,10 @@ style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <div class="intro">
 <p class="kicker">{heading}</p>
 <h1>{_text(study)}</h1>
-<p>{tr("Shortlisted records", "Dossiers présélectionnés")} <strong>{count}</strong> &nbsp;·&nbsp;
+<p>{tr("Shortlisted records", "Dossiers présélectionnés")} <strong>{len(candidates)}</strong> &nbsp;·&nbsp;
 {tr("Runs in full report", "Exécutions du rapport complet")} <strong>{runs}</strong></p>
+<p>{_text(qualification_totals(candidates))}</p>
+<p>{_text(measurement_totals(candidates))}</p>
 <nav>{_link(SUMMARY_NAME, tr("Printable summary", "Sommaire à imprimer"))}
 {_link(NOTE_NAME, tr("Submission note", "Note de transfert"))}
 {_link(workbook, tr("Excel workbook", "Classeur Excel"))}

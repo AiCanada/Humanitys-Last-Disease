@@ -22,6 +22,10 @@ _MAX_BYTES = 16 * 1024 * 1024
 _RECENT_PER_METHOD = 4
 _NAME = re.compile(r"(run|[0-9a-f]{24})-(\d{8}T\d{12}Z)-[0-9a-f]{32}-([a-z0-9_+]+|~[1-9a-f][0-9a-f]*)\.json")
 _STATUSES = {"reported", "partial", "untested", "inapplicable"}
+# Native structure screens that have a bounded per-candidate receipt and input identity.
+NATIVE_METHODS = frozenset({"pdbcheck", "bond_angle"})
+SAVE_METHODS = BY_KEY.keys() | NATIVE_METHODS
+HISTORY_METHODS = (*HISTORY_BY_KEY, *sorted(NATIVE_METHODS))
 
 # Persistent bit positions. Append new IDs, never reorder or reuse a saved position.
 # This keeps directory scans bounded per method without reading every receipt body.
@@ -38,6 +42,8 @@ _METHOD_BITS = (
     "carcpnu",
     "lilly_medchem_rules",
     "picalculax",
+    "pdbcheck",
+    "bond_angle",
 )
 
 
@@ -89,19 +95,38 @@ def _history_folder(directory: Path, *, create: bool) -> Iterator[Path]:
         yield checked(folder)
 
 
-def _outcome(row: dict, scope: str | None, directory: Path) -> dict:
+def _outcome(row: dict, scope: str | None, directory: Path, *, restoring: bool = False) -> dict:
     key, status = row.get("id"), row.get("status")
-    if not isinstance(key, str) or key not in HISTORY_BY_KEY or not isinstance(status, str) or status not in _STATUSES:
+    if not isinstance(key, str) or key not in HISTORY_METHODS or not isinstance(status, str) or status not in _STATUSES:
         raise ValueError("Invalid catalogue screening result.")
     saved = {"id": key, "status": status}
     if isinstance(row.get("measurement"), dict):
         measurement = row["measurement"]
-        if measurement.get("method", key) != key or measurement.get("status", status) != status:
+        if key in NATIVE_METHODS:
+            from rfproteina.disease import screen_decisions, screen_panel
+
+            measurement = native_measurement(key, measurement)
+            names = [item["candidate_id"] for item in measurement.get("samples", [])]
+            if restoring:
+                # Candidate selectors include the old directory path. A relocated archive
+                # retains explicit candidate names and structure digests in the receipt.
+                example = names[0] if scope and len(names) == 1 else None
+            else:
+                _, candidate = screen_panel.context(directory, scope)
+                example = candidate.example_id if candidate else None
+            if (measurement.get("status") != status or measurement.get("scope") != ("candidate" if scope else "run")
+                    or (scope is not None and names and (example is None or names != [example]))):
+                raise ValueError("The saved structure result disagrees with its screening scope or status.")
+            saved["measurement"] = measurement
+            if matched := screen_decisions.replay(key, measurement, row.get("candidate_decisions"), example=example):
+                saved["candidate_decisions"] = matched
+        elif measurement.get("method", key) != key or measurement.get("status", status) != status:
             raise ValueError("The saved measurement disagrees with its screening method or status.")
-        saved["measurement"] = measurement
+        else:
+            saved["measurement"] = measurement
         # Old receipts have no decisions. Never assign today's rules retroactively,
         # or accept an edited decision independently of its original measurement.
-        if "candidate_decisions" in row:
+        if key not in NATIVE_METHODS and "candidate_decisions" in row:
             from rfproteina.disease import local_screen_readings, local_screens, screen_decisions
 
             example = measurement.get("candidate_id")
@@ -133,11 +158,25 @@ def _outcome(row: dict, scope: str | None, directory: Path) -> dict:
     return saved
 
 
+def native_measurement(key: str, raw: dict) -> dict:
+    """Reuse the native screen's public, bounded measurement validator for history."""
+    if key == "pdbcheck":
+        from rfproteina.disease.mcp_api import _pdbcheck_view
+
+        return _pdbcheck_view(raw)
+    if key == "bond_angle":
+        from rfproteina.disease.mcp_api import _bond_angle_view
+
+        return _bond_angle_view(raw)
+    raise ValueError("Unknown native structure screen.")
+
+
 def save(directory: Path, scope: str | None, results: Sequence[dict]) -> str | None:
     """Return the UTC timestamp of the saved receipt, or None for an empty catalogue selection."""
     prefix = _scope_name(scope)
     saved = [
-        _outcome(row, scope, directory) for row in results if isinstance(row.get("id"), str) and row["id"] in BY_KEY
+        _outcome(row, scope, directory) for row in results
+        if isinstance(row.get("id"), str) and (row["id"] in BY_KEY or row["id"] in NATIVE_METHODS)
     ]
     if not saved:
         return None
@@ -157,7 +196,7 @@ def save(directory: Path, scope: str | None, results: Sequence[dict]) -> str | N
 
 def _recent_names(folder: Path, prefix: str) -> dict[str, set[str]]:
     """Retain bounded fallback candidates per method without opening unrelated receipts."""
-    recent: dict[str, list[str]] = {key: [] for key in HISTORY_BY_KEY}
+    recent: dict[str, list[str]] = {key: [] for key in HISTORY_METHODS}
     with os.scandir(folder) as entries:
         for entry in entries:
             match = _NAME.fullmatch(entry.name)
@@ -179,7 +218,7 @@ def _recent_names(folder: Path, prefix: str) -> dict[str, set[str]]:
     return wanted
 
 
-def latest(directory: Path, scope: str | None) -> list[dict]:
+def latest(directory: Path, scope: str | None, *, include_source: bool = False) -> list[dict]:
     """Restore the newest readable outcome for each method in this exact selection."""
     prefix = _scope_name(scope)
     found = {}
@@ -203,17 +242,36 @@ def latest(directory: Path, scope: str | None) -> list[dict]:
                     if name.split("-", 2)[1] != stamp:
                         continue
                     rows = saved.get("results")
-                    if not isinstance(rows, list) or len(rows) > len(HISTORY_BY_KEY):
+                    if not isinstance(rows, list) or len(rows) > len(HISTORY_METHODS):
                         continue
-                    outcomes = [_outcome(row, scope, directory) for row in rows if isinstance(row, dict)]
+                    outcomes = [_outcome(row, scope, directory, restoring=include_source)
+                                for row in rows if isinstance(row, dict)]
                     expected_keys = _method_keys(name.rsplit("-", 1)[1][:-5])
                     if sorted(row["id"] for row in outcomes) != expected_keys or len(outcomes) != len(rows):
                         continue
-                    for row in outcomes:
+                    for index, row in enumerate(outcomes):
                         if row["id"] in needed:
                             found[row["id"]] = {**row, "recorded_at": recorded}
+                            if include_source:
+                                found[row["id"]]["source"] = f"{_DIRECTORY}/{name}"
+                                found[row["id"]]["source_locator"] = f"/results/{index}"
                 except (OSError, ValueError, RecursionError):
                     continue
     except (OSError, ValueError):
         return []
-    return [found[key] for key in HISTORY_BY_KEY if key in found]
+    return [found[key] for key in HISTORY_METHODS if key in found]
+
+
+def native_scopes(directory: Path) -> set[str]:
+    """Identify selections with native structure receipts without opening receipt bodies."""
+    scopes = set()
+    try:
+        with _history_folder(directory, create=False) as folder, os.scandir(folder) as entries:
+            for entry in entries:
+                match = _NAME.fullmatch(entry.name)
+                if (match and entry.is_file(follow_symlinks=False)
+                        and NATIVE_METHODS.intersection(_method_keys(match[3]))):
+                    scopes.add(match[1])
+    except (OSError, ValueError):
+        pass
+    return scopes

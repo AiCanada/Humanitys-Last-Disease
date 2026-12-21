@@ -96,6 +96,8 @@ def _exposure(record: Mapping, status: str) -> dict:
 
 
 def _measurement(method: str, status: str, raw: Mapping) -> dict:
+    if method in catalogue_history.NATIVE_METHODS:
+        return catalogue_history.native_measurement(method, dict(raw))
     if method == "cellgemma":
         from rfproteina.disease.mcp_cellgemma import project_cellgemma
 

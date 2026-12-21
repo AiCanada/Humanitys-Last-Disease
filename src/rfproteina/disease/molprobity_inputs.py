@@ -74,6 +74,7 @@ def _has_zstd() -> bool:
 
 def resolve_inputs(
     directory: Path, candidate: str | None = None, *, candidates: Iterable[ValidationCandidate] | None = None,
+    candidate_key: str | None = None,
 ) -> tuple[list[ModelInput], str | None]:
     """Select exact generated mmCIFs using the normal candidate inventory and metadata only."""
     from rfproteina.disease.screen import _DESIGN_SUFFIXES, _design_suffix, _sample_id
@@ -96,6 +97,13 @@ def resolve_inputs(
         return [], "molprobity_models_missing" if candidate is None else "molprobity_candidate_not_found"
     if candidate is not None and len(selected) != 1:
         return [], "molprobity_candidate_ambiguous"
+    # The picker binds a key to the full run-relative path and stem. Require
+    # both that key and the exact inventory ID, never a short name on its own.
+    if candidate_key is not None and (
+        candidate is None or candidate_key != selected[0].key or not candidate_key
+        or sum(item.key == candidate_key for item in items) != 1
+    ):
+        return [], "molprobity_candidate_not_found"
     if len(selected) > MAX_MODELS:
         return [], "molprobity_too_many_models"
 
@@ -113,7 +121,8 @@ def resolve_inputs(
             continue
         if (
             not valid_candidate_id(identifier) or ids[identifier] != 1
-            or (path is not None and _sample_id(path) == identifier and short[identifier] > 1)
+            or (path is not None and _sample_id(path) == identifier and short[identifier] > 1
+                and (candidate_key is None or len(item.files) != 1))
         ):
             rows.append(ModelInput("", None, "molprobity_candidate_ambiguous"))
             continue

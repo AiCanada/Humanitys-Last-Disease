@@ -60,6 +60,8 @@ import pytest
 
 from rfproteina.disease import (
     badapple2,
+    bond_angle_calibration,
+    bond_angle_screen,
     canagliflozin,
     crest,
     ddd_benchmark,
@@ -75,6 +77,7 @@ from rfproteina.disease import (
     metfrag,
     openantigens,
     p2rank,
+    pdbcheck_screen,
     propka,
     results_actions,
     results_compare,
@@ -314,6 +317,40 @@ def _delphi_input_blockers(tree: ast.Module) -> set[str]:
     return {name for name in found if name.startswith("delphi_")}
 
 
+def _handoff_qualification_blockers() -> set[str]:
+    """Read the handoff's typed verdict tuples and accumulated qualification reasons.
+
+    This calculation lives outside the disease package. Its verdicts return
+    (status, blocker), and its aggregate reasons accumulate named blockers
+    using list.append beside existing attributed provider blockers.
+    """
+    tree = _parsed(_PACKAGE.parents[2] / "game-ui" / "wet_lab_handoff.py")
+    found = set()
+    for function in ast.walk(tree):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        if function.name == "_calibrated_angle_verdict":
+            for node in ast.walk(function):
+                if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple) and len(node.value.elts) == 2:
+                    found.update(_literals(node.value.elts[1]))
+        elif function.name == "pdbcheck_blocker":
+            for node in ast.walk(function):
+                if isinstance(node, ast.Return):
+                    found.update(_literals(node.value))
+        elif function.name == "_current_contacts":
+            for node in ast.walk(function):
+                if isinstance(node, ast.Dict):
+                    for key, value in zip(node.keys, node.values, strict=True):
+                        if isinstance(key, ast.Constant) and key.value == "blocker":
+                            found.update(_literals(value))
+        elif function.name in {"computational_blockers", "scientific_qualification_blockers"}:
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call) and _called_name(node) == "append" and node.args:
+                    found.update(_literals(node.args[0]))
+    assert len(found - {""}) >= 7, "The audit must still cover native handoff qualification blockers."
+    return found - {""}
+
+
 def _blocker_names() -> dict[str, set[str]]:
     """Typed report blockers and literal blockers, with the files that declare them."""
     # Aggregation and the screen share these codes with a producer outside
@@ -321,7 +358,13 @@ def _blocker_names() -> dict[str, set[str]]:
     found = {code.value: {"metrics_files.py"} for code in MetricsBlocker}
 
     def note(name: str, where: str) -> None:
-        found.setdefault(name, set()).add(where)
+        # Saved archive and handoff records use an empty string to represent
+        # absence of a blocker. Every non-empty literal still needs prose.
+        if name != "":
+            found.setdefault(name, set()).add(where)
+
+    for name in _handoff_qualification_blockers():
+        note(name, "wet_lab_handoff.py")
 
     # Recursive, because a subpackage module is still this package.
     for path in sorted(_PACKAGE.rglob("*.py")):
@@ -349,6 +392,16 @@ def _blocker_names() -> dict[str, set[str]]:
                         note(literal, where)
         if where == "pksim_curves.py":
             blocker_errors.add("CurveError")
+        if where == "target_interface_attribution.py":
+            # The interface reader returns validation errors through one
+            # boundary and emits a separately named carrier-contact blocker.
+            blocker_errors.add("ValueError")
+            for node in tree.body:
+                if isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == "CARRIER_BLOCKER" for target in node.targets
+                ):
+                    for name in _literals(node.value):
+                        note(name, where)
         if where == "delphi_inputs.py":
             for name in _delphi_input_blockers(tree):
                 note(name, where)
@@ -461,6 +514,12 @@ for _name in jazzy.BLOCKERS:
     _FOUND.setdefault(_name, set()).add("jazzy.py")
 for _name in espsim.BLOCKERS:
     _FOUND.setdefault(_name, set()).add("espsim.py")
+for _provider in (pdbcheck_screen, bond_angle_screen):
+    for _name in _provider.BLOCKERS:
+        _FOUND.setdefault(_name, set()).add(f"{_provider.METHOD_ID}_screen.py")
+    _FOUND.setdefault(f"{_provider.METHOD_ID}_record_invalid", set()).add("mcp_api.py")
+for _name in bond_angle_calibration.CALIBRATION_BLOCKERS:
+    _FOUND.setdefault(_name, set()).add("bond_angle_calibration.py")
 
 
 def test_the_scan_still_finds_the_blocker_names() -> None:
@@ -470,6 +529,11 @@ def test_the_scan_still_finds_the_blocker_names() -> None:
         "the modules have probably moved how they name a blocker, and the two "
         "tests below are no longer checking anything"
     )
+
+
+def test_an_empty_saved_blocker_is_absence_of_a_blocker() -> None:
+    assert "" not in _FOUND
+    assert screen_board._blocker_lines("") == []
 
 
 @pytest.mark.parametrize("name", sorted(_FOUND))
@@ -593,6 +657,9 @@ _UNSEEN_BY_THE_SCAN = frozenset(
 _HISTORICAL_SCREEN_BLOCKERS = frozenset({
     "chain_shorter_than_dipeptide",
     "native_tnp_failed",
+    # The retired design-diversity screen required two readable sequences.
+    # Saved design-diversity receipts must still explain that requirement.
+    "requires_two_readable_designed_chains",
     "sequence_shorter_than_window",
     "structure_reader_unavailable",
     "tnp_provider_unavailable",
@@ -602,7 +669,7 @@ _HISTORICAL_SCREEN_BLOCKERS = frozenset({
 
 
 def test_historical_screen_blockers_remain_explained_without_live_emitters() -> None:
-    assert _HISTORICAL_SCREEN_BLOCKERS <= screen_board._BLOCKERS.keys()
+    assert screen_board._BLOCKERS.keys() >= _HISTORICAL_SCREEN_BLOCKERS
     assert _HISTORICAL_SCREEN_BLOCKERS.isdisjoint(_FOUND)
 
 

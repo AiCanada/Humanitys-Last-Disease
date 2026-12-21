@@ -15,7 +15,7 @@ from rfproteina.disease.archive_redaction import digest_matches
 from rfproteina.disease.binder_refold_summary import METHODS, from_screen
 from rfproteina.disease.generation_report_locale import tr
 from rfproteina.disease.generation_run_status import generation_run_status
-from rfproteina.disease.generation_screen_results import ScreenReading, screen_readings
+from rfproteina.disease.generation_screen_results import ScreenReading, native_history_readings, screen_readings
 from rfproteina.disease.provenance import NOT_RECORDED
 from rfproteina.disease.publish import scrub_for_upload
 from rfproteina.disease.screen import job_file_for_directory, read_screen, sample_cifs
@@ -497,6 +497,8 @@ def _run_report(run: RunInput) -> RunReport:
                 summary = from_screen(accepted)
         refolds = _refolds(summary, sample_order)
         readings = screen_readings(accepted, summary, legacy=legacy)
+    if not exclude_screen and generation["readable"]:
+        readings += native_history_readings(directory, sample_order)
     return RunReport(
         *identity,
         status,

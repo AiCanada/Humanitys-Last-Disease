@@ -11,7 +11,9 @@
 | 🪟 Windows | Install of Humanity's Last Disease.cmd | Full installation through WSL |
 | 🐧 Linux | Install of Humanity's Last Disease.sh | Full native installation |
 | 🍎 macOS | Install of Humanity's Last Disease.command | Game UI and local viewing tools |
-| 📱 Android / iOS | Cell/Start-Cell.ps1 | Cell startup launcher for remote mobile access and control |
+| 📱 Android | [H.U.M.A.N APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) | Full-screen Android client |
+| 📱 Android (browser mirror) | [Shared Cell setup](Cell/README.md#shared-game-ui-on-4177) | Remote Game UI in the phone's browser |
+| 📱 Android / iOS (compatibility) | [Cell/Start-Cell.ps1](Cell/Start-Cell.ps1) | Remote program access and control |
 
 **Windows full install** — Extract the complete project and double-click
 [Install of Humanity's Last Disease.cmd](Install%20of%20Humanity%27s%20Last%20Disease.cmd)
@@ -28,7 +30,9 @@ uses the same setup script that Windows calls under WSL.
 bash "Install of Humanity's Last Disease.command" in Terminal from the top-level folder. The [Mac launcher](Install%20of%20Humanity%27s%20Last%20Disease.command) 
 supports Apple Silicon and Intel Macs. Double-click Human.command on your desktop to launch the User Interface
 
-**Android / iOS remote access** — Install Tailscale on your Windows computer and phone, then sign in using the same account. Run Cell/Start-Cell.ps1 (Cell/Start-Cell.ps1) on Windows and open the address displayed by the launcher in your phone's browser. Cell provides remote program access, control and live output. See the Cell setup guide (Cell/README.md).
+**Android app** — [Download the portable APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) and follow the [Android installation guide](Cell/android/README.md). The app connects to the desktop Game UI and uses its GPU for generation.
+
+**Browser-only mirror** — Follow the [Shared Cell setup](Cell/README.md#shared-game-ui-on-4177) to connect over Tailscale and open the desktop's mirror address from Android's browser. The [compatibility Cell client](Cell/README.md#compatibility-client-on-8765) also supports Android and iOS.
 
 **Existing installations** — Use the same installer to check
 or update the Python packages. Close the program before updating.

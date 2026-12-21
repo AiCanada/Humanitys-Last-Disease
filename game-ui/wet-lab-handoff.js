@@ -37,6 +37,145 @@ function suggestHandoffInstructions(rows, runFiles, availableFields, mode, trans
   return {mode: response, task: sentences.join(" "), notes: reply ? notes : "", reasons};
 }
 
+// Populate the editable project draft only from the reviewed run and candidate data.
+// The actual ZIP member counts come from its verification receipt after creation.
+const HANDOFF_INVENTORY_NAMES = {
+  run_provenance: "runs/…/provenance/",
+  refold_record: "runs/…/candidates/…/refolds/…/record.json",
+  experimental_records: "evidence/experimental_records.csv",
+  candidate_assessments: "evidence/candidate_assessments.json",
+  matched_saved_molecular_graph: "runs/…/candidates/…/chemistry/*-saved-*",
+  saved_ligand_nomination: "Saved ligand nominations",
+  other_verified_artifacts: "Other verified artifacts",
+};
+function acquiredProjectData(result, candidates) {
+  const selected = candidates.filter(row => row.selectable);
+  const all = result.candidates ?? [];
+  const metadata = selected.length ? selected : all;
+  const unique = values => [...new Set(values.filter(value => typeof value === "string" && value.trim()))];
+  const runs = unique(result.runs?.length ? result.runs : metadata.map(row => row.run_id));
+  const runNames = unique(runs.map(id => result.run_files?.[id]?.name ?? metadata.find(row => row.run_id === id)?.original_run_name ?? id));
+  const targets = unique([...metadata.map(row => row.target), ...runs.map(id => result.run_files?.[id]?.target)]);
+  const diseases = unique(metadata.map(row => row.disease));
+  const entries = unique(metadata.map(row => row.entry_id));
+  const targetRecords = unique(metadata.map(row => [row.target, row.entry_id, row.target_chain && `chain ${row.target_chain}`].filter(Boolean).join(" · ")));
+  const available = (row, kind) => Boolean(row.available_files?.includes(kind));
+  const suggested = row => Number(Boolean(row.suggested && row.identity_status === "verified"));
+  const ordered = [...selected].sort((a, b) => suggested(b) - suggested(a));
+  const components = ordered.flatMap(row => (row.components ?? []).filter(item => item.role === "designed").map(item => ({row, item})));
+  const numeric = value => Number.isFinite(value) ? String(value) : "";
+  const methods = unique(components.map(({item}) => item.synthesis_method));
+  const tags = unique(components.map(({item}) => {
+    const native = item.aa_seq_native, tagged = item.aa_seq_tagged;
+    if (!native || !tagged || !tagged.endsWith(native)) return "";
+    const prefix = tagged.slice(0, tagged.length - native.length);
+    return prefix ? `${prefix}-[Binder_Sequence]` : "Untagged production sequence";
+  }));
+  const priority = components.slice(0, 5).map(({row, item}) => {
+    const nativeLength = !Number.isFinite(item.length_aa) && typeof item.aa_seq_native === "string" && item.aa_seq_native ? item.aa_seq_native.length : null;
+    const iptm = (row.refolds ?? []).filter(refold => refold.method && Number.isFinite(refold.metrics?.iptm) &&
+      (refold.binder_chain === item.chain || (!refold.binder_chain && (row.components ?? []).filter(part => part.role === "designed").length === 1)))
+      .map(refold => `${refold.method}: ${refold.metrics.iptm}${refold.verdict ? ` (${refold.verdict})` : " (recorded)"}`).join(" | ");
+    const notes = [
+      item.modality, row.identity_status && `Identity ${row.identity_status}`, row.refold_status && `Refold ${row.refold_status}`,
+      row.target_interface_status === "carrier_contact_only" && "Carrier-only interface at 4 Å (qualification blocker)",
+      row.pdbcheck_status && `PDBCheck ${row.pdbcheck_status}`,
+      row.calibrated_bond_angle_summary,
+      row.calibrated_bond_angle_status === "fail" && "Calibrated bond-angle criterion failed",
+      row.scientific_qualification_status === "verified_fail" && "Scientific qualification failed",
+      row.scientific_qualification_status === "verified_pass" && "Documented criteria passed",
+      row.scientific_qualification_status === "incomplete" && "Scientific qualification incomplete",
+      row.screen_status && `Screen ${row.screen_status}`, row.completeness,
+      row.experimental?.status && `Experiment ${row.experimental.status}`, nativeLength !== null && "Native length",
+      item.synthesis_method, Number.isFinite(item.ext_coeff_m1cm1) && `A280 ε ${item.ext_coeff_m1cm1}${item.ext_coeff_basis ? ` (${item.ext_coeff_basis})` : ""}`,
+      Number.isFinite(item.cys_count) && `Cys ${item.cys_count}`, Number.isFinite(item.disulfide_pairs) && `Annotated pairs ${item.disulfide_pairs}`,
+      Number.isFinite(item.max_intrachain_disulfide_pairs) && `Sequence maximum intrachain pairs ${item.max_intrachain_disulfide_pairs}`,
+      item.disulfide_basis && `Disulfide ${item.disulfide_basis}`, item.disulfide_pair_residues,
+      item.auto_qc_flags && `QC ${item.auto_qc_flags}`, item.redox_guidance,
+    ].filter(Boolean).join(" · ");
+    return [
+      [row.candidate_id, item.chain && `chain ${item.chain}`].filter(Boolean).join(" · "),
+      numeric(Number.isFinite(item.length_aa) ? item.length_aa : nativeLength),
+      Number.isFinite(item.mw_da_tagged) ? String(Math.round(item.mw_da_tagged * 10) / 10000) : "",
+      numeric(item.pi_theoretical), iptm, "", notes,
+    ];
+  });
+  const known = key => components.filter(({item}) => Number.isFinite(item[key])).length;
+  const flagged = components.filter(({item}) => item.auto_qc_flags && item.auto_qc_flags !== "OK").length;
+  const checked = components.filter(({item}) => item.auto_qc_flags).length;
+  const blocked = result.counts?.blocked ?? all.filter(row => !row.selectable).length;
+  const qc = components.length ? [
+    `Designed components: ${components.length}. Tagged molecular weight recorded for ${known("mw_da_tagged")}, theoretical pI for ${known("pi_theoretical")}, and A280 extinction for ${known("ext_coeff_m1cm1")}.`,
+    `Cysteine counts recorded for ${known("cys_count")}. Automated QC flags recorded for ${checked} components, including ${flagged} flagged.`,
+    "Refer to the molecular components CSV and workbook for individual native/production sequences, mass estimates, disulfide annotations, and redox guidance.",
+  ].join(" ") : "";
+  const fields = {
+    "project-name": (runNames[0] || "Saved workflow runs").slice(0, runs.length > 1 ? 80 : 100) + (runs.length > 1 ? ` + ${runs.length - 1} saved runs` : ""),
+    "project-date": new Date().toLocaleDateString("sv-SE"),
+    "project-computational": "", "project-lab": "",
+    "project-goal": [runNames.length && `Saved runs: ${runNames.join(" · ")}`,
+      diseases.length && `Disease: ${diseases.join(" · ")}`, targets.length && `Target: ${targets.join(" · ")}`,
+      entries.length && `Entry IDs: ${entries.join(" · ")}`].filter(Boolean).join("\n").slice(0, 1000),
+    "project-designs": selected.length, "project-positive": 0, "project-negative": 0,
+    "project-gene-synthesis": [methods.length && `Proposed production routes: ${methods.join(" · ")}.`,
+      "Codon-optimized GenBank files are not available from the saved run export."].filter(Boolean).join(" "),
+    "project-tag": tags.join(" · ").slice(0, 500),
+    "project-tag-note": tags.length ? "Tag architecture is derived from the proposed production sequence. Confirm vector and cleavage site before ordering." : "",
+    "project-host": methods.includes("Recombinant (E. coli pET)") ? "Proposed E. coli pET expression. Host strain unrecorded." : "",
+    "project-scale": "", "project-lysis": "", "project-elution": "", "project-qc": "", "project-biochemical-qc": qc,
+    "project-target": (targetRecords.length ? targetRecords : targets).join(" · ").slice(0, 1000),
+    "project-sensors": "", "project-assay-buffer": "", "project-single-point": "", "project-hit-criteria": "",
+    "project-review-notes": [
+      selected.length ? `${selected.length} selected candidates. ${blocked} blocked candidates excluded from the package.` :
+        `No selectable candidates acquired. ${blocked} blocked candidates excluded. Review the saved-run evidence before retrying.`,
+      "Positive and negative controls were not identified in the saved run records. Counts of zero represent unassigned control counts.",
+      "The saved run export does not include a purification or screening SOP. Experimental conditions and target epitope require confirmation.",
+      `The reviewed-candidate table lists ${Math.min(5, components.length)} of ${components.length} designed components in verified-suggestion-first order. ipTM values retain method and recorded verdict.`,
+    ].join(" "),
+  };
+  const inventory = [];
+  const add = (name, kinds, expected) => { if (expected > 0) inventory.push({name, kinds, expected}); };
+  const expectedComponents = (test, kind) => selected.reduce((total, row) => {
+    const count = (row.components ?? []).filter(item => item.role === "designed" && test(item)).length;
+    return total + (count || Number(available(row, kind)));
+  }, 0);
+  const artifactCount = (test, kind) => selected.reduce((total, row) => {
+    const count = (row.artifacts ?? []).filter(item => !item.blocker).reduce((sum, item) => sum + (item.available ?? []).filter(test).length, 0);
+    return total + (count || Number(available(row, kind)));
+  }, 0);
+  if (selected.length) {
+    add("candidates.csv · molecular_components.csv", ["candidate_index", "component_index"], 2);
+    add("runs/…/candidates/…/design.cif", ["generated_design"], selected.length);
+    add("runs/…/candidates/…/sequences/*.fasta", ["designed_sequence"], expectedComponents(item => Boolean(item.sequence_file || item.sequence), "designed_sequence"));
+    add("sequences_tagged.fasta", ["proposed_production_sequences"], Number(components.some(({item}) => item.tagged_sequence_file) || selected.some(row => available(row, "proposed_production_sequences"))));
+    add("runs/…/candidates/…/chemistry/*.mol · *.smi", ["cif_derived_molecular_graph", "isomeric_smiles"], 2 * expectedComponents(item => Boolean(item.chemistry_file), "chemistry"));
+    add(HANDOFF_INVENTORY_NAMES.matched_saved_molecular_graph, ["matched_saved_molecular_graph"], expectedComponents(item => item.chemistry_source === "matched saved nomination and CIF", "matched_saved_molecular_graph"));
+    add(HANDOFF_INVENTORY_NAMES.saved_ligand_nomination, ["saved_ligand_nomination"], selected.filter(row => available(row, "saved_ligand_nomination")).length);
+    add("Lab-Submission.xlsx · README.md", ["laboratory_workbook", "package_guide"], 2);
+    add("Full-Run-Generation-Report.pdf · Handoff-Summary.pdf", ["full_run_generation_report", "handoff_summary"], 2);
+    add("Start-Here.html · Submission-Note.txt", ["recipient_guide", "submission_note"], 2);
+    add("evidence/", ["evidence_status", "recorded_metrics"], 3);
+    add(HANDOFF_INVENTORY_NAMES.experimental_records, ["experimental_records"], 1);
+    if (selected.some(row => row.computational_review)) {
+      add(HANDOFF_INVENTORY_NAMES.candidate_assessments, ["candidate_assessments"], 1);
+    }
+    const evidenceMethods = unique([...runs.flatMap(id => result.run_evidence?.[id] ?? []),
+      ...selected.flatMap(row => [...(row.evidence ?? []), ...(row.refolds ?? [])])].map(item => item.method));
+    add("evidence/methods/*.csv", ["method_evidence"], evidenceMethods.length);
+    const inputCount = runs.reduce((total, id) => total + (unique(metadata.filter(row => row.run_id === id).flatMap(row => row.available_inputs ?? [])).length ||
+      Number(Boolean(result.run_files?.[id]?.available?.includes("conditioning_input")))), 0);
+    add("runs/…/inputs/", ["conditioning_input"], inputCount);
+    add(HANDOFF_INVENTORY_NAMES.run_provenance, ["run_provenance"], runs.filter(id => result.run_files?.[id]?.available?.includes("run_provenance")).length);
+    const predictions = artifactCount(role => role === "prediction", "refold_prediction");
+    add("runs/…/candidates/…/refolds/…/prediction.*", ["refold_prediction"], predictions);
+    add(HANDOFF_INVENTORY_NAMES.refold_record, ["refold_record"], predictions);
+    add("runs/…/candidates/…/refolds/…/confidence, summary, PAE", ["refold_confidence"], artifactCount(role => ["confidence", "summary", "pae"].includes(role), "refold_confidence"));
+    add("runs/…/candidates/…/provenance/", ["research_trace"], selected.filter(row => available(row, "research_trace")).length);
+    add("artifacts.csv", ["manifest"], 1);
+  }
+  return {fields, priority, inventory};
+}
+
 // Compare names under one selected root. No File objects or local paths leave
 // the picker, and another project's nested folder cannot satisfy this list.
 function handoffFileNames(files) {
@@ -54,6 +193,7 @@ function handoffFileNames(files) {
 window.createWetLabHandoff = () => {
   const el = id => document.getElementById(id);
   const review = el("handoff-preview"), passers = el("handoff-passers"), clear = el("handoff-clear");
+  const lookup = el("handoff-rcsb");
   const create = el("handoff-create"), download = el("handoff-download"), status = el("handoff-status");
   const note = el("handoff-note"), noteDownload = el("handoff-note-download"), message = el("handoff-message");
   const copyStatus = el("handoff-copy-status");
@@ -73,11 +213,13 @@ window.createWetLabHandoff = () => {
   const byId = new Map();
   let summaries = new WeakMap();
   let result, request, zipURL, noteURL;
-  let matches = [], start = 0;
+  let needsSelection = false;
+  let matches = [], start = 0, qualificationPanel;
   const boxes = new Map();
   const fileLabels = {
     generated_design: "Design coordinates", conditioning_input: "Conditioning inputs", run_provenance: "Run provenance",
     research_trace: "Research traces", designed_sequence: "Sequences", chemistry: "Molecular chemistry",
+    proposed_production_sequences: "Proposed production sequences",
     refold_prediction: "Refolded structures", refold_confidence: "Refolding confidence",
   };
   const labels = {
@@ -85,6 +227,7 @@ window.createWetLabHandoff = () => {
     pass: "Pass", fail: "Fail", unresolved: "Unresolved", untested: "Untested", unverified: "Unverified",
     missing: "Missing", not_applicable: "Not applicable", recorded_legacy: "Legacy record", recorded: "Recorded",
     not_recorded: "Not recorded", incomplete: "Incomplete", complete: "Complete", available: "Available",
+    review: "Review required", verified_fail: "Scientific qualification failed", verified_pass: "Documented criteria passed",
   };
   const settings = () => window.gameRecords.pdfSettings();
   function node(tag, text = "", raw = false) {
@@ -93,8 +236,8 @@ window.createWetLabHandoff = () => {
     if (raw) item.translate = false;
     return item;
   }
-  // The project record is a standalone document. Never include its names,
-  // counts or receipt in a saved-run request or a shortlist.
+  // Manual records and acquired snapshots are local drafts. The normal handoff
+  // request is always scoped by the reviewed run revision and candidate IDs.
   function projectRecord() {
     const record = el("handoff-project");
     const folder = el("project-folder"), clearCheck = el("project-clear");
@@ -105,6 +248,38 @@ window.createWetLabHandoff = () => {
     const error = el("project-error"), print = el("project-print");
     const editor = record.querySelector(".project-columns"), preview = el("project-preview");
     const toggle = el("project-review"), project = el("project-name");
+    const priorityRows = el("project-priority-rows");
+    const priorityTemplate = priorityRows.firstElementChild.cloneNode(true);
+    const acquire = el("project-acquire"), manual = el("project-manual"), acquireStatus = el("project-acquire-status");
+    const build = el("project-create"), verifiedDownload = el("project-download");
+    const acquiredInventory = el("project-acquired-inventory"), acquiredFiles = el("project-acquired-files");
+    const acquiredScope = el("project-acquired-scope");
+    const manualElements = [el("project-files"), el("project-files-title").closest(".field-head"),
+      el("project-manual-scope"), folder.closest("label"), el("project-scope"), clearCheck, testNote];
+    const sourceFields = [project, el("project-goal"), ...counts];
+    let acquired, manualDraft;
+    const priorityValues = () => [...priorityRows.rows].map(row => [...row.querySelectorAll("[data-project-column]")]
+      .map(field => field.value));
+    function priorityRow(values = []) {
+      const row = priorityTemplate.cloneNode(true);
+      for (const [index, field] of [...row.querySelectorAll("[data-project-column]")].entries()) {
+        field.value = values[index] ?? "";
+        field.defaultValue = field.value;
+      }
+      return row;
+    }
+    el("project-priority-add").onclick = () => {
+      const row = priorityRow();
+      priorityRows.append(row);
+      row.querySelector("[data-project-column=id]").focus();
+    };
+    priorityRows.onclick = event => {
+      const remove = event.target.closest("[data-project-remove]");
+      if (remove) {
+        remove.closest("tr").remove();
+        el("project-priority-add").focus();
+      }
+    };
     function updateTotal() {
       const valid = counts.every(field => field.validity.valid);
       total.textContent = valid ? counts.reduce((sum, field) => sum + field.valueAsNumber, 0) + " total" : "—";
@@ -144,8 +319,136 @@ window.createWetLabHandoff = () => {
     // A selection made before initialization will not fire change a second time.
     checkFolder();
     function validRecord() {
-      return [...editor.querySelectorAll("input")].every(input => input.reportValidity());
+      return [...editor.querySelectorAll("input, textarea")].every(input => input.reportValidity());
     }
+
+    function inventoryEntries() {
+      if (!acquired) return [];
+      const entries = acquired.inventory.map(item => {
+        const actual = acquired.receipt && item.kinds.reduce((sum, key) => sum + (acquired.receipt[key] ?? 0), 0);
+        const status = acquired.stale ? "Review again" : actual == null ? "Ready to export" :
+          actual > 0 ? "Verified in ZIP" : "Unavailable in ZIP";
+        return {name: item.name, kinds: item.kinds, status, count: actual ?? item.expected};
+      });
+      if (acquired.receipt) {
+        const represented = new Set(acquired.inventory.flatMap(item => item.kinds));
+        for (const [kind, count] of Object.entries(acquired.receipt)) {
+          if (count > 0 && !represented.has(kind)) {
+            const name = Object.hasOwn(HANDOFF_INVENTORY_NAMES, kind) ? HANDOFF_INVENTORY_NAMES[kind] : kind.replaceAll("_", " ");
+            entries.push({name, kinds: [kind], status: "Verified in ZIP", count});
+          }
+        }
+      }
+      return entries;
+    }
+    function inventoryScope() {
+      if (acquired.stale) return "The saved run selection or archive changed. Acquire the current selection again.";
+      if (!acquired.candidates.size) return "No readable candidates are available for export from the selected runs.";
+      return acquired.receipt ? "The exported ZIP passed its file inventory and checksum checks." :
+        "Available data acquired. Create the Wet Lab Handoff package to verify the exported files.";
+    }
+    function renderInventory() {
+      if (!acquired) return;
+      acquiredFiles.replaceChildren(...inventoryEntries().map(item => {
+        const row = node("li");
+        const named = item.kinds.includes("other_verified_artifacts") || item.kinds.includes("saved_ligand_nomination");
+        row.append(node(named ? "bdi" : "code", item.name, !named), node("span", item.status), node("small", String(item.count), true));
+        row.dataset.status = item.status;
+        row.dataset.kind = item.kinds.join(" ");
+        if (item.status === "Verified in ZIP") row.dataset.verified = "true";
+        return row;
+      }));
+      acquiredScope.textContent = inventoryScope();
+      acquireStatus.textContent = inventoryScope();
+      refreshPreview();
+    }
+    function populate(value, candidates) {
+      if (!manualDraft) {
+        manualDraft = {
+          fields: [...editor.querySelectorAll("input[id], textarea[id]")].map(field => [field, field.value, field.readOnly]),
+          priority: priorityValues(), hidden: manualElements.map(item => item.hidden),
+        };
+      }
+      const data = acquiredProjectData(value, candidates);
+      acquired = {inventory: data.inventory, revision: value.archive_revision,
+        candidates: new Set(candidates.map(item => item.candidate_id)), stale: false, receipt: null};
+      verifiedDownload.hidden = true;
+      verifiedDownload.removeAttribute("href");
+      for (const [id, fieldValue] of Object.entries(data.fields)) el(id).value = fieldValue;
+      priorityRows.replaceChildren(...data.priority.map(priorityRow));
+      el("project-priority-title").textContent = "Reviewed candidates (up to 5)";
+      for (const field of sourceFields) field.readOnly = true;
+      for (const field of priorityRows.querySelectorAll("[data-project-column]")) field.readOnly = true;
+      for (const button of priorityRows.querySelectorAll("[data-project-remove]")) button.hidden = true;
+      el("project-priority-add").hidden = true;
+      updateTotal();
+      for (const item of manualElements) item.hidden = true;
+      manual.hidden = false;
+      build.hidden = false;
+      acquiredInventory.hidden = false;
+      record.open = true;
+      renderInventory();
+      if (preview.hidden) toggle.click();
+    }
+    manual.onclick = () => {
+      if (!manualDraft) return;
+      for (const [field, value, readOnly] of manualDraft.fields) {
+        field.value = value;
+        field.readOnly = readOnly;
+      }
+      priorityRows.replaceChildren(...manualDraft.priority.map(priorityRow));
+      el("project-priority-title").textContent = "Top priority candidates (Tier 1 — test first if batching)";
+      el("project-priority-add").hidden = false;
+      manualElements.forEach((item, i) => { item.hidden = manualDraft.hidden[i]; });
+      acquired = manualDraft = undefined;
+      acquiredInventory.hidden = manual.hidden = true;
+      build.hidden = verifiedDownload.hidden = true;
+      verifiedDownload.removeAttribute("href");
+      acquiredFiles.replaceChildren();
+      acquireStatus.textContent = "";
+      updateTotal();
+      refreshPreview();
+    };
+    function sameSelection(revision, ids) {
+      return acquired && !acquired.stale && acquired.revision === revision && acquired.candidates.size === ids.length &&
+        ids.every(id => acquired.candidates.has(id));
+    }
+    function invalidate(revision, ids = []) {
+      if (acquired && !sameSelection(revision, ids)) {
+        acquired.stale = true;
+        acquired.receipt = null;
+        verifiedDownload.hidden = true;
+        verifiedDownload.removeAttribute("href");
+        renderInventory();
+      }
+    }
+    function clearReceipt() {
+      if (acquired) {
+        acquired.receipt = null;
+        verifiedDownload.hidden = true;
+        verifiedDownload.removeAttribute("href");
+        renderInventory();
+      }
+    }
+    function verify(revision, ids, header, href) {
+      if (!sameSelection(revision, ids)) return false;
+      try {
+        const receipt = JSON.parse(header);
+        if (!receipt || receipt.manifest !== 1 || Object.values(receipt).some(value => !Number.isInteger(value) || value < 0)) {
+          throw new Error("invalid receipt");
+        }
+        acquired.receipt = receipt;
+        verifiedDownload.href = href;
+        verifiedDownload.hidden = false;
+        renderInventory();
+        return true;
+      } catch {
+        acquireStatus.textContent = "The ZIP was created. This launcher did not return a verified inventory receipt.";
+        return false;
+      }
+    }
+    acquire.onclick = acquireProject;
+    build.onclick = () => create.click();
 
     // Resolve the captions now, even if the language observer hasn't run yet.
     // User-entered text and identifiers are always literal, including in print.
@@ -154,10 +457,10 @@ window.createWetLabHandoff = () => {
       const caption = item => translate(original(item));
       const sheet = node("article", "", true);
       sheet.className = "project-sheet";
-      const line = (name, left, right) => {
+      const line = (name, ...items) => {
         const group = node("div");
         group.className = name;
-        group.append(left, right);
+        group.append(...items);
         sheet.append(group);
       };
       const fields = (name, inputs) => {
@@ -171,24 +474,73 @@ window.createWetLabHandoff = () => {
         }
         sheet.append(list);
       };
+      const section = title => line("sheet-section", node("h2", translate(title)));
+      const sectionFields = (title, ids) => {
+        section(title);
+        fields("sheet-fields", ids.map(el));
+      };
+      function priorityTable() {
+        const rows = [...priorityRows.rows].map(row => [...row.querySelectorAll("[data-project-column]")]
+          .map(field => field.value.trim())).filter(values => values.some(Boolean));
+        if (!rows.length) return;
+        section(acquired ? "Reviewed candidates (up to 5)" : "Top priority candidates (Tier 1 — test first if batching)");
+        const wrapper = node("div"), table = node("table"), head = node("thead"), headings = node("tr");
+        wrapper.className = "sheet-priority";
+        for (const heading of [...priorityRows.closest("table").querySelectorAll("thead th")].slice(0, 7)) {
+          const cell = node("th", caption(heading));
+          cell.scope = "col";
+          headings.append(cell);
+        }
+        head.append(headings);
+        const body = node("tbody");
+        for (const values of rows) {
+          const row = node("tr");
+          for (const value of values) row.append(node("td", value || "—"));
+          body.append(row);
+        }
+        table.append(head, body);
+        wrapper.append(table);
+        sheet.append(wrapper);
+      }
       line("sheet-heading", node("strong", caption(el("project-title"))), node("time", el("project-date").value));
-      const purpose = testNote.hidden ? "For manual review" : "Browser test only";
+      const purpose = acquired ? "Acquired saved-run record" : testNote.hidden ? "For manual review" : "Browser test only";
       line("sheet-name", node("h1", project.value.trim()), node("span", translate(purpose)));
       fields("sheet-leads", [el("project-computational"), el("project-lab")]);
-      line("sheet-section", node("h2", caption(el("project-counts-title"))), node("strong", caption(total)));
-      fields("sheet-counts", counts);
-      line("sheet-section", node("h2", caption(el("project-files-title"))), node("strong", caption(matches)));
+      fields("sheet-goal", [el("project-goal")]);
+      sheet.append(node("p", translate(acquired ? "Saved-run data acquired for the reviewed selection. Confirm laboratory-specific conditions before ordering or testing." :
+        "Project-supplied values. Confirm sequences, metrics, control identity and assay settings before ordering or testing.")));
+      line("sheet-section", node("h2", translate(acquired ? "Acquired package inventory" : "Expected deliverables")),
+        node("strong", acquired ? "" : `${caption(el("project-files-title"))} · ${caption(matches)}`));
       const files = node("dl");
-      files.className = "sheet-files";
-      for (const row of rows) {
-        const entry = node("div");
-        entry.append(node("dt", row.querySelector("code").textContent), node("dd", caption(row.querySelector("span"))));
-        if (row.dataset.found) entry.dataset.match = row.dataset.found;
-        files.append(entry);
+      files.className = "sheet-files sheet-deliverables";
+      if (acquired) {
+        for (const item of inventoryEntries()) {
+          const entry = node("div");
+          entry.append(node("dt", item.name), node("dd", `${translate(item.status)} · ${item.count}`));
+          if (item.status === "Verified in ZIP") entry.dataset.match = "true";
+          files.append(entry);
+        }
+        sheet.append(files, node("p", translate(inventoryScope())));
+      } else {
+        for (const row of rows) {
+          const entry = node("div");
+          entry.append(node("dt", row.querySelector("code").textContent), node("dd", caption(row.querySelector("span"))));
+          const description = row.querySelector("textarea").value.trim();
+          if (description) entry.append(node("p", description));
+          if (row.dataset.found) entry.dataset.match = row.dataset.found;
+          files.append(entry);
+        }
+        const scope = testNote.hidden ? "This checklist covers filenames only. No files are attached." :
+          "Browser test files only. These names do not confirm any project materials.";
+        sheet.append(files, node("p", translate(scope)));
       }
-      const scope = testNote.hidden ? "This checklist covers filenames only. No files are attached." :
-        "Browser test files only. These names do not confirm any project materials.";
-      sheet.append(files, node("p", translate(scope)));
+      line("sheet-section", node("h2", translate("Candidate summary & ordering specs")), node("strong", caption(total)));
+      fields("sheet-counts", counts);
+      fields("sheet-fields", ["project-gene-synthesis", "project-tag", "project-tag-note"].map(el));
+      priorityTable();
+      sectionFields("Expression & purification notes", ["project-host", "project-scale", "project-lysis", "project-elution", "project-qc", "project-biochemical-qc"]);
+      sectionFields("Primary screening assay (Octet BLI)", ["project-target", "project-sensors", "project-assay-buffer", "project-single-point", "project-hit-criteria"]);
+      fields("sheet-fields", [el("project-review-notes")]);
       const notes = node("div", translate("Review notes"));
       notes.className = "sheet-notes";
       sheet.append(notes);
@@ -223,8 +575,9 @@ window.createWetLabHandoff = () => {
       }
       error.hidden = !error.textContent;
     };
+    return {acquire, acquireStatus, build, verifiedDownload, populate, invalidate, clearReceipt, sameSelection, verify};
   }
-  projectRecord();
+  const projectRecordUi = projectRecord();
   function badge(value, caption = labels[value]) {
     const item = node("span", caption || value || "Not recorded");
     item.className = "handoff-state";
@@ -240,6 +593,43 @@ window.createWetLabHandoff = () => {
     }, { once: true });
     return item;
   }
+  function blockerDetails(row, caption = "Blocker explanations", codes = null) {
+    const records = codes
+      ? codes.map(code => row.blocker_explanations?.find(record => record.blocker === code) || {blocker: code})
+      : row.blocker_explanations;
+    return reasonList(records, caption);
+  }
+  function reasonList(records, caption) {
+    if (!records?.length) return [];
+    const details = node("details");
+    details.append(node("summary", caption));
+    const list = node("ul");
+    for (const record of records) {
+      const item = node("li");
+      if (record.affected != null) item.append(node("bdi", record.affected + " · ", true));
+      item.append(node("small", record.blocker, true));
+      if (record.explanation) item.append(node("p", record.explanation));
+      if (record.action) item.append(node("p", record.action));
+      list.append(item);
+    }
+    details.append(list);
+    return [details];
+  }
+  function productionQC(item) {
+    const components = item.components.filter(component => component.auto_qc_flags);
+    if (!components.length) return [];
+    const flagged = components.filter(component => component.auto_qc_flags !== "OK").length;
+    const qc = detail("Protein QC flags", components.map(component => [
+      [component.chain, component.synthesis_method].filter(Boolean).join(" · "),
+      component.mw_da_tagged != null && component.mw_da_tagged !== "" ? `MW ${component.mw_da_tagged} Da` : "",
+      component.ext_coeff_m1cm1 != null && component.ext_coeff_m1cm1 !== "" ? `ε280 ${component.ext_coeff_m1cm1} M⁻¹ cm⁻¹` : "",
+      component.disulfide_pair_residues,
+      component.auto_qc_flags,
+      component.redox_guidance,
+    ].filter(Boolean).join("\n")).join("\n\n"));
+    qc.querySelector("summary").append(" · ", node("span", `${flagged} / ${components.length}`, true));
+    return [qc];
+  }
   function addCell(row, ...items) {
     const cell = node("td");
     cell.append(...items);
@@ -251,6 +641,7 @@ window.createWetLabHandoff = () => {
     status.dataset.error = error ? "true" : "false";
   }
   function resetDownload() {
+    projectRecordUi.clearReceipt();
     if (zipURL) URL.revokeObjectURL(zipURL);
     if (noteURL) URL.revokeObjectURL(noteURL);
     noteURL = undefined;
@@ -314,6 +705,8 @@ window.createWetLabHandoff = () => {
         node("small", [item.original_run_name, item.target, item.candidate_id].filter(Boolean).join(" · "), true));
       addFiles(entry, item.available_files ?? [], item.missing_files ?? []);
       if (item.gaps.length) entry.append(detail("Evidence gaps", item.gaps.join("\n")));
+      entry.append(...blockerDetails(item));
+      entry.append(...productionQC(item));
       summaries.set(item, entry);
       return entry;
     });
@@ -487,6 +880,7 @@ window.createWetLabHandoff = () => {
     setStatus();
     const valid = refreshBrief();
     create.disabled = Boolean(request) || !result || !selected.size || !valid;
+    projectRecordUi.build.disabled = create.disabled || !projectRecordUi.sameSelection(result?.archive_revision, [...selected]);
   }
   instructions.oninput = instructions.onchange = event => {
     // Searching the list is a view change. Keep the draft and both downloads.
@@ -507,13 +901,116 @@ window.createWetLabHandoff = () => {
     }
     updateBrief();
   };
+  function qualificationOverview(records) {
+    const overview = node("div");
+    overview.className = "handoff-qualification";
+    if (records.some(item => !item.scientific_qualification_status || !item.pdbcheck_status)) {
+      overview.append(node("strong", "This launcher lacks the current qualification checks. Restart the launcher to load them."));
+      return overview;
+    }
+    overview.append(node("strong", "Qualification of visible records"));
+    const panels = [["PDBCheck", "pdbcheck_status"], ["Calibrated bond angles", "calibrated_bond_angle_status"]];
+    if (records.some(item => item.computational_review)) panels.push(["Automated screen review", "computational_verdict"]);
+    panels.push(["Scientific qualification", "scientific_qualification_status"]);
+    for (const [title, field] of panels) {
+      const panel = node("div"), totals = new Map();
+      panel.append(node("b", title));
+      for (const record of records) {
+        const status = record[field] || "not_recorded";
+        totals.set(status, (totals.get(status) || 0) + 1);
+      }
+      for (const [status, n] of totals) {
+        const line = node("div");
+        if (records.length > 1) line.append(node("bdi", n + " · ", true));
+        line.append(badge(status));
+        panel.append(line);
+      }
+      if (field === "computational_verdict") {
+        const completed = records.filter(item => item.computational_review_status === "reviewed").length;
+        const summary = node("div");
+        summary.append(node("span", "Records with measurements"), node("bdi", ` ${completed} / ${records.length}`, true));
+        panel.append(summary);
+        const references = records.filter(item => item.public_reference_status);
+        if (references.length) {
+          const reference = node("div");
+          reference.append(node("span", "Public reference checks"), node("bdi", " " + references.length, true));
+          panel.append(reference);
+        }
+      }
+      if (records.length === 1) {
+        const [item] = records;
+        function metric(label, value) {
+          const line = node("div");
+          line.append(node("span", label), node("bdi", " " + value, true));
+          panel.append(line);
+        }
+        if (field === "pdbcheck_status" && Number.isFinite(item.pdbcheck_steric)) {
+          metric("Steric contacts", item.pdbcheck_steric);
+          metric("Tight contacts", item.pdbcheck_tight);
+        }
+        if (field === "calibrated_bond_angle_status" && Number.isFinite(item.calibrated_bond_angle_measured)) {
+          metric("Angles measured", `${item.calibrated_bond_angle_measured} / ${item.calibrated_bond_angle_total}`);
+          for (const [label, value] of [
+            ["Unmeasurable angles", item.calibrated_bond_angle_unmeasurable],
+            ["Angles without a reference", item.calibrated_bond_angle_missing_reference],
+            ["Angles missing connectivity", item.calibrated_bond_angle_missing_connectivity],
+            ["Components outside coverage", item.calibrated_bond_angle_excluded_components],
+          ]) if (value > 0) metric(label, value);
+          if (item.calibrated_bond_angle_measured > 0) {
+            metric("Outliers", `${item.calibrated_bond_angle_outliers} (|Z| > ${item.calibrated_bond_angle_threshold_sigma})`);
+            metric("Local outlier limit", item.calibrated_bond_angle_outlier_limit);
+          }
+          if (typeof item.calibrated_bond_angle_reference_match === "boolean") {
+            panel.append(node("div", item.calibrated_bond_angle_reference_match ? "Matched 2025.11 reference" : "Angle reference mismatch"));
+          }
+        }
+        if (field === "computational_verdict" && item.computational_review) {
+          metric("Measurement sets", item.computational_measurement_sets);
+          const reference = item.computational_review.public_target_reference;
+          if (reference) {
+            if (reference.deposited_accessions?.length) metric("Deposited accession", reference.deposited_accessions.join(", "));
+            if (reference.sifts_accession) metric("RCSB SIFTS accession", reference.sifts_accession);
+            panel.append(node("div", reference.status === "alternate_mapping" ? "Different accessions require review." :
+              reference.status === "reference_mapping" ? "Reference mapping only" : "Public mapping unresolved"));
+          }
+        }
+        if (field === "scientific_qualification_status") {
+          if (Number.isFinite(item.target_interface_intended_pairs)) {
+            metric("Intended target accession", item.target_interface_accession);
+            metric("Intended target atom pairs at 4 Å", item.target_interface_intended_pairs);
+            metric("Fusion carrier atom pairs at 4 Å", item.target_interface_carrier_pairs);
+          }
+        }
+      }
+      overview.append(panel);
+    }
+    // Count each affected record once per cause across the full filter, including
+    // other pages. A record can be missing evidence for more than one criterion.
+    const causes = new Map();
+    for (const item of records) {
+      const codes = (item.scientific_qualification_blockers || "").split("\n").filter(Boolean);
+      for (const blocker of new Set(codes)) {
+        const reason = causes.get(blocker) || {
+          ...item.blocker_explanations?.find(record => record.blocker === blocker), blocker,
+        };
+        if (records.length > 1) reason.affected = (reason.affected || 0) + 1;
+        causes.set(blocker, reason);
+      }
+    }
+    const reasons = [...causes.values()].sort((a, b) => (b.affected || 0) - (a.affected || 0));
+    overview.append(...reasonList(reasons, "Scientific qualification blockers"));
+    return overview;
+  }
   function refreshControls() {
     const busy = Boolean(request), rows = result?.candidates ?? [];
+    lookup.disabled = busy;
     review.disabled = busy || !Number(el("pdf-create").dataset.selected);
+    projectRecordUi.acquire.disabled = review.disabled;
     review.textContent = request?.kind === "preview" ? "Reviewing saved candidates…" : "Review handoff candidates";
     passers.disabled = busy || !rows.some(item => item.suggested && item.selectable && !selected.has(item.candidate_id));
     clear.disabled = busy || !selected.size;
     create.disabled = !refreshBrief() || busy || !result || !selected.size;
+    projectRecordUi.build.disabled = create.disabled || !projectRecordUi.sameSelection(result?.archive_revision, [...selected]);
     create.textContent = request?.kind === "export" ? "Creating Wet Lab Handoff package…" : "Create Wet Lab Handoff package";
     for (const [item, box] of boxes) {
       box.checked = selected.has(item.candidate_id);
@@ -533,6 +1030,7 @@ window.createWetLabHandoff = () => {
         total === 1 ? "1 total candidate" : `${total} total candidates`,
       ]) count.append(node("span", text));
       if (outside) count.append(node("span", outside + " selected outside the filter"));
+      if (qualificationPanel) count.append(qualificationPanel);
     }
   }
   function cancelRequest() {
@@ -543,9 +1041,12 @@ window.createWetLabHandoff = () => {
     cancelRequest();
     result = undefined;
     selected.clear();
+    projectRecordUi.acquireStatus.textContent = "";
+    projectRecordUi.invalidate(undefined);
     byId.clear();
     boxes.clear();
     matches = [];
+    qualificationPanel = undefined;
     clearFilters();
     run.length = 1;
     filters.hidden = el("handoff-no-match").hidden = el("handoff-pages").hidden = true;
@@ -561,7 +1062,7 @@ window.createWetLabHandoff = () => {
     incomplete.checked = missing.checked = false;
     start = 0;
   }
-  function prepareFilters() {
+  function prepareFilters(view) {
     for (const id of result.runs) {
       const files = result.run_files?.[id];
       const option = node("option", [files?.name, files?.target, id].filter(Boolean).join(" · "), true);
@@ -575,6 +1076,14 @@ window.createWetLabHandoff = () => {
         item.original_run_name, item.disease, item.target, item.entry_id, item.target_chain, item.original_structure].join(" "));
     }
     filters.hidden = !result.candidates.length;
+    if (view) {
+      search.value = view.search;
+      run.value = view.run;
+      selection.value = view.selection;
+      incomplete.checked = view.incomplete;
+      missing.checked = view.missing;
+      start = view.start;
+    }
     applyFilters();
   }
   function applyFilters() {
@@ -591,10 +1100,13 @@ window.createWetLabHandoff = () => {
       if (onlyMissing && !item.missing_files?.length && !result.run_files?.[item.run_id]?.missing.length) return false;
       return terms.every(term => item.searchText.includes(term));
     });
+    qualificationPanel = matches.length ? qualificationOverview(matches) : undefined;
     if (start >= matches.length) start = Math.max(0, Math.ceil(matches.length / pageSize) - 1) * pageSize;
     render();
   }
   function selectionChanged() {
+    if (selected.size) needsSelection = false;
+    projectRecordUi.invalidate(result?.archive_revision, [...selected]);
     resetDownload();
     setStatus();
     updateSummary();
@@ -642,10 +1154,22 @@ window.createWetLabHandoff = () => {
       addCell(row, box);
       addCell(row, node("strong", item.example_id, true), node("small", item.original_run_name, true),
         node("small", item.candidate_id, true));
-      addCell(row, node("strong", item.target || item.entry_id || "Not recorded", Boolean(item.target || item.entry_id)),
+      const targetCell = addCell(row, node("strong", item.target || item.entry_id || "Not recorded", Boolean(item.target || item.entry_id)),
         node("small", item.disease, true), node("small", [item.entry_id, item.target_chain].filter(Boolean).join(" / "), true));
+      if (item.target_interface_status === "carrier_contact_only") {
+        targetCell.append(badge("fail", "Carrier-only contact at 4 Å"));
+      } else if (item.target_interface_status) {
+        const interfaceLabels = {
+          intended_contact_observed: "Intended target contact observed",
+          unmapped_contacts: "Unmapped target contacts",
+          no_contacts_at_4_angstrom: "No heavy-atom contacts at 4 Å",
+          no_intended_contact: "No intended target contact at 4 Å",
+          unresolved: "Target interface attribution unresolved",
+        };
+        targetCell.append(node("small", interfaceLabels[item.target_interface_status] ?? "Target interface attribution unresolved"));
+      }
       addCell(row, node("span", item.modality || "Not recorded"), node("small", item.designed_chains, true),
-        detail("Molecular components", item.components));
+        ...productionQC(item), detail("Molecular components", item.components));
       const identity = {verified: "Verified identity", blocked: "Blocked candidate"}[item.identity_status];
       addCell(row, badge(item.identity_status, identity), node("small", item.identity_basis, true),
         node("small", item.identity_blocker, true));
@@ -662,20 +1186,60 @@ window.createWetLabHandoff = () => {
         refoldCell.append(verdict);
       }
       refoldCell.append(detail("Refold measurements and criteria", item.refolds));
-      addCell(row, badge(item.screen_status), detail("Screening records and method evidence", [
+      const screenCell = addCell(row, badge(item.screen_status), detail("Screening records and method evidence", [
         ...item.evidence, ...(result.run_evidence?.[item.run_id] ?? []),
       ]));
+      if (item.computational_review) {
+        const line = node("div");
+        line.append(node("span", "Automated screen review"), node("bdi", " · ", true), badge(item.computational_verdict));
+        screenCell.append(line, detail("Candidate measurements and sources", item.computational_review));
+        if (item.computational_review.public_target_reference) {
+          screenCell.append(detail("Public target reference", item.computational_review.public_target_reference));
+        }
+      }
+      if (item.pdbcheck_status) {
+        const line = node("div");
+        line.append(node("span", "PDBCheck · ", true), badge(item.pdbcheck_status));
+        screenCell.append(line);
+      }
+      if (item.calibrated_bond_angle_status === "pass" || item.calibrated_bond_angle_status === "fail") {
+        screenCell.append(badge(item.calibrated_bond_angle_status,
+          item.calibrated_bond_angle_status === "pass" ? "Calibrated bond-angle criterion passed" : "Calibrated bond-angle criterion failed"));
+      } else if (item.calibrated_bond_angle_status === "unresolved") {
+        screenCell.append(badge("unresolved", "Calibrated bond-angle criterion unresolved"));
+      }
       const statusCode = item.experimental.status;
-      addCell(row, node("span", item.experimental.scope),
+      const experimentCell = addCell(row, node("span", item.experimental.scope),
         node("small", statusCode === "not_recorded" ? "Not recorded" : statusCode, statusCode !== "not_recorded"),
         detail("Recorded experimental evidence", item.experimental));
+      if (item.experimental_review_status && item.experimental_review_status !== "not_recorded") {
+        const reviewLabels = {pass: "Experimental criterion passed", fail: "Experimental criterion failed",
+          unresolved: "Experimental review unresolved"};
+        experimentCell.append(badge(item.experimental_review_status, reviewLabels[item.experimental_review_status]));
+        if (item.experimental_review_id) experimentCell.append(detail("Recorded experimental review", item.experimental_review));
+      }
       const completeness = addCell(row, badge(item.completeness));
+      const qualification = node("div");
+      if (item.scientific_qualification_status === "verified_fail") {
+        qualification.append(badge("fail", "Scientific qualification failed"));
+      } else if (item.scientific_qualification_status === "verified_pass") {
+        qualification.append(badge("pass", "Documented criteria passed"));
+      } else if (item.scientific_qualification_status === "incomplete") {
+        qualification.append(badge("incomplete", "Scientific qualification incomplete"));
+      }
+      if (qualification.childElementCount) completeness.append(qualification);
+      if (item.scientific_qualification_blockers) {
+        const codes = item.scientific_qualification_blockers.split("\n").filter(Boolean);
+        completeness.append(...blockerDetails(item, "Scientific qualification blockers", codes));
+      }
       if (item.gaps.length) completeness.append(detail("Evidence gaps", item.gaps.join("\n")));
+      completeness.append(...blockerDetails(item));
       const absent = [...(result.run_files?.[item.run_id]?.missing ?? []), ...(item.missing_files ?? [])];
       if (absent.length) completeness.append(detail("Missing or unavailable files", absent.join("\n")));
       completeness.append(detail("Available package files", { design: item.selectable ? item.design_file : null,
         inputs: item.available_inputs, refolds: item.artifacts, components: item.components.map(component => ({
-          chain: component.chain, sequence: component.sequence_file, chemistry: component.chemistry_file,
+          chain: component.chain, sequence: component.sequence_file, production_sequence: component.tagged_sequence_file,
+          chemistry: component.chemistry_file,
         })) }));
       rows.push(row);
     }
@@ -694,27 +1258,66 @@ window.createWetLabHandoff = () => {
     }
     return response;
   }
-  review.onclick = async () => {
+  function sameDesign(previous, fresh) {
+    return fresh?.selectable && Boolean(previous.decoded_design_sha256) &&
+      ["run_id", "decoded_design_sha256", "entry_id", "target", "target_chain", "designed_chains"].every(
+        field => previous[field] === fresh[field]);
+  }
+  async function readReview({acquire = false, refresh = false} = {}) {
     const { runs } = settings();
     if (request || !runs.length) return;
+    const prior = acquire || refresh ? [...selected].map(id => byId.get(id)) : [];
+    const populate = acquire || (refresh && projectRecordUi.sameSelection(result.archive_revision, [...selected]));
+    const view = acquire && result && {
+      search: search.value, run: run.value, selection: selection.value,
+      incomplete: incomplete.checked, missing: missing.checked, start,
+    };
+    // A failed refresh must never turn a previously narrowed selection into an
+    // implicit request for every candidate on the next acquisition.
+    if (prior.length) needsSelection = true;
     resetReview();
     const current = request = { kind: "preview", controller: new AbortController() };
+    if (populate) projectRecordUi.acquireStatus.textContent = "Acquiring saved workflow data…";
     setStatus("Reading saved designs and recorded evidence…");
     refreshControls();
     try {
-      const response = await post("/api/wet-lab-handoff/preview", { runs }, current);
+      const data = { runs };
+      if (lookup.checked) data.lookup_missing_references = true;
+      const response = await post("/api/wet-lab-handoff/preview", data, current);
       const value = await response.json();
       if (request !== current) return;
+      if (value.runs.length !== runs.length || !runs.every(id => value.runs.includes(id))) {
+        throw new Error("Saved workflow data could not be acquired. Review the selected runs again.");
+      }
       result = value;
       prepareFields();
-      prepareFilters();
+      prepareFilters(view);
+      if (prior.length && prior.every(item => sameDesign(item, byId.get(item.candidate_id)))) {
+        for (const item of prior) selected.add(item.candidate_id);
+      } else if (needsSelection) {
+        clearFilters();
+        applyFilters();
+        const message = "The saved shortlist could not be confirmed. Select the candidates again before acquiring.";
+        projectRecordUi.acquireStatus.textContent = message;
+        setStatus(message, true);
+        return;
+      } else if (acquire) {
+        for (const item of value.candidates) if (item.selectable) selected.add(item.candidate_id);
+      }
+      if (selected.size) selectionChanged();
+      if (populate) projectRecordUi.populate(value, value.candidates.filter(item => selected.has(item.candidate_id)));
       setStatus(value.candidates.length ? "Review the candidate evidence and choose molecules to include." : "No generated candidates were found in the selected runs.");
     } catch (error) {
-      if (request === current) setStatus(error.message || "The candidate review could not be prepared.", true);
+      if (request !== current) return;
+      if (populate) projectRecordUi.acquireStatus.textContent = "Saved workflow data could not be acquired. Review the selected runs again.";
+      setStatus(error.message || "The candidate review could not be prepared.", true);
     } finally {
       if (request === current) { request = undefined; refreshControls(); }
     }
-  };
+  }
+  review.onclick = () => readReview();
+  lookup.onchange = () => result && readReview({refresh: true});
+  function acquireProject() { return readReview({acquire: true}); }
   passers.onclick = () => {
     if (!result || request) return;
     for (const item of result.candidates) if (item.suggested && item.selectable) selected.add(item.candidate_id);
@@ -729,9 +1332,13 @@ window.createWetLabHandoff = () => {
     const brief = readBrief();
     if (briefIssue(brief)) { updateBrief(); return; }
     const data = { ...settings(), candidates: [...selected], archive_revision: result.archive_revision };
+    if (lookup.checked) data.lookup_missing_references = true;
     if (brief) data.brief = brief;
     const current = request = { kind: "export", controller: new AbortController() };
     resetDownload();
+    if (projectRecordUi.sameSelection(data.archive_revision, data.candidates)) {
+      projectRecordUi.acquireStatus.textContent = "Creating and verifying the package…";
+    }
     setStatus("Building the shortlist, printable summary and full generation report…");
     refreshControls();
     try {
@@ -750,11 +1357,15 @@ window.createWetLabHandoff = () => {
       download.href = zipURL = URL.createObjectURL(zip);
       download.hreflang = data.language;
       download.hidden = false;
+      const verified = projectRecordUi.verify(data.archive_revision, data.candidates, response.headers.get("X-Handoff-Inventory"), zipURL);
       setStatus("Wet Lab Handoff package ready · " + Math.ceil(zip.size / 1024) + " KiB");
-      if (!el("pdf").hidden) download.focus();
+      if (!el("pdf").hidden) (verified ? projectRecordUi.verifiedDownload : download).focus();
     } catch (error) {
       if (request !== current) return;
       if (error.status === 409 || error.status === 404) resetReview();
+      if (projectRecordUi.sameSelection(data.archive_revision, data.candidates)) {
+        projectRecordUi.acquireStatus.textContent = error.message || "The wet lab handoff could not be prepared.";
+      }
       setStatus(error.message || "The wet lab handoff could not be prepared.", true);
     } finally {
       if (request === current) { request = undefined; refreshControls(); }
@@ -762,6 +1373,8 @@ window.createWetLabHandoff = () => {
   };
   function runsChanged() {
     const hadReview = Boolean(result || request);
+    needsSelection = false;
+    lookup.checked = false;
     // A different set of runs must never inherit another recipient's destination.
     beforeSuggestion = undefined;
     mode.value = task.value = recipient.value = channel.value = deadline.value = extras.value = "";

@@ -314,29 +314,72 @@ In **Wet Lab Handoff / PDF reports**, **Select matching** and **Deselect matchin
 ### Wet Lab Handoff
 
 At the top of tab 09, expand **Wet Lab Handoff · Project record** to edit the
-project name, date, team leads and declared counts. The total updates as you type.
+project name, date, team leads, campaign goal and declared counts. The total updates as you type.
+The IL6R-Binder-v2 draft also includes deliverable descriptions, gene synthesis
+and tag specifications, an editable priority-candidate table, expression and purification
+notes, biochemical QC and primary screening assay settings. Add or remove priority
+candidates as needed. Review the supplied candidate values, control identity and
+assay details before ordering or testing. All entries are project-supplied and
+require manual verification against structures and saved runs.
 **Check folder** works in both the editor and the open review. It compares the
 four filenames at the top level of the selected folder and looks for a `.cif`
 filename directly inside `structures/`. The browser does not read file contents
 or upload them. A check mark confirms the filename only. **Unchecked** means no
 folder has been checked in this record. **Not found** means a checked folder
 lacked that name. Checking another folder replaces all five results.
-Choose **Review record** to see the leads, counts and filename checklist together.
+Choose **Review record** to see the full project draft, including the priority table and filename checklist.
 **Edit record** returns to the same draft. **Print record / Save PDF** prints
 the record with space for notes, a reviewer and a date. It includes no attachments.
-Reloading resets the draft. The record is independent of saved runs and ZIP exports.
+Reloading resets the draft. The manual record is independent of saved runs and ZIP exports.
 Folders with the test marker `BROWSER-TEST-ONLY.txt` show **Browser test only**
 in both the review and the printed record.
 
+For an existing workflow, select the saved runs to include and choose
+**Acquire from saved runs**. The project record uses the reviewed candidate
+selection, or all selectable candidates in those runs if the shortlist is empty.
+Each acquisition rereads the saved structures and evidence. It keeps the filters,
+page and shortlist when the selected designs, runs and targets still match.
+If the software cannot confirm the shortlist, select the candidates again before exporting.
+Acquisition
+replaces the manual project-specific settings with the available saved data. Fill in
+the laboratory-specific ordering and protocol details where needed.
+**Acquired package inventory** previews available file categories. Choose
+**Create and verify package** to build the ZIP and verify its actual file inventory
+and checksums. **Download verified ZIP** appears when the verification receipt
+matches the archive revision and shortlist. If the run selection or shortlist
+changes, acquire the data again. **Return to manual record** restores the earlier manual draft.
+
 Dans l’onglet 09, ouvrez **Transfert au laboratoire · Fiche de projet**, puis
-**Vérifier la fiche**. **Modifier la fiche** permet de reprendre la saisie.
+**Vérifier la fiche**. La fiche comprend l’objectif de la campagne, les livrables
+attendus, les spécifications de commande, le tableau modifiable des candidats
+prioritaires, les notes d’expression et de purification, le contrôle qualité
+biochimique et les paramètres du criblage primaire. Les valeurs sont fournies pour
+le projet. Confirmez les séquences, les mesures, l’identité des témoins et les
+paramètres d’essai avant de commander ou de réaliser les essais.
+**Modifier la fiche** permet de reprendre la saisie.
 **Imprimer la fiche ou enregistrer en PDF** conserve les noms saisis et la liste
 des fichiers attendus. **Vérifier un dossier** actualise la fiche ouverte.
 Une coche confirme seulement le nom du fichier. Aucun fichier n’est joint.
 
+Pour charger un flux de travail existant, sélectionnez les exécutions enregistrées,
+puis choisissez **Charger depuis les exécutions enregistrées**. La fiche reprend
+les candidats sélectionnés ou, si la présélection est vide, tous les candidats
+sélectionnables des exécutions choisies. Chaque chargement relit les structures et
+les données enregistrées. Les filtres, la page et la présélection sont conservés
+si les conceptions, les exécutions et les cibles correspondent toujours. Si la
+présélection ne peut être confirmée, sélectionnez les candidats de nouveau.
+**Inventaire du dossier chargé** présente
+les catégories de fichiers disponibles. Choisissez ensuite **Créer et vérifier le dossier**
+pour vérifier l’inventaire réel du ZIP et les sommes de contrôle, puis
+**Télécharger le ZIP vérifié**. Si
+la sélection change, chargez les données de nouveau. **Retourner à la fiche manuelle**
+rétablit le brouillon manuel précédent.
+
 #### Transfert au laboratoire en français québécois
 
 Dans l’onglet 09, choisissez **FR**, puis **Examiner les candidats à transférer**. Sélectionnez les dossiers et vérifiez le **Sommaire du dossier**. Vous pouvez adapter les **Consignes suggérées** avant de créer le dossier de transfert. Vos propres consignes et les données enregistrées restent dans leur langue d’origine.
+
+Ouvrez **Alertes QC des protéines** dans la liste des candidats ou la présélection pour consulter la méthode de production proposée, la masse, le coefficient d'extinction A280, les ponts disulfure annotés et les alertes par chaîne. Les détails des composants moléculaires distinguent les ponts consignés dans le CIF et le maximum possible selon la séquence. Confirmez la méthode de synthèse, la séquence et les conditions rédox avec le laboratoire avant toute commande.
 
 Si vous demandez le retour du classeur, cherchez le nom d’une feuille ou d’un champ en français ou en anglais. Les accents sont facultatifs. Les noms entre parenthèses correspondent à ceux du classeur. **Champs sélectionnés seulement** affiche vos choix. Réinitialiser les filtres conserve les cases cochées.
 
@@ -351,7 +394,7 @@ Use the saved-run selector and PDF settings in tab 09. The handoff review includ
 1. Choose **Review handoff candidates**. Search by candidate ID, saved run, target or recorded name. Narrow the list by run, selection status, incomplete records or unavailable files. The counts show how many records match across pages and how many selected candidates fall outside the filters.
 2. Choose **Select verified passers** to add the verified suggestions to your selection. The protein-complex criterion needs at least two of ESMFold2, Boltz2 MSA and OpenDDE with minimum ipSAE ≥ 0.5, ipTM ≥ 0.5 and target-aligned binder Cα RMSD < 2.2 Å, with verified structure checksums and chain assignments.
 3. Check or clear individual candidates. Failed and unresolved candidates with usable molecular identities remain available. Designs whose material cannot be identified or read are blocked. Filters, pages and tab changes keep your selections. **Select verified passers** and **Clear candidate selection** apply across all reviewed runs.
-4. Check **Package Summary** for the complete shortlist, available file categories, missing files and evidence gaps. Files shared by run cover every selected run, even those without a shortlisted candidate.
+4. Check **Package Summary** for the complete shortlist, available file categories, missing files and evidence gaps. Open **Protein QC flags** in the candidate list or shortlist for each designed chain's proposed route, molecular weight, A280 extinction, recorded disulfide bridges and redox guidance. The component details distinguish verified CIF bridge annotations from the sequence-based maximum. Confirm the construct and production conditions with the laboratory before ordering. Files shared by run cover every selected run, even those without a shortlisted candidate.
 5. Set **Recipient instructions**. **Arrange separately** keeps return details outside the ZIP. **For information only** includes a purpose and explicitly requests no reply. **Return a completed workbook** asks for the work, recipient, return channel and destination, optional due date, any extra items and at least one required workbook field. A blank date means no fixed deadline. Search by sheet or field name and use **Selected fields only** to review your choices. Filtering preserves all selections. Each field applies across the shortlist wherever the cell is editable.
 6. Review **Suggested instructions**. The local draft considers all shortlisted records, including those outside the current filter. Gaps or unavailable files for these records or their runs prompt a request for questions in **Review notes**. Otherwise it suggests an information-only message. Your choice of response takes precedence. Repeated names prompt a reminder to use the full ID.
 7. Choose **Use suggestion** to apply the draft or write your own. Applying a suggestion leaves the return details, deadline and existing field selections in place. **Undo suggestion** restores the previous task and response. The suggested text follows the shortlist and language until you edit the task or change the **Review notes** selection. You supply any contact details and decide what work to request.
@@ -386,6 +429,35 @@ For a manual check, compare each extracted file's SHA-256 digest and byte count 
 Open the workbook's **Start Here**, **Candidates**, **Constructs**, **Assay Requests**, **Assay Results** and **Review** worksheets. Blue cells are provided for laboratory production, request, measurement and review fields. Existing experimental records include their candidate or run scope. Evidence gaps and missing files are listed in the workbook and CSV indexes. Modified residue chemistry remains in the CIF when a faithful FASTA is unavailable.
 
 New saved archives carry a versioned redaction receipt that relates the verified source and archived checksums for scientific files. Previously missing or mismatched digests remain unverified. Each screening method retains its reported values, thresholds, scale and corpus provenance. A synthesis-review receipt is reported as an available attachment. Export builds and validates the ZIP in temporary storage and leaves the saved run files unchanged.
+
+### Reading a qualification result
+
+**Verified in ZIP** checks that each exported file is present and matches its recorded size and SHA-256. A candidate can have an intact ZIP and a failed scientific check. Nested workflows are matched to their own metrics directories, even when several workflows reuse the same sample names.
+
+**Automated screen review** reads the selected model's saved screens, refold receipts, and matching metric tables. Open **Candidate measurements and sources** or `evidence/candidate_assessments.json` for the run, candidate, model digest, measured values, methods, source files, checksums, and blockers. Generation, evaluation, and screening results stay on their original scales. A descriptive value never casts a vote. A computational verdict can be a pass, a failure, or unresolved. A model with no eligible measurements stays untested. Experimental records and reviewer decisions have separate fields.
+
+For a verified single designed chain, the review also reads saved molecular mass, extinction, absorbance, pI, charge and interface measurements when the sample identifies the producer. These entries carry `input_basis` set to `saved_design`, the chain, the screen section and the field naming the method. They describe the archived model. The separate `molecular_components.csv` columns distinguish the native and proposed tagged forms. A record with a missing method label, a conflicting chain, or a mismatched sample length cannot supply those measurements.
+
+**Check missing target mappings with RCSB PDB** is optional. The API equivalent is `lookup_missing_references: true` on both preview and package requests. The launcher first tries the archived reference. If a single public target entity still has an unmapped intended accession, it sends only the PDB entry and entity number to RCSB. It checks the returned chain IDs, full polymer sequence, and SIFTS alignment locally. The launcher caches successful responses in memory and pins the result to the preview revision. A conflicting assignment, a failed lookup, or missing coordinates leave the original blocker in place. Public target metadata cannot establish experimental activity or a candidate contact.
+
+PDBCheck reports interchain contacts in the saved model. The local steric criterion requires zero steric contacts. Tight contacts require separate review. Polar and carbon counts are descriptive. The bond-angle screen reports two different measurements.
+
+* The wwPDB CCD comparison reports deviations in degrees, without a pass threshold.
+* CCTBX geostd 2025.11 supplies individual means and standard deviations for canonical L-protein intracomponent heavy-atom angles. Each table is checked against the pinned release. The [Phenix validation convention](https://phenix-online.org/version_docs/1.21rc1-5114/reference/validation.html) flags deviations with `|Z| > 4`. Exactly four is within the limit. This project's separate acceptance rule requires full coverage and zero outliers. The scope excludes angles between residues. Neither rule predicts biological activity.
+
+The scientific status describes the evidence for the selected record. A verified failure takes precedence over missing evidence. An incomplete record lists the unresolved criteria. A documented pass requires verified molecular and screen identities, an attributed intended-target contact, passing PDBCheck and calibrated geometry, the saved two-of-three refold criterion, and a consistent candidate-specific experimental review. This check establishes agreement of local records. It cannot authenticate the reviewer or independently validate an experiment.
+
+Interface counts use the source structure’s UniProt segments at 4 Å. When a workflow renumbers a whole chain, every residue must match the source polymer, the per-atom source labels must agree, and the occupied positions must match the deposited positions exactly. A gene symbol can identify a target only through an exact primary human gene match and a single UniProt reference on the relevant source entity. The handoff records the source accession and label offset. Contact counts describe proximity only. Zero-occupancy positions contribute no contacts, and angles that require these coordinates remain unmeasured.
+
+#### Reading an existing experimental review
+
+Both files belong at the root of the archived run. Acquire the workflow again after the archive changes.
+
+* `experimental_validation.json` contains an object keyed by the exact example ID shown in the preview. The individual record must have `status` set to `measured`, `controls_status` set to `pass` and a finite numeric `value`.
+* `experimental_qualification.json` contains integer `schema_version` 1, `experimental_validation_sha256` for the exact bytes of the measurement file, and a `reviews` object keyed by example ID. The individual review includes a nonempty `review_id`, a numeric `threshold`, an `operator` of `<`, `<=`, `>` or `>=`, and the recorded `decision` of `pass` or `fail`.
+* Both individual records must agree on `decoded_design_sha256`, `target`, `entry_id`, `target_chain`, `assay_id`, `protocol_id`, `method`, `endpoint` and `unit`. Use the archived decoded design digest and original target identifiers shown in `candidates.csv`. The review uses the recorded units and criterion without conversion or a default cutoff.
+
+A generic status, run-level measurement, edited workbook, or research trace cannot satisfy this review. A stale checksum, conflicting decision or invalid review remains unresolved. The ZIP includes the matching review fields and both source hashes in `evidence/experimental_records.csv`. The review file itself stays in the archive. Consult `evidence/evidence_status.csv` for individual blockers and `evidence/methods/` for the underlying screen measurements.
 
 ### Archive and file limits
 

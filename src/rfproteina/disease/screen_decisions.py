@@ -1248,6 +1248,82 @@ def _molprobity(report: Mapping, example: str | None) -> list[dict]:
     return validated(decisions)
 
 
+def _pdbcheck(report: Mapping, example: str | None) -> list[dict]:
+    """Evaluate attributed native contact categories separately on a complete model."""
+    from rfproteina.disease.mcp_api import _pdbcheck_view
+    from rfproteina.disease.pdbcheck_screen import PDBCHECK_BARS
+
+    view = _pdbcheck_view(report)
+    if view.get("scope") != ("candidate" if example is not None else "run"):
+        return []
+    samples = view.get("samples", [])
+    if example is not None and [row["candidate_id"] for row in samples] != [example]:
+        return []
+    decisions = []
+    for row in samples:
+        name = row["candidate_id"]
+        if not name:
+            continue
+        if row["status"] == "untested":
+            decisions.append(_unknown(name, row["blocker"]))
+            continue
+        steric, tight = row["steric"], row["tight"]
+        decisions.append(_decision(name, steric <= PDBCHECK_BARS["steric_max"], "program",
+                                   f"Steric contact count {steric}. Zero required for this check.", "steric_contacts"))
+        reason = f"Tight contact count {tight}. Review close contacts." if tight else "No tight contacts detected."
+        decisions.append(_decision(name, True if tight <= PDBCHECK_BARS["tight_max"] else None,
+                                   "none" if tight else "program", reason, "tight_contacts"))
+        decisions.append(_unknown(name, f"Polar contact count {row['polar']}. No acceptance threshold.",
+                                  "polar_contacts"))
+        decisions.append(_unknown(name, f"Carbon contact count {row['carbon']}. No acceptance threshold.",
+                                  "carbon_contacts"))
+    return validated(decisions)
+
+
+def _bond_angle(report: Mapping, example: str | None) -> list[dict]:
+    """Evaluate the calibrated restraint criterion separately from CCD deviations."""
+    from rfproteina.disease.bond_angle_screen import CALIBRATION_BARS, CALIBRATION_METHOD
+    from rfproteina.disease.mcp_api import _bond_angle_view
+
+    view = _bond_angle_view(report)
+    if view.get("scope") != ("candidate" if example is not None else "run"):
+        return []
+    samples = view.get("samples", [])
+    if example is not None and [row["candidate_id"] for row in samples] != [example]:
+        return []
+    decisions = []
+    for row in samples:
+        name = row["candidate_id"]
+        if not name:
+            continue
+        if row["status"] == "untested":
+            decisions.append(_unknown(name, row["blocker"], "bond_angle_deviation"))
+        else:
+            mean = row["mean_absolute_deviation_deg"]
+            measured, total = row["measured_angle_count"], row["angle_count"]
+            reason = (f"Mean absolute deviation {mean:.6g} degrees across {measured} of {total} angles. "
+                      "No acceptance threshold.")
+            decisions.append(_unknown(name, reason, "bond_angle_deviation"))
+        calibrated = row.get("calibrated")
+        if not isinstance(calibrated, Mapping):
+            continue
+        if calibrated["status"] == "reported":
+            outliers = calibrated["outlier_count"]
+            total = calibrated["measured_angle_count"]
+            limit = CALIBRATION_BARS["outlier_abs_z_max"]
+            reason = (f"CCTBX geostd recorded {outliers} of {total} measured angles with |Z| > {limit:g}. "
+                      "Zero outliers required for the local geometry criterion.")
+            decisions.append(_decision(name, outliers <= CALIBRATION_BARS["outlier_count_max"],
+                                       "program", reason, CALIBRATION_METHOD))
+        elif calibrated["status"] == "partial":
+            reason = (f"CCTBX geostd measured {calibrated['measured_angle_count']} of {calibrated['angle_count']} "
+                      "angles measured. Complete reference coverage is required for a verdict.")
+            decisions.append(_unknown(name, reason, CALIBRATION_METHOD))
+        else:
+            decisions.append(_unknown(name, calibrated["blocker"], CALIBRATION_METHOD))
+    return validated(decisions)
+
+
 def _stereochemistry(report: Mapping, example: str | None) -> list[dict]:
     """Report agreement with a reference separately for each measured feature category."""
     from rfproteina.disease.screen_inventory import stereochemistry_observations
@@ -1688,6 +1764,10 @@ def evaluate(method: str, measurement: Mapping, *, example: str | None = None) -
     if method == "jazzy":
         # Even an entirely untested batch may contain individual geometry responses.
         return _jazzy(measurement, example)
+    if method == "pdbcheck":
+        return _pdbcheck(measurement, example)
+    if method == "bond_angle":
+        return _bond_angle(measurement, example)
     if measurement.get("status") in ("untested", "failed", "inapplicable", "invalid"):
         return []
     if method in ("toxscan", "toxscan_fingerprint_ames"):

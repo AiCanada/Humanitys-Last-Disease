@@ -345,7 +345,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
     ["Paralog", ["ensembl_paralog"]],
     ["Plasma fold", ["plasma_fold"]],
     ["Structure quality", ["molprobity_geometry", "chembl_structure_check", "stereochemistry", "ccd_geometry",
-      "clashes", "bond_length", "posebusters"]],
+      "clashes", "pdbcheck", "bond_length", "bond_angle", "posebusters"]],
     ["Folds & alignment", ["esmfold2", "boltz2_msa", "opendde", "dssp4", "usalign", "foldseek_search",
       "foldseek_clustering", "lddt", "ca_rmsd", "cath_s95", "gearnet", "dynamics"]],
     ["Protein properties", ["metapredict", "picalculax", "gravy", "protein_composition", "protein_charge"]],

@@ -286,12 +286,18 @@ def _listed(method: str, group: str) -> str | None:
 
 def _execute(run: Path, method: str, label: str) -> str:
     folder = _run_dir(run)
+    from rfproteina.disease import catalogue_history
     from rfproteina.disease.screen_panel import run as run_methods
 
     try:
         results = run_methods(folder, None, "explicit", (method,))
     except (OSError, RuntimeError, ValueError):
         raise ValueError(f"{label} did not start.") from None
+    if method in catalogue_history.NATIVE_METHODS:
+        try:
+            catalogue_history.save(folder, None, results)
+        except (OSError, ValueError):
+            return _outcome(label, results) + " The screening receipt could not be saved."
     return _outcome(label, results)
 
 
@@ -308,7 +314,17 @@ def _outcome(label: str, results: object) -> str:
         return f"{label} was not started.{detail}"
     if reason and status in {"untested", "failed"}:
         return f"{label} finished as {status}. {reason}"
-    return f"{label} finished with status {status}."
+    message = f"{label} finished with status {status}."
+    if row.get("id") == "bond_angle":
+        from rfproteina.disease.bond_angle_screen import CALIBRATION_METHOD
+        from rfproteina.disease.screen_decisions import validated
+
+        decisions = [item["decision"] for item in validated(row.get("candidate_decisions"))
+                     if item.get("endpoint") == CALIBRATION_METHOD]
+        if decisions:
+            message += (f" Calibrated geometry recorded {decisions.count('pass')} passing, "
+                        f"{decisions.count('fail')} failing, {decisions.count('undecided')} unresolved.")
+    return message
 
 
 def _screen_plan(folder: Path) -> list[dict[str, object]]:

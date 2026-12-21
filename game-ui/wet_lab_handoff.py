@@ -19,9 +19,17 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import gemmi
 
-from rfproteina.disease import screen
-from rfproteina.disease.archive_redaction import CIF_SUFFIXES, FILENAME, archived_entry, redact_cif_author
+from rfproteina.disease import handoff_reference, screen, target_interface_attribution
+from rfproteina.disease.archive_redaction import (
+    CIF_SUFFIXES,
+    FILENAME,
+    archived_entry,
+    digest_matches,
+    redact_cif_author,
+)
 from rfproteina.disease.binder_refold_summary import CAMPAIGN_CRITERIA, METHODS
+from rfproteina.disease.bond_angle_calibration import pinned_reference_digest
+from rfproteina.disease.bond_angle_screen import CALIBRATION_BARS, CALIBRATION_METHOD, validate_calibration
 from rfproteina.disease.campaign_receipts import parse_campaign_json
 from rfproteina.disease.generation_report_data import RunInput, _identity, _saved_study
 from rfproteina.disease.generation_report_locale import report_language, tr
@@ -47,6 +55,8 @@ from rfproteina.disease.handoff_molecules import (
     whole_fixed_chains,
 )
 from rfproteina.disease.handoff_protein import DEFAULT_TAG, PROTEIN_METRIC_FIELDS, compute_protein_metrics
+from rfproteina.disease.handoff_qualification import REVIEW_FILE, ExperimentalReview, reconcile_experiment
+from rfproteina.disease.pdbcheck_screen import PDBCHECK_BARS
 from rfproteina.disease.publish import scrub_for_upload, scrubbed_json
 from rfproteina.disease.structure_view import _fixed_labels, _spec_path
 from rfproteina.disease.trace import VALIDATION_FILE
@@ -54,19 +64,39 @@ from rfproteina.disease.validation_checks import SYNTHESIS_REVIEW_RECEIPT, _cand
 from rfproteina.utils.metrics_files import RECEIPT, file_sha256, file_version
 
 if __package__:
+    from .handoff_assessment import ASSESSMENTS_FILE, assess_candidate
     from .handoff_guide import BLOCK_SIZE, render_guide
     from .handoff_request import RESPONSE_FIELDS, Brief, parse_brief
     from .handoff_request import InvalidBriefError as InvalidBriefError
     from .handoff_submission import submission_note
-    from .handoff_summary import GUIDE_NAME, NOTE_NAME, SUMMARY_NAME, modality_label, recorded_status, render_summary
+    from .handoff_summary import (
+        GUIDE_NAME,
+        NOTE_NAME,
+        SUMMARY_NAME,
+        measurement_totals,
+        modality_label,
+        qualification_totals,
+        recorded_status,
+        render_summary,
+    )
     from .library import ordered_reads
     from .report_export import _check_run, render_saved_pdf
 else:
+    from handoff_assessment import ASSESSMENTS_FILE, assess_candidate
     from handoff_guide import BLOCK_SIZE, render_guide
     from handoff_request import RESPONSE_FIELDS, Brief, parse_brief
     from handoff_request import InvalidBriefError as InvalidBriefError
     from handoff_submission import submission_note
-    from handoff_summary import GUIDE_NAME, NOTE_NAME, SUMMARY_NAME, modality_label, recorded_status, render_summary
+    from handoff_summary import (
+        GUIDE_NAME,
+        NOTE_NAME,
+        SUMMARY_NAME,
+        measurement_totals,
+        modality_label,
+        qualification_totals,
+        recorded_status,
+        render_summary,
+    )
     from library import ordered_reads
     from report_export import _check_run, render_saved_pdf
 
@@ -129,8 +159,42 @@ _ARTIFACT_COLUMNS = (
     "exported_sha256",
     "size",
 )
+_INVENTORY_KINDS = (
+    "candidate_index",
+    "component_index",
+    "generated_design",
+    "designed_sequence",
+    "proposed_production_sequences",
+    "cif_derived_molecular_graph",
+    "isomeric_smiles",
+    "saved_ligand_nomination",
+    "matched_saved_molecular_graph",
+    "laboratory_workbook",
+    "package_guide",
+    "full_run_generation_report",
+    "evidence_status",
+    "recorded_metrics",
+    "candidate_assessments",
+    "experimental_records",
+    "method_evidence",
+    "conditioning_input",
+    "run_provenance",
+    "refold_record",
+    "refold_prediction",
+    "refold_confidence",
+    "research_trace",
+    "submission_note",
+    "handoff_summary",
+    "recipient_guide",
+    "other_verified_artifacts",
+)
 _TAGGED_FASTA = "sequences_tagged.fasta"
 _SYNTHESIS_METHODS = {"protein": "Recombinant (E. coli pET)", "peptide": "SPPS"}
+_DISULFIDE_FIELDS = ("disulfide_pairs", "disulfide_pair_residues", "disulfide_basis", "redox_guidance")
+
+
+class _ExactProteinSequence(str):
+    """A residue-verified protein sequence or its computed production sequence."""
 
 
 def _digest(data: bytes | memoryview) -> str:
@@ -150,6 +214,10 @@ def _clean(value: object, memo: dict[str, str] | None = None) -> object:
         }
     if isinstance(value, list | tuple):
         return [_clean(item, memo) for item in value]
+    if isinstance(value, _ExactProteinSequence):
+        # A real amino-acid sequence can resemble a credential. Preserve the
+        # verified molecular identity already delivered in CIF and FASTA.
+        return value
     if isinstance(value, str):
         if value in memo:
             return memo[value]
@@ -305,14 +373,101 @@ class Candidate:
     metrics: list[dict]
     artifacts: list[RefoldArtifact] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)
+    target_interface: dict = field(default_factory=dict)
+    pdbcheck: dict = field(default_factory=dict)
+    calibrated_bond_angle_status: str = "not_recorded"
+    calibrated_bond_angle_blocker: str = ""
+    calibrated_angles: dict = field(default_factory=dict)
+    reference_matches: bool = False
+    experiment_review: ExperimentalReview = field(default_factory=ExperimentalReview)
+    public_reference: dict = field(default_factory=dict)
 
     @property
     def selectable(self) -> bool:
         return bool(self.identity.designed and self.decoded_sha and not self.identity.blocker)
 
     @property
+    def pdbcheck_status(self) -> str:
+        if not self.pdbcheck:
+            return "not_recorded"
+        if self.pdbcheck.get("status") != "reported":
+            return "unresolved"
+        if self.pdbcheck["steric"] > PDBCHECK_BARS["steric_max"]:
+            return "fail"
+        if self.pdbcheck["tight"] > PDBCHECK_BARS["tight_max"]:
+            return "review"
+        return "pass"
+
+    @property
+    def pdbcheck_blocker(self) -> str:
+        status = self.pdbcheck_status
+        if status == "fail":
+            return "pdbcheck_steric_limit"
+        if status == "review":
+            return "pdbcheck_tight_review"
+        if status == "not_recorded":
+            return "pdbcheck_not_recorded"
+        return self.pdbcheck.get("blocker", "")
+
+    @property
     def suggested(self) -> bool:
-        return self.selectable and self.identity.verified_roles and self.refold_status == "pass"
+        return (self.selectable and self.identity.verified_roles and self.refold_status == "pass"
+                and not self.target_interface.get("qualification_blocker")
+                and self.pdbcheck_status not in {"fail", "review", "unresolved"}
+                and self.experiment_review.status not in {"fail", "unresolved"}
+                and self.calibrated_bond_angle_status != "fail"
+                and self.calibrated_bond_angle_blocker != "calibrated_bond_angle_conflicting_receipts")
+
+    @property
+    def computational_verdict(self) -> str:
+        # A recorded numeric result is still shown when the archived reference
+        # differs. It cannot establish a verified failure or pass on this scale.
+        if (self.target_interface.get("qualification_blocker")
+                or (self.calibrated_bond_angle_status == "fail" and self.reference_matches)
+                or self.refold_status == "fail" or self.pdbcheck_status == "fail"):
+            return "fail"
+        return "unresolved" if self.computational_blockers else "pass"
+
+    @property
+    def scientific_qualification_status(self) -> str:
+        if self.computational_verdict == "fail" or self.experiment_review.status == "fail":
+            return "verified_fail"
+        # A pass describes only the checked, recorded criteria for this candidate.
+        return "incomplete" if self.scientific_qualification_blockers else "verified_pass"
+
+    @property
+    def computational_blockers(self) -> list[str]:
+        reasons = []
+        if self.identity_status != "verified" or self.screen_status != "verified":
+            reasons.append("qualification_identity_unverified")
+        if blocker := self.target_interface.get("qualification_blocker") or self.target_interface.get("blocker"):
+            reasons.append(blocker)
+        elif self.target_interface.get("qualification_status") != "intended_contact_observed":
+            reasons.append("qualification_intended_contact_unconfirmed")
+        if self.pdbcheck_blocker:
+            reasons.append(self.pdbcheck_blocker)
+        if self.calibrated_bond_angle_status in {"pass", "fail"} and not self.reference_matches:
+            reasons.append("calibrated_bond_angle_reference_mismatch")
+        elif self.calibrated_bond_angle_blocker:
+            reasons.append(self.calibrated_bond_angle_blocker)
+        elif self.calibrated_bond_angle_status != "pass":
+            reasons.append("calibrated_bond_angle_not_recorded")
+        if self.refold_status == "fail":
+            reasons.append("refold_criterion_failed")
+        elif self.refold_status == "unresolved":
+            reasons.append("refold_criterion_unresolved")
+        elif self.refold_status != "pass":
+            reasons.append("qualification_refold_not_applicable")
+        return reasons
+
+    @property
+    def scientific_qualification_blockers(self) -> list[str]:
+        reasons = self.computational_blockers
+        if self.experiment_review.blocker:
+            reasons.append(self.experiment_review.blocker)
+        elif self.experiment_review.status != "pass":
+            reasons.append("experimental_qualification_not_established")
+        return reasons
 
     @property
     def identity_status(self) -> str:
@@ -339,6 +494,7 @@ class ReviewedRun:
     candidates: list[Candidate] = field(default_factory=list)
     conditioning_input: Path | None = None
     readable_inputs: list[Path] = field(default_factory=list)
+    conditioning_decoded_sha: str = ""
     prediction_claims: dict[Path, set[Path]] = field(default_factory=dict)
     traces: dict[str, list[tuple[Path, dict]]] = field(default_factory=dict)
     bench: tuple[dict | None, str, bool] = (None, "No attachment found.", False)
@@ -351,7 +507,8 @@ class Review:
 
     def unchanged(self) -> None:
         try:
-            current = _revision([(run.id, run.folder, _snapshot(run.folder)) for run in self.runs])
+            saved = _revision([(run.id, run.folder, _snapshot(run.folder)) for run in self.runs])
+            current = _with_references(saved, self.runs)
         except InvalidSelectionError as exc:
             raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.") from exc
         if current != self.revision:
@@ -504,14 +661,15 @@ def _evaluation_artifacts(run: ReviewedRun, candidate: Candidate) -> list[Refold
         row, blocker = table.rows.get(candidate.path, ({}, None))
         if blocker or table.status == "unverified":
             continue
+        workflow = table.path.parent.parent
         linked = []
         for key, value in row.items():
             if not key.endswith("refolded_structure_path") or not value:
                 continue
             method = key.removesuffix("refolded_structure_path").rstrip(".") or "evaluation_oracle"
-            prediction = _stored_file(run.folder, value)
+            prediction = _stored_file(workflow, value)
             prefix = key.removesuffix("refolded_structure_path")
-            confidence = _stored_file(run.folder, row.get(prefix + "confidence_json_path"))
+            confidence = _stored_file(workflow, row.get(prefix + "confidence_json_path"))
             linked.append((method, prediction, confidence, value))
         if row:
             # Older evaluator rows can omit artifact columns. Their canonical
@@ -521,7 +679,7 @@ def _evaluation_artifacts(run: ReviewedRun, candidate: Candidate) -> list[Refold
             same_sample = sum(other.get("example_id") == sample for other, reason in table.rows.values() if not reason)
             if same_sample == 1 and re.fullmatch(r"[A-Za-z0-9_.-]+", sample) and sample not in {".", ".."}:
                 stage = "evaluation_samples" if table.path.parent.name == "evaluation_metrics" else "inference_samples"
-                locations[run.folder / stage / sample] = sample
+                locations[workflow / stage / sample] = sample
             for path in run.files:
                 stem = locations.get(path.parent)
                 plain = path.name.removesuffix(".zst").removesuffix(".gzip").removesuffix(".gz")
@@ -605,7 +763,27 @@ def _missing_predictions(candidate: Candidate) -> Iterator[str]:
             yield f"{reading['method']}: {reading['blocker'] or 'attributable_prediction_unavailable'}"
 
 
-def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> ReviewedRun:
+def _workflow_tables(folder: Path, designs: list[Path]) -> dict[Path, list[MetricTable]]:
+    """Keep repeated sample IDs in nested workflow runs in their own metric namespace."""
+    grouped = defaultdict(list)
+    for design in designs:
+        # Each follow-up workflow writes a separate inference_samples directory
+        # and sibling metrics. A missing child table must never borrow a parent row.
+        parts = design.relative_to(folder).parts
+        index = max((i for i, part in enumerate(parts[:-1]) if part in {"inference_samples", "evaluation_samples"}),
+                    default=0)
+        grouped[folder.joinpath(*parts[:index])].append(design)
+    result = {}
+    for workflow, paths in grouped.items():
+        tables = metric_tables(workflow, paths)
+        for path in paths:
+            result[path] = tables
+    return result
+
+
+def _review_run(
+    run_id: str, folder: Path, files: dict[Path, FileState], *, lookup_missing_references: bool = False
+) -> ReviewedRun:
     _check_run(folder)
     record = _read_json(folder / "generation.json")
     target, entry, chain = _identity(RunInput(folder))
@@ -613,11 +791,24 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
     if modality not in {"protein", "peptide", "nucleic", "ligand"}:
         modality = ""
     inventory = _designs(folder)
-    tables = metric_tables(folder, [path for _, path, _ in inventory])
+    tables_by_path = _workflow_tables(folder, [path for _, path, _ in inventory])
+    tables = list({table.path: table for group in tables_by_path.values() for table in group}.values())
     saved, screen_error = read_saved_screen(folder)
     duplicates = Counter(name for name, _, _ in inventory)
     known = {name for name, count in duplicates.items() if count == 1}
     inputs, provenance = _source_files(folder, files)
+    readings = observations(folder, saved, known)
+    angle_readings = defaultdict(list)
+    contact_readings = defaultdict(list)
+    for reading in readings:
+        if reading.method == "pdbcheck" and reading.context.get("pdbcheck_measurement") is True:
+            contact_readings[reading.example].append(reading)
+        if reading.method == CALIBRATION_METHOD and reading.locator.endswith("/calibrated"):
+            angle_readings[reading.example].append(reading)
+    provenance = sorted(set(provenance) | {
+        folder / reading.source for reading in readings
+        if reading.context.get("native_screen_receipt") is True and folder / reading.source in files
+    })
     run = ReviewedRun(
         run_id,
         folder,
@@ -631,9 +822,14 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
         inputs,
         provenance,
         tables,
-        observations(folder, saved, known),
+        readings,
     )
     run.bench = experimental_snapshot(folder)
+    validation = files.get(folder / VALIDATION_FILE)
+    review_file = files.get(folder / REVIEW_FILE)
+    reviews = None
+    if review_file:
+        reviews = _read_json(folder / REVIEW_FILE) if review_file.size <= 16 * 1024 * 1024 else {}
     traces = defaultdict(list)
     for path in sorted((folder / "research_traces").glob("*.json")):
         trace = _read_json(path)
@@ -645,7 +841,9 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
         for path, (row, blocker) in table.rows.items():
             if not blocker:
                 for key, value in row.items():
-                    if key.endswith("refolded_structure_path") and (prediction := _stored_file(folder, value)):
+                    if key.endswith("refolded_structure_path") and (
+                        prediction := _stored_file(table.path.parent.parent, value)
+                    ):
                         claims[prediction].add(path)
     run.prediction_claims = dict(claims)
     spec = _spec_path(folder)
@@ -654,11 +852,15 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
     run.readable_inputs = [path for path in inputs if _input_available(path)]
     if source in run.readable_inputs:
         run.conditioning_input = source
+    source_text = screen._design_text(run.conditioning_input) if run.conditioning_input else None
+    if source_text:
+        run.conditioning_decoded_sha = _digest(source_text.encode("utf-8"))
     for name, path, copies in inventory:
         digest = files[path].sha
         text = screen._design_text(path)
         decoded_sha = _digest(text.encode("utf-8")) if text else ""
-        interest, interest_verified, chain_reason = metric_interest(tables, path)
+        candidate_tables = tables_by_path[path]
+        interest, interest_verified, chain_reason = metric_interest(candidate_tables, path)
         if not text:
             identity = MolecularIdentity([], blocker="structure_unreadable_or_invalid")
         elif len(copies) > 1 and any(screen._design_text(copy) != text for copy in copies if copy != path):
@@ -675,7 +877,7 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
             reason = screen_error or "candidate_example_id_ambiguous"
         refold_status, refolds = refold_verdicts(folder, path, digest, identity, saved, name, status)
         metric_records = []
-        for table in tables:
+        for table in candidate_tables:
             row, blocker = table.rows.get(path, ({}, None))
             metric_records.append(
                 {
@@ -702,6 +904,40 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
         )
         if name in known and candidate.selectable:
             candidate.artifacts = _binder_artifacts(run, candidate, saved) + _evaluation_artifacts(run, candidate)
+        candidate.experiment_review = reconcile_experiment(
+            reviews, candidate.experimental, example=name if name in known else "",
+            validation_sha256=validation.sha if validation else "", decoded_design_sha256=decoded_sha,
+            target=target, entry=entry, chain=chain,
+        )
+        candidate.pdbcheck = _current_contacts(run, candidate, contact_readings.get(name, []))
+        receipts = angle_readings.get(name, [])
+        current = _current_calibrations(run, candidate, receipts)
+        if len(current) == 1:
+            candidate.calibrated_angles = current[0]
+            if text and current[0].get("status") in {"reported", "partial"}:
+                candidate.reference_matches = _matches_angle_reference(
+                    text, current[0]["reference_sha256"], partial=current[0]["status"] == "partial"
+                )
+        candidate.calibrated_bond_angle_status, candidate.calibrated_bond_angle_blocker = _calibrated_angle_verdict(
+            current, recorded=bool(receipts)
+        )
+        if (name in known and candidate.selectable and identity.verified_roles and text and source_text
+                and all(item.modality in {"protein", "peptide"} for item in identity.designed)
+                and identity.targets and all(item.modality == "protein" for item in identity.targets)):
+            attribution = target_interface_attribution.measure(
+                source_text, text, run.target,
+                binders=[item.chain for item in identity.designed], targets=[item.chain for item in identity.targets],
+            )
+            if attribution["status"] != "not_applicable":
+                candidate.target_interface = attribution
+                if (lookup_missing_references
+                        and attribution.get("blocker") == "target_interface_intended_reference_unmapped"):
+                    candidate.public_reference = handoff_reference.lookup(source_text, run.entry, attribution)
+                run.observations.append(Observation(
+                    target_interface_attribution.METHOD_ID,
+                    run.conditioning_input.relative_to(run.folder).as_posix(),
+                    "/_struct_ref_seq", name, attribution, {"derived_target_interface": True},
+                ))
         gaps = []
         if identity.blocker:
             gaps.append(identity.blocker)
@@ -713,6 +949,13 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
             gaps.append("conditioning_input_assignment_unresolved")
         if not run.target or not run.entry or not run.chain:
             gaps.append("target_identity_not_fully_recorded")
+        if blocker := (candidate.target_interface.get("qualification_blocker")
+                       or candidate.target_interface.get("blocker")):
+            gaps.append(blocker)
+        if candidate.calibrated_bond_angle_status == "unresolved":
+            gaps.append(candidate.calibrated_bond_angle_blocker)
+        if candidate.experiment_review.status == "unresolved":
+            gaps.append(candidate.experiment_review.blocker)
         if not provenance:
             gaps.append("run_provenance_missing")
         matched_traces = _trace_records(run, candidate)
@@ -763,12 +1006,24 @@ def _review_run(run_id: str, folder: Path, files: dict[Path, FileState]) -> Revi
     return run
 
 
-def review_runs(folders: dict[str, Path], *, revision: str | None = None) -> Review:
+def _with_references(saved: str, runs: list[ReviewedRun]) -> str:
+    """Pin the exact local selection and any public context shown during preview."""
+    refs = [(c.id, c.public_reference) for run in runs for c in run.candidates if c.public_reference]
+    return _digest(_json([saved, refs]).encode()) if refs else saved
+
+
+def review_runs(
+    folders: dict[str, Path], *, revision: str | None = None, lookup_missing_references: bool = False
+) -> Review:
     snapshots = [(key, folder, _snapshot(folder)) for key, folder in folders.items()]
     current = _revision(snapshots)
+    if not lookup_missing_references and revision is not None and revision != current:
+        raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
+    runs = [_review_run(*item, lookup_missing_references=lookup_missing_references) for item in snapshots]
+    current = _with_references(current, runs)
     if revision is not None and revision != current:
         raise ArchiveChangedError("The saved archive changed. Review handoff candidates again.")
-    reviewed = Review([_review_run(*item) for item in snapshots], current)
+    reviewed = Review(runs, current)
     reviewed.unchanged()
     return reviewed
 
@@ -784,6 +1039,127 @@ def _reading_status(record: object) -> str:
             "recorded",
         )
     return "recorded"
+
+
+def _observation_verification(run: ReviewedRun, reading: Observation, candidate: Candidate | None) -> tuple[str, str]:
+    """Verify each native receipt against the individual model it actually read."""
+    if candidate is None:
+        return "recorded_run_scope", ""
+    if reading.context.get("derived_target_interface") is True:
+        source = run.folder / reading.source
+        if (source not in run.files or source != run.conditioning_input
+                or reading.record != candidate.target_interface
+                or reading.record.get("source_decoded_sha256") != run.conditioning_decoded_sha
+                or reading.record.get("design_decoded_sha256") != candidate.decoded_sha):
+            return "unverified", "target_interface_source_residue_mismatch"
+        if reading.record.get("status") == "reported":
+            return "verified", ""
+        return "untested", reading.record.get("blocker", "target_interface_structure_unavailable")
+    if reading.context.get("native_screen_receipt") is True:
+        source = run.folder / reading.source
+        if source not in run.files:
+            return "unverified", "screen_receipt_source_missing"
+        recorded = reading.context.get("input_sha256")
+        blocker = reading.record.get("blocker", "") if isinstance(reading.record, dict) else ""
+        if not recorded or not candidate.decoded_sha:
+            return "untested", blocker or "screen_receipt_design_digest_unavailable"
+        if not digest_matches(run.folder, candidate.path, recorded, candidate.decoded_sha, decoded=True,
+                              record_path=source):
+            return "unverified", "screen_receipt_design_digest_mismatch"
+        if _reading_status(reading.record) == "untested":
+            return "untested", blocker
+        return "verified", ""
+    if reading.method in METHODS and reading.locator.startswith("/method_selection/structure_measurements"):
+        vote = next(row for row in candidate.refolds if row["method"] == reading.method)
+        return ("verified" if vote["verdict"] in {"pass", "fail"} else "unverified"), vote["blocker"]
+    if reading.source == "screen.json":
+        return candidate.screen_status, candidate.screen_blocker if candidate.screen_status == "unverified" else ""
+    return "recorded_unverified", ""
+
+
+def _current_contacts(run: ReviewedRun, candidate: Candidate, readings: Sequence[Observation]) -> dict:
+    """Require agreement across current PDBCheck observations, excluding stale designs."""
+    if not readings:
+        return {}
+    current = []
+    for reading in readings:
+        verification, _ = _observation_verification(run, reading, candidate)
+        if verification not in {"verified", "untested"} or not reading.context.get("input_sha256"):
+            continue
+        for sample in reading.record.get("samples", [reading.record]):
+            if sample.get("candidate_id") == candidate.example and sample not in current:
+                current.append(sample)
+    if len(current) > 1:
+        return {"status": "unresolved", "blocker": "pdbcheck_conflicting_receipts"}
+    return current[0] if current else {"status": "unresolved", "blocker": "pdbcheck_result_unverified"}
+
+
+def _matches_angle_reference(text: str, digest: str, *, partial: bool = False) -> bool:
+    """Use modeled residues only. Polymer sequences can include unresolved residues."""
+    try:
+        block = gemmi.cif.read_string(text).sole_block()
+        components = {gemmi.cif.as_string(name) for name in block.find_values("_atom_site.label_comp_id")}
+    except (RuntimeError, ValueError):
+        return False
+    return bool(digest) and digest == pinned_reference_digest(components, partial=partial)
+
+
+def _current_calibrations(
+    run: ReviewedRun, candidate: Candidate, readings: Sequence[Observation]
+) -> list[dict]:
+    """Use only current, individually verified calibrated records on their own scale."""
+    current = []
+    for reading in readings:
+        verification, _ = _observation_verification(run, reading, candidate)
+        if verification in {"verified", "untested"} and reading.context.get("input_sha256") and (
+            record := validate_calibration(reading.record)
+        ) and record not in current:
+            current.append(record)
+    return current
+
+
+def _calibrated_angle_verdict(current: list[dict], *, recorded: bool) -> tuple[str, str]:
+    if not recorded:
+        return "not_recorded", ""
+    if len(current) > 1:
+        return "unresolved", "calibrated_bond_angle_conflicting_receipts"
+    if not current:
+        return "unresolved", "calibrated_bond_angle_result_unverified"
+    record = current[0]
+    if record["status"] == "untested":
+        return "unresolved", record["blocker"]
+    if record["status"] != "reported":
+        return "unresolved", "calibrated_bond_angle_incomplete_coverage"
+    if record["outlier_count"] > CALIBRATION_BARS["outlier_count_max"]:
+        return "fail", "calibrated_bond_angle_outlier_limit"
+    return "pass", ""
+
+
+def _reading_summary(run: ReviewedRun, candidate: Candidate, reading: Observation) -> str:
+    status = _reading_status(reading.record)
+    if reading.context.get("derived_target_interface") is True:
+        verification, blocker = _observation_verification(run, reading, candidate)
+        if verification == "verified":
+            return f"{reading.method}: {reading.record['qualification_status']}"
+        return f"{reading.method}: {verification} ({blocker})"
+    if reading.context.get("native_screen_receipt") is True:
+        verification, blocker = _observation_verification(run, reading, candidate)
+        if verification != "verified":
+            return f"{reading.method}: {verification} ({blocker or status})"
+    return f"{reading.method}: {status}"
+
+
+def _preview_observation(run: ReviewedRun, candidate: Candidate, reading: Observation) -> dict:
+    verification, blocker = _observation_verification(run, reading, candidate)
+    return {
+        "method": reading.method,
+        "source": reading.source,
+        "record": reading.record,
+        "scope": "candidate",
+        "verification": verification,
+        "blocker": blocker,
+        "context": reading.context,
+    }
 
 
 def _metric_summary(candidate: Candidate) -> str:
@@ -802,9 +1178,21 @@ def _metric_summary(candidate: Candidate) -> str:
     return "\n".join(readings)
 
 
+def _exact_protein_sequence(item: Component) -> bool:
+    return (
+        item.modality in _SYNTHESIS_METHODS
+        and item.sequence_status == "exact"
+        and not item.blocker
+        and re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", item.sequence) is not None
+    )
+
+
 def _component_row(run: ReviewedRun, candidate: Candidate, item: Component) -> dict:
     prefix = f"runs/{run.id}/candidates/{candidate.id}"
     identifier = f"{_safe_name(item.chain)}-{_digest(item.chain.encode())[:8]}"
+    sequence = item.sequence
+    if _exact_protein_sequence(item):
+        sequence = _ExactProteinSequence(sequence)
     return {
         "run_id": run.id,
         "candidate_id": candidate.id,
@@ -816,8 +1204,8 @@ def _component_row(run: ReviewedRun, candidate: Candidate, item: Component) -> d
         "role": item.role,
         "polymer_type": item.polymer_type,
         "monomers": " ".join(item.monomers),
-        "declared_sequence": item.declared_sequence,
-        "sequence": item.sequence,
+        "declared_sequence": sequence if sequence == item.declared_sequence else item.declared_sequence,
+        "sequence": sequence,
         "sequence_status": item.sequence_status,
         "identity_blocker": item.blocker,
         "identity_status": "unverified" if item.blocker else "verified" if item.role == "designed" else "recorded_cif",
@@ -832,13 +1220,45 @@ def _component_row(run: ReviewedRun, candidate: Candidate, item: Component) -> d
 
 
 def _protein_component_fields(run: ReviewedRun, item: Component) -> dict:
-    fields = dict.fromkeys((*PROTEIN_METRIC_FIELDS, "synthesis_method_basis", "tagged_sequence_file"), "")
+    fields = dict.fromkeys(
+        (*PROTEIN_METRIC_FIELDS, *_DISULFIDE_FIELDS, "synthesis_method_basis", "tagged_sequence_file"), ""
+    )
     if item.role != "designed" or item.modality not in _SYNTHESIS_METHODS:
         return fields
     method = _SYNTHESIS_METHODS.get(run.modality, "")
     fields["synthesis_method_basis"] = "proposed_from_saved_binder_kind" if method else "saved_binder_kind_unavailable"
-    if item.sequence_status == "exact" and not item.blocker:
-        fields.update(compute_protein_metrics(item.sequence, method))
+    pairs = item.disulfide_pairs
+    basis = item.disulfide_basis
+    interchain = any(left[0] != right[0] for left, right in pairs)
+    annotated_intrachain = len(pairs) if basis == "cif_annotated" and not interchain else None
+    fields.update(
+        disulfide_pairs=len(pairs) if pairs or basis == "no_cysteine" else "",
+        disulfide_pair_residues="; ".join(f"{left[0]}:C{left[1]}-{right[0]}:C{right[1]}" for left, right in pairs),
+        disulfide_basis=basis,
+    )
+    if pairs:
+        guidance = (
+            "Use nonreducing conditions when the recorded bridges are required. DTT/TCEP can disrupt those bridges."
+        )
+        if method == _SYNTHESIS_METHODS["protein"]:
+            guidance += " Consider an oxidizing expression host such as E. coli SHuffle."
+        if interchain:
+            guidance += " An interchain bridge requires review of the linked chains and assembly."
+        if basis == "ambiguous":
+            guidance += " Resolve the incomplete or ambiguous CIF annotations first."
+    elif basis == "no_cysteine":
+        guidance = "The native sequence contains no cysteines. Select buffer redox conditions for the assay."
+    else:
+        guidance = (
+            "Disulfide status requires confirmation. If free thiols are intended, consider a compatible reducing "
+            "buffer (DTT/TCEP) to limit unintended disulfides. Preserve any required bridges."
+        )
+    fields["redox_guidance"] = guidance
+    if _exact_protein_sequence(item):
+        fields.update(compute_protein_metrics(item.sequence, method, annotated_intrachain_pairs=annotated_intrachain))
+        fields["aa_seq_native"] = _ExactProteinSequence(fields["aa_seq_native"])
+        if fields["aa_seq_tagged"]:
+            fields["aa_seq_tagged"] = _ExactProteinSequence(fields["aa_seq_tagged"])
     else:
         fields.update(
             synthesis_method=method,
@@ -850,8 +1270,60 @@ def _protein_component_fields(run: ReviewedRun, item: Component) -> dict:
     return fields
 
 
+def _calibration_fields(candidate: Candidate) -> dict:
+    """Use measurement counts for the fraction, retaining incomplete coverage separately."""
+    record = candidate.calibrated_angles
+    summary = ""
+    if record.get("measured_angle_count"):
+        measured, total = record["measured_angle_count"], record["angle_count"]
+        outliers, cutoff = record["outlier_count"], record["threshold_sigma"]
+        limit = CALIBRATION_BARS["outlier_count_max"]
+        summary = tr(
+            f"CCTBX geostd · {measured}/{total} angles measured · {outliers} with |Z| > {cutoff:g} "
+            f"· local limit {limit} · max |Z| {record['max_absolute_z']:.3f}",
+            f"CCTBX geostd · {measured}/{total} angles mesurés · {outliers} avec |Z| > {cutoff:g} "
+            f"· limite locale {limit} · |Z| maximal {record['max_absolute_z']:.3f}",
+        )
+        for key, en, fr in (
+            ("unmeasurable_count", "Unmeasurable angles", "Angles non mesurables"),
+            ("missing_reference_count", "Angles without a reference", "Angles sans référence"),
+            ("missing_connectivity_count", "Angles missing connectivity", "Angles sans connectivité"),
+            ("components_without_reference", "Components outside coverage", "Composants non couverts"),
+        ):
+            if record.get(key):
+                summary += f" · {tr(en, fr)} {record[key]}"
+    return {
+        "calibrated_bond_angle_summary": summary,
+        "calibrated_bond_angle_total": record.get("angle_count", ""),
+        "calibrated_bond_angle_measured": record.get("measured_angle_count", ""),
+        "calibrated_bond_angle_unmeasurable": record.get("unmeasurable_count", ""),
+        "calibrated_bond_angle_missing_reference": record.get("missing_reference_count", ""),
+        "calibrated_bond_angle_missing_connectivity": record.get("missing_connectivity_count", ""),
+        "calibrated_bond_angle_excluded_components": record.get("components_without_reference", ""),
+        "calibrated_bond_angle_outliers": record.get("outlier_count", ""),
+        "calibrated_bond_angle_threshold_sigma": record.get("threshold_sigma", ""),
+        "calibrated_bond_angle_outlier_limit": CALIBRATION_BARS["outlier_count_max"] if record else "",
+        "calibrated_bond_angle_rms_z": record.get("rms_z", ""),
+        "calibrated_bond_angle_max_absolute_z": record.get("max_absolute_z", ""),
+        "calibrated_bond_angle_reference_sha256": record.get("reference_sha256", ""),
+        "calibrated_bond_angle_reference_match": (
+            candidate.reference_matches if record.get("status") in {"reported", "partial"} else ""
+        ),
+    }
+
+
 def _candidate_row(run: ReviewedRun, candidate: Candidate, own: Sequence[Observation]) -> dict:
     prefix = f"runs/{run.id}/candidates/{candidate.id}"
+    verified = [
+        reading for reading in own
+        if reading.example == candidate.example
+        and (reading.context.get("native_screen_receipt") or reading.context.get("derived_target_interface")
+             or (reading.source == "screen.json" and not reading.locator))
+        and _observation_verification(run, reading, candidate)[0] == "verified"
+    ]
+    assessment = assess_candidate(run, candidate, verified)
+    interface = candidate.target_interface
+    pairs = interface.get("heavy_atom_pairs", {}) if interface.get("status") == "reported" else {}
     input_file = ""
     if run.conditioning_input:
         name = _source_name(run.folder, run.conditioning_input, _structure_suffix(run.conditioning_input))
@@ -879,6 +1351,33 @@ def _candidate_row(run: ReviewedRun, candidate: Candidate, own: Sequence[Observa
         if candidate.suggested
         else "User-selected for manual review",
         "refold_status": candidate.refold_status,
+        "pdbcheck_status": candidate.pdbcheck_status,
+        "pdbcheck_steric": candidate.pdbcheck.get("steric", ""),
+        "pdbcheck_tight": candidate.pdbcheck.get("tight", ""),
+        "pdbcheck_blocker": candidate.pdbcheck_blocker,
+        "target_interface_status": candidate.target_interface.get("qualification_status", ""),
+        "target_interface_accession": candidate.target_interface.get("intended_accession", ""),
+        "target_interface_intended_pairs": pairs.get("intended", ""),
+        "target_interface_carrier_pairs": pairs.get("fusion_carrier", ""),
+        "target_interface_blocker": candidate.target_interface.get("qualification_blocker", "")
+        or candidate.target_interface.get("blocker", ""),
+        "calibrated_bond_angle_status": candidate.calibrated_bond_angle_status,
+        "calibrated_bond_angle_blocker": candidate.calibrated_bond_angle_blocker,
+        **_calibration_fields(candidate),
+        "computational_review_status": assessment["review_status"],
+        "computational_verdict": assessment["verdict"],
+        "computational_blockers": "\n".join(assessment["blockers"]),
+        "computational_measurement_sets": len(assessment["measurements"]),
+        "computational_review_reference": ASSESSMENTS_FILE,
+        "computational_review": assessment,
+        "public_reference_status": candidate.public_reference.get("status", ""),
+        "public_reference_accession": candidate.public_reference.get("sifts_accession", ""),
+        "public_reference_deposited": ", ".join(candidate.public_reference.get("deposited_accessions", [])),
+        "experimental_review_status": candidate.experiment_review.status,
+        "experimental_review_blocker": candidate.experiment_review.blocker,
+        "experimental_review_id": candidate.experiment_review.record.get("review_id", ""),
+        "scientific_qualification_status": candidate.scientific_qualification_status,
+        "scientific_qualification_blockers": "\n".join(candidate.scientific_qualification_blockers),
         "refold_summary": "\n".join(
             f"{row['method']} {row['verdict']} "
             f"{_json(row['metrics']) if row['metrics'] else ''} {row['blocker']}".rstrip()
@@ -889,7 +1388,7 @@ def _candidate_row(run: ReviewedRun, candidate: Candidate, own: Sequence[Observa
         "screen_summary": "\n".join(
             [
                 f"Screen identity: {candidate.screen_status}",
-                *dict.fromkeys(f"{row.method}: {_reading_status(row.record)}" for row in own),
+                *dict.fromkeys(_reading_summary(run, candidate, row) for row in own),
             ]
         ),
         "experimental_status": f"{candidate.experimental['scope']} / {candidate.experimental['status']}",
@@ -927,12 +1426,14 @@ def _run_files(run: ReviewedRun) -> dict:
     return {"name": run.folder.name, "target": run.target, "available": available, "missing": missing}
 
 
-def _candidate_files(run: ReviewedRun, candidate: Candidate) -> dict:
+def _candidate_files(run: ReviewedRun, candidate: Candidate, components: Sequence[dict]) -> dict:
     """Only count file categories that can be included. A missing observation alone isn't a missing file."""
     if not candidate.selectable:
         return {"available": [], "missing": [candidate.identity.blocker or "design_unavailable"], "artifacts": []}
     available = {"generated_design"}
     missing = []
+    if any(component.get("tagged_sequence_file") for component in components):
+        available.add("proposed_production_sequences")
     if _trace_records(run, candidate):
         available.add("research_trace")
     else:
@@ -968,6 +1469,40 @@ def _candidate_files(run: ReviewedRun, candidate: Candidate) -> dict:
     return {"available": sorted(available), "missing": list(dict.fromkeys(missing)), "artifacts": artifacts}
 
 
+def _blocker_explanations(*records: object) -> list[dict[str, str]]:
+    """Reuse the board's vocabulary while retaining exact codes in saved evidence."""
+    from rfproteina.disease.screen_board import blocker_description
+
+    explanations = {}
+
+    def collect(value: object) -> None:
+        if not isinstance(value, str):
+            return
+        description = blocker_description(value) or blocker_description(value.rsplit(": ", 1)[-1])
+        if description is not None:
+            explanations[description["blocker"]] = description
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(key, str) and (key == "blocker" or key.endswith("_blocker")):
+                    collect(item)
+                elif isinstance(key, str) and key.endswith("_blockers") and isinstance(item, str):
+                    for blocker in item.splitlines():
+                        collect(blocker)
+                elif key in {"gaps", "missing", "missing_files"} and isinstance(item, list):
+                    for gap in item:
+                        collect(gap)
+                visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+
+    for record in records:
+        visit(record)
+    return list(explanations.values())
+
+
 def preview(review: Review) -> dict:
     candidates = []
     run_evidence = {}
@@ -989,34 +1524,34 @@ def preview(review: Review) -> dict:
             }
             for item in readings.get("", ())
         ]
+        run_explanations = _blocker_explanations(run_evidence[run.id], run_files[run.id])
         for candidate in run.candidates:
             own = readings.get(candidate.example, ())
             row = _candidate_row(run, candidate, own)
-            files = _candidate_files(run, candidate)
+            components = []
+            for item in candidate.identity.components:
+                component = _component_row(run, candidate, item)
+                if row["selectable"] and item.role == "designed" and item.modality in _SYNTHESIS_METHODS:
+                    component.update(_protein_component_fields(run, item))
+                components.append(component)
+            files = _candidate_files(run, candidate, components)
             row.update(
-                components=[_component_row(run, candidate, item) for item in candidate.identity.components],
+                components=components,
                 metrics=candidate.metrics,
                 refolds=candidate.refolds,
                 experimental=candidate.experimental,
-                evidence=[
-                    {
-                        "method": reading.method,
-                        "source": reading.source,
-                        "record": reading.record,
-                        "scope": "candidate",
-                        "verification": candidate.screen_status
-                        if reading.source == "screen.json"
-                        else "recorded_unverified",
-                        "context": reading.context,
-                    }
-                    for reading in own
-                ],
+                experimental_review=candidate.experiment_review.record,
+                evidence=[_preview_observation(run, candidate, reading) for reading in own],
                 artifacts=files["artifacts"],
                 available_files=files["available"],
                 missing_files=files["missing"],
                 available_inputs=available_inputs,
                 gaps=candidate.gaps,
             )
+            explanations = {
+                item["blocker"]: item for item in (*run_explanations, *_blocker_explanations(row))
+            }
+            row["blocker_explanations"] = list(explanations.values())
             candidates.append(row)
     return _clean(
         {
@@ -1275,7 +1810,19 @@ def _export_run_files(package: Package, run: ReviewedRun, selected: list[Candida
         package.add(
             f"{root}/inputs/{_source_name(run.folder, path, suffix)}", data, "conditioning_input", run=run, source=path
         )
+    selected_examples = {item.example for item in selected}
+    native_sources = {
+        run.folder / reading.source for reading in run.observations
+        if reading.context.get("native_screen_receipt") is True
+    }
+    selected_sources = {
+        run.folder / reading.source for reading in run.observations
+        if reading.context.get("native_screen_receipt") is True
+        and (not reading.example or reading.example in selected_examples)
+    }
     for path in run.provenance:
+        if path in native_sources and path not in selected_sources:
+            continue
         data = _optional_provenance(path)
         if data is None:
             package.gap("run_provenance", "provenance_file_unreadable", run, source=path)
@@ -1469,21 +2016,7 @@ def _leaf_rows(value: object, pointer: str = "", metadata: dict | None = None) -
 
 
 def _observation_rows(run: ReviewedRun, reading: Observation, candidate: Candidate | None) -> list[dict]:
-    verification = (
-        "recorded_run_scope"
-        if candidate is None
-        else (candidate.screen_status if reading.source == "screen.json" else "recorded_unverified")
-    )
-    if (
-        candidate is not None
-        and reading.method in METHODS
-        and reading.locator.startswith("/method_selection/structure_measurements")
-    ):
-        vote = next(row for row in candidate.refolds if row["method"] == reading.method)
-        verification = "verified" if vote["verdict"] in {"pass", "fail"} else "unverified"
-        blocker = vote["blocker"]
-    else:
-        blocker = candidate.screen_blocker if candidate and verification == "unverified" else ""
+    verification, blocker = _observation_verification(run, reading, candidate)
     rows = []
     source = run.folder / reading.source
     for pointer, value, metadata in _leaf_rows(reading.record, metadata=reading.context):
@@ -1496,6 +2029,30 @@ def _observation_rows(run: ReviewedRun, reading: Observation, candidate: Candida
             )
             else None
         )
+        unit = criterion[2] if criterion else metadata.get("unit", metadata.get("units", ""))
+        scale = metadata.get("scale", "")
+        if reading.method == "pdbcheck" and reading.context.get("pdbcheck_measurement"):
+            field_name = pointer.rsplit("/", 1)[-1]
+            if field_name in {"steric", "tight", "polar", "carbon"}:
+                unit, scale = "count", "PDBCheck interchain heavy-atom contacts"
+            if field_name in {"steric", "tight"}:
+                criterion = ("<=", PDBCHECK_BARS[field_name + "_max"])
+        if reading.method == CALIBRATION_METHOD:
+            field_name = pointer.rsplit("/", 1)[-1]
+            if pointer == "/outlier_count":
+                criterion = ("<=", CALIBRATION_BARS["outlier_count_max"])
+            elif pointer == "/max_absolute_z":
+                criterion = ("<=", CALIBRATION_BARS["outlier_abs_z_max"])
+            if field_name in {"rms_z", "max_absolute_z", "z", "outlier_abs_z_max", "threshold_sigma"}:
+                unit, scale = "dimensionless", "CCTBX geostd standardized restraint deviation"
+            elif field_name.endswith("_deg"):
+                unit, scale = "degrees", "CCTBX geostd restraint geometry"
+            elif field_name in {"angle_count", "measured_angle_count", "missing_reference_count",
+                                "missing_connectivity_count", "unmeasurable_count", "outlier_count",
+                                "outlier_count_max", "outlier_details_omitted"}:
+                unit, scale = "count", "CCTBX geostd angle counts"
+            elif field_name == "components_without_reference":
+                unit, scale = "count", "CCTBX geostd component coverage"
         rows.append(
             {
                 "run_id": run.id,
@@ -1511,8 +2068,8 @@ def _observation_rows(run: ReviewedRun, reading: Observation, candidate: Candida
                 "field": pointer,
                 "value": value,
                 "value_type": type(value).__name__,
-                "unit": criterion[2] if criterion else metadata.get("unit", metadata.get("units", "")),
-                "scale": metadata.get("scale", ""),
+                "unit": unit,
+                "scale": scale,
                 "operator": criterion[0] if criterion else metadata.get("operator", metadata.get("direction", "")),
                 "threshold": criterion[1] if criterion else metadata.get("threshold", ""),
                 "corpus_provenance": metadata.get("corpus_provenance", ""),
@@ -1531,6 +2088,13 @@ def _experiment_rows(run: ReviewedRun, selected: list[Candidate]) -> list[dict]:
     records.extend(
         (candidate, candidate.experimental) for candidate in selected if candidate.experimental["scope"] != "run"
     )
+    for candidate in selected:
+        review = candidate.experiment_review
+        if review.record:
+            records.append((candidate, {
+                "scope": "candidate", "source": REVIEW_FILE, "record": review.record, "status": review.status,
+                "blocker": review.blocker, "synthesis_receipt": candidate.experimental["synthesis_receipt"],
+            }))
     for candidate, bench in records:
         scope = bench["scope"]
         source = bench.get("source", VALIDATION_FILE) if bench["record"] else ""
@@ -1597,29 +2161,74 @@ def _readme(review: Review, candidates: list[dict], components: list[dict], brie
             tr(
                 "The component manifest and Constructs worksheet give the exact native sequence when available, "
                 "the proposed production route based on the saved binder type, the full production sequence, "
-                "length, molecular weight (Da), theoretical pI, A280 molar extinction (M⁻¹ cm⁻¹), cysteine count "
-                "and automated QC flags. Confirm the proposed route and construct with the laboratory. "
+                "length, molecular weight (Da), theoretical pI, A280 molar extinction (M⁻¹ cm⁻¹), cysteine count, "
+                "disulfide annotations and automated QC flags. Confirm the proposed route and construct "
+                "with the laboratory. "
                 f"For recombinant protein, the proposed E. coli pET N-terminal His6-TEV tag is `{DEFAULT_TAG}`. "
                 "TEV cleavage leaves the final glycine of the tag before the native sequence. "
-                "SPPS peptides use the native sequence. The properties describe the proposed intact construct "
-                "with free termini and use Biopython ProtParam. The selected extinction coefficient assumes "
-                "cystine pairing when at least two cysteines are present. Both reduced and paired estimates "
-                "are recorded so the appropriate value can be chosen. Modified chemistry and unknown production "
-                "routes require manual review, and unavailable construct values are blank.",
+                "SPPS peptides use the native sequence. Modified chemistry and unknown production routes require "
+                "manual review, and unavailable construct values are blank.",
                 "Le manifeste des composants et la feuille Constructs donnent la séquence native exacte si disponible, "
                 "la méthode de production proposée selon le type de liant enregistré, la séquence de production "
                 "complète, la longueur, la masse moléculaire (Da), le pI théorique, le coefficient d'extinction "
-                "molaire A280 (M⁻¹ cm⁻¹), le nombre de cystéines et les alertes QC automatiques. Confirmez la "
+                "molaire A280 (M⁻¹ cm⁻¹), le nombre de cystéines, les ponts disulfure annotés et les alertes QC "
+                "automatiques. Confirmez la "
                 "méthode et la construction avec le laboratoire. "
                 "Pour une protéine recombinante, l'étiquette N-terminale His6-TEV proposée pour E. coli pET est "
                 f"`{DEFAULT_TAG}`. "
                 "Le clivage TEV laisse la glycine finale de l'étiquette avant la séquence native. "
-                "Les peptides SPPS utilisent la séquence native. Les propriétés décrivent la construction intacte "
-                "proposée avec des extrémités libres, calculées par Biopython ProtParam. Le coefficient d'extinction "
-                "retenu suppose un appariement en cystine dès deux cystéines. Les deux estimations, réduite et "
-                "appariée, sont consignées pour choisir la valeur appropriée. La chimie modifiée et les méthodes "
-                "inconnues exigent un examen manuel. Les valeurs indisponibles sont laissées vides.",
+                "Les peptides SPPS utilisent la séquence native. La chimie modifiée et les méthodes inconnues "
+                "exigent un examen manuel. Les valeurs indisponibles sont laissées vides.",
             ),
+            "",
+            tr(
+                "- **NanoDrop / UV-Vis.** Use `ext_coeff_m1cm1` with the correct path length and construct "
+                "molecular weight. The selected coefficient uses validated intrachain disulfide annotations when "
+                "available and otherwise assumes maximal cystine pairing. Reduced and maximally paired estimates "
+                "are supplied for the production and native sequences. With no W or Y, A280 may be near zero "
+                "even when protein is present. The TEV tag contains Tyr, so the signal can fall after cleavage. "
+                "Consider A205 or a compatible Bradford/BCA assay if A280 is weak.\n"
+                "- **Disulfides and redox.** `disulfide_pairs` counts validated CIF bridges involving the chain. "
+                "`disulfide_pair_residues` gives the native CIF chain and residue positions. Interchain bridges "
+                "appear on each participating component. An ambiguous annotation may contain incomplete counts. "
+                "Blank counts mean the pairing is unknown. `max_intrachain_disulfide_pairs` is the maximum possible "
+                "from sequence alone. DTT/TCEP can reduce required bridges. Review reducing buffers for intended "
+                "free thiols and consider an oxidizing host such as E. coli SHuffle for a disulfide-bearing "
+                "recombinant construct. Follow the component's `redox_guidance`.\n"
+                "- **SDS-PAGE / intact LC-MS.** Match `aa_seq_tagged` to `mw_da_tagged` before TEV cleavage. "
+                "Biopython ProtParam gives the average theoretical mass of the reduced, unmodified construct "
+                "with free termini. `mw_da_tagged_oxidized` accounts for the loss of two hydrogens per validated "
+                "intrachain bridge when the annotations support that calculation. `mw_da_native` describes the "
+                "exact native sequence, while TEV cleavage of the proposed tag leaves an additional glycine. "
+                "SDS-PAGE migration gives an approximate apparent mass. For intact LC-MS, "
+                "confirm oxidation state, processing and any chemical modifications.",
+                "- **NanoDrop / UV-Vis.** Utilisez `ext_coeff_m1cm1` avec le trajet optique et la masse moléculaire "
+                "appropriés. Le coefficient retenu utilise les ponts intrachaîne validés si disponibles, sinon "
+                "un appariement maximal en cystine. Les estimations pour les formes réduite et appariée sont "
+                "fournies pour les séquences de production et native. Sans W ni Y, l'A280 peut être presque nulle "
+                "même si la protéine est présente. L'étiquette TEV contient une Tyr et le signal peut diminuer "
+                "après clivage. Envisagez l'A205 ou un dosage Bradford/BCA compatible si l'A280 est faible.\n"
+                "- **Ponts disulfure et état rédox.** `disulfide_pairs` compte les ponts CIF validés qui impliquent "
+                "la chaîne. `disulfide_pair_residues` donne les chaînes et les positions natives des résidus. "
+                "Chaque pont interchaîne figure sur les deux composants. Une annotation ambiguë peut donner un "
+                "compte incomplet. Un compte vide indique un appariement inconnu. `max_intrachain_disulfide_pairs` "
+                "est le maximum possible selon la séquence seule. Le DTT et le TCEP peuvent réduire les ponts "
+                "requis. Évaluez les tampons réducteurs pour les thiols libres attendus et envisagez un hôte "
+                "oxydant comme E. coli SHuffle pour la production recombinante avec des ponts disulfure. Consultez "
+                "`redox_guidance` pour chaque composant.\n"
+                "- **SDS-PAGE / LC-MS intacte.** Associez `aa_seq_tagged` à `mw_da_tagged` avant le clivage TEV. "
+                "Biopython ProtParam donne la masse moyenne théorique de la construction réduite, non modifiée, "
+                "avec des extrémités libres. `mw_da_tagged_oxidized` tient compte de la perte de deux hydrogènes "
+                "par pont intrachaîne validé lorsque les annotations le permettent. `mw_da_native` décrit la "
+                "séquence native exacte, tandis que le clivage TEV de l'étiquette proposée laisse une glycine "
+                "supplémentaire. La migration SDS-PAGE donne une masse apparente approximative. Pour la "
+                "LC-MS intacte, confirmez l'état d'oxydation, la maturation et les modifications chimiques.",
+            ),
+            "",
+            tr("Quantification and disulfide references", "Références sur la quantification et les ponts disulfure")
+            + " · [NanoDrop One User Guide](https://tools.thermofisher.com/content/sfs/manuals/3091-NanoDrop-One-Help-UG-en.pdf)"
+            + " · [NEB SHuffle](https://www.neb.com/faqs/how-do-shuffle-strains-aid-in-cytoplasmic-disulfide-bond-formation)"
+            + " · [Disulfide assignment by mass spectrometry](https://pmc.ncbi.nlm.nih.gov/articles/PMC6647852/)",
             "",
         ]
         if constructs:
@@ -1651,7 +2260,9 @@ def _readme(review: Review, candidates: list[dict], components: list[dict], brie
             f"Runs represented · {selected_runs} of {len(review.runs)}",
             f"Exécutions représentées · {selected_runs} sur {len(review.runs)}",
         ),
-        tr(f"Verified structural passers · {suggested}", f"Critère structural vérifié et satisfait · {suggested}"),
+        tr(f"Suggested by structural checks · {suggested}", f"Suggestions des contrôles structuraux · {suggested}"),
+        qualification_totals(candidates),
+        measurement_totals(candidates),
         tr("Archive revision", "Révision de l'archive") + f" `{review.revision}`.",
         "",
         tr(
@@ -1682,7 +2293,17 @@ def _readme(review: Review, candidates: list[dict], components: list[dict], brie
             f"- `{row['candidate_id']}` | {row['example_id']} | "
             f"{row['target'] or tr('Target unavailable', 'Cible inconnue')} | "
             f"{modality_label(row['modality'])} | {recorded_status(row['identity_status'], identity=True)} | "
-            f"{tr('two-of-three', 'deux sur trois')} {recorded_status(row['refold_status'])}"
+            f"{tr('two-of-three', 'deux sur trois')} {recorded_status(row['refold_status'])} | "
+            f"PDBCheck {recorded_status(row['pdbcheck_status'])} | "
+            f"{tr('calibrated bond angles', 'angles de liaison étalonnés')} "
+            f"{recorded_status(row['calibrated_bond_angle_status'])} | "
+            f"{tr('experimental review', 'examen expérimental')} "
+            f"{recorded_status(row['experimental_review_status'])} | "
+            f"{tr('scientific qualification', 'qualification scientifique')} "
+            f"{recorded_status(row['scientific_qualification_status'])}"
+            + (f" | {row['calibrated_bond_angle_summary']}" if row['calibrated_bond_angle_summary'] else "")
+            + (" | " + ", ".join(row["scientific_qualification_blockers"].splitlines())
+               if row["scientific_qualification_blockers"] else "")
             for row in candidates
         ],
         "",
@@ -1694,6 +2315,8 @@ def _readme(review: Review, candidates: list[dict], components: list[dict], brie
             "and includes designs outside the shortlist.\n"
             "- `candidates.csv` and `molecular_components.csv` identify the selected designs and each component, "
             "with relative file references.\n"
+            "- `evidence/candidate_assessments.json` contains automated computational reviews, measurements, "
+            "sources and blockers by candidate. Public mappings describe the deposited target only.\n"
             "- `evidence/` contains literal recorded generation and evaluation metrics, individual screening methods, "
             "experimental records and blockers.\n"
             "- `runs/` contains available conditioning inputs and run provenance, "
@@ -1706,6 +2329,8 @@ def _readme(review: Review, candidates: list[dict], components: list[dict], brie
             "Rows without a path describe gaps. The manifest omits its own checksum.",
             "- `Full-Run-Generation-Report.pdf` couvre toutes les exécutions choisies, même les conceptions hors "
             "présélection.\n"
+            "- `evidence/candidate_assessments.json` présente les examens de calcul automatisés, les mesures, "
+            "les sources et les obstacles par candidat. Les références publiques décrivent la cible déposée.\n"
             "- `candidates.csv` et `molecular_components.csv` donnent les ID des candidats et des composants ainsi que "
             "les chemins relatifs des fichiers.\n"
             "- `evidence/` regroupe les mesures de génération et d'évaluation, les méthodes de criblage, "
@@ -1780,6 +2405,7 @@ def _validate_zip(path: Path, artifacts: list[dict]) -> None:
         "evidence/generation_metrics.csv",
         "evidence/evaluation_metrics.csv",
         "evidence/experimental_records.csv",
+        ASSESSMENTS_FILE,
     }
     with ZipFile(path) as archive:
         names = archive.namelist()
@@ -1804,6 +2430,25 @@ def _validate_zip(path: Path, artifacts: list[dict]) -> None:
         large = sum(size >= BLOCK_SIZE for _, size in expected.values()) > 1
         for _ in ordered_reads(verify, expected, large_files=large):
             pass
+
+
+def package_inventory(path: Path) -> dict[str, int]:
+    """Summarize the manifest of a ZIP successfully verified by create_package."""
+    counts = dict.fromkeys(_INVENTORY_KINDS, 0)
+    with (
+        ZipFile(path) as archive,
+        archive.open("artifacts.csv") as stream,
+        io.TextIOWrapper(stream, encoding="utf-8", newline="") as manifest,
+    ):
+        for row in csv.DictReader(manifest):
+            if row["path"] and row["status"] == "available":
+                kind = row["kind"]
+                counts[kind if kind in counts else "other_verified_artifacts"] += 1
+        # The manifest is a required, verified ZIP member that cannot list itself.
+        counts["manifest"] = 1
+        if sum(counts.values()) != len(archive.namelist()):
+            raise ValueError("The wet lab handoff archive inventory could not be verified.")
+    return counts
 
 
 def create_package(
@@ -1847,11 +2492,21 @@ def create_package(
             _export_run_files(package, run, shortlist)
             by_example = {item.example: item for item in shortlist}
             readings = defaultdict(list)
+            native_statuses = set()
             for reading in run.observations:
                 if reading.example and reading.example not in by_example:
                     continue
                 readings[reading.example].append(reading)
-                methods[reading.method].extend(_observation_rows(run, reading, by_example.get(reading.example)))
+                candidate = by_example.get(reading.example)
+                methods[reading.method].extend(_observation_rows(run, reading, candidate))
+                if reading.context.get("native_screen_receipt") is True:
+                    verification, blocker = _observation_verification(run, reading, candidate)
+                    key = (reading.example, reading.method, reading.source, verification, blocker)
+                    if key not in native_statuses:
+                        statuses.append(_status(run, candidate, "native_screen_receipt", verification, blocker,
+                                                method=reading.method, source=reading.source,
+                                                scope="candidate" if candidate else "run"))
+                        native_statuses.add(key)
             experiments.extend(_experiment_rows(run, shortlist))
             bench = experimental(run.folder, "", {item.example for item in run.candidates}, snapshot=run.bench)
             if bench["run_record"]:
@@ -1864,6 +2519,32 @@ def create_package(
                 statuses.append(
                     _status(run, candidate, "molecular_identity", candidate.identity_status, candidate.identity.blocker)
                 )
+                if candidate.target_interface:
+                    statuses.append(_status(
+                        run, candidate, "target_interface_attribution",
+                        candidate.target_interface["qualification_status"],
+                        candidate.target_interface.get("qualification_blocker", "")
+                        or candidate.target_interface.get("blocker", ""),
+                        method=target_interface_attribution.METHOD_ID,
+                        source=run.conditioning_input.relative_to(run.folder).as_posix(),
+                    ))
+                statuses.append(_status(
+                    run, candidate, "pdbcheck_contacts", candidate.pdbcheck_status,
+                    candidate.pdbcheck_blocker, method="pdbcheck",
+                ))
+                statuses.append(_status(
+                    run, candidate, "calibrated_bond_angle", candidate.calibrated_bond_angle_status,
+                    candidate.calibrated_bond_angle_blocker, method=CALIBRATION_METHOD,
+                ))
+                statuses.append(_status(
+                    run, candidate, "experimental_review", candidate.experiment_review.status,
+                    candidate.experiment_review.blocker, method=candidate.experiment_review.record.get("method", ""),
+                    source=REVIEW_FILE if candidate.experiment_review.status != "not_recorded" else "",
+                ))
+                statuses.append(_status(
+                    run, candidate, "scientific_qualification", candidate.scientific_qualification_status,
+                    "\n".join(candidate.scientific_qualification_blockers),
+                ))
                 statuses.append(
                     _status(
                         run,
@@ -1957,8 +2638,14 @@ def create_package(
                     )
                 )
                 for gap in candidate.gaps:
+                    if gap == candidate.target_interface.get("qualification_blocker"):
+                        # The attributed negative finding already has a status row and a real file.
+                        continue
                     statuses.append(_status(run, candidate, "completeness", "incomplete", gap))
                     package.gap("evidence_availability", gap, run, candidate)
+        assessments = [row.pop("computational_review") for row in candidates]
+        document = {"schema_version": 1, "archive_revision": review.revision, "candidates": assessments}
+        package.add(ASSESSMENTS_FILE, _json(document).encode("utf-8"), "candidate_assessments")
         candidate_rows = [_clean(row) for row in candidates]
         component_rows = [_clean(row) for row in components]
         package.table(
@@ -1974,7 +2661,7 @@ def create_package(
             "component_index",
         )
         fasta = []
-        for row in components:
+        for row in component_rows:
             sequence = row.get("aa_seq_tagged")
             if sequence:
                 fasta.append(

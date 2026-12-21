@@ -56,6 +56,8 @@ class WorkflowNavigationTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         index = Path(__file__).resolve().parents[1] / "game-ui" / "index.html"
         cls.game = _Page(index.read_text(encoding="utf-8"), include_templates=True)
+        cls.workflow = index.with_name("workflow.js").read_text(encoding="utf-8")
+        cls.pages = index.with_name("workflow-pages.js").read_text(encoding="utf-8")
 
     def setUp(self) -> None:
         self.enterContext(patch.dict(os.environ, {}, clear=True))
@@ -130,8 +132,16 @@ class WorkflowNavigationTest(unittest.TestCase):
         ):
             links = [a for a in page.controls if f"data-open-{name}" in a]
             self.assertEqual([a.get("type") for a in links], ["button"], name)
-            self.assertEqual(self.game.ids["workflow-" + name]["data-open"], tab)
-            self.assertIn("tab-" + tab, self.game.ids)
+            if name == "longevity":
+                # The embedded setup control switches the live session directly.
+                self.assertNotIn("workflow-longevity", self.game.ids)
+                self.assertIn('shortcut = form?.querySelector("[data-open-longevity]")', self.workflow)
+                self.assertIn('shortcut.onclick = () => switchSetup("longevity")', self.workflow)
+                self.assertEqual(self.game.ids["longevity-open"]["type"], "button")
+            else:
+                self.assertEqual(self.game.ids["workflow-" + name]["data-open"], tab)
+            self.assertEqual(self.game.ids["tab-" + tab]["aria-controls"], tab)
+            self.assertEqual(self.game.ids[tab]["aria-labelledby"], "tab-" + tab)
         retry = next(a for a in page.controls if "data-longevity-retry" in a)
         self.assertEqual(retry["data-longevity-action"], ui.LONGEVITY_SEARCH_ACTION)
 
@@ -175,8 +185,18 @@ class WorkflowNavigationTest(unittest.TestCase):
                 sections = [a for tag, a in page.tags if tag == "section" and marker in a]
                 self.assertEqual(len(sections), 1)
                 self.assertNotIn("hidden", sections[0])
-                self.assertEqual(self.game.ids["tab-" + tab]["aria-controls"], tab)
-                self.assertIn("workflow-host", self.game.ids[tab + "-workflow"]["class"].split())
+                # Both direct shortcuts now address sections of the same live Results host.
+                self.assertEqual(self.game.ids["tab-results"]["aria-controls"], "results")
+                self.assertEqual(self.game.ids["results"]["aria-labelledby"], "tab-results")
+                self.assertIn("workflow-host", self.game.ids["results-workflow"]["class"].split())
+                self.assertNotIn("tab-" + tab, self.game.ids)
+                title, anchor = {
+                    "screening": ("Screening recommendations", "workflow-screening"),
+                    "refolding": ("Validation recommendations", "workflow-validation"),
+                }[tab]
+                self.assertIn(f'["[{marker}]", "{title}", "{anchor}"]', self.pages)
+                self.assertIn('["results", "Results · 08", [resultTools, ...recommendations.map', self.pages)
+                self.assertIn('destinations.append(button(label, () => navigate(id, anchor), "action"))', self.pages)
                 buttons = [a for a in page.controls if "data-validation-select" in a]
                 self.assertEqual({a["data-validation-select"] for a in buttons}, {"all", "recommended", "none"})
                 self.assertTrue(all(a["type"] == "button" and "disabled" in a for a in buttons))

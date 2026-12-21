@@ -13,7 +13,9 @@
 | 🪟 Windows | `Install of Humanity's Last Disease.cmd` | Installation complète avec WSL |
 | 🐧 Linux | `Install of Humanity's Last Disease.sh` | Installation native complète |
 | 🍎 macOS | `Install of Humanity's Last Disease.command` | Installation de Game UI et des outils de visualisation locale |
-| 📱 Android / iOS | `Cell/Start-Cell.ps1` | Démarrage de Cell pour accéder au programme et le contrôler à distance à partir d’un appareil mobile |
+| 📱 Android | [APK H.U.M.A.N](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) | Application Android en plein écran |
+| 📱 Android (miroir dans le navigateur) | [Configuration de Shared Cell](Cell/README.md#shared-game-ui-on-4177) | Accès à Game UI dans le navigateur du téléphone |
+| 📱 Android / iOS (compatibilité) | [`Cell/Start-Cell.ps1`](Cell/Start-Cell.ps1) | Accès à distance et contrôle du programme |
 
 **Installation complète sous Windows** — Extrayez tout le contenu de l’archive du projet. Dans le dossier
 racine, double-cliquez sur [Install of Humanity's Last Disease.cmd](Install%20of%20Humanity%27s%20Last%20Disease.cmd).
@@ -33,12 +35,9 @@ Le [lanceur pour Mac](Install%20of%20Humanity%27s%20Last%20Disease.command) pren
 les Mac dotés d’une puce Apple ou d’un processeur Intel. Sur le bureau, double-cliquez
 sur **Human.command** pour ouvrir l’interface.
 
-**Accès à distance sous Android et iOS** — Installez Tailscale sur votre ordinateur Windows
-et sur votre téléphone, puis connectez-vous au même compte sur les deux appareils.
-Sous Windows, exécutez [`Cell/Start-Cell.ps1`](Cell/Start-Cell.ps1). Dans le navigateur
-de votre téléphone, ouvrez l’adresse indiquée par le lanceur. Cell vous permet
-d’accéder au programme à distance, de le contrôler et de suivre les résultats en direct.
-Consultez le [guide de configuration de Cell](Cell/README.md).
+**Application Android** — [Téléchargez l’APK portable](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) et suivez le [guide d’installation Android](Cell/android/README.md). L’application se connecte à Game UI sur l’ordinateur et utilise son processeur graphique pour la génération.
+
+**Miroir dans le navigateur** — Suivez la [configuration de Shared Cell](Cell/README.md#shared-game-ui-on-4177) pour vous connecter avec Tailscale et ouvrir l’adresse du miroir dans le navigateur Android. Le [client Cell de compatibilité](Cell/README.md#compatibility-client-on-8765) prend aussi en charge Android et iOS.
 
 **Installations existantes** — Utilisez le même programme d’installation pour vérifier
 ou mettre à jour les paquets Python. Fermez le programme avant la mise à jour.

@@ -127,6 +127,52 @@ def molprobity_geometry_inputs(
     )
 
 
+def pdbcheck_inputs(
+    directory: Path, example: str | None, candidates: Iterable[ValidationCandidate], *,
+    candidate_key: str | None = None,
+) -> Decision:
+    """Plan attributed structure files without running PDBCheck or assuming chain coverage."""
+    from rfproteina.disease import molprobity_inputs
+
+    models, blocker = molprobity_inputs.resolve_inputs(directory, example, candidates=candidates,
+                                                       candidate_key=candidate_key)
+    if blocker is not None:
+        reason = blocker.replace("molprobity_", "pdbcheck_")
+        return Decision(False, False, f"Requires an eligible finished coordinate model ({reason}).")
+    ready = sum(model.blocker is None for model in models)
+    if not ready:
+        return Decision(False, False, "No eligible finished coordinate model is available for PDBCheck.")
+    if ready == len(models) == 1:
+        return Decision(True, True, "Review interchain heavy-atom contacts in the whole nominated model.")
+    return Decision(
+        True, False,
+        f"{ready} of {len(models)} models are ready. Select explicitly to check each model's interchain contacts.",
+    )
+
+
+def bond_angle_inputs(
+    directory: Path, example: str | None, candidates: Iterable[ValidationCandidate], *,
+    candidate_key: str | None = None,
+) -> Decision:
+    """Plan attributable coordinate models before matching individual reference angles."""
+    from rfproteina.disease import molprobity_inputs
+
+    models, blocker = molprobity_inputs.resolve_inputs(directory, example, candidates=candidates,
+                                                       candidate_key=candidate_key)
+    if blocker is not None:
+        reason = blocker.replace("molprobity_", "bond_angle_")
+        return Decision(False, False, f"Requires an eligible finished coordinate model ({reason}).")
+    ready = sum(model.blocker is None for model in models)
+    if not ready:
+        return Decision(False, False, "No eligible finished coordinate model is available for bond-angle geometry.")
+    if ready == len(models) == 1:
+        return Decision(True, True, "Review bond-angle deviations and reference coverage in the nominated model.")
+    return Decision(
+        True, False,
+        f"{ready} of {len(models)} models are ready. Select explicitly to measure each model's bond angles.",
+    )
+
+
 def delphi_antibody_pairs(directory: Path, example: str | None) -> Decision:
     """Check declared VH/VL nominations cheaply. Inference verifies domain identities."""
     rows, blocker = delphi_inputs.read_pairs(directory, candidate=example)

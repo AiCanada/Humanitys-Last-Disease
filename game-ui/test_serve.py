@@ -143,7 +143,37 @@ class SettingsTest(unittest.TestCase):
             with self.subTest(path=path), urlopen(self.server.origin + path, timeout=4) as response:
                 self.assertEqual(response.headers["X-Game-UI-Protocol"], "6")
 
+    def test_wet_lab_handoff_inventory_counts_future_artifacts(self) -> None:
+        from zipfile import ZipFile
+
+        from wet_lab_handoff import package_inventory
+
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "handoff.zip"
+        with ZipFile(path, "w") as archive:
+            archive.writestr("refold.json", "{}")
+            archive.writestr("nomination.smi", "C\n")
+            archive.writestr("future.json", "{}")
+            archive.writestr(
+                "artifacts.csv",
+                "path,kind,status\n"
+                "refold.json,refold_record,available\n"
+                "nomination.smi,matched_saved_molecular_graph,available\n"
+                "future.json,future_artifact_kind,available\n"
+                ",saved_ligand_nomination,missing\n",
+            )
+        inventory = package_inventory(path)
+        self.assertEqual(inventory["refold_record"], 1)
+        self.assertEqual(inventory["matched_saved_molecular_graph"], 1)
+        self.assertEqual(inventory["saved_ligand_nomination"], 0)
+        self.assertEqual(inventory["other_verified_artifacts"], 1)
+        self.assertEqual(inventory["manifest"], 1)
+        self.assertNotIn("future_artifact_kind", inventory)
+        self.assertEqual(sum(inventory.values()), 4)
+
     def test_wet_lab_handoff_local_selection_revision_and_zip_download(self) -> None:
+        import csv
+        from collections import Counter
+        from io import StringIO
         from zipfile import ZipFile
 
         from test_wet_lab_handoff import archive_run, source_run
@@ -156,6 +186,14 @@ class SettingsTest(unittest.TestCase):
         route = "/api/wet-lab-handoff"
         self.assertEqual(self.request(route + "/preview", {"runs": ids}, origin="https://example.invalid")[0], 403)
         self.assertEqual(self.request(route + "/preview", {"runs": ["unknown"]})[0], 404)
+        for invalid in ("yes", 1, None, {}):
+            with self.subTest(lookup=invalid):
+                self.assertEqual(self.request(route + "/preview", {
+                    "runs": ids, "lookup_missing_references": invalid,
+                })[0], 400)
+        self.assertEqual(self.request(route + "/preview", {
+            "runs": ids, "lookup_missing_references": True, "reference_url": "https://example.invalid",
+        })[0], 400)
         status, preview = self.request(route + "/preview", {"runs": ids})
         self.assertEqual(status, 200)
         body = {
@@ -163,14 +201,51 @@ class SettingsTest(unittest.TestCase):
             "archive_revision": preview["archive_revision"], "review": False, "benchmarks": False, "language": "fr-CA",
         }
         self.assertEqual(self.request(route, {**body, "candidates": ["unknown"]})[0], 400)
+        self.assertEqual(self.request(route, {**body, "lookup_missing_references": "true"})[0], 400)
+        remote = Request(self.server.origin + route, data=json.dumps(body).encode(), headers={
+            "Content-Type": "application/json", "Origin": "https://example.invalid", "X-Game-UI": "1"})
+        with self.assertRaises(HTTPError) as blocked:
+            urlopen(remote, timeout=60)
+        with blocked.exception as reply:
+            self.assertEqual(reply.code, 403)
+            self.assertIsNone(reply.headers.get("X-Handoff-Inventory"))
         request = Request(self.server.origin + route, data=json.dumps(body).encode(), headers={
             "Content-Type": "application/json", "Origin": self.server.origin, "X-Game-UI": "1"})
         with urlopen(request, timeout=60) as reply:
             self.assertEqual(reply.headers.get_content_type(), "application/zip")
             self.assertEqual(reply.headers.get_filename(), "Wet-Lab-Handoff.zip")
+            inventory = json.loads(reply.headers["X-Handoff-Inventory"])
             with ZipFile(BytesIO(reply.read())) as archive:
                 self.assertIn("Lab-Submission.xlsx", archive.namelist())
                 self.assertIsNone(archive.testzip())
+                manifest = list(csv.DictReader(StringIO(archive.read("artifacts.csv").decode("utf-8"))))
+                counts = Counter(row["kind"] for row in manifest if row["path"])
+                expected = (
+                    "candidate_index", "component_index", "generated_design", "designed_sequence",
+                    "proposed_production_sequences", "cif_derived_molecular_graph", "isomeric_smiles",
+                    "saved_ligand_nomination", "matched_saved_molecular_graph",
+                    "laboratory_workbook", "package_guide", "full_run_generation_report", "evidence_status",
+                    "recorded_metrics", "candidate_assessments", "experimental_records", "method_evidence",
+                    "conditioning_input",
+                    "run_provenance", "refold_record", "refold_prediction",
+                    "refold_confidence", "research_trace", "submission_note", "handoff_summary", "recipient_guide",
+                    "other_verified_artifacts",
+                )
+                self.assertLessEqual(set(counts), set(expected))
+                self.assertEqual(inventory, {**{kind: counts[kind] for kind in expected}, "manifest": 1})
+                self.assertEqual(sum(inventory.values()), len(archive.namelist()))
+                self.assertEqual(inventory["generated_design"], len(body["candidates"]))
+                self.assertEqual(inventory["designed_sequence"], 1)
+                self.assertEqual(inventory["proposed_production_sequences"], 1)
+                self.assertEqual(inventory["cif_derived_molecular_graph"], 0)
+                self.assertEqual(inventory["isomeric_smiles"], 0)
+                self.assertGreater(inventory["run_provenance"], 0)
+                self.assertEqual(inventory["experimental_records"], 1)
+                self.assertEqual(inventory["candidate_assessments"], 1)
+                assessed = json.loads(archive.read("evidence/candidate_assessments.json"))
+                self.assertEqual(assessed["archive_revision"], body["archive_revision"])
+                self.assertEqual(assessed["candidates"], [preview["candidates"][0]["computational_review"]])
+                self.assertTrue(any(not row["path"] for row in manifest))
                 pdf = PdfReader(BytesIO(archive.read("Full-Run-Generation-Report.pdf")))
                 self.assertEqual(pdf.root_object["/Lang"], "fr-CA")
         brief = {"mode": "workbook", "task": "Check records", "return_to": "Review team",
@@ -184,6 +259,7 @@ class SettingsTest(unittest.TestCase):
             "Content-Type": "application/json", "Origin": self.server.origin, "X-Game-UI": "1"})
         with urlopen(request, timeout=60) as reply:
             offset, length, cover = map(int, reply.headers["X-Handoff-Note"].split(","))
+            self.assertEqual(json.loads(reply.headers["X-Handoff-Inventory"]), inventory)
             data = reply.read()
         with ZipFile(BytesIO(data)) as archive:
             note = archive.read("Submission-Note.txt")

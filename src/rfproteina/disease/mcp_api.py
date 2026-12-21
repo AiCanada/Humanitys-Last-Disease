@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 if TYPE_CHECKING:
+    from types import ModuleType
+
     from rfproteina.disease.ligand_admet import Endpoint
 
 # The one spelling of the program name. Repeated as a literal here and in
@@ -131,6 +133,8 @@ _VERDICT_FIELDS = (
     "delphi_psr",
     "peptide_rbc_evidence",
     "molprobity_geometry",
+    "pdbcheck",
+    "bond_angle",
     "ligand_alerts",
     "ligand_ames",
     "ligand_dili",
@@ -2229,6 +2233,11 @@ def _method_selection_view(value: object, screen: Mapping) -> object:
             key, _molprobity_view(screen[key]), decisions[key], example=value.get("candidate_id")
         ):
             del decisions[key]
+        for key, project in (("pdbcheck", _pdbcheck_view), ("bond_angle", _bond_angle_view)):
+            if key in decisions and not screen_decisions.replay(
+                key, project(screen[key]), decisions[key], example=value.get("candidate_id")
+            ):
+                del decisions[key]
         for key, project in (("ligand_dili", _dili_view), ("ligand_caco2", _caco2_view), ("delphi_psr", _delphi_view)):
             if key in decisions and not screen_decisions.replay(
                 key, _redact(project(screen[key])), decisions[key], example=value.get("candidate_id")
@@ -3289,6 +3298,113 @@ def _molprobity_view(raw: Mapping[str, object]) -> dict[str, object]:
     return view
 
 
+def _pdbcheck_view(raw: Mapping[str, object]) -> dict[str, object]:
+    """Publish only attributable per-model PDBCheck counts on the pinned provider's scale."""
+    from rfproteina.disease import pdbcheck_screen
+
+    return _native_geometry_view(raw, pdbcheck_screen, lambda values: "reported")
+
+
+def _bond_angle_view(raw: Mapping[str, object]) -> dict[str, object]:
+    """Publish only attributable per-model CCD bond-angle measurements and coverage."""
+    from rfproteina.disease import bond_angle_screen
+
+    return _native_geometry_view(raw, bond_angle_screen, bond_angle_screen.measurement_status)
+
+
+def _native_geometry_view(raw: Mapping[str, object], provider: ModuleType,
+                          measurement_status: Callable[[dict], str]) -> dict:
+    """Validate geometry receipts without inferring a result for unreadable or unattributed models."""
+    from rfproteina.disease import molprobity_inputs
+    from rfproteina.disease.corpus_provenance import declare
+
+    invalid = {"status": "untested", "blocker": provider.METHOD_ID + "_record_invalid"}
+
+    def blocker(value: object) -> str | None:
+        return value if isinstance(value, str) and value in provider.BLOCKERS else None
+
+    status, scope = raw.get("status"), raw.get("scope")
+    valid_provider = raw.get("provider") == provider.PROVIDER
+    if (raw.get("method") != provider.METHOD or raw.get("model_scope") != provider.MODEL_SCOPE
+            or scope not in ("candidate", "run") or raw.get("candidate_scope_unverified")
+            or status not in ("reported", "partial", "untested")
+            or (("provider" in raw or status != "untested") and not valid_provider)
+            or (scope == "run" and raw.get("candidate_id") is not None)):
+        return invalid
+    rows = raw.get("samples")
+    counters = ("attempted", "reported", "complete")
+    if (not isinstance(rows, list) or len(rows) > provider.MAX_MODELS or (scope == "candidate" and len(rows) > 1)
+            or any(type(raw.get(key)) is not int for key in counters) or raw["attempted"] != len(rows)):
+        return invalid
+    top_blocker = blocker(raw.get("blocker"))
+    if ("blocker" in raw) != bool(top_blocker) or (top_blocker and status != "untested"):
+        return invalid
+    view: dict[str, object] = {
+        "method": provider.METHOD, "model_scope": provider.MODEL_SCOPE, "scope": scope,
+        "status": status, "samples": [],
+    }
+    if valid_provider:
+        view["provider"] = dict(provider.PROVIDER)
+    provenance = declare(provider.METHOD)
+    if raw.get("corpus_provenance") == provenance:
+        view["corpus_provenance"] = provenance
+    reported = complete = 0
+    seen = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            return invalid
+        name, row_status = row.get("candidate_id"), row.get("status")
+        if (name == "" and row_status == "untested" and scope == "run"
+                and row.get("blocker") == provider.METHOD_ID + "_candidate_ambiguous"):
+            view["samples"].append({"candidate_id": "", "status": "untested", "blocker": row["blocker"]})
+            continue
+        if (not molprobity_inputs.valid_candidate_id(name) or name in seen or _redact(name) != name
+                or row.get("example_id", name) != name
+                or (scope == "candidate" and raw.get("candidate_id", name) != name)):
+            return invalid
+        seen.add(name)
+        item = {"candidate_id": name, "status": row_status}
+        digest = row.get("input_sha256")
+        if isinstance(digest, str) and _ADMET_DIGEST.fullmatch(digest):
+            item["input_sha256"] = _AttestationDigest(digest)
+        elif "input_sha256" in row:
+            return invalid
+        values = provider.validate_measurement(dict(row)) if "input_sha256" in item else {}
+        if provider.METHOD_ID == "bond_angle" and (values or "reference_sha256" in row):
+            reference = row.get("reference_sha256")
+            if not isinstance(reference, str) or not _ADMET_DIGEST.fullmatch(reference):
+                return invalid
+            item["reference_sha256"] = _AttestationDigest(reference)
+        if row_status in ("reported", "partial") and "blocker" not in row and "input_sha256" in item:
+            if not values or measurement_status(values) != row_status:
+                return invalid
+            item.update(values)
+            reported += 1
+            complete += row_status == "reported"
+        elif row_status == "untested" and (reason := blocker(row.get("blocker"))):
+            if values and measurement_status(values) == "untested":
+                item.update(values)
+            item["blocker"] = reason
+        else:
+            return invalid
+        if provider.METHOD_ID == "bond_angle" and "calibrated" in row:
+            calibrated = provider.validate_calibration(row["calibrated"])
+            if not calibrated or "input_sha256" not in item:
+                return invalid
+            if "reference_sha256" in calibrated:
+                calibrated["reference_sha256"] = _AttestationDigest(calibrated["reference_sha256"])
+            item["calibrated"] = calibrated
+        view["samples"].append(item)
+    expected_status = ("reported" if complete == len(rows) else "partial") if reported else "untested"
+    if (status != expected_status or raw["reported"] != reported or raw["complete"] != complete
+            or (not reported and not top_blocker)):
+        return invalid
+    view.update(attempted=len(rows), reported=reported, complete=complete)
+    if top_blocker:
+        view["blocker"] = top_blocker
+    return view
+
+
 _SUPPLEMENTAL_MODEL_VIEWS = {
     "delphi_psr": _delphi_view,
     "ligand_ames": _ames_view,
@@ -3296,6 +3412,8 @@ _SUPPLEMENTAL_MODEL_VIEWS = {
     "ligand_dili": _dili_view,
     "ligand_microsomal_clearance": _microsomal_clearance_view,
     "molprobity_geometry": _molprobity_view,
+    "pdbcheck": _pdbcheck_view,
+    "bond_angle": _bond_angle_view,
     "peptide_rbc_evidence": _peptide_rbc_view,
 }
 
@@ -3605,6 +3723,8 @@ _VERDICT_TYPES: dict[str, Callable[[object], bool]] = {
     "delphi_psr": _is_object,
     "peptide_rbc_evidence": _is_object,
     "molprobity_geometry": _is_object,
+    "pdbcheck": _is_object,
+    "bond_angle": _is_object,
     "ligand_alerts": _is_object,
     "ligand_ames": _is_object,
     "ligand_dili": _is_object,

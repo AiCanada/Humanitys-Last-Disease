@@ -29,7 +29,16 @@
   const desktop = matchMedia("(pointer: fine), (min-width: 791px)");
   const windows = setupWindows();
   let lastStep = 0;
-  const session = crypto.randomUUID();
+  function newUuid() {
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    // HTTP over Tailscale can use getRandomValues even outside a secure context.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+  }
+  const session = newUuid();
 
   // Only remember navigation and report filters. Never replay an action or file picker.
   function reportOption(jump) {
@@ -1464,7 +1473,7 @@
   if (!generationReport) {
     feedback("generation-report-status", "Restart the Game UI launcher to load generation report settings.", true);
   }
-  const aiSearch = setupAI(request, feedback);
+  const aiSearch = setupAI(request, feedback, newUuid);
   if (window.createGameWorkflow) {
     workflow = window.createGameWorkflow({
       element, node, button, request, feedback, moveSection, connectWorkflowSettings, aiSearch,
@@ -2419,7 +2428,7 @@ function distinctModelOptions(rows) {
     typeof item.label === "string" && item.label.trim()) && new Set(rows.map(item => item.id)).size === rows.length;
 }
 
-function setupAI(request, feedback) {
+function setupAI(request, feedback, newUuid) {
   const ui = name => document.getElementById("ai-" + name);
   const root = ui("search");
   const panel = ui("panel");
@@ -2592,7 +2601,7 @@ function setupAI(request, feedback) {
           feedback("ai-saved-status", "That name is already used. Choose a different name.", true);
           return;
         }
-        entry = { id: sameName?.id || crypto.randomUUID(), label: clean.label, message: clean.message, preset };
+        entry = { id: sameName?.id || newUuid(), label: clean.label, message: clean.message, preset };
         return sameName ? latest.map(item => item.id === entry.id ? entry : item) : [...latest, entry];
       });
       if (!stored) return;

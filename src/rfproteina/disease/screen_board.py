@@ -45,12 +45,14 @@ from rfproteina.disease.mcp_api import (
     _AXIS_GROUPS,
     _CURATED_SOURCE,
     _ames_view,
+    _bond_angle_view,
     _caco2_view,
     _delphi_view,
     _dili_view,
     _httk_view,
     _microsomal_clearance_view,
     _molprobity_view,
+    _pdbcheck_view,
     _peptide_rbc_view,
     _redact,
 )
@@ -630,6 +632,20 @@ def candidate_decisions_html(
             'Missing or invalid measurements stay undecided. This check cannot detect missing or unusually '
             'short bonds.</p>'
         )
+    elif method == "pdbcheck":
+        context = (
+            '<p class="hint">PDBCheck counts interchain heavy-atom contacts in the whole coordinate model. '
+            'Zero steric contacts passes this check. Any steric contact fails. Tight contacts require review. '
+            'Polar and carbon contact counts have no acceptance thresholds.</p>'
+        )
+    elif method == "bond_angle":
+        context = (
+            '<p class="hint">Bond angles within chemical components are measured against CCD ideal coordinates. '
+            'CCD degree deviations are descriptive. CCTBX geostd restraint Z scores use their own reference '
+            'means and standard deviations. Angles with |Z| greater than 4 are outliers. '
+            'The local geometry criterion requires zero outliers and complete supported reference coverage. '
+            'Intercomponent angles are outside these reference scopes.</p>'
+        )
     elif method == "scscore":
         context = (
             '<p class="hint">SCScore estimates synthetic complexity. Higher scores indicate greater complexity. '
@@ -825,6 +841,123 @@ _BLOCKERS = {
     "Review the ChEMBL export and generic attachments separately.": "Two ChEMBL evidence sources overlap.",
     "Check the ChEMBL activity page, assay metadata and named ligand table.": (
         "The ChEMBL export could not be verified against the nominations."
+    ),
+    "Check the BayeshERG reference report, structures and all three attached readings.":
+        "The saved BayeshERG reference evidence could not be verified.",
+    "Check the Chemprop BSEP reference archive, saved similarities and drawings.":
+        "The archived Chemprop BSEP reference evidence could not be verified.",
+    "Check the HPA study, control group, reference files and saved measurements.":
+        "The saved HPA comparison could not be verified against its reference study.",
+    "Check the archived CATH requests, labels, observations and all 24 original files.":
+        "The archived CATH reference panel could not be verified.",
+    "Check the complete Foldseek TM-score panel, its structures and saved observations.":
+        "The Foldseek TM-score observations could not be verified against the reference panel.",
+    "Check the complete GearNet reference panel, files and saved labels.":
+        "The saved GearNet labels could not be verified against the reference panel.",
+    "Check the saved DockQ models, references, chain mappings and global scores.":
+        "The saved DockQ comparisons could not be verified against their models and chain mappings.",
+    "Check the saved Ensembl comparisons, gene IDs and structure mappings.":
+        "The Ensembl comparisons could not be verified against their genes and structures.",
+    "Check the saved Fnat models, references, chain mappings and interface reports.":
+        "The saved Fnat interface comparisons could not be verified against their model references.",
+    "Check the saved MMseqs2 inputs, completion receipts and alignment tables.":
+        "The saved MMseqs2 alignments could not be verified against their inputs and completion receipts.",
+    "Check the saved UniRef50 source records, structures and accession mappings.":
+        "The UniRef50 observations could not be verified against the archived accessions and structures.",
+    "Check the two saved contact surfaces, chain labels and model files.":
+        "The saved contact-surface comparison could not be verified against the nominated models.",
+    "Review the AlchemTest structure, both stage records and all four measurements.":
+        "The AlchemTest reference measurements could not be verified against both stages.",
+    "attached_observations_unreadable": "The attached screening observation record could not be read.",
+    "bench_status_missing": "The candidate's experimental record has no recorded status.",
+    "no_matching_experimental_record": "No experimental record matches this candidate or the run.",
+    "scientific_metric_redaction_unverified": (
+        "The archived metric table could not be verified against the original scientific values."
+    ),
+    "source_structure_unreadable": "The structure source could not be decoded or read.",
+    "source_structure_unverified": (
+        "The archived structure's scientific content could not be verified against its source."
+    ),
+    "structure_has_no_single_model": "The structure has no unique coordinate model for the molecular handoff.",
+    "structure_unreadable_or_invalid": "The structure could not be decoded or parsed as a valid coordinate model.",
+    "target_interface_chain_identity_unavailable": (
+        "The intended target and designed chain identities could not be resolved."
+    ),
+    "target_interface_intended_reference_unmapped": (
+        "No modeled heavy atoms could be assigned to the nominated target accession."
+    ),
+    "target_interface_structure_unavailable": (
+        "The source or designed structure could not be read for interface attribution."
+    ),
+    "target_interface_structure_size_unavailable": (
+        "The coordinate model is empty or exceeds the interface attribution size limit."
+    ),
+    "target_interface_multiple_models": "The coordinate file contains more than one model for interface attribution.",
+    "target_interface_residue_identity_unavailable": (
+        "One or more target or binder residues have missing or conflicting identifiers."
+    ),
+    "target_interface_atom_identity_unavailable": (
+        "The coordinate model has missing, alternate or duplicate atom identities."
+    ),
+    "target_interface_coordinates_unavailable": "Required coordinates or occupancies are unavailable or invalid.",
+    "target_interface_reference_mapping_ambiguous": (
+        "The source reference segments do not identify one unambiguous accession per residue."
+    ),
+    "target_interface_source_residue_mismatch": (
+        "The designed target's residue or author-chain identities differ from its source structure."
+    ),
+    "target_interface_carrier_only": (
+        "The binder contacts the fusion carrier and has no measured heavy-atom contact "
+        "with the intended target segment within 4 Å."
+    ),
+    "calibrated_bond_angle_conflicting_receipts": (
+        "Current verified bond-angle calibration receipts for this candidate disagree."
+    ),
+    "calibrated_bond_angle_incomplete_coverage": (
+        "The calibrated bond-angle assessment has incomplete reference or measurement coverage."
+    ),
+    "calibrated_bond_angle_result_unverified": (
+        "No calibrated bond-angle receipt could be verified against the current candidate structure."
+    ),
+    "calibrated_bond_angle_outlier_limit": (
+        "The complete calibrated bond-angle assessment exceeds the local zero-outlier limit."
+    ),
+    "refold_criterion_failed": "The verified refold results fail the campaign's two-of-three agreement criterion.",
+    "refold_criterion_unresolved": (
+        "The verified refold results are insufficient to decide the campaign's agreement criterion."
+    ),
+    "calibrated_bond_angle_not_recorded": (
+        "No calibrated bond-angle result is recorded for this candidate."
+    ),
+    "calibrated_bond_angle_reference_mismatch": (
+        "The angle reference digest does not match the modeled components in the pinned release."
+    ),
+    "qualification_identity_unverified": (
+        "The design, chain roles or screening record could not be verified together."
+    ),
+    "qualification_intended_contact_unconfirmed": (
+        "The saved coordinates do not establish a contact with the intended target segment."
+    ),
+    "qualification_refold_not_applicable": (
+        "The protein complex refold criterion does not cover this record."
+    ),
+    "experimental_review_invalid": (
+        "The experimental review lacks a valid candidate measurement, control result or documented criterion."
+    ),
+    "experimental_review_source_mismatch": (
+        "The review does not match the saved experimental evidence file."
+    ),
+    "experimental_review_identity_mismatch": (
+        "The review and measurement do not agree on the candidate, target, assay or units."
+    ),
+    "experimental_review_decision_mismatch": (
+        "The recorded decision disagrees with the measured value and its stated criterion."
+    ),
+    "experimental_criterion_failed": (
+        "The candidate measurement fails the documented experimental criterion."
+    ),
+    "experimental_qualification_not_established": (
+        "The available experimental records do not establish a verified candidate-specific qualification criterion."
     ),
     "too_many_ligands": "The nomination table exceeds the number of ligands allowed in one batch.",
     "unsupported_ligand": "The submitted ligand falls outside this screen's supported chemical forms.",
@@ -1046,6 +1179,45 @@ _BLOCKERS = {
     "molprobity_too_many_models": "The selected candidate count exceeds the MolProbity screen limit.",
     "molprobity_unsupported_model": "The structure is outside the supported whole-model geometry scope.",
     "molprobity_zstd_unavailable": "The local reader cannot decode this Zstandard-compressed structure.",
+    "pdbcheck_models_missing": "No finished structures are available for PDBCheck.",
+    "pdbcheck_too_many_models": "The selected candidate count exceeds the PDBCheck screen limit.",
+    "pdbcheck_candidate_not_found": "No finished structure matches this PDBCheck candidate.",
+    "pdbcheck_candidate_ambiguous": "This PDBCheck candidate does not identify a unique generated model.",
+    "pdbcheck_structure_unreadable": "The selected PDBCheck structure could not be read safely.",
+    "pdbcheck_input_over_limit": "The selected structure exceeds the PDBCheck input limit.",
+    "pdbcheck_zstd_unavailable": "The local reader cannot decode this Zstandard-compressed structure.",
+    "pdbcheck_structure_invalid": "The selected structure could not be parsed as a valid PDBCheck input.",
+    "pdbcheck_runtime_unavailable": "The supported local PDBCheck runtime is unavailable.",
+    "pdbcheck_provider_failure": "PDBCheck failed to produce a usable contact measurement.",
+    "pdbcheck_not_recorded": "No PDBCheck contact measurement is recorded for this candidate.",
+    "pdbcheck_steric_limit": "PDBCheck found steric contacts above the local limit.",
+    "pdbcheck_tight_review": "PDBCheck found tight contacts that require review.",
+    "pdbcheck_conflicting_receipts": "Current PDBCheck measurements disagree for this candidate.",
+    "pdbcheck_result_unverified": "No PDBCheck receipt could be verified against the saved candidate structure.",
+    "pdbcheck_unsupported_model": "The structure is outside the supported PDBCheck contact model scope.",
+    "pdbcheck_no_eligible_contacts": "No eligible interchain atom pairs are available for PDBCheck.",
+    "pdbcheck_no_measurements": "No reportable PDBCheck contact measurements were produced.",
+    "pdbcheck_pair_limit": "The number of neighboring atom pairs exceeds the PDBCheck calculation limit.",
+    "pdbcheck_record_invalid": "The saved result does not support an attributed PDBCheck measurement.",
+    "bond_angle_models_missing": "No finished structures are available for bond-angle geometry.",
+    "bond_angle_too_many_models": "The selected candidate count exceeds the bond-angle screen limit.",
+    "bond_angle_candidate_not_found": "No finished structure matches this bond-angle candidate.",
+    "bond_angle_candidate_ambiguous": "This bond-angle candidate does not identify a unique generated model.",
+    "bond_angle_structure_unreadable": "The selected bond-angle structure could not be read safely.",
+    "bond_angle_input_over_limit": "The selected structure exceeds the bond-angle input limit.",
+    "bond_angle_zstd_unavailable": "The local reader cannot decode this Zstandard-compressed structure.",
+    "bond_angle_structure_invalid": "The selected structure could not be parsed as a valid bond-angle input.",
+    "bond_angle_runtime_unavailable": "The local bond-angle geometry runtime is unavailable.",
+    "bond_angle_provider_failure": "The bond-angle calculation failed to produce usable measurements.",
+    "bond_angle_unsupported_model": "The structure is outside the supported bond-angle reference scope.",
+    "bond_angle_no_measurements": "No reportable bond-angle deviations were produced.",
+    "bond_angle_angle_limit": "The number of angle triplets exceeds the bond-angle calculation limit.",
+    "bond_angle_no_eligible_angles": "No eligible intracomponent bond angles are available for measurement.",
+    "bond_angle_reference_unavailable": "No applicable CCD ideal reference geometry was available.",
+    "bond_angle_calibration_reference_unavailable": (
+        "The required CCTBX geostd tables are missing or do not match the pinned release."
+    ),
+    "bond_angle_record_invalid": "The saved result does not support an attributed bond-angle measurement.",
     "peptide_rbc_candidate_not_nominated": "This candidate has no supplied red-cell assay observation.",
     "peptide_rbc_candidate_unknown": "An assay observation does not match a candidate in this run.",
     "peptide_rbc_candidates_unavailable": "The finished run has no candidate identities that can be checked.",
@@ -1489,6 +1661,134 @@ _ACTIONS = {
     "Check the ChEMBL activity page, assay metadata and named ligand table.": (
         "Check the complete activity page, assay identifiers and named ligand table."
     ),
+    "Check the BayeshERG reference report, structures and all three attached readings.":
+        "Check the BayeshERG reference report, structures and all three attached readings.",
+    "Check the Chemprop BSEP reference archive, saved similarities and drawings.":
+        "Check the Chemprop BSEP reference archive, saved similarities and drawings.",
+    "Check the HPA study, control group, reference files and saved measurements.":
+        "Check the HPA study, control group, reference files and saved measurements.",
+    "Check the archived CATH requests, labels, observations and all 24 original files.":
+        "Check the archived CATH requests, labels, observations and all 24 original files.",
+    "Check the complete Foldseek TM-score panel, its structures and saved observations.":
+        "Check the complete Foldseek TM-score panel, its structures and saved observations.",
+    "Check the complete GearNet reference panel, files and saved labels.":
+        "Check the complete GearNet reference panel, files and saved labels.",
+    "Check the saved DockQ models, references, chain mappings and global scores.":
+        "Check the saved DockQ models, references, chain mappings and global scores.",
+    "Check the saved Ensembl comparisons, gene IDs and structure mappings.":
+        "Check the saved Ensembl comparisons, gene IDs and structure mappings.",
+    "Check the saved Fnat models, references, chain mappings and interface reports.":
+        "Check the saved Fnat models, references, chain mappings and interface reports.",
+    "Check the saved MMseqs2 inputs, completion receipts and alignment tables.":
+        "Check the saved MMseqs2 inputs, completion receipts and alignment tables.",
+    "Check the saved UniRef50 source records, structures and accession mappings.":
+        "Check the saved UniRef50 source records, structures and accession mappings.",
+    "Check the two saved contact surfaces, chain labels and model files.":
+        "Check the two saved contact surfaces, chain labels and model files.",
+    "Review the AlchemTest structure, both stage records and all four measurements.":
+        "Review the AlchemTest structure, both stage records and all four measurements.",
+    "attached_observations_unreadable": "Check the original screening attachment and restore its readable JSON record.",
+    "bench_status_missing": "Supply the actual recorded experimental status and its supporting evidence.",
+    "no_matching_experimental_record": (
+        "Attach the experimental record with the correct run or candidate identifier if one exists."
+    ),
+    "scientific_metric_redaction_unverified": (
+        "Compare the original and archived metric tables before using their scientific values."
+    ),
+    "source_structure_unreadable": "Supply the original readable coordinate structure and verify its file format.",
+    "source_structure_unverified": (
+        "Compare the original and archived coordinate content and annotations before trusting the archived structure."
+    ),
+    "structure_has_no_single_model": "Identify the exact single coordinate model for this candidate.",
+    "structure_unreadable_or_invalid": (
+        "Validate the original structure and regenerate the handoff from the readable model."
+    ),
+    "target_interface_chain_identity_unavailable": (
+        "Verify the exact binder and target chain assignments in the saved coordinate model."
+    ),
+    "target_interface_intended_reference_unmapped": (
+        "Check the source construct's UniProt accession and reference segment mapping."
+    ),
+    "target_interface_structure_unavailable": (
+        "Supply readable original and designed coordinate models for the same candidate."
+    ),
+    "target_interface_structure_size_unavailable": (
+        "Select an eligible single coordinate model within the interface attribution size limit."
+    ),
+    "target_interface_multiple_models": (
+        "Identify the exact single model for the intended source or designed structure."
+    ),
+    "target_interface_residue_identity_unavailable": (
+        "Check the source and model residue numbering, component names and insertion codes."
+    ),
+    "target_interface_atom_identity_unavailable": (
+        "Resolve atom identities and alternate conformations using the original structure before repeating attribution."
+    ),
+    "target_interface_coordinates_unavailable": (
+        "Check the original atom positions and occupancies before repeating the calculation."
+    ),
+    "target_interface_reference_mapping_ambiguous": (
+        "Resolve overlapping or conflicting accession segments using the source reference records."
+    ),
+    "target_interface_source_residue_mismatch": (
+        "Check the exact conditioned target and generated target coordinates "
+        "against the same residue and chain assignments."
+    ),
+    "target_interface_carrier_only": (
+        "Review the intended epitope on a native target construct and validate carrier and target separately."
+    ),
+    "calibrated_bond_angle_conflicting_receipts": (
+        "Review both receipts, their reference identities and their measurement coverage before qualification."
+    ),
+    "calibrated_bond_angle_incomplete_coverage": (
+        "Review the unresolved bonded angles and reference coverage before assessing qualification."
+    ),
+    "calibrated_bond_angle_result_unverified": (
+        "Run or retrieve the calibrated screen for the exact saved candidate and verify its structure digest."
+    ),
+    "calibrated_bond_angle_outlier_limit": (
+        "Review the flagged angles against their calibrated references before selecting a qualified candidate."
+    ),
+    "refold_criterion_failed": (
+        "Review each refold method and its recorded campaign thresholds before selecting the candidate."
+    ),
+    "refold_criterion_unresolved": (
+        "Acquire the remaining attributable refold measurements or review their individual blockers."
+    ),
+    "calibrated_bond_angle_not_recorded": (
+        "Check the candidate's saved CCTBX geostd receipt and its coverage."
+    ),
+    "calibrated_bond_angle_reference_mismatch": (
+        "Compare the receipt with the 2025.11 geostd tables for the modeled residues."
+    ),
+    "qualification_identity_unverified": (
+        "Check the design checksum, chain assignments and original screening record."
+    ),
+    "qualification_intended_contact_unconfirmed": (
+        "Check the target accession, reference mapping and contact record for this design."
+    ),
+    "qualification_refold_not_applicable": (
+        "Review the recorded molecular type and chain roles before interpreting the refold criterion."
+    ),
+    "experimental_review_invalid": (
+        "Check the review schema, measurement, control status and comparison fields."
+    ),
+    "experimental_review_source_mismatch": (
+        "Compare the recorded evidence checksum with the archived measurement file."
+    ),
+    "experimental_review_identity_mismatch": (
+        "Check the design checksum, target identifiers, protocol, endpoint and units on both records."
+    ),
+    "experimental_review_decision_mismatch": (
+        "Check the comparison operator and threshold against the original review."
+    ),
+    "experimental_criterion_failed": (
+        "Review the measurement, controls and criterion in the experimental evidence table."
+    ),
+    "experimental_qualification_not_established": (
+        "Record the candidate-specific assay measurements, controls and acceptance criteria "
+        "when experimental results exist."
+    ),
     "too_many_ligands": "Select one candidate or use smaller batches.",
     "unsupported_ligand": "Check the original nomination against the method's documented scope.",
     "generation_plan_unreadable": "Check the saved plan before interpreting coverage.",
@@ -1692,6 +1992,49 @@ _ACTIONS = {
     "molprobity_too_many_models": "Select one named candidate or a small set of finalized models.",
     "molprobity_unsupported_model": "Review the documented supported composition and model scope.",
     "molprobity_zstd_unavailable": "Use the documented Zstandard reader or the original uncompressed structure.",
+    "pdbcheck_models_missing": "Use a finished run with an attributable generated structure.",
+    "pdbcheck_too_many_models": "Select one named candidate or a small set of finalized models.",
+    "pdbcheck_candidate_not_found": "Select an existing finalized candidate and its generated structure.",
+    "pdbcheck_candidate_ambiguous": "Select a finished candidate that has one clearly attributable structure.",
+    "pdbcheck_structure_unreadable": "Check the file or supply the original regular generated structure.",
+    "pdbcheck_input_over_limit": "Select a finished structure within the documented input limits.",
+    "pdbcheck_zstd_unavailable": "Use the documented Zstandard reader or the original uncompressed structure.",
+    "pdbcheck_structure_invalid": "Review the original atom records and model identifiers.",
+    "pdbcheck_runtime_unavailable": "Install or select the supported local PDBCheck runtime.",
+    "pdbcheck_provider_failure": "Check the PDBCheck runtime and the selected structure before retrying.",
+    "pdbcheck_not_recorded": "Check for an attributed PDBCheck receipt for this structure.",
+    "pdbcheck_steric_limit": "Check the steric contact count in the candidate's PDBCheck record.",
+    "pdbcheck_tight_review": "Check the tight contacts separately from the steric contact count.",
+    "pdbcheck_conflicting_receipts": "Compare the saved measurements for the same coordinate file.",
+    "pdbcheck_result_unverified": "Compare the PDBCheck input checksum with the saved structure.",
+    "pdbcheck_unsupported_model": "Review the supported elements, chain identifiers and model composition.",
+    "pdbcheck_no_eligible_contacts": "Check that the structure contains eligible atoms in at least two chains.",
+    "pdbcheck_no_measurements": "Review the candidate-specific contact blockers.",
+    "pdbcheck_pair_limit": "Review the selected coordinates for excessive overlap.",
+    "pdbcheck_record_invalid": "Re-screen the candidate with the supported runtime and original structure.",
+    "bond_angle_models_missing": "Use a finished run with an attributable generated structure.",
+    "bond_angle_too_many_models": "Select one named candidate or a small set of finalized models.",
+    "bond_angle_candidate_not_found": "Select an existing finalized candidate and its generated structure.",
+    "bond_angle_candidate_ambiguous": "Select a finished candidate that has one clearly attributable structure.",
+    "bond_angle_structure_unreadable": "Check the file or supply the original regular generated structure.",
+    "bond_angle_input_over_limit": "Select a finished structure within the documented input limits.",
+    "bond_angle_zstd_unavailable": "Use the documented Zstandard reader or the original uncompressed structure.",
+    "bond_angle_structure_invalid": (
+        "Review atom positions, component identifiers and connectivity in the original file."
+    ),
+    "bond_angle_runtime_unavailable": "Install or select the supported local geometry runtime and CCD reference data.",
+    "bond_angle_provider_failure": "Check the local geometry runtime and the selected structure before retrying.",
+    "bond_angle_unsupported_model": "Review the model scope and chemical component identities.",
+    "bond_angle_no_measurements": "Review the candidate-specific geometry blockers.",
+    "bond_angle_angle_limit": "Inspect the supplied covalent graph and select a model within the documented limits.",
+    "bond_angle_no_eligible_angles": (
+        "Check that the structure contains connected heavy-atom triplets within components."
+    ),
+    "bond_angle_reference_unavailable": "Check the local CCD references for the nominated components.",
+    "bond_angle_calibration_reference_unavailable": (
+        "Verify the installed CCTBX geostd files against the 2025.11 release."
+    ),
+    "bond_angle_record_invalid": "Re-screen the candidate with the supported runtime and original structure.",
     "peptide_rbc_candidate_not_nominated": "Supply the selected candidate's exact ID and its matching lab evidence.",
     "peptide_rbc_candidate_unknown": "Check the observation against the finished run's candidate inventory.",
     "peptide_rbc_candidates_unavailable": "Use a finished peptide run with an attributable design inventory.",
@@ -2318,6 +2661,8 @@ def _summary(screen: Mapping[str, object], prefix: str) -> str:
     checks.extend(_delphi_lines(_dict(screen.get("delphi_psr"))))
     checks.extend(_peptide_rbc_lines(_dict(screen.get("peptide_rbc_evidence"))))
     checks.extend(_molprobity_lines(_dict(screen.get("molprobity_geometry"))))
+    checks.extend(_pdbcheck_lines(_dict(screen.get("pdbcheck"))))
+    checks.extend(_bond_angle_lines(_dict(screen.get("bond_angle"))))
     checks.extend(_diversity_lines(_dict(screen.get("design_diversity"))))
     listed = "".join(f"<li>{_esc(row)}</li>" for row in checks if row)
     if listed:
@@ -2495,6 +2840,86 @@ def _molprobity_lines(raw: Mapping[str, object]) -> list[str]:
                     f"({values['outlier_percent']:.6g}%)."
                 )
     found.append("These geometry checks do not establish binding affinity, experimental accuracy, or a verdict.")
+    return found
+
+
+def _pdbcheck_lines(raw: Mapping[str, object]) -> list[str]:
+    """Display native contact counts separately for each attributed coordinate model."""
+    if not raw:
+        return []
+    view = _pdbcheck_view(raw)
+    if view["status"] == "untested":
+        found = ["PDBCheck interchain contacts untested.", *_blocker_lines(view.get("blocker"))]
+    else:
+        found = [f"PDBCheck interchain contacts for {view['reported']} of {view['attempted']} selected models."]
+    for row in view.get("samples", []):
+        candidate = row["candidate_id"] or "Unattributed candidate"
+        if row["status"] == "untested":
+            found.extend([f"{candidate} interchain contacts untested.", *_blocker_lines(row["blocker"])])
+            continue
+        found.append(
+            f"{candidate} / {row['steric']} steric, {row['tight']} tight, {row['polar']} polar and "
+            f"{row['carbon']} carbon contacts ({row['eligible_atoms']} eligible atoms across "
+            f"{row['eligible_chains']} chains)."
+        )
+    return found
+
+
+def _bond_angle_lines(raw: Mapping[str, object]) -> list[str]:
+    """Display CCD degrees and CCTBX restraint Z scores on their respective scales."""
+    if not raw:
+        return []
+    view = _bond_angle_view(raw)
+    if view["status"] == "untested":
+        found = ["Bond-angle geometry untested.", *_blocker_lines(view.get("blocker"))]
+    else:
+        found = [f"Bond-angle geometry for {view['reported']} of {view['attempted']} selected models. "
+                 f"Complete reference coverage for {view['complete']}."]
+    for row in view.get("samples", []):
+        candidate = row["candidate_id"] or "Unattributed candidate"
+        calibrated = row.get("calibrated")
+        if isinstance(calibrated, Mapping):
+            status = calibrated["status"]
+            if status == "untested":
+                found.extend([f"{candidate} / CCTBX geostd bond angles untested.",
+                              *_blocker_lines(calibrated.get("blocker"))])
+            else:
+                found.append(
+                    f"{candidate} / CCTBX geostd measured {calibrated['measured_angle_count']} of "
+                    f"{calibrated['angle_count']} angles. {calibrated['outlier_count']} outliers at "
+                    f"|Z| > {calibrated['threshold_sigma']:g}. RMS Z {calibrated['rms_z']:.6g}, "
+                    f"maximum |Z| {calibrated['max_absolute_z']:.6g}."
+                )
+                if status == "partial":
+                    found.append("The calibrated bond-angle criterion remains unresolved because "
+                                 "reference coverage is incomplete.")
+                for detail in calibrated.get("outlier_details", []):
+                    location = detail["residue"] + detail["insertion_code"]
+                    atoms = "-".join(detail["atoms"])
+                    found.append(
+                        f"{candidate} / Chain {detail['chain']} residue {location} {detail['comp_id']} {atoms}. "
+                        f"Observed {detail['observed_deg']:.6g} degrees, "
+                        f"reference {detail['reference_deg']:.6g} degrees, "
+                        f"ESD {detail['esd_deg']:.6g} degrees, Z {detail['z']:.6g}."
+                    )
+                if calibrated.get("outlier_details_omitted", 0):
+                    found.append(f"{calibrated['outlier_details_omitted']} additional outlier locations "
+                                 "are not listed.")
+        if row["status"] == "untested":
+            found.extend([f"{candidate} bond-angle geometry untested.", *_blocker_lines(row["blocker"])])
+        if "angle_count" not in row:
+            continue
+        found.append(
+            f"{candidate} / {row['measured_angle_count']} of {row['angle_count']} intracomponent angles measured. "
+            f"Missing references {row['missing_reference_count']}, "
+            f"missing connectivity {row['missing_connectivity_count']}, "
+            f"unmeasurable {row['unmeasurable_count']}, intercomponent angles {row['intercomponent_angle_count']}, "
+            f"components without reference {row['components_without_reference']}."
+        )
+        if row["status"] != "untested":
+            found.append(f"{candidate} / Mean absolute deviation {row['mean_absolute_deviation_deg']:.6g} degrees, "
+                         f"RMS deviation {row['rms_deviation_deg']:.6g} degrees, "
+                         f"maximum absolute deviation {row['max_absolute_deviation_deg']:.6g} degrees.")
     return found
 
 
@@ -3128,6 +3553,13 @@ def _blocker_lines(blocker: object) -> list[str]:
     said = _BLOCKERS.get(blocker, blocker.replace("_", " "))
     action = _ACTIONS.get(blocker, "")
     return [f"{said} {action}".strip()]
+
+
+def blocker_description(blocker: str) -> dict[str, str] | None:
+    """Return the existing explanation and action for a named blocker."""
+    if blocker not in _BLOCKERS:
+        return None
+    return {"blocker": blocker, "explanation": _BLOCKERS[blocker], "action": _ACTIONS.get(blocker, "")}
 
 
 def _panel(axis: str, label: str, record: Mapping[str, object], prefix: str) -> str:

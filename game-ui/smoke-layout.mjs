@@ -106,11 +106,49 @@ async function inspectTabs(selectWindow, language) {
     }
     if (!panels.clientWidth || !panels.clientHeight || panels.scrollWidth > panels.clientWidth + 2)
       issues.add(id + ' panel overflow');
+    const orientation = document.querySelector('.axis');
+    const reticle = el('reticle');
+    if (matchMedia('(pointer: coarse)').matches && visible(scene) && visible(orientation) && visible(reticle)) {
+      const axis = orientation.getBoundingClientRect();
+      const ring = reticle.getBoundingClientRect();
+      const square = document.querySelector('.render-square').getBoundingClientRect();
+      const stage = el('stage').getBoundingClientRect();
+      const x = ring.left + ring.width / 2, y = ring.top + ring.height / 2;
+      const dx = Math.max(axis.left - x, x - axis.right, 0);
+      const dy = Math.max(axis.top - y, y - axis.bottom, 0);
+      if (!inside(orientation) || axis.left < stage.left - 1 || axis.top < stage.top - 1 ||
+          axis.right > stage.right + 1 || axis.bottom > stage.bottom + 1 ||
+          Math.hypot(dx, dy) < window.previewArt.reticleRadius(ring.width, ring.height) * 1.045 - 1)
+        issues.add(id + ' orientation overlaps reticle or leaves stage');
+      if (Math.abs(square.left + square.width / 2 - x) > 1 || Math.abs(square.top + square.height / 2 - y) > 1 ||
+          Math.abs(square.width - Math.min(ring.width, ring.height)) > 1 || Math.abs(square.height - square.width) > 1)
+        issues.add(id + ' reticle and molecule no longer share a centered square');
+    }
     for (const item of panels.querySelectorAll('button,input:not([type=hidden]),select,textarea,summary,a[href]')) {
       if (!item.checkVisibility({visibilityProperty: true})) continue;
       const name = id + ' / ' + (item.id || item.name || item.localName);
       const rect = item.getBoundingClientRect();
-      if (rect.left < bounds.left - 2 || rect.right > bounds.right + 2) issues.add(name + ' outside panel');
+      if (rect.left < bounds.left - 2 || rect.right > bounds.right + 2) {
+        const scroller = item.closest('.project-priority-scroll');
+        if (!scroller || !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowX)) {
+          issues.add(name + ' outside panel');
+        } else {
+          // A wide, editable data table can scroll inside the panel. Check that
+          // its viewport is bounded and each control can actually scroll into view.
+          const viewport = scroller.getBoundingClientRect();
+          const left = viewport.left + scroller.clientLeft;
+          const right = left + scroller.clientWidth;
+          if (viewport.left < bounds.left - 2 || viewport.right > bounds.right + 2) {
+            issues.add(name + ' overflowing priority table viewport');
+          } else {
+            const previous = scroller.scrollLeft;
+            scroller.scrollLeft += rect.left - left;
+            const reached = item.getBoundingClientRect();
+            if (reached.left < left - 2 || reached.right > right + 2) issues.add(name + ' unreachable in priority table');
+            scroller.scrollLeft = previous;
+          }
+        }
+      }
       if (item.matches('button,summary') && item.clientWidth &&
           (item.scrollWidth > item.clientWidth + 2 || item.scrollHeight > item.clientHeight + 3))
         issues.add(name + ' clipped');
@@ -144,6 +182,14 @@ async function inspectTabs(selectWindow, language) {
     await frame();
     if (!inside(size) || size.ariaPressed !== 'false' || rail.dataset.rail !== previous || !visible(scene) ||
         Math.abs(panels.getBoundingClientRect().width - bounds.width) > 2) issues.add(id + ' restore panel');
+    if (id === 'pdf') {
+      el('project-review').click();
+      await frame();
+      const preview = el('project-preview');
+      if (preview.hidden || preview.scrollWidth > preview.clientWidth + 2 || panels.scrollWidth > panels.clientWidth + 2)
+        issues.add(id + ' project document preview overflow');
+      el('project-review').click();
+    }
   }
   return {tabs: tabs.length, issues: [...issues]};
 }

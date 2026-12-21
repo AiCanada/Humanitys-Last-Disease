@@ -33,6 +33,7 @@ def _slugs_the_package_names() -> set[str]:
     from rfproteina.disease import (
         badapple2,
         binder_refolds,
+        bond_angle_screen,
         canagliflozin,
         catalogue_methods,
         cellprofiler_stain,
@@ -62,6 +63,7 @@ def _slugs_the_package_names() -> set[str]:
         octant,
         openantigens,
         p2rank,
+        pdbcheck_screen,
         peptide_rbc,
         pksim,
         prodigy,
@@ -71,6 +73,7 @@ def _slugs_the_package_names() -> set[str]:
         solubility,
         spyrmsd_pose,
         stability,
+        target_interface_attribution,
         tnp,
         toxscan,
         toxscan_ames,
@@ -134,6 +137,10 @@ def _slugs_the_package_names() -> set[str]:
         class_ii.CLASS_II_METHOD,
         mhc_tables.METHOD,
         molprobity_geometry.METHOD,
+        pdbcheck_screen.METHOD,
+        bond_angle_screen.METHOD,
+        bond_angle_screen.CALIBRATION_METHOD,
+        target_interface_attribution.METHOD,
         httk.METHOD,
         stability.METHOD,
         octant.OCTANT_METHOD,
@@ -146,6 +153,24 @@ def test_every_model_the_package_names_declares_its_corpus():
     """A model that can put a number on a record must say what it was fitted on."""
     missing = _slugs_the_package_names() - set(cp.TRAINED_ON)
     assert missing == set(), f"these models produce numbers with no corpus declared: {sorted(missing)}"
+
+
+def test_pdbcheck_declares_no_training_corpus():
+    from rfproteina.disease import pdbcheck_screen
+
+    record = cp.declare(pdbcheck_screen.METHOD, against="generated_binder_pose")
+    assert record["corpora"] == []
+    assert record["overlap"] == cp.NO_TRAINING_CORPUS
+    assert "https://pypi.org/project/pdbcheck/0.1.0/" in record["declared_from"]
+
+
+def test_bond_angle_declares_its_ccd_geometry_reference():
+    from rfproteina.disease import bond_angle_screen
+
+    record = cp.declare(bond_angle_screen.METHOD, against="generated_binder_pose")
+    assert record["overlap"] == cp.RUNTIME_LOOKUP
+    assert cp.trained_on(bond_angle_screen.METHOD).corpora == ("wwPDB-CCD",)
+    assert record["corpora"][0]["locator"] == "https://www.wwpdb.org/data/ccd"
 
 
 @pytest.mark.parametrize("model", ["esmfold2", "boltz2_msa", "opendde"])

@@ -8,17 +8,18 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-export async function withBrowser(binary, test) {
+export async function withBrowser(binary, test, {sharedWindow = false} = {}) {
   const root = realpathSync(tmpdir());
-  const profile = mkdtempSync(join(root, 'human-ui-smoke-'));
+  const profile = mkdtempSync(join(root, sharedWindow ? 'human-cell-' : 'human-ui-smoke-'));
   let browser, closed;
   try {
     browser = spawn(binary, [
-      '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`,
+      ...(sharedWindow ? ['--app=http://127.0.0.1:4175/', '--window-size=1100,810'] : ['--headless=new']),
+      '--remote-debugging-pipe', `--user-data-dir=${profile}`,
       '--disable-background-networking', '--disable-component-update', '--disable-sync',
       '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--no-proxy-server',
-      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
-    ], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true});
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', ...(sharedWindow ? [] : ['about:blank']),
+    ], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: !sharedWindow});
     closed = new Promise(done => browser.once('close', done));
     const stopped = new AbortController();
     const fail = error => stopped.abort(error);
@@ -72,7 +73,8 @@ export async function withBrowser(binary, test) {
     const page = targetInfos.find(target => target.type === 'page') ||
       await call('Target.createTarget', {url: 'about:blank'});
     ({sessionId} = await call('Target.attachToTarget', {targetId: page.targetId, flatten: true}));
-    await test({send, call, events, waitFor, profile});
+    await test({send, call, events, waitFor, profile, stopped: stopped.signal});
+    if (sharedWindow && stopped.signal.aborted) return;
     stopped.signal.throwIfAborted();
     send('Browser.close');
     await Promise.race([closed, delay(1500, null, {ref: false})]);

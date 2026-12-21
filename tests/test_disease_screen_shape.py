@@ -37,7 +37,7 @@ from tests.helpers.disease import (
 )
 
 #: Raised whenever the screen shape or a stored field's meaning changes.
-_EXPECTED_VERSION = 21
+_EXPECTED_VERSION = 23
 
 _REQUIRED = (
     "bar",
@@ -63,6 +63,7 @@ _REQUIRED = (
     "untested",
 )
 _OPTIONAL = (
+    "bond_angle",
     "chain_blocker",
     "chemical_liability",
     "delphi_psr",
@@ -80,6 +81,7 @@ _OPTIONAL = (
     "modality_screen",
     "molprobity_geometry",
     "nucleic_liability",
+    "pdbcheck",
     "peptide_rbc_evidence",
     "prodigy_affinity",
     "protein_sol",

@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from Bio import SeqIO
@@ -216,6 +217,434 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual([entry["record"]["record"] for entry in row["evidence"]], expected)
             self.assertTrue(all(e["record"]["run"] == row["run_id"] for e in row["evidence"]))
 
+    def test_native_structure_receipts_preserve_exact_source_and_reject_stale_designs(self) -> None:
+        from rfproteina.disease import bond_angle_screen, catalogue_history, pdbcheck_screen, screen_decisions
+        from rfproteina.disease.corpus_provenance import declare
+
+        for name in ("current", "stale"):
+            folder = archive_run(self.root, source_run(self.root, name), name)
+            design = folder / "inference_samples/binder_0_generated.cif"
+            report = {
+                "method": pdbcheck_screen.METHOD,
+                "model_scope": pdbcheck_screen.MODEL_SCOPE,
+                "scope": "run",
+                "status": "reported",
+                "attempted": 1,
+                "reported": 1,
+                "complete": 1,
+                "provider": pdbcheck_screen.PROVIDER,
+                "corpus_provenance": declare(pdbcheck_screen.METHOD),
+                "samples": [{
+                    "candidate_id": "binder_0",
+                    "status": "reported",
+                    "input_sha256": file_sha256(design),
+                    "eligible_atoms": 4,
+                    "eligible_chains": 2,
+                    "steric": 1,
+                    "tight": 0,
+                    "polar": 0,
+                    "carbon": 0,
+                }],
+            }
+            angle_report = {
+                **report,
+                "method": bond_angle_screen.METHOD,
+                "model_scope": bond_angle_screen.MODEL_SCOPE,
+                "provider": bond_angle_screen.PROVIDER,
+                "corpus_provenance": declare(bond_angle_screen.METHOD),
+                "samples": [{
+                    "candidate_id": "binder_0",
+                    "status": "reported",
+                    "input_sha256": file_sha256(design),
+                    "reference_sha256": _sha("fixture CCD ideal references"),
+                    "angle_count": 2,
+                    "measured_angle_count": 2,
+                    "missing_reference_count": 0,
+                    "missing_connectivity_count": 0,
+                    "unmeasurable_count": 0,
+                    "intercomponent_angle_count": 0,
+                    "components_without_reference": 0,
+                    "mean_absolute_deviation_deg": 1.5,
+                    "rms_deviation_deg": 1.5,
+                    "max_absolute_deviation_deg": 1.5,
+                }],
+            }
+            catalogue_history.save(folder, None, [{
+                "id": "pdbcheck", "status": "reported", "measurement": report,
+                "candidate_decisions": screen_decisions.evaluate("pdbcheck", report),
+            }, {
+                "id": "bond_angle", "status": "reported", "measurement": angle_report,
+                "candidate_decisions": screen_decisions.evaluate("bond_angle", angle_report),
+            }])
+            if name == "stale":
+                design.write_text(design.read_text().replace(" 3 5 0 1 0 1", " 4 5 0 1 0 1"), encoding="utf-8")
+
+        review = handoff.review_runs(folders(self.root))
+        preview = handoff.preview(review)["candidates"]
+        expected = {}
+        for candidate in preview:
+            native = [row for row in candidate["evidence"] if row["method"] in {"pdbcheck", "bond_angle"}]
+            self.assertEqual({row["method"] for row in native}, {"pdbcheck", "bond_angle"})
+            stale = candidate["target"] == "stale"
+            status = "unverified" if stale else "verified"
+            expected[candidate["candidate_id"]] = status
+            self.assertTrue(all(row["verification"] == status for row in native))
+            methods = {m["method"]: m for m in candidate["computational_review"]["measurements"]}
+            self.assertEqual(pdbcheck_screen.METHOD in methods, not stale)
+            self.assertEqual(bond_angle_screen.METHOD in methods, not stale)
+            if stale:
+                self.assertEqual(candidate["pdbcheck_status"], "unresolved")
+                self.assertEqual(candidate["pdbcheck_blocker"], "pdbcheck_result_unverified")
+                self.assertEqual(candidate["pdbcheck_steric"], "")
+                self.assertTrue(all(row["blocker"] == "screen_receipt_design_digest_mismatch" for row in native))
+                self.assertNotIn("pdbcheck: fail", candidate["screen_summary"])
+                self.assertIn("bond_angle: unverified", candidate["screen_summary"])
+            else:
+                self.assertEqual(candidate["pdbcheck_status"], "fail")
+                self.assertEqual(candidate["pdbcheck_steric"], 1)
+                self.assertEqual(methods[pdbcheck_screen.METHOD]["values"]["steric"], 1)
+                self.assertEqual(methods[pdbcheck_screen.METHOD]["verdict"], "fail")
+                self.assertEqual(methods[bond_angle_screen.METHOD]["verdict"], "descriptive")
+                self.assertEqual(methods[bond_angle_screen.METHOD]["values"]["rms_deviation_deg"], 1.5)
+                self.assertNotIn("criteria", methods[bond_angle_screen.METHOD])
+                self.assertEqual(candidate["scientific_qualification_status"], "verified_fail")
+                self.assertIn("pdbcheck_steric_limit", candidate["scientific_qualification_blockers"])
+                self.assertIn("pdbcheck: fail", candidate["screen_summary"])
+                self.assertIn("bond_angle: reported", candidate["screen_summary"])
+
+        destination = self.root / "native_receipts.zip"
+        handoff.create_package(review, list(expected), destination, title="Native receipts", review_layout=False,
+                               benchmarks=False, language="en")
+        with ZipFile(destination) as archive:
+            for method in ("pdbcheck", "bond_angle"):
+                (method_file,) = [name for name in archive.namelist() if name.startswith(f"evidence/methods/{method}-")]
+                method_rows = list(csv.DictReader(io.StringIO(archive.read(method_file).decode())))
+                candidate_rows = [row for row in method_rows if row["scope"] == "candidate"]
+                self.assertTrue(candidate_rows)
+                for row in candidate_rows:
+                    self.assertEqual(row["verification"], expected[row["candidate_id"]])
+                    self.assertTrue(row["source_sha256"])
+                if method == "bond_angle":
+                    self.assertTrue(any(row["field"] == "/reference_sha256"
+                                        and row["value"] == _sha("fixture CCD ideal references")
+                                        for row in candidate_rows))
+            statuses = list(csv.DictReader(io.StringIO(archive.read("evidence/evidence_status.csv").decode())))
+            for method in ("pdbcheck", "bond_angle"):
+                self.assertEqual({row["candidate_id"]: row["status"] for row in statuses
+                                  if row["evidence"] == "native_screen_receipt" and row["scope"] == "candidate"
+                                  and row["method"] == method}, expected)
+            manifests = list(csv.DictReader(io.StringIO(archive.read("artifacts.csv").decode())))
+            receipts = [row for row in manifests if row["kind"] == "run_provenance"
+                        and row["source"].startswith("screen_picker_history/")]
+            self.assertEqual(len(receipts), 2)
+            for receipt in receipts:
+                self.assertEqual(hashlib.sha256(archive.read(receipt["path"])).hexdigest(), receipt["exported_sha256"])
+
+    def test_target_interface_attribution_withholds_carrier_only_verified_passer(self) -> None:
+        live = source_run(self.root, "fusion")
+        model_path = live / "inference_samples/binder_0_generated.cif"
+        model = model_path.read_text().replace("B 1 3 10 0", "B 1 3 8 0")
+        model_path.write_text(model, encoding="utf-8")
+        target_path = live / "gene_TEST_A.cif"
+        target_path.write_text(target_path.read_text() + "\n" + "\n".join([
+            "loop_", "_struct_ref.id", "_struct_ref.db_name", "_struct_ref.pdbx_db_accession",
+            "1 UNP P0AEX9", "2 UNP P42858", "loop_", "_struct_ref_seq.ref_id",
+            "_struct_ref_seq.pdbx_strand_id", "_struct_ref_seq.pdbx_db_accession", "_struct_ref_seq.seq_align_beg",
+            "_struct_ref_seq.seq_align_end", "1 T P0AEX9 1 1", "2 T P42858 2 2", "",
+        ]), encoding="utf-8")
+        screen_path = live / "screen.json"
+        saved = json.loads(screen_path.read_text())
+        saved["samples"][0]["design_text_sha256"] = _sha(model)
+        for method in saved["method_selection"]["structure_measurements"].values():
+            method["samples"][0]["design_sha256"] = file_sha256(model_path)
+        screen_path.write_text(json.dumps(saved), encoding="utf-8")
+        archive_run(self.root, live, "P42858")
+        review = handoff.review_runs(folders(self.root))
+        row = handoff.preview(review)["candidates"][0]
+        self.assertEqual(row["refold_status"], "pass")
+        self.assertTrue(row["selectable"])
+        self.assertFalse(row["suggested"])
+        self.assertEqual(row["target_interface_status"], "carrier_contact_only")
+        assessment = row["computational_review"]
+        self.assertEqual(assessment["scope"], "computational")
+        self.assertEqual(assessment["verdict"], "fail")
+        self.assertIn("target_interface_carrier_only", assessment["blockers"])
+        (contact,) = [m for m in assessment["measurements"] if m.get("intended_accession") == "P42858"]
+        self.assertEqual(contact["values"]["fusion_carrier"], 1)
+        self.assertEqual(contact["values"]["intended"], 0)
+        self.assertEqual(contact["distance_angstrom"], 4.0)
+        self.assertEqual(row["scientific_qualification_status"], "verified_fail")
+        self.assertIn("target_interface_carrier_only", row["gaps"])
+        self.assertEqual(row["target_interface_accession"], "P42858")
+        self.assertEqual(row["target_interface_intended_pairs"], 0)
+        self.assertEqual(row["target_interface_carrier_pairs"], 1)
+        observation = next(item for item in row["evidence"] if item["method"] == "target_interface_attribution")
+        self.assertEqual(observation["verification"], "verified")
+        self.assertEqual(observation["record"]["heavy_atom_pairs"]["fusion_carrier"], 1)
+        self.assertEqual(observation["record"]["heavy_atom_pairs"]["intended"], 0)
+        destination = self.root / "fusion.zip"
+        handoff.create_package(review, [row["candidate_id"]], destination, title="Fusion", review_layout=False,
+                               benchmarks=False, language="en")
+        with ZipFile(destination) as archive:
+            (method_file,) = [name for name in archive.namelist()
+                              if name.startswith("evidence/methods/target_interface_attribution-")]
+            rows = list(csv.DictReader(io.StringIO(archive.read(method_file).decode())))
+            self.assertTrue(all(reading["verification"] == "verified" for reading in rows))
+            self.assertTrue(all(reading["source_sha256"] for reading in rows))
+            statuses = list(csv.DictReader(io.StringIO(archive.read("evidence/evidence_status.csv").decode())))
+            self.assertTrue(any(item["evidence"] == "target_interface_attribution" and
+                                item["blocker"] == "target_interface_carrier_only" for item in statuses))
+
+    def test_calibrated_geometry_and_scientific_qualification_use_current_receipts(self) -> None:
+        import math
+
+        from rfproteina.disease import bond_angle_calibration as bc
+        from rfproteina.disease import bond_angle_screen as ba
+        from rfproteina.disease import catalogue_history, screen_decisions, screen_panel
+
+        clean = {**bc._identity(), "status": "reported", "reference_sha256": _sha("calibrated reference"),
+                 "angle_count": 2, "measured_angle_count": 2, "missing_reference_count": 0,
+                 "missing_connectivity_count": 0, "unmeasurable_count": 0, "components_without_reference": 0}
+        failing = {**clean, "outlier_count": 1, "rms_z": math.sqrt(13), "max_absolute_z": 5.0,
+                   "outlier_details": [{"chain": "B", "residue": "1", "insertion_code": "", "comp_id": "ALA",
+                                        "atoms": ["C", "CA", "N"], "observed_deg": 125.0,
+                                        "reference_deg": 100.0, "esd_deg": 5.0, "z": 5.0}],
+                   "outlier_details_omitted": 0}
+        passing = {**clean, "outlier_count": 0, "rms_z": math.sqrt(2.5), "max_absolute_z": 2.0}
+        partial = {**failing, "status": "partial", "angle_count": 3, "missing_reference_count": 1}
+
+        def save_angle(
+            folder: Path, values: dict | None, scope: str | None = None, *, partial_ccd: bool = False
+        ) -> None:
+            design = folder / "inference_samples/binder_0_generated.cif"
+            model = {"candidate_id": "binder_0", "status": "reported", "input_sha256": file_sha256(design),
+                     "reference_sha256": _sha("CCD reference"), "angle_count": 2, "measured_angle_count": 2,
+                     "missing_reference_count": 0, "missing_connectivity_count": 0, "unmeasurable_count": 0,
+                     "intercomponent_angle_count": 1, "components_without_reference": 0,
+                     "mean_absolute_deviation_deg": 3.0, "rms_deviation_deg": 3.0, "max_absolute_deviation_deg": 3.0}
+            if values is not None:
+                model["calibrated"] = values
+            report = {"method": ba.METHOD, "model_scope": ba.MODEL_SCOPE, "scope": "candidate" if scope else "run",
+                      "status": "reported", "provider": ba.PROVIDER, "attempted": 1, "reported": 1, "complete": 1,
+                      "samples": [model]}
+            if partial_ccd:
+                model.update(status="partial", angle_count=3, unmeasurable_count=1)
+                report.update(status="partial", complete=0)
+            catalogue_history.save(folder, scope, [{"id": ba.METHOD_ID, "status": report["status"],
+                                                    "measurement": report,
+                                                    "candidate_decisions": screen_decisions.evaluate(
+                                                        ba.METHOD_ID, report, example="binder_0" if scope else None)}])
+
+        pinned_failure = {**failing, "reference_sha256": bc.pinned_reference_digest({"ALA", "CYS", "GLY"})}
+        pinned_partial = {**partial, "reference_sha256": pinned_failure["reference_sha256"]}
+        for name, values in (("old", None), ("fail", pinned_failure), ("pass", passing), ("partial", partial),
+                             ("conflict", failing), ("stale", failing), ("wrong_table", failing),
+                             ("incomplete", pinned_partial)):
+            folder = archive_run(self.root, source_run(self.root, name), name)
+            save_angle(folder, values, partial_ccd=name == "incomplete")
+            if name == "conflict":
+                save_angle(folder, passing, screen_panel.candidates_for(folder)[0].key)
+            if name == "stale":
+                design = folder / "inference_samples/binder_0_generated.cif"
+                design.write_text(design.read_text().replace(" 3 5 0 1 0 1", " 4 5 0 1 0 1"), encoding="utf-8")
+        review = handoff.review_runs(folders(self.root))
+        rows = {row["target"]: row for row in handoff.preview(review)["candidates"]}
+        self.assertEqual(rows["old"]["calibrated_bond_angle_status"], "not_recorded")
+        self.assertEqual(rows["fail"]["calibrated_bond_angle_status"], "fail")
+        self.assertEqual(rows["fail"]["scientific_qualification_status"], "verified_fail")
+        for name in ("old", "wrong_table", "conflict", "stale"):
+            self.assertNotIn(bc.CALIBRATION_METHOD, {
+                m["method"] for m in rows[name]["computational_review"]["measurements"]
+            }, name)
+        self.assertEqual(rows["fail"]["computational_verdict"], "fail")
+        (calibration,) = [m for m in rows["fail"]["computational_review"]["measurements"]
+                          if m["method"] == bc.CALIBRATION_METHOD]
+        self.assertEqual(calibration["reference_sha256"], pinned_failure["reference_sha256"])
+        self.assertEqual(calibration["values"]["outlier_count"], 1)
+        self.assertEqual(calibration["criteria"], bc.CALIBRATION_BARS)
+        incomplete = rows["incomplete"]
+        self.assertIs(incomplete["calibrated_bond_angle_reference_match"], True)
+        self.assertEqual(incomplete["computational_verdict"], "unresolved")
+        measurements = {m["method"]: m for m in incomplete["computational_review"]["measurements"]}
+        self.assertEqual(measurements[ba.METHOD]["coverage"], "partial")
+        self.assertEqual(measurements[ba.METHOD]["verdict"], "descriptive")
+        self.assertEqual(measurements[ba.METHOD]["values"]["unmeasurable_count"], 1)
+        self.assertEqual(measurements[bc.CALIBRATION_METHOD]["coverage"], "partial")
+        self.assertEqual(measurements[bc.CALIBRATION_METHOD]["verdict"], "unresolved")
+        self.assertEqual(measurements[bc.CALIBRATION_METHOD]["values"]["outlier_count"], 1)
+        self.assertIs(rows["fail"]["calibrated_bond_angle_reference_match"], True)
+        self.assertEqual(rows["wrong_table"]["calibrated_bond_angle_status"], "fail")
+        self.assertIs(rows["wrong_table"]["calibrated_bond_angle_reference_match"], False)
+        self.assertEqual(rows["wrong_table"]["scientific_qualification_status"], "incomplete")
+        self.assertIn("calibrated_bond_angle_reference_mismatch",
+                      rows["wrong_table"]["scientific_qualification_blockers"])
+        self.assertNotIn("calibrated_bond_angle_outlier_limit",
+                         rows["wrong_table"]["scientific_qualification_blockers"])
+        self.assertFalse(rows["wrong_table"]["suggested"])
+        self.assertEqual(rows["fail"]["refold_status"], "pass")
+        self.assertFalse(rows["fail"]["suggested"])
+        self.assertEqual(rows["pass"]["calibrated_bond_angle_status"], "pass")
+        self.assertEqual(rows["pass"]["scientific_qualification_status"], "incomplete")
+        self.assertIn("calibrated_bond_angle_reference_mismatch", rows["pass"]["scientific_qualification_blockers"])
+        self.assertIs(rows["pass"]["calibrated_bond_angle_reference_match"], False)
+        self.assertEqual(rows["pass"]["calibrated_bond_angle_outliers"], 0)
+        self.assertEqual(rows["fail"]["calibrated_bond_angle_outliers"], 1)
+        self.assertIn("1 with |Z| > 4", rows["fail"]["calibrated_bond_angle_summary"])
+        self.assertIn("local limit 0", rows["fail"]["calibrated_bond_angle_summary"])
+        self.assertEqual(rows["conflict"]["calibrated_bond_angle_summary"], "")
+        self.assertTrue(rows["pass"]["suggested"])
+        self.assertEqual(rows["partial"]["calibrated_bond_angle_status"], "unresolved")
+        self.assertEqual(rows["partial"]["calibrated_bond_angle_missing_reference"], 1)
+        self.assertIn("Angles without a reference 1", rows["partial"]["calibrated_bond_angle_summary"])
+        self.assertEqual(rows["partial"]["calibrated_bond_angle_blocker"], "calibrated_bond_angle_incomplete_coverage")
+        self.assertEqual(rows["conflict"]["calibrated_bond_angle_status"], "unresolved")
+        self.assertEqual(rows["conflict"]["calibrated_bond_angle_blocker"],
+                         "calibrated_bond_angle_conflicting_receipts")
+        self.assertFalse(rows["conflict"]["suggested"])
+        self.assertEqual(rows["stale"]["calibrated_bond_angle_blocker"], "calibrated_bond_angle_result_unverified")
+        self.assertEqual(rows["stale"]["scientific_qualification_status"], "incomplete")
+        output = self.root / "qualification.zip"
+        handoff.create_package(review, [rows["fail"]["candidate_id"]], output, title="Geometry qualification",
+                               review_layout=False, benchmarks=False, language="en")
+        with ZipFile(output) as archive:
+            (method_file,) = [name for name in archive.namelist()
+                              if name.startswith(f"evidence/methods/{bc.CALIBRATION_METHOD}-")]
+            evidence = list(csv.DictReader(io.StringIO(archive.read(method_file).decode())))
+            criteria = {row["field"]: (row["operator"], row["threshold"]) for row in evidence}
+            self.assertEqual(criteria["/max_absolute_z"], ("<=", "4.0"))
+            self.assertEqual(criteria["/outlier_count"], ("<=", "0"))
+            self.assertEqual(criteria["/rms_z"], ("", ""))
+            for field, unit in (("/rms_z", "dimensionless"), ("/max_absolute_z", "dimensionless"),
+                                ("/threshold_sigma", "dimensionless"), ("/outlier_count", "count"),
+                                ("/outlier_details/0/observed_deg", "degrees"),
+                                ("/outlier_details/0/z", "dimensionless")):
+                self.assertTrue(any(row["verification"] == "verified" and row["field"] == field and row["unit"] == unit
+                                    for row in evidence), field)
+            statuses = list(csv.DictReader(io.StringIO(archive.read("evidence/evidence_status.csv").decode())))
+            self.assertTrue(any(item["evidence"] == "scientific_qualification" and item["status"] == "verified_fail"
+                                for item in statuses))
+
+    def test_reviewed_candidate_requires_current_end_to_end_evidence(self) -> None:
+        from rfproteina.disease import bond_angle_calibration as bc
+        from rfproteina.disease import bond_angle_screen as ba
+        from rfproteina.disease import catalogue_history, pdbcheck_screen, screen_decisions
+
+        live = source_run(self.root, "reviewed")
+        model_path = live / "inference_samples/binder_0_generated.cif"
+        model = model_path.read_text().replace("B 1 3 10 0", "B 1 3 8 0")
+        model_path.write_bytes(model.encode())
+        target_path = live / "gene_TEST_A.cif"
+        target_path.write_text(target_path.read_text() + "\n" + "\n".join([
+            "loop_", "_struct_ref.id", "_struct_ref.db_name", "_struct_ref.pdbx_db_accession",
+            "1 UNP P42858", "loop_", "_struct_ref_seq.ref_id", "_struct_ref_seq.pdbx_strand_id",
+            "_struct_ref_seq.pdbx_db_accession", "_struct_ref_seq.seq_align_beg", "_struct_ref_seq.seq_align_end",
+            "1 T P42858 1 2", "",
+        ]), encoding="utf-8")
+        screen_path = live / "screen.json"
+        saved = json.loads(screen_path.read_text())
+        saved["samples"][0]["design_text_sha256"] = _sha(model)
+        for method in saved["method_selection"]["structure_measurements"].values():
+            method["samples"][0]["design_sha256"] = file_sha256(model_path)
+        screen_path.write_text(json.dumps(saved), encoding="utf-8")
+        folder = archive_run(self.root, live, "P42858")
+        digest = file_sha256(folder / "inference_samples/binder_0_generated.cif")
+        meta = {"candidate_id": "binder_0", "input_sha256": digest, "status": "reported"}
+        counts = {"angle_count": 2, "measured_angle_count": 2, "missing_reference_count": 0,
+                  "missing_connectivity_count": 0, "unmeasurable_count": 0, "components_without_reference": 0}
+        angle = {**meta, **counts, "reference_sha256": _sha("CCD reference"), "intercomponent_angle_count": 1,
+                 "mean_absolute_deviation_deg": 2.0, "rms_deviation_deg": 2.0, "max_absolute_deviation_deg": 2.0,
+                 "calibrated": {**bc._identity(), **counts, "status": "reported", "rms_z": 1.0,
+                                "max_absolute_z": 1.0, "outlier_count": 0,
+                                "reference_sha256": bc.pinned_reference_digest({"ALA", "CYS", "GLY"})}}
+        contacts = {**meta, "steric": 0, "tight": 0, "polar": 1, "carbon": 0, "eligible_atoms": 4, "eligible_chains": 2}
+        for provider, sample in ((pdbcheck_screen, contacts), (ba, angle)):
+            report = {"method": provider.METHOD, "model_scope": provider.MODEL_SCOPE, "scope": "run",
+                      "status": "reported", "provider": provider.PROVIDER, "attempted": 1, "reported": 1,
+                      "complete": 1, "samples": [sample]}
+            catalogue_history.save(folder, None, [{
+                "id": provider.METHOD_ID, "status": "reported", "measurement": report,
+                "candidate_decisions": screen_decisions.evaluate(provider.METHOD_ID, report),
+            }])
+        fields = {"target": "P42858", "entry_id": "TEST", "target_chain": "A", "decoded_design_sha256": digest,
+                  "assay_id": "fixture", "protocol_id": "test", "method": "fixture", "endpoint": "score", "unit": "u"}
+        bench = folder / "experimental_validation.json"
+        bench.write_text(json.dumps({"binder_0": {**fields, "status": "measured", "controls_status": "pass",
+                                                 "value": 1.5}}), encoding="utf-8")
+        receipt = folder / "experimental_qualification.json"
+        decision = {**fields, "review_id": "audit-test", "operator": "<=", "threshold": 2.0, "decision": "pass"}
+        document = {"schema_version": 1, "experimental_validation_sha256": file_sha256(bench),
+                    "reviews": {"binder_0": decision, "unrelated": {"comment": "never-export-this"}}}
+        locations = folders(self.root)
+
+        def snapshot() -> tuple[handoff.Review, dict]:
+            review = handoff.review_runs(locations)
+            return review, handoff.preview(review)["candidates"][0]
+
+        _, pending = snapshot()
+        self.assertEqual(pending["scientific_qualification_status"], "incomplete")
+        self.assertEqual(pending["computational_verdict"], "pass")
+        self.assertEqual(pending["experimental_review_status"], "not_recorded")
+        receipt.write_text(json.dumps(document), encoding="utf-8")
+        review, row = snapshot()
+        self.assertEqual(row["scientific_qualification_blockers"], "")
+        self.assertEqual(row["scientific_qualification_status"], "verified_pass")
+        self.assertEqual(row["experimental_review_status"], "pass")
+        self.assertEqual(row["pdbcheck_status"], "pass")
+        self.assertIs(row["calibrated_bond_angle_reference_match"], True)
+        candidate = review.runs[0].candidates[0]
+        for changes in ({"screen_status": "unverified"}, {"reference_matches": False},
+                        {"target_interface": {}}, {"pdbcheck": {}}, {"refold_status": "unresolved"},
+                        {"pdbcheck": {**contacts, "tight": 1}}):
+            self.assertEqual(replace(candidate, **changes).scientific_qualification_status, "incomplete")
+        destination = self.root / "reviewed.zip"
+        handoff.create_package(review, [row["candidate_id"]], destination, title="Reviewed record",
+                               review_layout=False, benchmarks=False, language="en")
+        with ZipFile(destination) as archive:
+            evidence = archive.read("evidence/experimental_records.csv").decode()
+            self.assertIn(file_sha256(receipt), evidence)
+            self.assertIn(file_sha256(bench), evidence)
+            self.assertIn("audit-test", evidence)
+            self.assertNotIn("never-export-this", evidence)
+            self.assertIn("verified_pass", archive.read("candidates.csv").decode())
+        decision.update(threshold=1.0, decision="fail")
+        receipt.write_text(json.dumps(document), encoding="utf-8")
+        _, failed = snapshot()
+        self.assertEqual(failed["scientific_qualification_status"], "verified_fail")
+        self.assertEqual(failed["computational_verdict"], "pass")
+        self.assertEqual(failed["computational_review"]["experimental_review_status"], "fail")
+        self.assertFalse(failed["suggested"])
+        self.assertIn("experimental_criterion_failed", failed["scientific_qualification_blockers"])
+        bench.write_text(bench.read_text() + "\n", encoding="utf-8")
+        _, stale = snapshot()
+        self.assertEqual(stale["scientific_qualification_status"], "incomplete")
+        self.assertIn("experimental_review_source_mismatch", stale["scientific_qualification_blockers"])
+
+    def test_nested_workflows_never_share_metrics_or_predictions(self) -> None:
+        folder = archive_run(self.root, source_run(self.root, "nested"), "Study")
+        child = folder / "inference_samples" / "child" / "run"
+        child_design = child / "inference_samples/binder_0_generated.cif"
+        child_design.parent.mkdir(parents=True)
+        child_design.write_text(cif(PROTEIN).replace("B 1 3 10 0", "B 1 3 9 0"), encoding="utf-8")
+        table = child / "inference_metrics" / PRIMARY
+        table.parent.mkdir()
+        table.write_text("example_id,designed_structure_path,chain_of_interest,seed\n"
+                         "binder_0,inference_samples/binder_0_generated.cif,B_1,100\n", encoding="utf-8")
+        write_receipt(table.parent / RECEIPT, table, [], [])
+        missing = folder / "inference_samples/other/run/inference_samples/binder_0_generated.cif"
+        missing.parent.mkdir(parents=True)
+        missing.write_text(cif(PROTEIN), encoding="utf-8")
+        result = handoff.preview(handoff.review_runs(folders(self.root)))
+        rows = {row["original_structure"]: row for row in result["candidates"]}
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(len({row["candidate_id"] for row in rows.values()}), 3)
+        parent = rows["inference_samples/binder_0_generated.cif"]["metrics"]
+        nested = rows[child_design.relative_to(folder).as_posix()]["metrics"]
+        missing_metrics = rows[missing.relative_to(folder).as_posix()]["metrics"]
+        self.assertEqual([m["values"]["seed"] for m in parent if m["values"]], ["77"])
+        self.assertEqual([m["values"]["seed"] for m in nested if m["status"] == "verified"], ["100"])
+        self.assertTrue(all(m["source"].startswith("inference_samples/child/run/") for m in nested))
+        self.assertTrue(all(m["status"] == "missing" and not m["values"] for m in missing_metrics))
+
     def test_new_archive_preserves_original_receipts_and_verified_refold_votes(self) -> None:
         live = source_run(self.root, "live")
         source = live / "inference_samples/binder_0_generated.cif"
@@ -291,6 +720,152 @@ class HandoffTest(unittest.TestCase):
         self.assertTrue(candidate["selectable"])
         self.assertFalse(candidate["suggested"])
         self.assertEqual(candidate["screen_status"], "unverified")
+        self.assertEqual(candidate["computational_review_status"], "untested")
+        self.assertEqual(candidate["computational_review"]["measurements"], [])
+
+    def test_review_verifies_each_source_and_omits_decisions_and_configuration(self) -> None:
+        folder = archive_run(self.root, source_run(self.root, "checked"), "TARGET1")
+        review = handoff.review_runs(folders(self.root))
+        run, = review.runs
+        candidate, = run.candidates
+        table, = [m for m in candidate.metrics if m["stage"] == "generation"]
+        self.assertEqual(table["status"], "verified")
+        observed = {"quality.score": "1.2", "quality.count": "0"}
+        table["values"].update({
+            **observed, "quality.seed": "42", "quality.run_seed": "13", "quality.foo_pass": "1",
+            "generation.replicate": "6", "config.depth": "8", "args.depth": "9",
+            "quality.threshold": "42", "quality.invalid": "NaN", "quality.infinite": "Inf",
+            "quality.score_cutoff": "1", "quality.threshold_nm": "100", "quality.example_id": "42",
+            "quality.replicate": "1", "quality.is_pass_flag": "1", "quality.decision": "1",
+            "quality.verdict": "1", "quality.metadata.size": "7", "quality. value": "0",
+        })
+        candidate.metrics.extend([
+            {**table, "blocker": "metrics_row_ambiguous", "values": {"foreign.score": "17"}},
+            {**table, "status": "unverified", "values": {"stale.score": "17"}},
+        ])
+        row, = handoff.preview(review)["candidates"]
+        assessment = row["computational_review"]
+        self.assertEqual(assessment["review_status"], "reviewed")
+        self.assertEqual(assessment["verdict"], "unresolved")
+        self.assertEqual(assessment["decoded_design_sha256"], candidate.decoded_sha)
+        self.assertEqual(assessment["candidate_id"], row["candidate_id"])
+        self.assertEqual(assessment["run_id"], row["run_id"])
+        self.assertEqual(row["computational_measurement_sets"], len(assessment["measurements"]))
+        methods = {m["method"]: m for m in assessment["measurements"]}
+        self.assertEqual(set(methods), {"quality", "Sequence", "esmfold2", "boltz2_msa", "opendde"})
+        self.assertEqual(methods["quality"]["values"], observed)
+        self.assertEqual(methods["Sequence"]["values"], {"gravy": -0.1428571428571})
+        self.assertEqual(methods["Sequence"]["verdict"], "descriptive")
+        self.assertTrue(methods["esmfold2"]["criteria"])
+        for item in methods.values():
+            self.assertTrue(item["sources"])
+            for source in item["sources"]:
+                self.assertEqual(source["sha256"], file_sha256(folder / source["path"]))
+
+    def test_review_keeps_sample_methods_separate_and_uses_only_the_saved_design(self) -> None:
+        live = source_run(self.root, "embedded")
+        path = live / "screen.json"
+        saved = json.loads(path.read_text())
+        sample = saved["samples"][0]
+        sample["modality_screen"] = {
+            "binder_kind": "protein", "length": 2, "molecular_weight_source": "iupac_conventional",
+            "molecular_weight": 192.2, "extinction_source": "pace_1995", "extinction_280_reduced": 0,
+            "extinction_280_cystine": 0, "absorbance_280_reduced": None, "absorbance_280_cystine": False,
+            "cutoff": 100, "passed": True,
+        }
+        sample["chemical_liability"] = {"pka_set": "bjellqvist_1994", "isoelectric_point": 5.5, "net_charge_ph74": -0.2}
+        sample["interface_quality"] = {
+            "method": "biotite_sasa_kdtree_v3", "binder_chain": "B", "interface_atom_contacts": 3,
+            "sc_method": "other", "shape_complementarity": 0.2,
+        }
+        saved["modality_screen"] = {**sample["modality_screen"], "molecular_weight": 999}
+        path.write_text(json.dumps(saved))
+        folder = archive_run(self.root, live, "TARGET1")
+        review = handoff.review_runs(folders(self.root))
+        row, = handoff.preview(review)["candidates"]
+        assessment = row["computational_review"]
+        reports = [r for r in assessment["measurements"] if "screen_section" in r]
+        self.assertEqual(len(reports), 4)
+        self.assertEqual({r["method"]: r["values"] for r in reports}, {
+            "iupac_conventional": {"molecular_weight": 192.2},
+            "pace_1995": {"extinction_280_reduced": 0, "extinction_280_cystine": 0},
+            "bjellqvist_1994": {"isoelectric_point": 5.5, "net_charge_ph74": -0.2},
+            "biotite_sasa_kdtree_v3": {"interface_atom_contacts": 3},
+        })
+        source = {"path": "screen.json", "sha256": file_sha256(folder / "screen.json")}
+        for report in reports:
+            self.assertEqual(report["sources"], [source])
+            self.assertEqual(sample[report["screen_section"]][report["method_field"]], report["method"])
+            self.assertEqual((report["chain"], report["input_basis"], report["verdict"]),
+                             ("B", "saved_design", "descriptive"))
+        self.assertEqual(assessment["verdict"], "unresolved")
+        self.assertEqual(assessment["experimental_review_status"], "not_recorded")
+        self.assertEqual(row["scientific_qualification_status"], "incomplete")
+
+    def test_sample_reports_reject_unmatched_or_incomplete_sources(self) -> None:
+        live = source_run(self.root, "unmatched")
+        path = live / "screen.json"
+        saved = json.loads(path.read_text())
+        sample = saved["samples"][0]
+        sample["interface_quality"] = {
+            "method": "biotite_sasa_kdtree_v3", "binder_chain": "T", "interface_atom_contacts": 5,
+        }
+        sample["chemical_liability"] = {"pka_set": "bjellqvist_1994", "isoelectric_point": 7, "blocker": "missing"}
+        sample["modality_screen"] = {
+            "binder_kind": "protein", "length": 3, "molecular_weight_source": "iupac_conventional",
+            "molecular_weight": 11, "extinction_280_reduced": 5,
+        }
+        path.write_text(json.dumps(saved))
+        archive_run(self.root, live, "TARGET1")
+        review = handoff.review_runs(folders(self.root))
+        run, = review.runs
+        candidate, = run.candidates
+        own = {r.method: r.record["record"] for r in run.observations
+               if r.example == candidate.example and not r.locator and "record" in r.record}
+
+        def reported_methods() -> set[str]:
+            row, = handoff.preview(review)["candidates"]
+            return {r["method"] for r in row["computational_review"]["measurements"] if "screen_section" in r}
+
+        self.assertEqual(reported_methods(), set())
+        own["modality_screen"]["length"] = 2
+        self.assertEqual(reported_methods(), {"iupac_conventional"})
+        own["modality_screen"]["extinction_source"] = "unknown"
+        own["modality_screen"]["molecular_weight_source"] = "unknown"
+        self.assertEqual(reported_methods(), set())
+        own["modality_screen"]["extinction_source"] = "pace_1995"
+        own["modality_screen"]["input_sha256"] = "3" * 64
+        self.assertEqual(reported_methods(), set())
+        del own["modality_screen"]["input_sha256"]
+        self.assertEqual(reported_methods(), {"pace_1995"})
+        candidate.screen_status = "unverified"
+        self.assertEqual(reported_methods(), set())
+
+    def test_public_reference_is_optional_pinned_and_never_a_candidate_result(self) -> None:
+        archive_run(self.root, source_run(self.root, "missing", stale=True), "P24394")
+        locations = folders(self.root)
+        context = {"scope": "deposited_target_only", "status": "alternate_mapping",
+                   "sifts_accession": "P24394", "deposited_accessions": ["Q53EP8"], "response_sha256": "1" * 64}
+        unmapped = {"status": "untested", "blocker": "target_interface_intended_reference_unmapped"}
+        with (patch.object(handoff.target_interface_attribution, "measure", return_value=unmapped),
+              patch.object(handoff.handoff_reference, "lookup", return_value=context) as lookup):
+            offline = handoff.review_runs(locations)
+            lookup.assert_not_called()
+            checked = handoff.review_runs(locations, lookup_missing_references=True)
+            lookup.assert_called_once()
+            self.assertNotEqual(offline.revision, checked.revision)
+            with self.assertRaises(handoff.ArchiveChangedError):
+                handoff.review_runs(locations, revision=checked.revision)
+        row, = handoff.preview(checked)["candidates"]
+        self.assertEqual(row["computational_review"]["public_target_reference"], context)
+        self.assertEqual(row["computational_review"]["measurements"], [])
+        self.assertEqual(row["computational_review"]["verdict"], "untested")
+        self.assertEqual(row["scientific_qualification_status"], "incomplete")
+        self.assertEqual(row["experimental_review_status"], "not_recorded")
+        self.assertIn(unmapped["blocker"], row["computational_review"]["blockers"])
+        checked.runs[0].candidates[0].public_reference["response_sha256"] = "2" * 64
+        with self.assertRaises(handoff.ArchiveChangedError):
+            checked.unchanged()
 
     def test_full_zip_shortlist_workbook_checksums_and_stale_review(self) -> None:
         first = archive_run(self.root, source_run(self.root, "first", legacy=True, compressed=True), "TARGET1")
@@ -303,6 +878,11 @@ class HandoffTest(unittest.TestCase):
         legacy = next(row for row in rows if row["target"] == "TARGET1")
         self.assertTrue(legacy["selectable"])
         self.assertFalse(legacy["suggested"])
+        proposed = next(row for row in legacy["components"] if row["chain"] == "B")
+        self.assertEqual(proposed["aa_seq_native"], "AC")
+        self.assertEqual(proposed["aa_seq_tagged"], "MGSSHHHHHHSSGENLYFQGAC")
+        self.assertEqual(proposed["tagged_sequence_file"], "sequences_tagged.fasta")
+        self.assertIn("proposed_production_sequences", legacy["available_files"])
         before = {path: file_sha256(path) for run in (first, second) for path in run.rglob("*") if path.is_file()}
         output = self.root / "Wet-Lab-Handoff.zip"
         handoff.create_package(
@@ -412,6 +992,32 @@ class HandoffTest(unittest.TestCase):
         shortlist = handoff.preview(review)["candidates"]
         self.assertEqual(len(shortlist), len(definitions))
         self.assertTrue(all(row["selectable"] for row in shortlist))
+        previews = {row["target"]: row for row in shortlist}
+        preview_components = {
+            (row["target"], component["chain"]): component for row in shortlist for component in row["components"]
+        }
+        self.assertIn("proposed_production_sequences", previews["peptide"]["available_files"])
+        for target in ("dna", "unknown"):
+            self.assertNotIn("proposed_production_sequences", previews[target]["available_files"])
+        self.assertEqual(preview_components["peptide", "B"]["aa_seq_tagged"], peptide)
+        self.assertEqual(preview_components["peptide", "B"]["ext_coeff_m1cm1"], 125)
+        self.assertEqual(preview_components["peptide", "B"]["max_intrachain_disulfide_pairs"], 1)
+        self.assertEqual(preview_components["peptide", "B"]["disulfide_pairs"], "")
+        self.assertEqual(preview_components["peptide", "B"]["disulfide_basis"], "unrecorded")
+        self.assertIn("Disulfide status requires confirmation", preview_components["peptide", "B"]["redox_guidance"])
+        self.assertIn("review CIF chemistry", preview_components["peptide", "C"]["auto_qc_flags"])
+        self.assertEqual(preview_components["peptide", "C"]["tagged_sequence_file"], "")
+        self.assertEqual(preview_components["unknown", "B"]["synthesis_method_basis"], "saved_binder_kind_unavailable")
+        self.assertIn("Confirm synthesis method", preview_components["unknown", "B"]["auto_qc_flags"])
+        self.assertEqual(preview_components["unknown", "B"]["tagged_sequence_file"], "")
+        self.assertNotIn("auto_qc_flags", preview_components["dna", "B"])
+        self.assertTrue(
+            all(
+                "auto_qc_flags" not in component
+                for component in preview_components.values()
+                if component["role"] == "target"
+            )
+        )
         output = self.root / "Constructs.zip"
         handoff.create_package(
             review,
@@ -438,6 +1044,8 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual(int(designed["ext_coeff_reduced_m1cm1"]), 0)
             self.assertEqual(int(designed["ext_coeff_oxidized_m1cm1"]), 125)
             self.assertEqual(designed["ext_coeff_basis"], "cystine_pairing_assumed")
+            self.assertEqual(designed["disulfide_pairs"], "")
+            self.assertEqual(designed["mw_da_tagged_oxidized"], "")
             self.assertIn("SPPS", designed["auto_qc_flags"])
             self.assertIn("W/Y", designed["auto_qc_flags"])
             (record,) = SeqIO.parse(io.StringIO(archive.read("sequences_tagged.fasta").decode()), "fasta")
@@ -465,6 +1073,158 @@ class HandoffTest(unittest.TestCase):
                 self.assertEqual(row["pi_theoretical"], "")
                 self.assertEqual(row["ext_coeff_m1cm1"], "")
                 self.assertEqual(row["tagged_sequence_file"], "")
+
+        run = next(run for run in review.runs if run.target == "peptide")
+        candidate = run.candidates[0]
+        blocked = replace(candidate, identity=replace(candidate.identity, blocker="reference_unavailable"))
+        run.candidates[0] = blocked
+        blocked_preview = next(
+            row for row in handoff.preview(review)["candidates"] if row["candidate_id"] == blocked.id
+        )
+        self.assertFalse(blocked_preview["selectable"])
+        self.assertEqual(blocked_preview["available_files"], [])
+        self.assertTrue(all("auto_qc_flags" not in component for component in blocked_preview["components"]))
+
+    def test_annotated_disulfides_are_distinct_from_possible_pairs_and_guide_intact_mass(self) -> None:
+        chains = [
+            PROTEIN[0],
+            ("B", "polypeptide(L)", ["CYS", "ALA", "CYS", "CYS", "CYS"], "CACCC"),
+            ("C", "polypeptide(L)", ["CYS", "GLY", "CYS"], "CGC"),
+            ("D", "polypeptide(L)", ["CYS"], "C"),
+        ]
+        text = cif(chains)
+        # Explicit SG atoms and native label coordinates support the saved bond assignments.
+        for index, (chain, _, residues, _) in enumerate(chains, 1):
+            for pos, residue in enumerate(residues, 1):
+                if residue == "CYS":
+                    text += f"ATOM {100 * index + pos} S SG CYS {chain} {index} {pos} {chain} {pos} 0 0 0 1 0 1\n"
+        text += (
+            "\n".join(
+                [
+                    "loop_",
+                    "_struct_conn.id",
+                    "_struct_conn.conn_type_id",
+                    "_struct_conn.ptnr1_label_asym_id",
+                    "_struct_conn.ptnr1_label_seq_id",
+                    "_struct_conn.ptnr1_label_comp_id",
+                    "_struct_conn.ptnr1_label_atom_id",
+                    "_struct_conn.ptnr2_label_asym_id",
+                    "_struct_conn.ptnr2_label_seq_id",
+                    "_struct_conn.ptnr2_label_comp_id",
+                    "_struct_conn.ptnr2_label_atom_id",
+                    "ss1 disulf B 1 CYS SG B 3 CYS SG",
+                    "ss2 disulf C 1 CYS SG D 1 CYS SG",
+                ]
+            )
+            + "\n"
+        )
+        live = source_run(self.root, "disulfides")
+        (live / "inference_samples/binder_0_generated.cif").write_text(text, encoding="utf-8")
+        archive_run(self.root, live, "TARGET")
+        review = handoff.review_runs(folders(self.root))
+        (candidate,) = handoff.preview(review)["candidates"]
+        self.assertTrue(candidate["selectable"])
+        components = {row["chain"]: row for row in candidate["components"]}
+        intrachain = components["B"]
+        self.assertEqual(intrachain["disulfide_pairs"], 1)
+        self.assertEqual(intrachain["disulfide_pair_residues"], "B:C1-B:C3")
+        self.assertEqual(intrachain["max_intrachain_disulfide_pairs"], 2)
+        self.assertEqual(intrachain["disulfide_basis"], "cif_annotated")
+        self.assertEqual(intrachain["ext_coeff_m1cm1"], 1490 + 125)
+        self.assertEqual(intrachain["ext_coeff_oxidized_m1cm1"], 1490 + 250)
+        self.assertEqual(intrachain["ext_coeff_basis"], "cif_annotated_intrachain")
+        self.assertEqual(intrachain["ext_coeff_native_reduced_m1cm1"], 0)
+        self.assertIn("No W/Y", intrachain["auto_qc_flags"])
+        self.assertIn("SHuffle", intrachain["redox_guidance"])
+        self.assertIn("DTT/TCEP", intrachain["redox_guidance"])
+        self.assertAlmostEqual(intrachain["mw_da_tagged"] - intrachain["mw_da_tagged_oxidized"], 2.0, places=1)
+        for chain in ("C", "D"):
+            row = components[chain]
+            self.assertEqual(row["disulfide_pairs"], 1)
+            self.assertEqual(row["disulfide_pair_residues"], "C:C1-D:C1")
+            self.assertIsNone(row["mw_da_tagged_oxidized"])
+            self.assertIn("interchain", row["redox_guidance"].casefold())
+
+        output = self.root / "Disulfides.zip"
+        handoff.create_package(
+            review,
+            [candidate["candidate_id"]],
+            output,
+            title="Disulfide fixture",
+            review_layout=False,
+            benchmarks=False,
+            language="en",
+        )
+        with ZipFile(output) as archive:
+            components = list(csv.DictReader(io.StringIO(archive.read("molecular_components.csv").decode())))
+            row = next(row for row in components if row["chain"] == "B")
+            self.assertEqual(row["disulfide_pairs"], "1")
+            self.assertEqual(row["disulfide_pair_residues"], "B:C1-B:C3")
+            self.assertEqual(float(row["mw_da_tagged_oxidized"]), intrachain["mw_da_tagged_oxidized"])
+            self.assertEqual(int(row["ext_coeff_annotated_m1cm1"]), intrachain["ext_coeff_m1cm1"])
+            sheet = load_workbook(io.BytesIO(archive.read("Lab-Submission.xlsx")))["Constructs"]
+            headings = {cell.value: cell.column for cell in sheet[1]}
+            self.assertEqual(sheet.cell(2, headings["Disulfide pairs (CIF)"]).value, 1)
+            self.assertEqual(sheet.cell(2, headings["Disulfide residues (native numbering)"]).value, "B:C1-B:C3")
+            readme = archive.read("README.md").decode()
+            for label in ("NanoDrop / UV-Vis", "DTT/TCEP", "E. coli SHuffle", "SDS-PAGE / intact LC-MS"):
+                self.assertIn(label, readme)
+
+    def test_exact_protein_sequences_survive_redaction_across_exports(self) -> None:
+        native = "AKIA" + "A" * 16
+        construct = "MGSSHHHHHHSSGENLYFQG" + native
+        redacted = scrub_for_upload(native)
+        self.assertNotEqual(native, redacted)
+        residues = ["ALA", "LYS", "ILE", "ALA"] + ["ALA"] * 16
+        text = cif([PROTEIN[0], ("B", "polypeptide(L)", residues, native)])
+        # An identical string in unverified author-chain metadata remains subject to scrubbing.
+        for pos in range(1, len(native) + 1):
+            text = text.replace(f" B 2 {pos} B {pos} ", f" B 2 {pos} {native} {pos} ")
+        live = source_run(self.root, "exact-sequences")
+        (live / "inference_samples/binder_0_generated.cif").write_text(text, encoding="utf-8")
+        run = archive_run(self.root, live, "TARGET")
+        self.assertIn(native, (run / "inference_samples/binder_0_generated.cif").read_text())
+        review = handoff.review_runs(folders(self.root))
+        (candidate,) = handoff.preview(review)["candidates"]
+        component = next(row for row in candidate["components"] if row["chain"] == "B")
+        self.assertTrue(candidate["selectable"])
+        self.assertEqual(component["sequence_status"], "exact")
+        self.assertEqual(component["sequence"], native)
+        self.assertEqual(component["aa_seq_native"], native)
+        self.assertEqual(component["aa_seq_tagged"], construct)
+        self.assertEqual(component["author_chains"], redacted)
+
+        output = self.root / "Exact-Sequences.zip"
+        handoff.create_package(
+            review,
+            [candidate["candidate_id"]],
+            output,
+            title="Exact sequence fixture",
+            review_layout=False,
+            benchmarks=False,
+            language="en",
+        )
+        with ZipFile(output) as archive:
+            components = csv.DictReader(io.StringIO(archive.read("molecular_components.csv").decode()))
+            component = next(row for row in components if row["chain"] == "B")
+            self.assertEqual(component["declared_sequence"], native)
+            self.assertEqual(component["sequence"], native)
+            self.assertEqual(component["aa_seq_native"], native)
+            self.assertEqual(component["aa_seq_tagged"], construct)
+            self.assertEqual(component["author_chains"], redacted)
+            (record,) = SeqIO.parse(io.StringIO(archive.read(component["sequence_file"]).decode()), "fasta")
+            self.assertEqual(str(record.seq), native)
+            (record,) = SeqIO.parse(io.StringIO(archive.read("sequences_tagged.fasta").decode()), "fasta")
+            self.assertEqual(str(record.seq), construct)
+            expected_id = f"{candidate['candidate_id']}|chain=B|component={component['component_id']}"
+            self.assertTrue(record.id.startswith(expected_id + "|MW="))
+            self.assertNotIn(native, record.id)
+            workbook = load_workbook(io.BytesIO(archive.read("Lab-Submission.xlsx")))
+            sheet = workbook["Constructs"]
+            headings = {cell.value: cell.column for cell in sheet[1]}
+            self.assertEqual(sheet.cell(2, headings["Exact sequence"]).value, native)
+            self.assertEqual(sheet.cell(2, headings["Native amino acid sequence"]).value, native)
+            self.assertEqual(sheet.cell(2, headings["Proposed production sequence"]).value, construct)
 
     def test_multichain_modified_and_nucleic_component_identity(self) -> None:
         chains = [PROTEIN[0], PROTEIN[1], ("C", "polypeptide(L)", ["ALA", "MSE"], "A(MSE)")]
@@ -546,12 +1306,22 @@ class HandoffTest(unittest.TestCase):
         for index in range(161):
             (samples / f"binder_{index}_generated.cif").write_text(cif(PROTEIN))
         (samples / "binder_161_generated.cif").write_bytes(b"unreadable")
+        (run / "screening_observations.json").write_text("invalid JSON")
         library, _ = scan_library(self.root)
         self.assertTrue(library["truncated"])
         review = handoff.preview(handoff.review_runs(folders(self.root)))
         self.assertEqual(review["counts"]["total"], 162)
         self.assertEqual(review["counts"]["blocked"], 1)
         self.assertEqual(review["counts"]["suggested"], 0)
+        blocked = next(row for row in review["candidates"] if not row["selectable"])
+        explanations = {item["blocker"]: item for item in blocked["blocker_explanations"]}
+        self.assertEqual(blocked["identity_blocker"], "structure_unreadable_or_invalid")
+        for blocker in (
+            "structure_unreadable_or_invalid", "attached_observations_unreadable",
+            "experimental_qualification_not_established",
+        ):
+            self.assertTrue(explanations[blocker]["explanation"])
+            self.assertTrue(explanations[blocker]["action"])
 
 
 if __name__ == "__main__":

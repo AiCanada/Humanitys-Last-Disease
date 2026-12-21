@@ -33,6 +33,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path, PureWindowsPath
+from types import ModuleType
 from typing import BinaryIO
 
 SERVER_NAME = "Humanitys-Last-Disease"
@@ -1007,6 +1008,84 @@ def _molprobity_measurement_schema() -> dict[str, object]:
     }
 
 
+def _pdbcheck_measurement_schema() -> dict[str, object]:
+    from rfproteina.disease import pdbcheck_screen as pc
+
+    fields = {key: {"type": "integer", "minimum": 0, "maximum": pc.MAX_LOCAL_PAIRS} for key in pc.SEVERITIES}
+    fields.update({key: {"type": "integer", "minimum": 2, "maximum": pc.MAX_ATOMS}
+                   for key in ("eligible_atoms", "eligible_chains")})
+    identifier = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", "maxLength": 128}
+    digest = {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64}
+    sample = {
+        "type": "object", "properties": {
+            "candidate_id": {"anyOf": [identifier, {"const": ""}]},
+            "status": {"enum": ["reported", "untested"]}, "input_sha256": digest,
+            "blocker": {"type": "string"}, **fields,
+        },
+        "required": ["candidate_id", "status"], "additionalProperties": False,
+        "if": {"properties": {"status": {"const": "untested"}}},
+        "then": {"required": ["blocker"], "not": {"anyOf": [{"required": [key]} for key in fields]}},
+        "else": {"required": ["input_sha256", *fields], "not": {"required": ["blocker"]},
+                 "properties": {"candidate_id": identifier}},
+    }
+    return _native_geometry_schema(pc, sample, "PDBCheck native interchain heavy-atom contact counts per model.")
+
+
+def _bond_angle_measurement_schema() -> dict[str, object]:
+    from rfproteina.disease import bond_angle_screen as ba
+
+    count = {"type": "integer", "minimum": 0, "maximum": ba.MAX_ANGLES}
+    coverage = dict.fromkeys(ba.COUNT_FIELDS, count)
+    coverage["components_without_reference"] = {**count, "maximum": ba.MAX_ATOMS}
+    degree_metrics = {key: {"type": "number", "minimum": 0, "maximum": 180} for key in ba.DEGREE_FIELDS}
+    identifier = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", "maxLength": 128}
+    digest = {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64}
+    coverage_fields = ["input_sha256", "reference_sha256", *coverage]
+    sample = {
+        "type": "object", "properties": {
+            "candidate_id": {"anyOf": [identifier, {"const": ""}]},
+            "status": {"enum": ["reported", "partial", "untested"]}, "input_sha256": digest,
+            "reference_sha256": digest, "blocker": {"type": "string"}, **coverage, **degree_metrics,
+        },
+        "required": ["candidate_id", "status"], "additionalProperties": False,
+        "allOf": [
+            {"if": {"properties": {"status": {"const": "untested"}}},
+             "then": {"required": ["blocker"], "not": {"anyOf": [{"required": [key]} for key in degree_metrics]}},
+             "else": {"required": [*coverage_fields, *degree_metrics], "not": {"required": ["blocker"]},
+                      "properties": {"candidate_id": identifier}}},
+            {"if": {"required": ["angle_count"]}, "then": {"required": coverage_fields}},
+        ],
+    }
+    return _native_geometry_schema(ba, sample, "CCD ideal intracomponent bond-angle deviations per model.")
+
+
+def _native_geometry_schema(method: ModuleType, sample: dict, description: str) -> dict[str, object]:
+    count = {"type": "integer", "minimum": 0, "maximum": method.MAX_MODELS}
+    identity = {"method": {"const": method.METHOD}, "model_scope": {"const": method.MODEL_SCOPE}}
+    measured = [*identity, "scope", "attempted", "reported", "complete", "samples"]
+    provider = {key: {"const": value} for key, value in method.PROVIDER.items()}
+    return {
+        "type": "object", "description": description,
+        "properties": {
+            **identity, "scope": {"enum": ["run", "candidate"]},
+            "status": {"enum": ["reported", "partial", "untested"]},
+            "attempted": count, "reported": count, "complete": count, "blocker": {"type": "string"},
+            "samples": {"type": "array", "maxItems": method.MAX_MODELS, "items": sample},
+            "provider": {"type": "object", "properties": provider, "required": list(provider),
+                         "additionalProperties": False},
+            "corpus_provenance": {"type": "object"},
+        },
+        "required": ["status"], "additionalProperties": False,
+        "allOf": [
+            {"if": {"properties": {"status": {"const": "untested"}}}, "then": {"required": ["blocker"]},
+             "else": {"required": [*measured, "provider"], "not": {"required": ["blocker"]}}},
+            {"if": {"required": ["method"]}, "then": {"required": measured}},
+            {"if": {"required": ["scope"], "properties": {"scope": {"const": "candidate"}}},
+             "then": {"properties": {"samples": {"maxItems": 1}}}},
+        ],
+    }
+
+
 def _httk_measurement_schema() -> dict[str, object]:
     """The bounded population summary, not a general R or dosimetry interface."""
     identity = {
@@ -1352,6 +1431,8 @@ _SUPPLEMENTAL_MODEL_SCHEMAS = {
     ),
     "ligand_caco2": _caco2_measurement_schema(),
     "molprobity_geometry": _molprobity_measurement_schema(),
+    "pdbcheck": _pdbcheck_measurement_schema(),
+    "bond_angle": _bond_angle_measurement_schema(),
     "peptide_rbc_evidence": _peptide_rbc_measurement_schema(),
 }
 
