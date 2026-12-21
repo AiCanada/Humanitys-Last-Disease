@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 
 const sizes = [
-  [320, 568, true], [375, 667, true], [390, 844, true], [430, 932, true],
+  [320, 568, true], [320, 870, true], [375, 667, true], [390, 844, true], [430, 932, true],
   [560, 320, true], [568, 320, true], [667, 375, true], [740, 360, true], [768, 1024, true],
   [790, 414, true], [791, 414, true], [844, 390, true],
   [500, 820, false], [820, 768, false], [1024, 720, false],

@@ -1402,7 +1402,7 @@ dialog .input-help { margin-top: 5px; }
 }
 
 @media (pointer: coarse) and (width < 791px) and (orientation: portrait), (pointer: coarse) and (width < 560px) {
-  .workspace { --panel-slot: 0px; --panel-width: calc(100% - 2 * var(--edge) - var(--rail-slot) - var(--gap)); --sheet: min(43dvh, 460px); }
+  .workspace { --panel-slot: 0px; --panel-width: calc(100% - 2 * var(--edge) - var(--rail-slot) - var(--gap)); --sheet: min(39dvh, 420px); }
   .panel { top: auto; bottom: var(--footer); height: var(--sheet); max-height: var(--sheet); }
   .workspace[data-panel="closed"] .panel { transform: translateY(9px); }
   .workspace[data-panel="open"]:not([data-viewer-expanded]) .scene:not(:fullscreen),

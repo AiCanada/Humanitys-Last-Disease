@@ -540,8 +540,13 @@
     const isHome = inHomeView();
     const desktopHome = isHome && desktopPointer.matches;
     const zoomLimit = wideView || expandedView || desktopHome ? viewportFitDistance(pose) : 0;
-    const scale = zoomLimit ? (cameraZ - initialView[3]) / (zoomLimit * 1.12) : isHome ? homeZoom : 1;
-    const far = 3 * (cameraZ - initialView[3]) / scale;
+    const distance = cameraZ - initialView[3];
+    const dockedScale = isHome ? homeZoom : 1;
+    // Give the touch viewer a closer starting view when the structure fits the reticle.
+    const touchFit = coarsePointer.matches && !zoomLimit ? viewportFitDistance(initialView, true) : 0;
+    const scale = zoomLimit ? distance / (zoomLimit * 1.12) : touchFit
+      ? Math.min(1.12, Math.max(dockedScale, distance / (touchFit * 1.12))) : dockedScale;
+    const far = 3 * distance / scale;
     const needsClamp = zoomLimit && (pose[3] > cameraZ - zoomLimit || pose[3] < cameraZ - far);
     if (!needsClamp && scale === viewScale && zoomLimit === fitDistance) return;
     // Keep the user's rotation, pan and relative zoom when switching views.
