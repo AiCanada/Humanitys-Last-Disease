@@ -10,16 +10,16 @@
 |---|---|---|
 | 🪟 Windows | Install of Humanity's Last Disease.cmd | Full installation through WSL |
 | 🐧 Linux | Install of Humanity's Last Disease.sh | Full native installation |
-| 🍎 macOS | Install of Humanity's Last Disease.command | Game UI and local viewing tools |
-| 📱 Android | [H.U.M.A.N APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) | Full-screen Android client |
-| 📱 Android (browser mirror) | [Shared Cell setup](Cell/README.md#shared-game-ui-on-4177) | Remote Game UI in the phone's browser |
-| 📱 Android / iOS (compatibility) | [Cell/Start-Cell.ps1](Cell/Start-Cell.ps1) | Remote program access and control |
+| 🍎 macOS | Install of Humanity's Last Disease.command | User Interface and local viewing tools |
+| 📱 Android | [H.U.M.A.N APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) | Full Program for Android client, no generation yet |
+| 📱 Android (browser mirror) | [Shared Cell setup](Cell/README.md#shared-game-ui-on-4177) | Remote User Interface in the phone's browser |
+| 📱 Android / iOS (compatibility) | [Cell/Start-Cell.ps1](Cell/Start-Cell.ps1) | Limited Remote User Interface in the phone's browser |
 
 **Windows full install** — Extract the complete project and double-click
 [Install of Humanity's Last Disease.cmd](Install%20of%20Humanity%27s%20Last%20Disease.cmd)
 in the top-level folder. Keep the launcher with the project. If Windows asks
 for a restart, finish Ubuntu setup and run the file again. Open **Human** on
-the desktop or Start menu to launch the Game UI.
+the desktop or Start menu to launch the UI.
 
 **Linux full install** — From the top-level project folder, run
 `bash "Install of Humanity's Last Disease.sh"` in a terminal. Add
@@ -30,7 +30,7 @@ uses the same setup script that Windows calls under WSL.
 bash "Install of Humanity's Last Disease.command" in Terminal from the top-level folder. The [Mac launcher](Install%20of%20Humanity%27s%20Last%20Disease.command) 
 supports Apple Silicon and Intel Macs. Double-click Human.command on your desktop to launch the User Interface
 
-**Android app** — [Download the portable APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) and follow the [Android installation guide](Cell/android/README.md). The app connects to the desktop Game UI and uses its GPU for generation.
+**Android app** — [Download the portable APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) and follow the [Android installation guide](Cell/android/README.md). The app connects to the desktop UI and uses its GPU for generation.
 
 **Browser-only mirror** — Follow the [Shared Cell setup](Cell/README.md#shared-game-ui-on-4177) to connect over Tailscale and open the desktop's mirror address from Android's browser. The [compatibility Cell client](Cell/README.md#compatibility-client-on-8765) also supports Android and iOS.
 
