@@ -1,4 +1,21 @@
 (() => {
+  // Only the software-rendered ARM64 guest supplies this factory.
+  const canvasViewer = typeof window !== "undefined" && typeof window.humanCanvasViewer === "function"
+    ? window.humanCanvasViewer : null;
+  // The bundled renderer reads the bare OffscreenCanvas name during construction.
+  // Give it an undefined value on WebKit so it uses its regular DOM canvas path.
+  // Restore the browser's original feature detection before returning.
+  function createMolViewer(mol, target, options) {
+    if (canvasViewer) return canvasViewer(mol, target, options);
+    if ("OffscreenCanvas" in window) return mol.createViewer(target, options);
+    Object.defineProperty(window, "OffscreenCanvas", {value: undefined, configurable: true});
+    try {
+      return mol.createViewer(target, options);
+    } finally {
+      delete window.OffscreenCanvas;
+    }
+  }
+
   // Read-only display groups. Indexed views use the same atom-site rows as the ribbons.
   const localCodes = new Map([["h", "H"], ["s", "E"], ["c", "C"]]);
   const protein = new Set("ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL SEC PYL MSE".split(" "));
@@ -215,7 +232,7 @@
   let fitPoints;
   let updatingFit = false;
   let cage;
-  let spinning = !motion.matches;
+  let spinning = !motion.matches && !canvasViewer;
   let rotationFrame;
   let resumeRotation;
   let payload = null;
@@ -1088,7 +1105,7 @@
           const surface = document.createElement("div");
           surface.style.cssText = `position:fixed;left:0;top:0;visibility:hidden;width:${size}px;height:${size}px`;
           document.body.append(surface);
-          studio = window.$3Dmol.createViewer(surface, {
+          studio = createMolViewer(window.$3Dmol, surface, {
             nomouse: true, backgroundAlpha: 0, antialias: true, disableFog: true,
           });
         }
@@ -1129,16 +1146,21 @@
   async function initialize() {
     window.previewArt.drawAxes(axes, pose);
     try {
-      if (!window.$3Dmol || !window.OffscreenCanvas) return false;
+      if (!window.$3Dmol) return false;
       // Let the rest of the UI start while the initial viewer asset loads.
       const reply = await fetch("assets/cage.json");
       if (!reply.ok) return false;
-      const probe = new OffscreenCanvas(1, 1);
-      const gl = probe.getContext("webgl2");
-      if (!gl) return false;
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      // Probe the same canvas type as the viewer. WebKit can offer WebGL 2
+      // on a DOM canvas even when OffscreenCanvas is unavailable.
+      if (!canvasViewer) {
+        const probe = document.createElement("canvas");
+        probe.width = probe.height = 1;
+        const gl = probe.getContext("webgl2");
+        if (!gl) return false;
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+      }
       cage = await reply.json();
-      viewer = window.$3Dmol.createViewer(host, { backgroundAlpha: 0, antialias: true, disableFog: true });
+      viewer = createMolViewer(window.$3Dmol, host, { backgroundAlpha: 0, antialias: true, disableFog: true });
       let size = "", resizeFrame;
       const resize = () => {
         resizeFrame = undefined;
@@ -1422,7 +1444,7 @@
 
     function draw(scene, item, data) {
       const { name, stage, status, hover } = scene;
-      const viewer = scene.viewer ??= mol.createViewer(stage, { backgroundColor: "white", antialias: true });
+      const viewer = scene.viewer ??= createMolViewer(mol, stage, { backgroundColor: "white", antialias: true });
       const model = display.addModel(viewer, data, undefined, { altLoc: "*" });
       const chains = name === "disease" ? item.disease_chains : name === "binder" ? item.binder_chains : null;
       const selection = { predicate: atom => !chains || chains.includes(atom.lchain || atom.chain) };

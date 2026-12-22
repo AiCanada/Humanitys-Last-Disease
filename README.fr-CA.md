@@ -13,9 +13,8 @@
 | 🪟 Windows | `Install of Humanity's Last Disease.cmd` | Installation complète avec WSL |
 | 🐧 Linux | `Install of Humanity's Last Disease.sh` | Installation native complète |
 | 🍎 macOS | `Install of Humanity's Last Disease.command` | Installation de Game UI et des outils de visualisation locale |
-| 📱 Android | [APK H.U.M.A.N](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) | Application Android en plein écran |
-| 📱 Android (miroir dans le navigateur) | [Configuration de Shared Cell](Cell/README.md#shared-game-ui-on-4177) | Accès à Game UI dans le navigateur du téléphone |
-| 📱 Android / iOS (compatibilité) | [`Cell/Start-Cell.ps1`](Cell/Start-Cell.ps1) | Accès à distance et contrôle du programme |
+| 📱 Android / iPhone | **H.U.M.A.N** · [Installation Android](Cell/android/README.md#standalone) · [Version iPhone](Cell/ios/README.md) | Effectuer les calculs sur le téléphone. La version pour iPhone est expérimentale. |
+| 📱 Android / iPhone | **H.U.M.A.N Mirror** · [Installation Android](Cell/android/README.md#mirror) · [Navigateur du téléphone](Cell/README.md#phone-browser-access) | Utiliser l’interface complète de l’ordinateur et contrôler la fenêtre partagée. |
 
 **Installation complète sous Windows** — Extrayez tout le contenu de l’archive du projet. Dans le dossier
 racine, double-cliquez sur [Install of Humanity's Last Disease.cmd](Install%20of%20Humanity%27s%20Last%20Disease.cmd).
@@ -35,9 +34,9 @@ Le [lanceur pour Mac](Install%20of%20Humanity%27s%20Last%20Disease.command) pren
 les Mac dotés d’une puce Apple ou d’un processeur Intel. Sur le bureau, double-cliquez
 sur **Human.command** pour ouvrir l’interface.
 
-**Application Android** — [Téléchargez l’APK portable](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) et suivez le [guide d’installation Android](Cell/android/README.md). L’application se connecte à Game UI sur l’ordinateur et utilise son processeur graphique pour la génération.
+**H.U.M.A.N** — Le H vert démarre le moteur de calcul et ouvre votre espace de travail sur le téléphone. Les résultats et les paramètres y sont conservés. [Consultez le guide d’installation et les prérequis](Cell/README.md#standalone) avant de transférer le modèle.
 
-**Miroir dans le navigateur** — Suivez la [configuration de Shared Cell](Cell/README.md#shared-game-ui-on-4177) pour vous connecter avec Tailscale et ouvrir l’adresse du miroir dans le navigateur Android. Le [client Cell de compatibilité](Cell/README.md#compatibility-client-on-8765) prend aussi en charge Android et iOS.
+**H.U.M.A.N Mirror** — L’icône bleue ouvre la fenêtre partagée. Le [même lien Mirror](Cell/README.md#phone-browser-access) fonctionne dans le navigateur d’un téléphone Android ou d’un iPhone. Les changements d’onglet se synchronisent dans les deux sens. L’ordinateur effectue les calculs.
 
 **Installations existantes** — Utilisez le même programme d’installation pour vérifier
 ou mettre à jour les paquets Python. Fermez le programme avant la mise à jour.

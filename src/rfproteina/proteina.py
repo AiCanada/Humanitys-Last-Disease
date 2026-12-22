@@ -319,7 +319,7 @@ class Proteina(L.LightningModule):
         """Load a local or Hub model bundle, including its AE, in evaluation mode.
 
         Hub options follow ``snapshot_download``. CPU is the loading default;
-        generation still uses the native CUDA/Lightning inference workflow.
+        generation uses the configured Lightning accelerator.
         ``nn_overrides`` replaces settings of the bundle's ``nn`` config that may change after
         training (compile mode, kernel backends) without touching the weights.
         """

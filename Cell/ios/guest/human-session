@@ -1,0 +1,30 @@
+#!/bin/bash
+set -eu
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    exec dbus-run-session -- /usr/local/bin/human-session
+fi
+export LIBGL_ALWAYS_SOFTWARE=1
+export GSK_RENDERER=cairo
+export LP_NUM_THREADS=2
+export GDK_BACKEND=x11
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
+export NO_PROXY=127.0.0.1,localhost
+export no_proxy="$NO_PROXY"
+xset s off
+xset -dpms || true
+xsetroot -solid '#0c1827'
+xrandr --size 800x600 || true
+mkdir -p "$HOME/.config/openbox" "$HOME/Downloads/H.U.M.A.N"
+cat > "$HOME/.config/openbox/human.xml" <<'EOF'
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <applications>
+    <application class="*piphany*" type="normal">
+      <fullscreen>yes</fullscreen>
+    </application>
+  </applications>
+</openbox_config>
+EOF
+openbox --config-file "$HOME/.config/openbox/human.xml" &
+gsettings set org.gnome.Epiphany ask-for-default false
+gsettings set org.gnome.Epiphany restore-session-policy 'crashed'
+exec systemd-cat --identifier=human-workspace /usr/bin/python3 -B /usr/local/bin/human-workspace

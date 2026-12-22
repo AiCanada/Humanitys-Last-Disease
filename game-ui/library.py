@@ -187,10 +187,27 @@ def _coordinate_files(run: Path) -> Iterator[Path]:
             continue
         try:
             with os.scandir(folder) as entries:
-                names = (
-                    e.name for e in entries if e.name.lower().endswith(SUFFIXES) and e.is_file(follow_symlinks=False)
+                def designs(entries: Iterator[os.DirEntry[str]], folder: Path) -> Iterator[Path]:
+                    for entry in entries:
+                        if entry.name.lower().endswith(SUFFIXES) and entry.is_file(follow_symlinks=False):
+                            yield Path(entry.name)
+                        elif entry.is_dir(follow_symlinks=False) and not entry.is_junction():
+                            # Current generators keep each example's files in its own
+                            # immediate child directory. Legacy flat samples still work.
+                            design = folder / entry.name
+                            if not _directory(design):
+                                continue
+                            try:
+                                with os.scandir(design) as files:
+                                    for file in files:
+                                        if file.name.lower().endswith(SUFFIXES) and file.is_file(follow_symlinks=False):
+                                            yield Path(entry.name) / file.name
+                            except (FileNotFoundError, NotADirectoryError):
+                                continue
+
+                selected = nsmallest(
+                    ARCHIVE_LIMIT + 1, designs(entries, folder), key=lambda path: path.as_posix().casefold()
                 )
-                selected = nsmallest(ARCHIVE_LIMIT + 1, names, key=str.casefold)
         except (FileNotFoundError, NotADirectoryError):
             continue
         for name in selected:

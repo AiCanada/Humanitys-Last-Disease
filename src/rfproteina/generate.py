@@ -691,6 +691,7 @@ def run_generation(
         logger.info(f"Inference torch.compile ready with length buckets: {compile_lengths}")
 
     # Create dataloader
+    accelerator = cfg.hardware.get("accelerator", "gpu")
     num_workers = cfg.num_workers
 
     def _make_dataloader(ds: torch.utils.data.Dataset) -> DataLoader:
@@ -705,11 +706,11 @@ def run_generation(
             ),
             num_workers=num_workers,
             worker_init_fn=partial(initialize_worker_verbosity, verbose=cfg.get("verbose", False)),
-            pin_memory=True,
+            pin_memory=accelerator != "cpu",
         )
 
     trainer = L.Trainer(
-        accelerator="gpu",
+        accelerator=accelerator,
         devices=cfg.hardware.ngpus_per_node_,  # This is number of gpus per node, not total
         num_nodes=cfg.hardware.nnodes_,
         default_root_dir=cfg.out_dir,

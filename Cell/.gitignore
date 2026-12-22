@@ -4,3 +4,5 @@ cell.log.*
 cell.start.log
 __pycache__/
 *.conf
+!shared/mirror-180.png
+!ios/Human.png

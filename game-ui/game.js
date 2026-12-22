@@ -728,6 +728,7 @@
   const option = (id, label) => new Option(label, id);
 
   // Home actions share the same panels and inputs as the persistent tab rail.
+  const phoneCpu = document.documentElement.hasAttribute("data-phone-cpu");
   const shortcuts = [
     ["Viewer", "Atomic Viewer", "viewer", "", "alternate display rotation zoom controls molecular viewer"],
     ["Viewer", "Forward Simulation / iid / MP4", "dynamics", "", "dynamic viewer MP4 maker movie clip playback animation frames video"],
@@ -747,6 +748,10 @@
     ["Settings", "Binder and model", "power", "binder-title", "workflow defaults research provider checkpoint", "", "layers"],
     ["Settings", "Machines & SSH", "machines", "machine-where", "host local remote CPU generation workers"],
   ];
+  if (phoneCpu) {
+    const machines = shortcuts.findIndex(row => row[2] === "machines");
+    shortcuts[machines] = ["Settings", "Phone CPU", "machines", "phone-cpu-test", "local CPU generation tools"];
+  }
 
   const searchTargets = [
     ["Settings", "Binder kind", "power", "binder-kind", "disease longevity workflow"],
@@ -964,6 +969,7 @@
       if (workflow) list.push(...workflow.options());
       for (const entry of searchTargets) {
         const target = element(entry[3]);
+        if (phoneCpu && target?.closest("#machine-remotes, .machine-workers[hidden]")) continue;
         // A jump activates its parent view. Still omit individually unavailable controls.
         if (target && !target.closest("[hidden]:not(.panel-content, [data-tool-view])")) list.push(entry);
       }
@@ -1995,7 +2001,12 @@
       refreshFiles();
       archiveRefreshFailed = false;
       const example = library.structures.find(item => !item.runId && !item.disease);
-      if (!selection && example) void showStructure(example, {background: true});
+      // Parsing the example and drawing all its ribbons blocks an emulated
+      // CPU for minutes. In that guest, leave the example in Structures and
+      // keep the lightweight cage until the user explicitly opens a file.
+      if (!selection && example && typeof window.humanCanvasViewer !== "function") {
+        void showStructure(example, {background: true});
+      }
     } catch {
       archiveRefreshFailed = true;
       const notice = library ? "The archive could not refresh. The previous list is still displayed." :
@@ -2070,7 +2081,7 @@
         summary.push(hosts ? machineValue(hosts) : "No remote machines selected", machineValue(machineFields.remote_dir.value));
       }
     }
-    for (const scope of ["local", "remote"]) {
+    for (const scope of phoneCpu ? ["local"] : ["local", "remote"]) {
       if (setup && !machineFields.where.value.includes(scope)) continue;
       const limit = machineFields[scope + "_workers"].value;
       const value = limit === "custom" ? machineFields[scope + "_workers_custom"].value : limit;

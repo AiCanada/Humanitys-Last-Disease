@@ -8,13 +8,14 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-export async function withBrowser(binary, test, {sharedWindow = false} = {}) {
+export async function withBrowser(binary, test, {sharedWindow = false, sharedPort = 4175} = {}) {
+  if (sharedWindow) assert.ok([4175, 4183].includes(sharedPort), 'Unsupported shared Game UI port');
   const root = realpathSync(tmpdir());
   const profile = mkdtempSync(join(root, sharedWindow ? 'human-cell-' : 'human-ui-smoke-'));
   let browser, closed;
   try {
     browser = spawn(binary, [
-      ...(sharedWindow ? ['--app=http://127.0.0.1:4175/', '--window-size=1100,810'] : ['--headless=new']),
+      ...(sharedWindow ? [`--app=http://127.0.0.1:${sharedPort}/`, '--window-size=1100,810'] : ['--headless=new']),
       '--remote-debugging-pipe', `--user-data-dir=${profile}`,
       '--disable-background-networking', '--disable-component-update', '--disable-sync',
       '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--no-proxy-server',

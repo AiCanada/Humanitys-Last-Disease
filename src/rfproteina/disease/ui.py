@@ -7996,6 +7996,8 @@ def _worker_choice(value: int | None) -> tuple[str, str]:
 def _hosts_from_fields(fields: dict[str, list[str]]) -> str | None:
     where = _first(fields, "where") or "local"
     remote = remote_names_from_fields(fields)
+    if os.environ.get("HUMAN_PHONE_CPU_BUNDLE") and (where != "local" or remote):
+        raise ValueError("Standalone H.U.M.A.N runs on this phone. Open Mirror to use a desktop.")
     if where == "local":
         if remote:
             raise ValueError(

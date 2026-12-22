@@ -1,0 +1,57 @@
+#phone-connection {
+  display: inline-grid;
+  place-items: center;
+  min-width: 40px;
+  min-height: 40px;
+  font: 700 11px/1 monospace;
+  letter-spacing: .06em;
+  border: 1px solid #39867f;
+  border-radius: 8px;
+  color: #90ede0;
+  background: #12353c;
+  text-decoration: none;
+}
+.classic #phone-connection { color: #104944; background: #daf5ee; }
+.masthead .session-tools { gap: 6px; }
+/* Keep the title between the brand and the extra connection button when
+   landscape mode puts all three in a single row. */
+@media (500px <= width <= 800px) and (max-height: 540px) and (orientation: landscape) {
+  .masthead .workspace-title {
+    position: static;
+    transform: none;
+    font-size: min(3.2vw, 18px);
+  }
+}
+#phone-cpu-test {
+  display: grid;
+  gap: 8px;
+  margin-block: 10px 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+#phone-cpu-test .action { width: 100%; }
+#phone-tools { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+#phone-tools summary { padding: 10px 0; cursor: pointer; font-weight: 600; }
+#phone-tools details { border-bottom: 1px solid var(--line); }
+#phone-tools details > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding-block: 6px; }
+#phone-tools [data-available] { flex: none; font-size: 12px; color: #fac269; }
+#phone-tools [data-available=true] { color: #90ede0; }
+.classic #phone-tools [data-available] { color: #854706; }
+.classic #phone-tools [data-available=true] { color: #076352; }
+#phone-tools p { margin: 10px 0 0; }
+#phone-cpu-profile summary { padding: 8px 0; cursor: pointer; font-size: 13px; }
+#phone-cpu-profile table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+#phone-cpu-profile :is(td, th) { padding: 7px 4px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+@media (max-width: 500px) {
+  .masthead .local-signal { display: none; }
+  #phone-connection::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #fac269;
+    margin-bottom: -7px;
+  }
+  #phone-connection:has(+ .local-signal[data-status="ready"])::before { background: #52e6b1; }
+}

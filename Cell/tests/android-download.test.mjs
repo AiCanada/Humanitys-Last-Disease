@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {request} from 'node:http';
-import {downloadPort, downloadPath, installerServer} from '../android/serve-installer.mjs';
+import {downloadPort, downloadPath, humanDownloadPath, installerServer} from '../android/serve-installer.mjs';
 
 test('serve exactly the APK to the selected authorized phone', async t => {
   let allowed = true;
@@ -34,4 +34,23 @@ test('serve exactly the APK to the selected authorized phone', async t => {
   assert.equal((await send(downloadPath, 'GET', 'other.example')).status, 403);
   allowed = false;
   assert.equal((await send(downloadPath)).status, 403);
+});
+
+test('H.U.M.A.N downloads use a separate, fixed APK name', async t => {
+  const host = '127.0.0.1';
+  const args = {host, phone: host, authorized: () => true, apk: Buffer.from('local-app')};
+  assert.throws(() => installerServer({...args, path: '/other.apk'}));
+  const server = installerServer({...args, path: humanDownloadPath});
+  await new Promise(resolve => server.listen(0, host, resolve));
+  t.after(() => server.close());
+  const send = path => new Promise((resolve, reject) => {
+    request({host, port: server.address().port, path, headers: {Host: host + ':' + downloadPort}}, res => {
+      res.resume();
+      resolve(res);
+    }).on('error', reject).end();
+  });
+  const app = await send('/HUMAN.apk');
+  assert.equal(app.statusCode, 200);
+  assert.equal(app.headers['content-disposition'], 'attachment; filename="HUMAN.apk"');
+  assert.equal((await send(downloadPath)).statusCode, 404);
 });

@@ -20,9 +20,11 @@ from concurrent.futures import Future
 from contextlib import suppress
 from functools import lru_cache
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 
 import yaml
@@ -61,6 +63,9 @@ from rfproteina.disease.research import (
     structure_ranking_message_template,
 )
 from rfproteina.disease.secondary_structure import SECONDARY_STRUCTURE_SCRIPT, secondary_structure_view
+
+if TYPE_CHECKING:
+    from Cell.phone_cpu_engine import PhoneCpuEngine
 
 if __package__:
     from .attached import AttachedWorkflow
@@ -175,6 +180,11 @@ LANGUAGE_CATALOGS = (
 
 _JS = "application/javascript; charset=utf-8"
 _JSON = "application/json; charset=utf-8"
+PHONE_PAGE = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/phone.css": ("phone.css", "text/css; charset=utf-8"),
+    "/phone-cpu.js": ("phone-cpu.js", _JS),
+}
 _SCRIPTS = (
     "locale", "directories", "generation-report", "binder-settings", "manual-edits", "dynamic-viewer",
     "workflow", "workflow-pages", "game", "viewer", "movie", "mp4", "records", "wet-lab-handoff",
@@ -311,8 +321,13 @@ class DisplayCache:
 
 
 class GameServer(ThreadingHTTPServer):
-    def __init__(self, port: int, modified_ckpt: Path | None = None):
+    def __init__(self, port: int, modified_ckpt: Path | None = None, *,
+                 phone_engine: PhoneCpuEngine | None = None, phone_session: str | None = None):
+        if phone_session is not None and (phone_engine is None or not re.fullmatch("[0-9a-f]{64}", phone_session)):
+            raise ValueError("Invalid phone engine session.")
         super().__init__((HOST, port), Handler)
+        self.phone_engine = phone_engine
+        self.phone_session = phone_session
         self.modified_ckpt = usable_checkpoint(modified_ckpt)
         self.host = f"{HOST}:{self.server_port}"
         self.origin = f"http://{self.host}"
@@ -548,6 +563,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._proxy_workflow(target)
                 return
             path, _, query = self.path.partition("?")
+            # On-device browser installations include the same CPU controls as
+            # the APK. Never serve these overrides from a desktop or Mirror.
+            if self.server.phone_engine is not None and path in PHONE_PAGE:
+                name, mime = PHONE_PAGE[path]
+                page = REPOSITORY / "Cell" / "phone-ui" / name
+                if page.is_file():
+                    self._send(page.read_bytes(), mime)
+                    return
             if path in STATIC:
                 file_path, mime = STATIC[path]
                 body, etag = _asset(file_path, _version(file_path))
@@ -589,13 +612,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({**offerings(), "checkpoints": checkpoint_choices(self.server.modified_ckpt)})
             elif path == "/api/plan":
                 self._plan()
+            elif path == "/api/phone-engine" and self.server.phone_engine is not None:
+                self._json(self.server.phone_engine.status())
+            elif path == "/api/phone-engine/tools" and self.server.phone_engine is not None:
+                try:
+                    self._json(self.server.phone_engine.installed_tools())
+                except (ImportError, OSError, RuntimeError, ValueError):
+                    raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE, "Could not check the installed phone tools.") from None
             elif path == "/api/machines":
                 search = parse_qs(query).get("q", [""])[0]
                 self._json(
                     {
-                        "system": platform.system(),
+                        "system": "Phone CPU" if self.server.phone_engine is not None else platform.system(),
                         "processors": os.cpu_count(),
-                        "hosts": discover_remote_machines(search),
+                        "hosts": [] if self.server.phone_engine is not None else discover_remote_machines(search),
                     }
                 )
             elif path == "/api/workflow":
@@ -625,6 +655,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/workflow", "/api/workflow/stop", "/api/machines/browse", "/api/directories",
                 "/api/generation-report", "/api/custom-models", "/api/account-models",
                 "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff",
+                "/api/phone-engine/test",
             ):
                 raise RequestError(HTTPStatus.NOT_FOUND, "Resource unavailable.")
             if self.headers.get("Origin") != self.server.origin or self.headers.get("X-Game-UI") != "1":
@@ -643,6 +674,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._wet_lab_handoff(data, preview=False)
             elif self.path == "/api/start":
                 self._start(data)
+            elif self.path == "/api/phone-engine/test":
+                if self.server.phone_engine is None:
+                    raise RequestError(HTTPStatus.NOT_FOUND, "Phone CPU engine unavailable.")
+                residues = data.get("residues", 100)
+                if set(data) - {"residues"} or type(residues) is not int or residues not in (100, 200):
+                    raise RequestError(HTTPStatus.BAD_REQUEST, "Select a 100- or 200-residue monomer test.")
+                self._json(self.server.phone_engine.start_test(residues=residues))
             elif self.path == "/api/ai/message":
                 self._ai_message(data)
             elif self.path == "/api/ai/scrub-message":
@@ -672,6 +710,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise RequestError(HTTPStatus.INTERNAL_SERVER_ERROR, "Could not read the directory.") from None
                 self._json(view)
             elif self.path == "/api/machines/browse":
+                if self.server.phone_engine is not None:
+                    raise RequestError(HTTPStatus.FORBIDDEN, "This workspace runs on the phone.")
                 try:
                     host = pick_remote_machine()
                 except ValueError as error:
@@ -1143,8 +1183,31 @@ class Handler(BaseHTTPRequestHandler):
                 connection.close()
 
     def _check_host(self) -> None:
-        if self.headers.get("Host") != self.server.host:
+        if self.headers.get_all("Host") != [self.server.host]:
             raise RequestError(HTTPStatus.FORBIDDEN, "Open the loopback address printed by the launcher.")
+        if self.server.phone_engine is not None:
+            # Loopback is shared by applications. No cross-origin page, including
+            # a second port on this phone, may use the workspace's credentials.
+            if (self.headers.get_all("Origin", []) not in ([], [self.server.origin])
+                    or self.headers.get_all("Sec-Fetch-Site", []) not in ([], ["none"], ["same-origin"])
+                    or self.headers.get("Transfer-Encoding") is not None
+                    or any(len(self.headers.get_all(k, [])) > 1 for k in
+                           ("Cookie", "Content-Length", "Content-Type", "X-Game-UI"))):
+                raise RequestError(HTTPStatus.FORBIDDEN, "Open this workspace from H.U.M.A.N.")
+        if self.server.phone_session is not None:
+            cookie_header = self.headers.get("Cookie", "")
+            if sum(item.strip().startswith("HumanPhone=") for item in cookie_header.split(";")) != 1:
+                raise RequestError(HTTPStatus.FORBIDDEN, "Open this workspace from H.U.M.A.N.")
+            cookies = SimpleCookie()
+            try:
+                cookies.load(cookie_header)
+            except CookieError:
+                raise RequestError(HTTPStatus.FORBIDDEN, "Open this workspace from H.U.M.A.N.") from None
+            session = cookies.get("HumanPhone")
+            if not session or not session.value.isascii() or not hmac.compare_digest(
+                session.value, self.server.phone_session
+            ):
+                raise RequestError(HTTPStatus.FORBIDDEN, "Open this workspace from H.U.M.A.N.")
 
     def _read_json(self, *, limit: int) -> dict:
         if self.headers.get_content_type() != "application/json":

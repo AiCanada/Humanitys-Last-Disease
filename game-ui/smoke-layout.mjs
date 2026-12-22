@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 
 const sizes = [
+  // Fold6 at 420 dpi, cover and inner displays in both orientations.
+  [369, 905, true], [905, 369, true], [707, 823, true], [823, 707, true],
   [320, 568, true], [320, 870, true], [375, 667, true], [390, 844, true], [430, 932, true],
   [560, 320, true], [568, 320, true], [667, 375, true], [740, 360, true], [768, 1024, true],
   [790, 414, true], [791, 414, true], [844, 390, true],
@@ -103,6 +105,18 @@ async function inspectTabs(selectWindow, language) {
     for (const selector of ['.masthead', '.hud-footer', '#workspace-panel', '#panel-fullscreen', '#close-panel']) {
       const item = document.querySelector(selector);
       if (!visible(item) || !inside(item)) issues.add(id + ' off-screen ' + selector);
+    }
+    const connection = el('phone-connection');
+    if (connection) {
+      if (!visible(connection) || !inside(connection)) issues.add(id + ' off-screen connection button');
+      const button = connection.getBoundingClientRect();
+      for (const item of document.querySelectorAll('.masthead button, .masthead .brand, .workspace-title')) {
+        if (!visible(item)) continue;
+        const rect = item.getBoundingClientRect();
+        if (Math.min(button.right, rect.right) > Math.max(button.left, rect.left) + 1 &&
+            Math.min(button.bottom, rect.bottom) > Math.max(button.top, rect.top) + 1)
+          issues.add(id + ' connection button overlaps ' + (item.id || item.className));
+      }
     }
     if (!panels.clientWidth || !panels.clientHeight || panels.scrollWidth > panels.clientWidth + 2)
       issues.add(id + ' panel overflow');

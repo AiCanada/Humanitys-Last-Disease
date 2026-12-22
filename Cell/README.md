@@ -1,16 +1,69 @@
-# Cell
+# H.U.M.A.N on a phone
 
-**Android installation:** [download H.U.M.A.N APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) · [installation guide](android/README.md).
+| What you want | Open | Where the work runs |
+| --- | --- | --- |
+| Independent generation | [H.U.M.A.N](#standalone) · green H | On the phone, with the local engine and models installed |
+| Full desktop access | [H.U.M.A.N Mirror](#phone-browser-access) · blue monitor | On the desktop, with the shared window open |
 
-**Browser-only mirror:** follow [Shared Game UI on 4177](#shared-game-ui-on-4177), then open the printed address in the phone's browser.
+## Standalone
+
+**Android** — Install [the app and model together](android/README.md#standalone).
+The green H starts the local CPU engine, including after a phone restart.
+Open **Machines** to see the engine status and test controls. Your saved runs,
+navigation and settings stay separate from Mirror.
+
+**iPhone** — The experimental [on-device package](ios/README.md) runs the
+workspace and CPU engine in UTM SE on the phone. Read the verification status
+and memory requirements before installing.
+
+The base model runs locally. Online providers need connectivity and your
+own configuration. Some desktop screens and refolding models need additional
+software, weights or hardware. An entry in a menu does not establish availability.
+
+### Using both icons
+
+Open the green H and wait for the phone CPU. Then open the blue monitor.
+Only Mirror follows the shared desktop tab. Starting a job from each icon
+submits two different jobs, one on each machine. Switching icons does not
+submit a job. Each workspace keeps its own results and settings.
+
+On Android, both apps can stay open together. Exports go to separate
+`Downloads/H.U.M.A.N/Standalone` and `Downloads/H.U.M.A.N/Mirror` folders.
+Use the [running pair check](android/README.md#run-both-together) to verify
+the two apps without reinstalling either one. On iPhone, keep UTM SE in
+front during local computation. iOS may suspend background apps.
+
+## Phone browser access
+
+Use **H.U.M.A.N Mirror** for the full desktop interface on Android or iPhone.
+The [Android Mirror app](android/README.md#mirror) and both phone browsers
+use the same link. Install Tailscale on the computer and phone and sign in
+with the same account. Connect both devices, then start the shared window.
+
+1. Start the [shared Game UI](#shared-game-ui-on-4177) on the computer.
+2. Open the printed link in Chrome on Android, Safari on iPhone or the Android
+   Mirror app. Keep the desktop window and launcher running.
+3. For a home screen shortcut, use **Add to Home Screen** in the browser
+   menu or Share sheet. Name the shortcut **H.U.M.A.N Mirror**.
 
 ## Shared Game UI on 4177
 
-With Game UI already running on loopback port 4175, run
-`.\Cell\Start-SharedCell.ps1 -Phone <phone-tailscale-ipv4>` from the repository
-root in Windows PowerShell. Omit `-Phone` only when exactly one same-account
-Android device is online. This uses Tailscale, Node.js 24.2+ and Chrome or Edge.
-Open the printed address on the selected phone. No USB connection is needed.
+Run these commands in separate PowerShell windows from the repository root.
+Skip the first if the Game UI service is already running on loopback port 4175.
+Replace `Ubuntu` with your WSL distribution and `<phone-tailscale-ipv4>` with
+the phone's Tailscale IPv4 address.
+
+```powershell
+wsl.exe -d Ubuntu -- .venv/bin/python -B game-ui/serve.py --port 4175
+```
+
+```powershell
+.\Cell\Start-SharedCell.ps1 -Phone <phone-tailscale-ipv4>
+```
+
+Omit `-Phone` only when exactly one same-account Android or iOS device is
+online. The launcher needs Node.js 24.2+ and Chrome or Edge. No USB connection
+is needed for Mirror.
 
 The phone loads the same Game UI and backend as the shared desktop window.
 Both use the existing 4175 server. The app sizes its controls for each screen.
@@ -26,20 +79,31 @@ Other desktop tabs keep their own page state. The phone can reconnect while
 the shared window is open. Closing the shared window or pressing Ctrl+C in
 the launcher ends sharing and removes its temporary browser profile.
 
-Run `node --test Cell/tests/shared.test.mjs` for the relay checks.
+The relay rechecks the selected device while running. Losing the trusted
+connection closes transfers and expires the Mirror session. Reconnect to
+Tailscale and reopen the link. Check the desktop's job list before retrying
+an interrupted request.
 
-### Standalone Android app
+Run `node --test Cell/tests/shared.test.mjs Cell/tests/shared-sync.test.mjs`
+for the relay and tab synchronization checks.
 
-Install the [portable APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) on Android 10 or later. Open **H.U.M.A.N** from the app drawer, enter the desktop's Tailscale IPv4 address or mirror link, and connect. The app displays the Game UI full screen, with generation and screening running in the desktop environment. See [Android installation and source build](android/README.md) for the complete steps.
+### Android apps
 
-To download the APK from the selected Android device, run
-`.\Cell\Start-AndroidDownload.ps1` while Tailscale is connected. It serves the
-latest local APK, or the repository APK if no local build exists, at
-`http://<desktop-tailscale-ipv4>:4179/HUMAN-Cell.apk` and
-admits only the selected same-owner Android device. Use `-Phone` to select the
-same device as Shared Cell and `-Apk` for a particular signed build. The browser
-mirror remains at `http://<desktop-tailscale-ipv4>:4177/`. The download server
-can run independently of the shared desktop window and stops with Ctrl+C.
+The [standalone installer](android/README.md#standalone) installs the interface,
+CPU runtime and model in one operation. It needs no relay after installation.
+**H.U.M.A.N Mirror** follows the shared window on 4177 by default. To use a
+separate Game UI session, start it on 4183 and use
+`-MirrorPort 4182 -DesktopPort 4183` with the launcher. See
+[Android installation and source build](android/README.md).
+
+To transfer Mirror over Tailscale, build it with
+`.\Cell\Install-Android.ps1 -App Mirror -Portable`, then run
+`.\Cell\Start-AndroidDownload.ps1 -App Mirror`. Open the printed link on
+the selected Android phone. Port 4179 serves one installer at a time.
+Use `-Phone` to select a device and `-Apk` to select a particular signed build.
+
+<details>
+<summary>Maintenance notes for existing installations on port 8765</summary>
 
 ## Compatibility client on 8765
 
@@ -290,3 +354,5 @@ Run `.\Get-CellStatus.ps1` first. It names the link that is down.
   differs, with `-Program "<command>"`.
 - **A program started on the computer is not found:** give its port from the
   `Option panel: http://127.0.0.1:<port>/` line: `.\Start-Cell.ps1 -PanelPort <port>`.
+
+</details>

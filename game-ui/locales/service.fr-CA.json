@@ -1,4 +1,10 @@
 {
+  "Invalid phone engine session.": "La session du moteur du téléphone est invalide.",
+  "Could not check the installed phone tools.": "Impossible de vérifier les outils installés sur le téléphone.",
+  "Phone CPU engine unavailable.": "Le moteur de calcul du téléphone est indisponible.",
+  "This workspace runs on the phone.": "Cet espace de travail fonctionne sur le téléphone.",
+  "Open this workspace from H.U.M.A.N.": "Ouvrez cet espace de travail à partir de H.U.M.A.N.",
+  "Select a 100- or 200-residue monomer test.": "Choisissez un test de monomère à 100 ou à 200 résidus.",
   "The wet lab handoff archive inventory could not be verified.": "L’inventaire de l’archive de transfert au laboratoire n’a pas pu être vérifié.",
   "The custom model is no longer available.": "Le modèle personnalisé n’est plus disponible.",
   "Change the default and any assigned keys before removing this model.": "Modifiez le modèle par défaut et les clés attribuées avant de retirer ce modèle.",

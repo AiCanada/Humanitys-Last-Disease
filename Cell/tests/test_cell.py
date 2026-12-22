@@ -684,6 +684,7 @@ class OwnerGateTest(unittest.TestCase):
         folder = Path(tempfile.mkdtemp(prefix="cell-gate-"))
         script = folder / "fake_tailscale.py"
         script.write_text(
+            "#!/usr/bin/env python3\n"
             "import json, sys\n"
             "a = sys.argv[1:]\n"
             "if a[:1] == ['status']: print(json.dumps({'Self': {'UserID': 7}}))\n"
@@ -692,8 +693,12 @@ class OwnerGateTest(unittest.TestCase):
             "    print(json.dumps({'Node': {'User': user, 'ComputedName': 'dev-' + str(user)}}))\n",
             encoding="utf-8",
         )
-        shim = folder / "tailscale.cmd"
-        shim.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="ascii")
+        if os.name == "nt":
+            shim = folder / "tailscale.cmd"
+            shim.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="ascii")
+        else:
+            script.chmod(0o700)
+            shim = script
         cls.shim = str(shim)
         cls.panel = FakePanel()
         cls.relay = RunningRelay("--panel-port", str(cls.panel.port), "--no-discovery", "--owner-only", cls.shim)

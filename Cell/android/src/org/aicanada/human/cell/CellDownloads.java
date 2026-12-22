@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
@@ -33,26 +34,58 @@ final class CellDownloads {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final String script;
+    private final PhoneRecorder recorder;
+    private final String folder;
     private BlobTransfer activeBlob;
+    private WebMessagePort requests;
+    private volatile boolean closed;
 
     CellDownloads(MainActivity activity, Uri origin) {
         this.activity = activity;
         this.origin = origin;
-        try (InputStream input = activity.getAssets().open("downloads.js")) {
+        this.folder = "H.U.M.A.N/" + ("org.aicanada.human".equals(activity.getPackageName())
+                ? "Standalone" : "Mirror");
+        this.recorder = new PhoneRecorder(activity, origin);
+        script = readScript(activity, "downloads.js");
+    }
+
+    static String readScript(MainActivity activity, String name) {
+        try (InputStream input = activity.getAssets().open(name)) {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
             for (int count; (count = input.read(buffer)) != -1;) bytes.write(buffer, 0, count);
-            script = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+            return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
         } catch (IOException error) {
-            throw new IllegalStateException("Missing download support", error);
+            throw new IllegalStateException("Missing app asset " + name, error);
         }
     }
 
     void installBlobSupport(WebView view) {
-        view.evaluateJavascript(script, null);
+        // A download attribute on a blob anchor does not reliably reach
+        // WebView's HTTP DownloadListener. Give only this main-frame origin
+        // a port for requesting transfers. No Java object is exposed to frames.
+        view.evaluateJavascript(script, ignored -> {
+            if (closed || !activity.trustedPage(view)) return;
+            if (requests != null) requests.close();
+            WebMessagePort[] ports = view.createWebMessageChannel();
+            requests = ports[0];
+            requests.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+                @Override
+                public void onMessage(WebMessagePort port, WebMessage message) {
+                    String url = message.getData();
+                    if (port != requests || closed || url == null || url.length() > 2048
+                            || !url.startsWith("blob:" + origin + "/")) return;
+                    download(view, url, null, null, null);
+                }
+            });
+            view.postWebMessage(new WebMessage("human-cell-download-port",
+                    new WebMessagePort[]{ports[1]}), origin);
+            recorder.connect(view);
+        });
     }
 
     void download(WebView view, String url, String agent, String disposition, String mime) {
+        if (closed || !activity.trustedPage(view) || url == null) return;
         String name = URLUtil.guessFileName(url, disposition, mime);
         if (url.startsWith("blob:" + origin + "/")) {
             if (activeBlob != null) {
@@ -63,20 +96,35 @@ final class CellDownloads {
             return;
         }
         Uri address = Uri.parse(url);
-        if (!"http".equals(address.getScheme()) || !origin.getHost().equals(address.getHost())
-                || origin.getPort() != address.getPort() || address.getUserInfo() != null) {
+        if (!"http".equals(address.getScheme()) || !DesktopAddress.sameOrigin(origin.toString(), url)) {
             activity.toast("This download is outside the H.U.M.A.N connection.");
             return;
         }
-        String cookie = CookieManager.getInstance().getCookie(url);
+        String cookie = cookieForOrigin(CookieManager.getInstance().getCookie(url));
         io.execute(() -> downloadHttp(url, agent, cookie, name, mime));
+    }
+
+    private String cookieForOrigin(String cookies) {
+        if (cookies == null) return null;
+        String name;
+        if (DesktopAddress.EMBEDDED.equals(origin.toString())) name = "HumanPhone=";
+        else if (origin.getPort() == 4177 || origin.getPort() == 4182) name = "HumanMirror" + origin.getPort() + "=";
+        else return null;
+        for (String item : cookies.split(";")) {
+            String value = item.trim();
+            if (value.startsWith(name) && value.substring(name.length()).matches("[a-f0-9]{64}")) return value;
+        }
+        return null;
     }
 
     private void downloadHttp(String url, String agent, String cookie, String name, String mime) {
         HttpURLConnection connection = null;
         SavedFile file = null;
         try {
-            connection = (HttpURLConnection) new URL(url).openConnection();
+            if (closed) return;
+            if (!CellNetwork.available(activity, origin)) throw new IOException("Desktop VPN disconnected");
+            connection = (HttpURLConnection) new URL(url).openConnection(Proxy.NO_PROXY);
+            connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(15_000);
             connection.setReadTimeout(60_000);
@@ -84,7 +132,7 @@ final class CellDownloads {
             if (agent != null) connection.setRequestProperty("User-Agent", agent);
             if (cookie != null) connection.setRequestProperty("Cookie", cookie);
             int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) throw new IOException("Download returned HTTP " + status);
+            if (status != 200) throw new IOException("Download returned HTTP " + status);
             file = new SavedFile(name, mime == null ? connection.getContentType() : mime);
             try (InputStream input = connection.getInputStream()) {
                 byte[] buffer = new byte[65536];
@@ -93,7 +141,7 @@ final class CellDownloads {
             long expected = connection.getContentLengthLong();
             if (expected >= 0 && file.written != expected) throw new IOException("Incomplete download");
             file.finish();
-            activity.toast("Saved in Downloads/H.U.M.A.N: " + file.name);
+            activity.toast("Saved in Downloads/" + folder + "/" + file.name);
         } catch (IOException | RuntimeException error) {
             if (file != null) file.abort();
             activity.toast("Could not save the download. Try again.");
@@ -142,6 +190,10 @@ final class CellDownloads {
 
         void receive(String data) {
             if (closed) return;
+            if (data == null || data.length() > 66000) {
+                close(false);
+                return;
+            }
             armTimeout();
             io.execute(() -> {
                 if (closed) return;
@@ -189,7 +241,7 @@ final class CellDownloads {
             main.removeCallbacks(timeout);
             port.close();
             activeBlob = null;
-            if (success) activity.toast("Saved in Downloads/H.U.M.A.N: " + file.name);
+            if (success) activity.toast("Saved in Downloads/" + folder + "/" + file.name);
             else {
                 io.execute(() -> { if (file != null) file.abort(); });
                 activity.toast("Could not save the download. Try again.");
@@ -205,14 +257,18 @@ final class CellDownloads {
         private boolean published;
 
         SavedFile(String filename, String mime) throws IOException {
-            name = filename.replaceAll("[\\p{Cntrl}/\\\\:*?\"<>|]", "_").trim();
-            if (name.isEmpty() || name.equals(".") || name.equals("..") || name.length() > 180) {
+            name = filename.replaceAll("[\\p{Cc}\\p{Cf}/\\\\:*?\"<>|]", "_").trim();
+            if (name.isEmpty() || name.startsWith(".") || name.endsWith(".")
+                    || name.getBytes(StandardCharsets.UTF_8).length > 220) {
                 throw new IOException("Invalid filename");
+            }
+            if (mime == null || !mime.matches("[a-zA-Z0-9.+_-]{1,80}/[a-zA-Z0-9.+_-]{1,120}")) {
+                mime = "application/octet-stream";
             }
             ContentValues values = new ContentValues();
             values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-            values.put(MediaStore.Downloads.MIME_TYPE, mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
-            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/H.U.M.A.N");
+            values.put(MediaStore.Downloads.MIME_TYPE, mime);
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + folder);
             values.put(MediaStore.Downloads.IS_PENDING, 1);
             item = activity.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
             if (item == null) throw new IOException("Could not create the download");
@@ -226,11 +282,13 @@ final class CellDownloads {
         }
 
         void write(byte[] data, int count) throws IOException {
+            if (closed) throw new IOException("Download cancelled");
             output.write(data, 0, count);
             written += count;
         }
 
         void finish() throws IOException {
+            if (closed) throw new IOException("Download cancelled");
             output.close();
             ContentValues values = new ContentValues();
             values.put(MediaStore.Downloads.IS_PENDING, 0);
@@ -248,6 +306,9 @@ final class CellDownloads {
     }
 
     void close() {
+        closed = true;
+        recorder.close();
+        if (requests != null) requests.close();
         if (activeBlob != null) activeBlob.close(false);
         io.shutdown();
     }

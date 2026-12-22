@@ -21,6 +21,20 @@ def run_folder(root: Path, name: str) -> Path:
 
 
 class LibraryTest(unittest.TestCase):
+    def test_nested_generated_samples_are_available_in_the_viewer(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        run = run_folder(root, "phone-cpu")
+        samples = run / "inference_samples"
+        nested = samples / "monomer-short"
+        nested.mkdir(parents=True)
+        paths = [samples / "legacy.cif", nested / "monomer-short_generated.cif"]
+        for path in paths:
+            path.write_text("data_test\n", encoding="utf-8")
+        (nested / "linked.cif").symlink_to(paths[0])
+        catalog, index = scan_library(root)
+        self.assertCountEqual([item["name"] for item in catalog["structures"]], [path.name for path in paths])
+        self.assertEqual({structure.path for structure in index.values()}, set(paths))
+
     def test_slow_reads_overlap_but_preserve_order_and_errors(self) -> None:
         barrier = threading.Barrier(4, timeout=5)
         workers = set()

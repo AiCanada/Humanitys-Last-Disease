@@ -1,0 +1,27 @@
+[Unit]
+Description=H.U.M.A.N on-device CPU service
+After=local-fs.target
+
+[Service]
+Type=simple
+User=human
+Group=human
+WorkingDirectory=@PROJECT@
+Environment=PATH=/opt/human-venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONPATH=@PROJECT@/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/human-venv/bin/python -u Cell/phone_cpu_engine.py --model-bundle /opt/human-model --verify-release --threads 2
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

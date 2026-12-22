@@ -22,6 +22,7 @@
     avc: { format: "avc" }, latencyMode: "realtime",
   };
   let available = false;
+  let phoneEncoder;
   let loading = true;
   let viewer;
   let active = null;
@@ -127,7 +128,8 @@
       context.fillStyle = backdrop;
       const chunks = [];
       let description;
-      const encoder = job.encoder = new VideoEncoder({
+      const local = phoneEncoder;
+      const encoder = job.encoder = local ? local() : new VideoEncoder({
         output(chunk, metadata) {
           if (active !== job) return;
           description ??= metadata?.decoderConfig?.description;
@@ -135,7 +137,8 @@
         },
         error: fail,
       });
-      encoder.configure(config);
+      if (local) await encoder.configure(config);
+      else encoder.configure(config);
       const count = files ? files.length : Math.round(seconds * fps);
       // At 24 fps every allowed cycle count divides a whole second evenly.
       const perCycle = count / repeats;
@@ -179,18 +182,26 @@
         const height = source.height * scale;
         context.fillRect(0, 0, size, size);
         context.drawImage(source, (size - width) / 2, (size - height) / 2, width, height);
-        const videoFrame = new VideoFrame(frame, { timestamp: Math.round(1e6 * i / fps) });
-        try {
-          encoder.encode(videoFrame, { keyFrame: i % (2 * fps) === 0 });
-        } finally {
-          videoFrame.close();
+        const timestamp = Math.round(1e6 * i / fps);
+        const keyFrame = i % (2 * fps) === 0;
+        if (local) {
+          await encoder.encodeCanvas(frame, timestamp, keyFrame);
+          if (active !== job) return;
+        } else {
+          const videoFrame = new VideoFrame(frame, { timestamp });
+          try {
+            encoder.encode(videoFrame, { keyFrame });
+          } finally {
+            videoFrame.close();
+          }
         }
         message(`Rendering frame ${i + 1} of ${count} · ${seconds}s clip`);
       }
-      await encoder.flush();
+      const phoneClip = local ? await encoder.flush(count) : await encoder.flush();
       if (active !== job) return;
-      if (chunks.length !== count || !description) return fail();
-      const clip = window.packMP4({ chunks, description, width: size, height: size, fps });
+      if (!local && (chunks.length !== count || !description)) return fail();
+      const clip = local ? phoneClip : window.packMP4({ chunks, description, width: size, height: size, fps });
+      if (!clip?.size || clip.type !== "video/mp4") return fail();
       if (clipURL) URL.revokeObjectURL(clipURL);
       clipURL = URL.createObjectURL(clip);
       download.href = clipURL;
@@ -225,6 +236,15 @@
   void checkSupport();
   window.gameMovie = {
     refresh: controls,
+    // The installed Android app can encode rendered frames locally while the
+    // connected page is on an HTTP Tailscale origin without WebCodecs.
+    setPhoneEncoder(factory) {
+      if (active || window.VideoEncoder || typeof factory !== "function") return;
+      phoneEncoder = factory;
+      available = true;
+      controls();
+      message("Render the current view locally. Keep this tab visible.");
+    },
     setGenerations(files, invalid) {
       if (active) return;
       generations = files;

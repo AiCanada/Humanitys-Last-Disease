@@ -1,7 +1,7 @@
 // Keep navigation in step with the shared window without cloning application actions.
 (() => {
   const selected = () => document.querySelector('#tabs [role=tab][aria-selected=true]')?.id.slice(4);
-  let previous = selected(), pending, busy = false, timer;
+  let previous = selected(), pending, busy = false, timer, visibility = 0;
   const tabs = document.getElementById('tabs');
   if (!tabs) return;
 
@@ -12,15 +12,19 @@
 
   function changed() {
     const tab = selected();
-    if (tab && tab !== previous) {
+    if (document.hidden) {
+      previous = tab;
+      pending = null;
+    } else if (tab && tab !== previous) {
       previous = pending = tab;
       schedule(0);
     }
   }
 
   async function sync() {
-    if (busy) return;
+    if (busy || document.hidden) return;
     busy = true;
+    const current = visibility;
     const sending = pending;
     pending = null;
     let interval = 600;
@@ -30,9 +34,20 @@
       const response = await fetch('/shared-navigation', {
         headers, method: sending ? 'POST' : 'GET', signal: AbortSignal.timeout(4000)
       });
+      if (current !== visibility || document.hidden) return;
+      if (response.status === 403 && response.headers.get('X-Cell-Session') === 'expired') {
+        // A restarted relay can issue a fresh cookie only to its pinned phone.
+        // Keep forms in place and discard stale actions, including this POST.
+        pending = null;
+        const page = await fetch('/', {cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(4000)});
+        if (!page.ok) throw Error();
+        await page.body?.cancel();
+        interval = 1000;
+        return;
+      }
       if (!response.ok) throw Error();
       const {tab} = await response.json();
-      if (pending || document.hidden || !tab || selected() === tab) return;
+      if (current !== visibility || pending || document.hidden || !tab || selected() === tab) return;
       const button = document.getElementById('tab-' + tab);
       if (!button || button.disabled || document.querySelector('dialog[open]')) return;
       const pick = button.getAttribute('aria-expanded') === 'true' &&
@@ -43,12 +58,19 @@
       interval = 1800;
     } finally {
       busy = false;
-      schedule(pending ? 0 : interval);
+      schedule(current !== visibility || pending ? 0 : interval);
     }
   }
   new MutationObserver(changed).observe(tabs, {
     subtree:true, attributes:true, attributeFilter:['aria-selected']
   });
-  document.addEventListener('visibilitychange', () => schedule(0));
+  document.addEventListener('visibilitychange', () => {
+    // When the phone returns from standalone, read the desktop's current tab.
+    // A selection queued before suspension must never move the desktop later.
+    visibility++;
+    previous = selected();
+    pending = null;
+    schedule(0);
+  });
   schedule(0);
 })();

@@ -11,9 +11,8 @@
 | 🪟 Windows | Install of Humanity's Last Disease.cmd | Full installation through WSL |
 | 🐧 Linux | Install of Humanity's Last Disease.sh | Full native installation |
 | 🍎 macOS | Install of Humanity's Last Disease.command | User Interface and local viewing tools |
-| 📱 Android | [H.U.M.A.N APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) | Full Program for Android client, no generation yet |
-| 📱 Android (browser mirror) | [Shared Cell setup](Cell/README.md#shared-game-ui-on-4177) | Remote User Interface in the phone's browser |
-| 📱 Android / iOS (compatibility) | [Cell/Start-Cell.ps1](Cell/Start-Cell.ps1) | Limited Remote User Interface in the phone's browser |
+| 📱 Android / iPhone | **H.U.M.A.N** · [Android installation](Cell/android/README.md#standalone) · [iPhone package](Cell/ios/README.md) | Run on the phone's CPU. The iPhone build is experimental. |
+| 📱 Android / iPhone | **H.U.M.A.N Mirror** · [Android setup](Cell/android/README.md#mirror) · [Phone browser](Cell/README.md#phone-browser-access) | Use the full desktop interface and follow the shared window. |
 
 **Windows full install** — Extract the complete project and double-click
 [Install of Humanity's Last Disease.cmd](Install%20of%20Humanity%27s%20Last%20Disease.cmd)
@@ -30,9 +29,9 @@ uses the same setup script that Windows calls under WSL.
 bash "Install of Humanity's Last Disease.command" in Terminal from the top-level folder. The [Mac launcher](Install%20of%20Humanity%27s%20Last%20Disease.command) 
 supports Apple Silicon and Intel Macs. Double-click Human.command on your desktop to launch the User Interface
 
-**Android app** — [Download the portable APK](https://raw.githubusercontent.com/AiCanada/Humanitys-Last-Disease/main/Cell/android/HUMAN-Cell.apk) and follow the [Android installation guide](Cell/android/README.md). The app connects to the desktop UI and uses its GPU for generation.
+**H.U.M.A.N** — The green H starts the phone’s own workspace and compute engine. It keeps its own runs and settings. [Check the installation and feature requirements](Cell/README.md#standalone) before transferring the model.
 
-**Browser-only mirror** — Follow the [Shared Cell setup](Cell/README.md#shared-game-ui-on-4177) to connect over Tailscale and open the desktop's mirror address from Android's browser. The [compatibility Cell client](Cell/README.md#compatibility-client-on-8765) also supports Android and iOS.
+**H.U.M.A.N Mirror** — The blue monitor opens the shared desktop session. Use the [same Mirror link](Cell/README.md#phone-browser-access) in an Android or iPhone browser. Switching tabs on either device updates the other. The desktop runs the jobs.
 
 **Existing installations** — Use the same installer to check
 or update the Python packages. Close the program before updating.
@@ -104,9 +103,6 @@ OUTPUT=Target Binder, identifying promising candidates for experimental validati
 An MCP server (Model Context Protocol server) is a lightweight program that acts as a universal bridge, allowing AI assistants and agents (like Claude, Cursor, or custom LLMs) to securely connect to external tools, data sources, and workflows.
 
 For better results across all frontier models mount Via Terminal: XAI, Claude, or OpenAI to download directory running program for additional support or guidance.
-
-Mirror/Control Access to Program from android or I Phone phone
-
 
 ## System requirements
 

@@ -1,0 +1,22 @@
+#cloud-config
+hostname: human
+manage_etc_hosts: true
+disable_root: true
+ssh_pwauth: false
+cloud_init_modules: [seed_random, growpart, resizefs, mounts, set_hostname, update_etc_hosts, users-groups]
+cloud_config_modules: [runcmd]
+cloud_final_modules: [scripts-user, final-message, power-state-change]
+users:
+  - name: human
+    gecos: H.U.M.A.N
+    shell: /bin/bash
+    groups: [video, audio, render, input]
+    lock_passwd: true
+runcmd:
+  - [ mkdir, -p, /mnt/human ]
+  - [ mount, -o, ro, /dev/disk/by-label/HUMAN, /mnt/human ]
+  - [ /bin/bash, /mnt/human/provision.sh ]
+power_state:
+  mode: poweroff
+  delay: now
+  timeout: 60
