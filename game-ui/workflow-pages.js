@@ -538,6 +538,41 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
     }
   }
 
+  // Keep the three real canvases side by side in the saved report. Small
+  // panels share a full-width control area without moving any fields or
+  // replacing the viewer, so pins and cameras survive a change of pane.
+  function galleryPicker(grid) {
+    const group = grid.ownerDocument.createElement("div");
+    group.className = "report-picks";
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Preview controls");
+    const labels = { "atom-disease": "Disease", "atom-complex": "Complex", "atom-binder": "Binder" };
+    const panes = Array.from(grid.querySelectorAll("figure > .atom-stage"));
+    function select(stage) {
+      for (const [index, item] of panes.entries()) {
+        const active = stage === item;
+        item.parentElement.toggleAttribute("data-report-active", active);
+        group.children[index].setAttribute("aria-pressed", String(active));
+      }
+    }
+    for (const stage of panes) {
+      const figure = stage.parentElement;
+      figure.id ||= stage.id + "-preview";
+      const pick = button(labels[stage.id], () => select(stage), "report-focus");
+      pick.setAttribute("aria-controls", figure.id);
+      const caption = figure.querySelector("figcaption");
+      if (caption?.id) pick.setAttribute("aria-describedby", caption.id);
+      group.append(pick);
+      const activate = () => {
+        if (!figure.hasAttribute("data-report-active") && group.isConnected) select(stage);
+      };
+      stage.addEventListener("pointerdown", activate, true);
+      stage.addEventListener("focusin", activate);
+    }
+    select(panes[0]);
+    return group;
+  }
+
   // A sample name can occur under several structures. The saved board
   // heading and the catalog's title both include the structure and chain.
   function diseaseResults(page) {
@@ -627,6 +662,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
     // saved check tabs immediately above the detail they select.
     const grid = views?.querySelector("#atom-disease")?.closest(".atom-grid");
     const gallery = grid && page.ownerDocument.createElement("div");
+    const picks = grid && galleryPicker(grid);
     const options = grid && page.ownerDocument.createElement("div");
     const contents = grid ? Array.from(views.children) : [];
     const controls = contents.slice(0, contents.indexOf(grid)).filter(node => !node.matches("script, style"));
@@ -647,7 +683,7 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
         gallery.className = "atom-views report-gallery";
         options.className = "report-view-options";
         options.append(...controls);
-        gallery.append(grid, options, ...side);
+        gallery.append(picks, grid, options, ...side);
       }
       const firstTab = report.querySelector(":scope > :is(.screen-tabs, input[type=radio])") || panels;
       if (gallery.nextSibling === firstTab) return;
@@ -761,7 +797,10 @@ window.createWorkflowPages = ({ element, button, navigate, refreshOptions, searc
     session.toggleAttribute("data-disease", destination === "disease");
     form?.ownerDocument.documentElement.classList.toggle("disease-page", destination === "disease");
     results?.position(destination === "disease");
-    ui("outline").hidden = finder.hidden = !form || !here;
+    // Without moveBefore a live frame stays with its owning tab. Keep
+    // section jumps and control search with that same document.
+    const stationary = !canMove && open && !setup && routes.length > 0;
+    ui("outline").hidden = finder.hidden = !form || !(here || stationary);
     for (const [id] of hosts) element(id + "-workflow").hidden = destination !== id;
     back.hidden = !here;
     back.textContent = owner === "longevity" ? "Longevity · 03" : "Disease · 02";

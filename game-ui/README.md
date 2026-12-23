@@ -5,6 +5,11 @@
 use Game UI in this checkout. Existing shortcuts pointing to
 `scripts\Start-Human.ps1` pick up the change on the next launch.
 
+On Windows the shortcut opens a dedicated Chrome or Edge window and requests the high-performance GPU.
+The window remembers its own preferences, separate from regular browser tabs. No Windows graphics
+settings change. For the usual browser profile and its GPU choice, run
+`scripts\Start-GameUI.ps1 -UseDefaultBrowser` or open the local URL directly.
+
 When a command already owns a form, the Game UI connects to it in a dedicated
 window. The terminal keeps its original arguments, output and exit status.
 Close the workflow to finish that session. A busy command needs to finish its
@@ -31,7 +36,7 @@ powershell -ExecutionPolicy Bypass -File scripts\Install-GameUIShortcut.ps1
 
 **Humanity's Last Disease** reuses a compatible busy server on port 4174. If an older version
 is busy there, leave its tab open. The default Windows launcher checks 4175
-for a separate compatible window. The existing workflow stays on its original
+and continues past older Game UI instances to find a compatible or free port. The existing workflow stays on its original
 port. An explicit `-Port` always selects that port. The launcher verifies the
 running server and page before opening the browser. It leaves busy instances,
 other programs and unrelated checkouts alone. Closing the shortcut window
@@ -114,16 +119,16 @@ Use the Workspace tabs on the left to open multiple windows. A yellow mark on th
 | [Home](http://127.0.0.1:4174/#home) | The same run controls as every other page, plus search, library counts, and the synthetic cage. |
 | [Disease](http://127.0.0.1:4174/#disease) | Open the disease workflow for a disease or biological condition, local catalog, PDB or CIF upload or structure-ID CSV. To search saved runs by disease or target, choose **Disease archive** on Home. |
 | [Longevity / Anti-aging](http://127.0.0.1:4174/#longevity) | Open Life Extensions/Longevity Search and review matched studies. The reading list appears only on the first page, where you can browse the 100 references and export selected citations. Use the **Structures** tab to preview saved and local files. |
-| [Atomic Viewer](http://127.0.0.1:4174/#viewer) | Choose a representation or coordinate model. For annotated structures, show atoms, ribbons or both and switch ribbon colors. Adjust rotation, overlays and framing. |
+| [Atomic Viewer](http://127.0.0.1:4174/#viewer) | Choose a coordinate model, open **Views** for representations, colors, lighting, camera and PNGs, or use **Edit Structure** to work on a copy in the same scene. |
 | [Forward Simulation / iid / MP4](http://127.0.0.1:4174/#dynamics) | Work with the simulation controls, play a saved frame range or a pair of structures, and export one MP4 from many files. |
-| [Manual Edits / Hotspots](http://127.0.0.1:4174/#edits) | Manage workflow hotspots or switch to visual highlights for the current viewer. |
+| [Manual Edits / Hotspots](http://127.0.0.1:4174/#edits) | Edit a working copy, manage workflow hotspots or switch to viewer highlights. Returning to **Edit Structure** resumes a paused edit. |
 | [Structures](http://127.0.0.1:4174/#structures) | Set workflow directories and search output files. Under **View structures**, filter by source, open files or folders, or drop PDB and mmCIF files on the viewer. Use the arrows to step through local files. Clearing the browser list leaves the files on disk. |
 | [Generation Results](http://127.0.0.1:4174/#results) | Browse saved reports by type or filename. Print screening and refolding previews together. Find runs by name, disease or target. Filter by binder kind, sort by date, name or disease, and use the filtered list for a PDF. |
 | [Wet Lab Handoff / PDF reports](http://127.0.0.1:4174/#pdf) | Set up a generation PDF for Disease or Longevity, download reports from saved runs, and review a shortlist for laboratory delivery as a ZIP with an editable Excel submission. |
 | [Power-Ups / Models](http://127.0.0.1:4174/#power) | Edit binder settings, review the generation model, set research defaults, manage encrypted API keys and add custom models. |
 | [Machines](http://127.0.0.1:4174/#machines) | Set where the Disease workflow runs, choose worker limits, search known SSH hosts and view local system information. The separate local file explorer lists names, sizes and relative paths for a folder you choose. Close the folder to clear the list. |
 
-The main view starts with the project’s calmodulin example in **Alternate Display**. It uses the original viewer’s 3Dmol library, atomic colors, lighting and ribbon renderer. Archive structures use the program’s display annotations. Files selected in the browser use local 3Dmol parsing and atomic colors. The synthetic cage remains available in Atomic Viewer.
+The main view starts with the project’s calmodulin example in **Default**. It retains the original atomic colors and uses the available display annotations for ribbons. Files opened locally are parsed in the browser. The synthetic cage remains available in Atomic Viewer.
 
 ### Current workflow
 
@@ -160,6 +165,8 @@ resets the setup drafts. A cancelled or rejected restart preserves them.
 
 See the [workflow migration review](WORKFLOW_REVIEW.md) for compatibility
 paths, regression coverage and test limitations.
+The [interface review](PROGRAM_REVIEW.md) covers both workflows, the
+structure editor, graphics quality, mobile behavior and remaining gaps.
 
 ### Structures Directory
 
@@ -170,6 +177,66 @@ Open **Structures** (tab 07) before starting the Disease workflow or while on it
 - **Generation archive** shows where finished generations are grouped by disease and target. It follows the output folder and reuses an existing `generations` suffix.
 - **Search files** matches part of a file or folder name, including nested matches. Clear the search to list the current folder. The list shows up to 40 matches. Choose **..** to move up or a file to select its containing folder.
 - Expand **Saved results from previous runs** to read reports for that folder. Browsing does not create directories, move files or start a job. Collapse **Structures Directory** to go straight to the viewer and structure library.
+
+### Views, lighting and PNGs
+
+Open **Views** in Atomic Viewer or in the editing panel. Changing a view, light or color keeps the current camera and leaves the edit history alone.
+
+| View | What it shows |
+| --- | --- |
+| Default, Automatic | Default shows the atomic detail and available ribbons. Automatic chooses a cartoon for a large protein or ball and stick for a smaller structure. |
+| Ball & stick, Licorice, Space filling, Wireframe | Four levels of atomic detail, from fine bonds to full spheres. |
+| Cartoon, Ribbon, Backbone, Ribbon + atoms | Trace the structure or show the trace together with the atomic layer. Views that require a backbone are disabled when it is unavailable. |
+| Molecular surface, Transparent surface, Surface mesh, Cutaway | Inspect a solid shell, adjust its opacity, see the triangulation or move the section through the model. The atoms remain visible while a surface builds. |
+| Selection focus | Emphasize the selection, its residue and bonded neighbors against a muted structure. Use **Focus** to center the camera. |
+| Original vs edited | Compare a working copy with its original. Adjust the original’s opacity, toggle displacement arrows and read the edit counts and largest movement. **Simplify unchanged atoms** reduces visual clutter. **Fit changes** frames the changed sites. **Fit all** includes both visible versions. |
+
+**Color by** offers the original palette, element, chain, secondary structure, residue order, B-factor, occupancy, a single custom color and, during editing, edit status. Residue order runs separately along each chain in file order. B-factor and occupancy use values from the displayed model. Gray marks unavailable values.
+
+For residue order, B-factor and occupancy, choose **Classic**, **Viridis**, **Inferno** or **Grayscale** under **Color scale**. **Reverse colors** flips the mapping in the scene and key together. A constant or missing numeric field has no gradient. **Show color key** puts the legend on the canvas. A compact key keeps the model visible on small screens.
+
+Choose **Scientific**, **Studio**, **Bounce**, **Daylight**, **Dramatic** or **Illustration**. Open **Views → Lighting & background** to check the active WebGL version, lighting mode and GPU name when the browser provides it. The name stays on the device.
+
+The viewer requests high-performance WebGL 2 first. The browser chooses the adapter. **Advanced lighting** starts automatically on supported hardware. Adjust light direction, key, fill, rim, gloss, contact shadows, indirect light, ambient occlusion, outline and depth shading. WebGL 1 uses standard 3Dmol materials with depth shading, outlines and background color. A drag temporarily reduces resolution. If the browser resets its graphics context the editor redraws the working copy with its selection, camera and undo history.
+
+**4× smoothing** combines four slightly offset samples after the camera stops. A new gesture cancels this work. Results previews also support smoothing, including around pinned labels. **Bounce** adds a screen-space approximation of reflected light at rest and in smoothed exports. On a touchscreen, drag across a slider to adjust it or swipe vertically to scroll.
+
+On a transparent surface, **Blend overlapping layers** combines multiple visible layers while keeping solid objects opaque. The weighting approximates the color of overlapping transparent surfaces. If the graphics driver cannot provide the required buffers, the viewer shows the front surface and reports the limitation.
+
+**Camera** offers seven orientations and perspective or orthographic projection. In orthographic mode **Show scale bar** adds a length reference in ångströms that updates with zoom. Perspective has no single length scale across depths.
+
+Use **Store A**, **Store B** or **Store C** to bookmark an angle and its framing. **Recall** restores the camera, zoom and projection with your current colors and style. Recall leaves your selection and edits alone. **Clear** frees a slot. Bookmarks carry from Atomic Viewer into the main editor and survive a pause. They clear when you finish editing, open a different file or reload the page.
+
+**PNG export** uses the viewport size or a longest edge of 2,048 or 4,096 pixels. Transparent backgrounds and annotations are independent options. Annotations include the legend, any displayed measurement and the enabled orthographic scale bar. The editing handles stay out of the image.
+
+On supported WebGL 2 devices, **16× smoothing for PNGs** improves fine lines using extra graphics memory during export. If the driver refuses the buffer, the viewer reports the fallback and the sample count used. This setting adds no work during editing.
+
+Surface mesh and Illustration line widths scale with the output size. A 4,096-pixel export keeps the aspect ratio of the current canvas. Enlarge the view first to change the composition. Restoring the window returns to its previous position in the page.
+
+### Edit Structure in Atomic Viewer and Results
+
+Choose a coordinate model, then **Edit Structure** in the viewer or under a disease, complex or binder preview. The desktop pauses rotation, shows a working copy on the main canvas and opens **Manual Edits / Hotspots → Edit Structure**. Results opened outside the desktop has its own editor with the same tools.
+
+Leaving the editing panel pauses editing and keeps the working copy visible. Return to **Edit Structure** to resume with the same selection and undo history. Choose **Finish** to view the saved copy in the main viewer or **Discard** to restore the original. If you have unsaved changes, you can save a copy, discard the changes or cancel and continue editing. The original file and run stay unchanged.
+
+1. Choose **Select by** and click an atom. Use **Shift** to extend a selection or **Multiple atoms** to pick in order. Two, three and four atoms give a distance, bond angle and torsion respectively. **Segment** selects a continuous run of the same secondary structure or an inserted fragment.
+2. Drag the XYZ handles, choose **Move** to drag freely or enter coordinates in ångströms and choose **Set position**. With a group selected this moves its center. **Rotate** accepts a named axis or custom direction and an angle in degrees. **Camera** orbits the view. **Focus** frames the selection or placement preview.
+3. Use **Add atom** or **Edit atom** for identity and residue changes. Pick two atoms to set a single, double or triple bond or remove the bond. **Delete** also removes the selected atoms’ connections.
+4. **Insert Structure** previews an alpha helix, coil, beta strand or sheet. Adjust the size, placement and orientation before inserting. Use a standard residue or enter one-letter codes. A sheet accepts one strand’s sequence or the entire sheet in strand order. To attach a fragment, select the terminal residue first. The editor reports an ambiguous or incomplete attachment site.
+5. To resize a fragment during the session, select one of its atoms and choose **Insert Structure → Resize selected structure**. Surviving atoms keep their manually edited bonds. If shrinking the fragment would delete an atom connected to another structure, review the link and remove it first.
+6. Each drag, insertion or resize counts as one action. Use **Ctrl+Z** and **Ctrl+Y** for undo and redo. **Esc** cancels a drag or preview. **Reset** can be undone. **Discard** ends the edit history and restores the original.
+
+Geometry warnings are local estimates. They never move atoms automatically. Templates include heavy atoms and their connections. Energy and stereochemical validation are unavailable.
+
+**Download PDB** and **Download mmCIF** work in the browser. PDB has fixed column widths and rounds coordinates to 0.001 Å. Use mmCIF for full coordinate precision, longer identifiers and source mmCIF annotations. Regular downloads include the other models and chains. **Download edited binder only** checks the registered binder chains with the Results service.
+
+The browser can cancel a download after the editor prepares it. Check your downloaded copy before closing. The editor keeps the unsaved warning until the service confirms a save or you discard the changes.
+
+**Save to Structures** asks for a copy name and format. **Save copy** sends the edited document to the connected service. Locally opened files stay in the browser until this step. The service creates a new file under `disease_runs/edited_structures/` and refuses overwrites. Choose **Structures → Show structures from → Edited structures** and search by name. Saved copies have a 12 MiB limit per file and do not count against the generated-run index.
+
+In [standalone Android](../Cell/android/README.md#edited-structures-on-the-phone), the confirmation identifies an on-device copy. The phone library remains available if the archive service is offline. Tap the download arrow next to a saved copy to back it up before clearing the app's storage.
+
+The editor writes standard `CONECT` or `_struct_conn` records. H.U.M.A.N also reads `REMARK 950 HUMAN BOND` in PDB and `_human_bond` in mmCIF. These records preserve model-specific bond orders and explicit removals when a reader would infer a link by proximity. Other viewers may ignore these extensions.
 
 ### Forward Simulation / iid / MP4 in tab 05
 
@@ -263,7 +330,9 @@ On desktop, you can also select **Expand across page** (diagonal arrows beside *
 
 The local file list lasts until you clear it or reload the page. You can add more files without replacing the list. The interface imposes no file count limit. Browser memory and the per-file size limit still apply.
 
-For a timed video, choose a complete turn or frame playback in **Forward Simulation / iid / MP4**. Frame playback uses a multi-model file or a pair of saved structures. The selected model stays in sync with Atomic Viewer. Choose 1–4 cycles within a clip of 1–30 seconds. **Generation files** sets the duration automatically from the file count. The preview can repeat indefinitely. Keep the tab visible during export. The browser encodes the MP4 locally at 720 × 720 and 24 frames per second. A browser with WebCodecs H.264 encoding support is required. Rendering can take longer than the finished clip.
+For a timed video, choose a complete turn or frame playback in **Forward Simulation / iid / MP4**. Frame playback uses a multi-model file or a pair of saved structures. The selected model stays in sync with Atomic Viewer. Choose 1–4 cycles within a clip of 1–30 seconds. **Generation files** sets the duration automatically from the file count. The preview can repeat indefinitely. Keep the tab visible during export. The browser uses local H.264 encoding at 24 frames per second.
+
+**MP4 frame size** defaults to 720 × 720. The viewer offers 1,080, 1,440 and 2,160 pixels square when the browser and encoder support them. Larger frames use more graphics memory and can take longer than the finished clip. The movie uses the current background. **4× smoothing for MP4** renders four samples for every frame and includes indirect light when selected. A surface finishes drawing before its frame is recorded. Cancelling keeps the last completed video and restores the original camera and frame.
 
 Manual highlights are temporary. They clear when changing models or frames and leave coordinates and model inputs unchanged. The report browser in **Generation Results** reads saved outputs. **Run from any page** is where a run starts, on every page. **Generation checkpoint** chooses Original RFD4 or, when a checkpoint file was given to the launcher, Modified Low Toxic. Select Proteina, refinement, diversification, sequence redesign, any screens, any refolds, any results action, and any validation check, then **Run selected**. **Generations per structure** is a positive whole number, default 1. Each selected structure is generated that many times. Proteina writes that many designs into `home-proteina` inside the selected saved run. Refinement and sequence redesign start from the one generated structure in that run. Each selected screen, refold, results action, or validation check runs that one method. The status stays on Running until each execution reports back. Saved text previews are limited to 96 KiB and CSV previews to 50 rows. Local text reports of up to 2 MiB can be opened in the browser.
 
@@ -482,6 +551,61 @@ With the launcher running, test desktop and phone navigation using Node 22 or la
 node game-ui/smoke.mjs "$CHROME_BINARY" 4174
 ```
 
+### Structure editor checks
+
+Run the editor tests from the repository root. They use the configured Python environment and the bundled example.
+
+```bash
+node --test game-ui/test_structure_editor.mjs game-ui/test_structure_graphics.mjs tests/ui/test_structure_view.mjs
+.venv/bin/python -B -m pytest -q game-ui/test_edited_structures.py
+.venv/bin/python -B game-ui/smoke-editor.py --port 4194
+```
+
+With that temporary library running, run these checks in a second terminal. Each run uses a fresh browser profile. Stop the temporary library with **Ctrl+C** after all checks. The fixture verifies the original input and removes its own test copies.
+
+```bash
+node game-ui/smoke-editor.mjs "$CHROME_BINARY" 4194
+node game-ui/smoke-editor.mjs "$EDGE_BINARY" 4194
+node game-ui/smoke-views.mjs "$CHROME_BINARY" 4194
+node game-ui/smoke-views.mjs "$EDGE_BINARY" 4194
+node game-ui/smoke-previews.mjs "$CHROME_BINARY" 4194
+node game-ui/smoke-previews.mjs "$EDGE_BINARY" 4194 --touch
+```
+
+The view tests compare WebGL pixels across 16 representations and six lighting presets. They check frontmost surface and mesh selection in both projections, camera bookmarks, layered transparency, pause and resume, dragging 8,192 points together, recovery after a forced graphics reset, and PNG size and transparency. They request the same high-performance GPU as the Windows shortcut and print the actual renderer. Append `--system-gpu` to compare the regular browser's GPU selection.
+
+Use `--sampling` for a separate WebGL 2 audit of the exported PNGs. It compares 4× and 16× smoothing against an independent 64-sample reference for each style and projection. Use `--video` in its own session to check all four movie sizes, camera restoration, cancellation and asynchronous surface frames. This test requires both H.264 encoding and decoding at the tested sizes. It inspects every sample of the completed clips.
+
+For a separate fallback check, append `--webgl1` to the view test. This disables WebGL 2 only in the temporary test browser. It checks standard materials, editing and a transparent PNG.
+
+Use `--no-webgl` in a separate run to test a static viewer and unavailable editor. An independent offscreen canvas can still display previews on some systems. The test also exercises a browser with neither rendering path.
+
+The preview checks exercise the three embedded and standalone Results cards, highlighting, pin labels, full screen, focus return and recovery after a graphics reset. For the saved report layout start the editor fixture on a separate port with `--gallery`, then pass that port to `smoke-previews.mjs`.
+
+For a visual review, append `--proof=gallery.png` to one view test in a local output directory. Use a fresh filename. The test preserves existing files. It writes the 16-view contact sheet, six lighting examples (`gallery.lighting.png`), 4,096-pixel ribbons, layered transparency, a Viridis key and 16× smoothing examples. The two transparent measurement images are `gallery.annotated.png` and `gallery.ortho.annotated.png`. The orthographic example includes a scale bar.
+
+### Isolated workflow and viewer checks
+
+Run this fixture from the repository root. It supplies inert Disease and Longevity forms, simulated progress, a temporary archive and sample replies. It never contacts a provider or launches a job. Keep it separate from the desktop launcher.
+
+```bash
+.venv/bin/python -B game-ui/smoke-workflows.py --port 4195
+```
+
+Run the checks one at a time against that fixture in another terminal. They reset the sample forms. Stop the fixture with **Ctrl+C** when finished.
+
+```bash
+node game-ui/smoke-workflows.mjs "$CHROME_BINARY" 4195
+node game-ui/smoke-workflows.mjs "$EDGE_BINARY" 4195 --touch --classic
+node game-ui/smoke-page-view.mjs "$CHROME_BINARY" 4195
+node game-ui/smoke-framing.mjs "$EDGE_BINARY" 4195
+node game-ui/smoke-keyboard.mjs "$CHROME_BINARY" 4195
+```
+
+For `smoke-workflows.mjs`, use `--phone` for a narrow window, `--reflow` for 320 CSS pixels or `--touch` for touch input. Add `--classic` for the light theme. Use a Firefox executable for the mouse and keyboard cases. To test an existing Playwright WebKit installation, replace the executable argument with `--webkit` or `--webkit=path/to/playwright/index.mjs`. The same browser choices work for the preview checks.
+
+Use `--peers --closing` to run just the two-window and session closure checks. They cover changed fields, unchanged pages and a last update that arrives before the desktop learns the session has closed. Both the visible and background pages should remain readable, with expired actions disabled.
+
 ### Repeatable browser audit
 
 Use the existing launcher on port 4174. The following command runs workspace, layout, archive performance and movie checks with a fresh temporary profile for each suite. Node controls Chromium through a private pipe. There is no additional HTTP listener or debugging port.
@@ -498,6 +622,6 @@ The tests use the app's example file, static assets, translation catalog and pre
 
 Use `--layout` for English and French checks across all 11 windows, including landscape phones. Use `--performance --isolated` for synthetic archives of 100, 1,000 and 5,000 records. Times are in milliseconds and depend on the machine. Performance timings are descriptive, with separate assertions on archive contents, ordering and selection.
 
-Append `--models` to test the running launcher's model choices in Power-Ups / Models and Home search with simulated keys. Append `--movie` to check automatic zoom expansion and restore from Machines, Alternate Display, PNG capture, multi-file navigation, paired files, forward playback ranges and MP4 frame order across cycles. The movie check requires WebGL and H.264 encoding support. The browser test blocks file downloads.
+Append `--models` to test the running launcher's model choices in Power-Ups / Models and Home search with simulated keys. Append `--movie` to check automatic zoom expansion and restore from Machines, Default, PNG capture, multi-file navigation, paired files, forward playback ranges and MP4 frame order across cycles. The movie check requires WebGL and H.264 encoding support. The browser test blocks file downloads.
 
 Use `--generations --isolated` for just the MP4 import tests. They use synthetic single points in PDB and CIF files with batch sizes of 1, 2, 50, 1,000 and 1,001. The checks verify one MP4 per export, its sample count, duration and both ends of the browser preview. A separate WebCodecs decoder reads every encoded sample. These checks require H.264 encoding and decoding support.

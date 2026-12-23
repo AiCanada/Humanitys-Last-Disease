@@ -34,6 +34,43 @@ _MISSING = frozenset({".", "?"})
 _SPEC_WALK = 8
 _VIEWER_PATH = Path(__file__).resolve().parents[3] / "website" / "vendor" / "3Dmol-min.js"
 _VIEWER_BYTES: bytes | None = None
+_EDITOR_DIR = _VIEWER_PATH.parents[2] / "game-ui"
+_EDITOR_MODULES = (
+    "locale", "structure-model", "structure-templates", "structure-io", "structure-lighting",
+    "structure-view", "structure-canvas", "structure-editor",
+)
+
+
+def editor_asset(path: str) -> tuple[bytes, str] | None:
+    """Use the same desktop editor in standalone Results and the Game UI."""
+    try:
+        if path == "/viewer/structure-editor.js":
+            scripts = ((_EDITOR_DIR / f"{key}.js").read_bytes() for key in _EDITOR_MODULES)
+            return b"\n;\n".join(scripts), "application/javascript"
+        if path == "/viewer/structure-editor.css":
+            return (_EDITOR_DIR / "structure-editor.css").read_bytes(), "text/css"
+        if path == "/viewer/structure-editor.fr-CA.json":
+            # Reuse the shared captions without shipping the rest of the
+            # desktop's menus and workflow prompts in standalone Results.
+            locales = _EDITOR_DIR / "locales"
+            phrases = json.loads((locales / "structure-editor.fr-CA.json").read_text(encoding="utf-8"))
+            editor = "\n".join(
+                (_EDITOR_DIR / name).read_text(encoding="utf-8")
+                for name in ("structure-editor.js", "structure-view.js")
+            )
+            captions = {"Home", "Helix", "Coil", "Chain", "Chains", "Disease", "Binder", "This run", "Retrieved model"}
+            for section in ("shell", "forms", "viewer", "workspace"):
+                common = json.loads((locales / f"{section}.fr-CA.json").read_text(encoding="utf-8"))
+                # In addition to editor controls, the viewer uses dynamic
+                # captions for hover readouts and labels inside WebGL.
+                phrases.update({
+                    k: v for k, v in common.items()
+                    if section == "viewer" or k in captions or f'"{k}"' in editor
+                })
+            return json.dumps(phrases).encode(), "application/json"
+    except OSError:
+        return None
+    return None
 
 
 @dataclass(frozen=True)
@@ -142,7 +179,8 @@ def render_structure_views(catalog: Sequence[dict[str, object]], *, cellgemma_to
     return f"""<section class="atom-views">
 <style>{_ATOM_STYLE}</style>
 <h2>Structures</h2>
-<p class="hint">Drag to rotate. Scroll to zoom. Click or tap to pin details, then tap again to clear.</p>
+<p class="hint atom-view-help">Drag to rotate. Scroll to zoom. Click or tap to pin details, then tap again to clear.</p>
+<p class="atom-missing" role="status" hidden>The 3D viewer did not load.</p>
 <div class="atom-options">
 <label class="atom-sample">Display
 <select id="atom-representation"><option value="ribbons">Ribbons</option>
@@ -189,9 +227,10 @@ the target is superposed.</p>
 {_figure("atom-af2c", "AlphaFold 2 model with the combined structure")}
 {_figure("atom-af3c", "AlphaFold 3 model with the combined structure")}
 </div>
-<p class="atom-missing" hidden>The 3D viewer did not load.</p>
 <script type="application/json" id="atom-catalog">{payload}</script>
 <script src="/viewer/3dmol.js"></script>
+<link rel="stylesheet" href="/viewer/structure-editor.css">
+<script src="/viewer/structure-editor.js"></script>
 <script>{SECONDARY_STRUCTURE_SCRIPT}</script>
 <script>{_VIEWER_SCRIPT}</script>
 </section>
@@ -254,7 +293,8 @@ def _atom_preview(stage_id: str) -> str:
  placeholder="C CB A 1 ALA 14.000 13.200 2.100"></textarea>
 <div class="atom-coordinates">
 <label>Copies<input class="atom-add-copies" type="number" min="1" max="24" value="3"></label>
-<label>Step (Å)<input class="atom-add-step" type="text" inputmode="decimal" value="1.5" autocomplete="off" spellcheck="false"></label>
+<label>Step (Å)<input class="atom-add-step" type="text" inputmode="decimal" value="1.5"
+ autocomplete="off" spellcheck="false"></label>
 </div>
 <div class="atom-tools">
 <button type="button" class="atom-add-line" disabled>Line from pinned atom</button>
@@ -283,7 +323,8 @@ def _post_design(stage_id: str) -> str:
         return ""
     return """<fieldset class="atom-refine">
 <legend>After this design</legend>
-<p>Proteina can noise and denoise the binder while the target stays fixed, or redesign the binder sequence and its side chains in the same model. Each button starts that run on this machine.</p>
+<p>Proteina can noise and denoise the binder while the target stays fixed, or redesign the binder sequence and its \
+side chains in the same model. Each button starts that run on this machine.</p>
 <button type="button" class="atom-refine-geometry" disabled>Refine geometry</button>
 <button type="button" class="atom-diversify" disabled>Diversify variants</button>
 <button type="button" class="atom-repack" disabled>Redesign sequence and side chains</button>
@@ -292,22 +333,33 @@ def _post_design(stage_id: str) -> str:
 
 
 def _figure(stage_id: str, caption: str) -> str:
+    edit = ""
+    if stage_id in {"atom-disease", "atom-complex", "atom-binder"}:
+        edit = (
+            f'<button type="button" class="atom-edit-structure" aria-describedby="{stage_id}-caption" '
+            'disabled>Edit Structure</button>'
+            '<small class="atom-preview-only" hidden>Preview only. Editing needs WebGL on the main canvas.</small>'
+        )
     return (
         "<figure>"
         f'<figcaption id="{stage_id}-caption">{escape(caption)}</figcaption>'
         '<div class="atom-tools atom-summary"><p class="atom-detail"></p>'
         f'<button type="button" class="atom-atomic-detail" aria-describedby="{stage_id}-caption" '
-        'aria-pressed="false" hidden>Alternate Display</button></div>'
+        'title="Toggle the default atomic view" '
+        'aria-pressed="false" hidden>Default</button></div>'
         '<div class="atom-models" hidden></div>'
         f'<div id="{stage_id}" class="atom-stage" role="img" aria-label="{escape(caption)}"></div>'
-        '<p class="atom-tools"><button type="button" class="atom-reset">Reset view</button>'
+        f'<p class="atom-tools">{edit}'
+        f'<button type="button" class="atom-reset" aria-describedby="{stage_id}-caption">Reset view</button>'
         f'<button type="button" class="atom-full" aria-describedby="{stage_id}-caption" hidden>Full screen</button></p>'
-        f"{_atom_preview(stage_id)}"
-        f"{_post_design(stage_id)}"
-        f'<p class="atom-legend atom-atomic-legend" hidden>{ATOMIC_DETAIL_LEGEND}</p>'
-        f"{SECONDARY_STRUCTURE_NAVIGATOR}"
+        '<div class="atom-inspection">'
         '<p class="atom-status" role="status"></p>'
         '<p class="atom-hover"></p>'
+        f'<p class="atom-legend atom-atomic-legend" hidden>{ATOMIC_DETAIL_LEGEND}</p>'
+        f"{SECONDARY_STRUCTURE_NAVIGATOR}"
+        f"{_atom_preview(stage_id)}"
+        "</div>"
+        f"{_post_design(stage_id)}"
         "</figure>"
     )
 
@@ -474,7 +526,8 @@ def _match_label(labels: Sequence[str], designed: str) -> str | None:
 
 
 _ATOM_STYLE = """
-.atom-views { margin: 0 0 18px; }
+.atom-views { margin: 0 0 18px; min-width: 0; overflow-wrap: anywhere; }
+section.atom-views { container: previews / inline-size; }
 .atom-views [hidden] { display: none; }
 .atom-legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 0 0 10px;
   font-size: 12px; color: #3d4a57; }
@@ -486,36 +539,84 @@ _ATOM_STYLE = """
 .swatch.other { background: #ffa500; }
 .swatch.retrieved { background: #1f4fd8; }
 .atom-title { margin: 0 0 8px; font-weight: 700; min-height: 1.2em; }
-.atom-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+section.atom-views > .atom-title { display: inline; margin-inline-end: 1em; }
+section.atom-views > .atom-tools { display: inline-flex; gap: 14px; max-width: 100%; margin-block: 4px; }
+.atom-grid { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 16px; margin-top: 8px; }
 .atom-grid figure { margin: 0; min-width: 0; }
+section.atom-views .atom-grid figure + figure { border-block-start: var(--divider, 1px solid var(--line, #d5dee6));
+  margin-block-start: var(--separation, 14px); padding-block-start: var(--separation, 14px); }
+/* Match image rows when translated titles or model controls wrap. Empty
+   slots collapse. Inspection controls below each image flow independently. */
+@container previews (min-width: 550px) {
+  .atom-grid:has(> figure:nth-child(2):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr)); --divider: 0; --separation: 0;
+  }
+}
+@container previews (min-width: 764px) {
+  .atom-grid:has(> figure:nth-child(3)) {
+    grid-template-columns: repeat(3, minmax(0, 1fr)); --divider: 0; --separation: 0;
+  }
+}
+@supports (grid-template-rows: subgrid) {
+  section.atom-views .atom-grid > figure:not(:fullscreen, [data-fill-window]):has(.atom-stage:not([hidden])) {
+    display: grid; grid-row: span 7; grid-template: subgrid / minmax(0, 1fr); row-gap: 0; align-items: start;
+  }
+  .atom-grid .atom-summary { grid-row: 2; }
+  .atom-grid .atom-models { grid-row: 3; }
+  .atom-grid .atom-stage { grid-row: 4; }
+  .atom-grid .atom-stage + .atom-tools { grid-row: 5; }
+  .atom-grid .atom-inspection { grid-row: 6; }
+  .atom-grid .atom-refine { grid-row: 7; }
+}
 .atom-grid figure:fullscreen { box-sizing: border-box; display: flex; flex-direction: column;
   padding: 16px; overflow: auto; background: #fff; color: #193449; }
 .atom-grid figure:fullscreen .atom-stage { flex: 1 0 150px; height: auto; }
-.atom-grid figcaption { font-weight: 700; margin: 0 0 2px; }
+.atom-grid figcaption { font-weight: 700; line-height: 1.35; margin: 0 0 3px; text-wrap: pretty; }
 .atom-detail { min-height: 1.2em; min-width: 0; overflow-wrap: anywhere; margin: 0; color: #52616e; font-size: 12px; }
-.atom-stage { position: relative; overflow: hidden; height: 420px; touch-action: none;
-  background: #f7f9fb; border: 1px solid #d5dee6; border-radius: 8px; }
+.atom-stage { position: relative; overflow: hidden; touch-action: none; box-sizing: border-box;
+  background: #fff; border: 1px solid #cbd9e4; border-radius: 10px; }
+section.atom-views figure:not(:fullscreen, [data-fill-window]) .atom-stage {
+  width: 100%; aspect-ratio: 1; max-height: clamp(250px, 58svh, 530px);
+}
+.atom-stage::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  box-shadow: inset 0 0 38px rgb(25 61 88 / 6%); border-radius: inherit; }
 .atom-tools { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.atom-grid .atom-stage[hidden], .atom-grid .atom-stage[hidden] + .atom-tools { display: none; }
+.atom-preview-only { flex-basis: 100%; }
+.atom-missing { border-inline-start: 3px solid currentColor; padding-inline-start: 10px; }
+.atom-views:has(.atom-missing:not([hidden])) :is(.atom-view-help, [data-role-colors], [data-secondary-colors],
+  .atom-sample:has(#atom-representation, #atom-color-mode)) { display: none; }
 .atom-tools.atom-summary { align-items: center; justify-content: space-between; margin: 0 0 6px; }
-.atom-views [data-secondary-navigator] { display: grid; gap: 4px; font-size: 12px; }
+.atom-summary:has(.atom-detail:empty + button[hidden]), .atom-hover:empty { display: none; }
+.atom-views [data-secondary-navigator] { display: grid; gap: 2px; margin-block: 8px; font-size: 12px; }
 .atom-views [data-secondary-navigator][hidden] { display: none; }
 .atom-views [data-secondary-navigator] label { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.atom-views [data-secondary-position] { flex: 1 1 7rem; width: 100%; min-width: 0; margin: 0; accent-color: #126891; }
+.atom-views [data-secondary-position] { flex: 1 1 7rem; width: 100%; min-width: 0; min-height: 24px; margin: 0;
+  accent-color: var(--mint, #126891); }
 .atom-views [data-secondary-value] { overflow-wrap: anywhere; color: #395367; }
 .atom-models { display: flex; flex-wrap: wrap; gap: 0.35rem 0.7rem; margin: 0 0 0.5rem; }
-.atom-models label { display: flex; align-items: center; gap: 0.4rem; }
+.atom-models label { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; min-width: 0; }
 .atom-views .atom-models select { min-width: 0; max-width: 12rem; }
 .atom-models small { flex-basis: 100%; }
-.atom-views .atom-tools button { margin: 0; padding: 5px 10px; border: 1px solid #cfdae4; border-radius: 6px;
+.atom-views .atom-tools button { margin: 0; min-height: 32px; padding: 5px 10px;
+  border: 1px solid #c3d1de; border-radius: 6px;
   background: #f3f7fa; color: #203d53; font-size: 12px; font-weight: 600; cursor: pointer; }
 .atom-views .atom-tools button:hover { background: #e4eef5; }
+.atom-views .atom-stage + .atom-tools { align-items: center; margin: 8px 0 6px; }
+.atom-views .atom-stage + .atom-tools button { flex: 1 1 auto; }
+@container previews (max-width: 318px) {
+  .atom-views .atom-stage + .atom-tools .atom-edit-structure { flex-basis: 100%; }
+}
+.atom-views .atom-tools .atom-edit-structure:enabled { background: #00685f; color: #fff; border-color: #00685f; }
+.atom-views .atom-tools .atom-edit-structure:enabled:hover { background: #014941; }
+.atom-views .atom-tools button:disabled { opacity: .65; cursor: default; }
 .atom-views .atom-tools button[aria-pressed="true"] { color: white; background: #193449; border-color: #193449; }
 .atom-views .atom-atomic-legend { font-size: 12px; }
 .atom-views .atom-atomic-legend[hidden], .atom-views .atom-tools button[hidden] { display: none; }
 .atom-views .atom-tools button:focus-visible { outline: 2px solid #0b6e4f; outline-offset: 2px; }
-.atom-preview { border: 1px solid #cfdae4; border-radius: 8px; margin-bottom: 8px;
+.atom-preview { border: 1px solid #cfdae4; border-radius: 8px; margin-block: 8px;
   padding: 8px 10px; font-size: 12px; color: #395367; background: #f7f9fb; }
-.atom-preview summary { color: #145d76; cursor: pointer; font-weight: 700; }
+.atom-preview summary { color: #145d76; cursor: pointer; font-weight: 700; min-height: 24px; line-height: 2; }
 .atom-preview[open] { background: #f1faf9; border-color: #78b6ae; }
 .atom-preview p { margin: 6px 0 0; overflow-wrap: anywhere; }
 .atom-browse { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
@@ -527,19 +628,19 @@ _ATOM_STYLE = """
 .atom-coordinates input { width: 100%; box-sizing: border-box; min-width: 0; font-size: 14px; }
 .atom-preview .atom-tools .atom-apply:enabled { background: #006457; border-color: #006457; color: white; }
 .atom-preview .atom-tools button:disabled { opacity: 0.55; cursor: default; }
-.atom-refine { margin: 8px 0; padding: 8px; border: 1px solid #cfdae4; border-radius: 8px; }
+.atom-refine { min-width: 0; margin: 8px 0; padding: 8px; border: 1px solid #cfdae4; border-radius: 8px; }
 .atom-refine p { margin: 6px 0 0; overflow-wrap: anywhere; }
 .atom-refine button { margin: 6px 6px 0 0; }
 .atom-refold { flex-basis: 100%; margin: 6px 0 0; padding: 8px; border: 1px solid #78b6ae; border-radius: 8px; }
 .atom-refold label { display: block; font-weight: 600; }
-.atom-status, .atom-hover { min-height: 1.2em; margin: 4px 0 0; color: #3d4a57; font-size: 12px; }
+.atom-status, .atom-hover { margin: 4px 0 0; color: #3d4a57; font-size: 12px; line-height: 1.45; }
+.atom-inspection .atom-hover:not(:empty) { padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--mint, #00685f); }
+section.atom-views figure:has(.atom-stage[hidden]) { align-self: start; grid-row: span 7;
+  border-inline-start: 3px solid var(--line, #cbd9e4); padding-inline-start: 10px; }
 .atom-options { display: flex; align-items: end; flex-wrap: wrap; gap: 10px 20px; margin: 0 0 12px; }
 .atom-sample { display: grid; gap: 5px; min-width: 0; margin: 0; font-weight: 700; }
 .atom-views select { width: auto; min-width: 0; max-width: 100%; margin: 0; }
-@media (max-width: 900px) {
-  .atom-grid { grid-template-columns: 1fr; }
-  .atom-stage { height: 480px; }
-}
 """
 
 _VIEWER_SCRIPT = """
@@ -548,6 +649,8 @@ _VIEWER_SCRIPT = """
   var missing = document.querySelector(".atom-missing");
   if (!node || !window.$3Dmol) {
     if (missing) missing.hidden = false;
+    document.querySelectorAll(".atom-stage").forEach(function (stage) { stage.hidden = true; });
+    document.querySelectorAll(".atom-options select").forEach(function (field) { field.disabled = true; });
     return;
   }
   var catalog = JSON.parse(node.textContent || "[]");
@@ -569,6 +672,7 @@ _VIEWER_SCRIPT = """
   var viewers = {};
   var navigators = {};
   var previews = {};
+  var leaveWindow = {};
   var repaint = {};
   var scenes = {};
   var cache = {};
@@ -587,12 +691,18 @@ _VIEWER_SCRIPT = """
     if (viewers[name]) return viewers[name];
     if (!stages[name]) return null;
     try {
-      viewers[name] = $3Dmol.createViewer(stages[name], {
-        backgroundColor: "white",
-        antialias: true
-      });
+      var options = {backgroundColor: "white", antialias: true};
+      viewers[name] = window.StructureLighting ?
+        window.StructureLighting.createViewer($3Dmol, stages[name], options, false) :
+        $3Dmol.createViewer(stages[name], options);
+      window.StructureView?.previewLighting(viewers[name], false, stages[name]);
     } catch (error) {
-      if (missing) missing.hidden = false;
+      if (missing && !Object.keys(viewers).length) {
+        if (error.message === "3D graphics are unavailable in this browser.")
+          missing.textContent = "WebGL is unavailable. This browser cannot display the 3D view.";
+        missing.hidden = false;
+        colorMode.disabled = representation.disabled = true;
+      }
       return null;
     }
     return viewers[name];
@@ -773,19 +883,17 @@ _VIEWER_SCRIPT = """
     viewer._atomView = null;
     viewer._atomLook = null;
   }
-  function remember(viewer) {
-    viewer._atomView = viewer.getView();
-    viewer._atomLook = viewer.lookingAt && viewer.lookingAt.clone ? viewer.lookingAt.clone() : null;
-  }
   function restore(viewer) {
     if (!viewer || !viewer._atomView) return;
     if (viewer._atomLook && viewer.lookingAt && viewer.lookingAt.copy) {
       viewer.lookingAt.copy(viewer._atomLook);
       if (viewer.camera && viewer.camera.lookAt) viewer.camera.lookAt(viewer.lookingAt);
     }
-    viewer.setView(viewer._atomView);
+    viewer._atomView.restore();
   }
   function clearScene(name) {
+    var editButton = field(name, ".atom-edit-structure");
+    if (editButton) editButton.disabled = true;
     previews[name]?.clear();
     delete repaint[name];
     delete scenes[name];
@@ -802,6 +910,7 @@ _VIEWER_SCRIPT = """
   function blank(name, message) {
     clearScene(name);
     if (viewers[name]) viewers[name].render();
+    stages[name].hidden = message !== "Loading atoms…";
     var status = field(name, ".atom-status");
     status.hidden = false;
     status.textContent = message;
@@ -818,10 +927,20 @@ _VIEWER_SCRIPT = """
   }
   function frame(viewer, painted, stage) {
     viewer.zoomTo(painted.sel);
-    var aspect = stage.clientWidth / stage.clientHeight || 1;
-    if (representation.value === "atoms") viewer.zoom(0.85, 0);
-    else viewer.zoom(1.02 * Math.min(1, aspect), 0);
-    remember(viewer);
+    var atomic = representation.value === "atoms";
+    if (window.StructureView?.previewFrame) {
+      viewer._atomView = window.StructureView.previewFrame(viewer, stage, atomic ? 0.85 : 1.02);
+    } else {
+      // Standalone previews can run without the shared camera helper.
+      // Apply the usual margin, then fit a narrow pane to its short edge.
+      if (atomic) viewer.zoom(0.85, 0);
+      else viewer.zoom(1.02, 0);
+      var aspect = stage.clientWidth / stage.clientHeight || 1;
+      if (aspect < 1) viewer.zoom(aspect, 0);
+      var home = viewer.getView();
+      viewer._atomView = {restore: function () { viewer.setView(home); }};
+    }
+    viewer._atomLook = viewer.lookingAt && viewer.lookingAt.clone ? viewer.lookingAt.clone() : null;
   }
   function atomDescription(atom, modelName) {
     return (modelName ? modelName + " · " : "") + nameAtom(atom);
@@ -899,7 +1018,8 @@ _VIEWER_SCRIPT = """
         input.value = valid ? String(current[i]) : "";
       });
       const moved = edits.size ? edits.size + (edits.size === 1 ? " atom moved" : " atoms moved") : "";
-      const added = additions.length ? additions.length + (additions.length === 1 ? " atom added" : " atoms added") : "";
+      const added = additions.length
+        ? additions.length + (additions.length === 1 ? " atom added" : " atoms added") : "";
       control("edits").textContent = moved || added ? " · " + [moved, added].filter(Boolean).join(" · ") : "";
       const addedLine = control("added");
       if (addedLine) addedLine.textContent = additions.length
@@ -1124,7 +1244,8 @@ _VIEWER_SCRIPT = """
     }
     control("apply").addEventListener("click", apply);
     async function refine(mode) {
-      const button = field(name, ".atom-" + (mode === "refine" ? "refine-geometry" : mode === "diversify" ? "diversify" : "repack"));
+      const button = field(name, ".atom-" +
+        (mode === "refine" ? "refine-geometry" : mode === "diversify" ? "diversify" : "repack"));
       const feedback = field(name, ".atom-refine-feedback");
       if (!button || button.disabled || !feedback) return;
       const scene = scenes[name];
@@ -1190,7 +1311,9 @@ _VIEWER_SCRIPT = """
         x: atom.x + step * (index + 1), y: atom.y, z: atom.z
       }));
       const list = control("add-list");
-      list.value = atoms.map(item => [item.element, item.name, item.chain, item.seq, item.comp, item.x, item.y, item.z].join(" ")).join("\n");
+      list.value = atoms.map(item => [
+        item.element, item.name, item.chain, item.seq, item.comp, item.x, item.y, item.z
+      ].join(" ")).join(String.fromCharCode(10));
       rememberAdded(atoms, copies === 1 ? "1 atom added from the pin." : copies + " atoms added from the pin.");
     });
     control("add-clear")?.addEventListener("click", () => {
@@ -1270,11 +1393,15 @@ _VIEWER_SCRIPT = """
   }
   function show(name, tokens, paint, mine) {
     var status = field(name, ".atom-status");
+    stages[name].hidden = false;
     var viewer = viewerFor(name);
     if (!viewer) {
+      stages[name].hidden = true;
       status.textContent = "The 3D viewer did not load.";
       return;
     }
+    if (missing) missing.hidden = true;
+    colorMode.disabled = representation.disabled = false;
     status.hidden = false;
     status.textContent = "Loading atoms…";
     var failure = tokens.length > 1 ? "That model could not be drawn." : "This structure could not be loaded.";
@@ -1286,6 +1413,9 @@ _VIEWER_SCRIPT = """
       function drawModels() {
         if (mine !== ticket) return;
         try {
+          // Switching models can restore a previously empty view. The
+          // renderer needs a measurable canvas before fitting the camera.
+          stages[name].hidden = false;
           clearScene(name);
           scenes[name] = {sourceToken: tokens.length === 1 ? tokens[0] : null};
           var models = payloads.map((payload, i) =>
@@ -1303,6 +1433,41 @@ _VIEWER_SCRIPT = """
             return watch(name, layer, models[i], payloads[i], description);
           });
           navigators[name].setEntries(entries);
+          var editButton = field(name, ".atom-edit-structure");
+          if (editButton && window.StructureEditor) {
+            var editor = window.StructureEditor;
+            if (window.parent !== window) {
+              try { editor = window.parent.StructureEditor || editor; } catch {}
+            }
+            editButton.disabled = editor.canDisplay === false;
+            var note = field(name, ".atom-preview-only");
+            if (note) note.hidden = !editButton.disabled;
+            editButton.onclick = function () {
+              var item = catalog[picker?.value || 0];
+              var chains = name === "disease" ? item.disease_chains : name === "binder" ? item.binder_chains : null;
+              if (previews[name]?.active()) {
+                field(name, ".atom-feedback").textContent = "Close the atom preview to edit a separate copy.";
+                return;
+              }
+              try {
+                var options = {
+                  data: payloads[0], rendered: models[0].selectedAtoms({}), annotations: secondary,
+                  chains: chains, pin: viewer._atomPin,
+                  view: viewer.getView().slice(), slab: viewer.getSlab(),
+                  viewSize: [stages[name].clientWidth, stages[name].clientHeight],
+                  name: (item.sample || "Structure") + " · " + field(name, "figcaption").textContent,
+                  frame: Math.max(0, choices[0].indexOf(selected[0])),
+                  binderUrl: name === "binder" ? "/structure/copy/" + tokens[0] + "?scope=binder" : null
+                };
+                // Capture the enlarged camera before restoring the small preview.
+                leaveWindow[name]?.();
+                if (editor !== window.StructureEditor && document.fullscreenElement) {
+                  document.exitFullscreen().catch(function () {});
+                }
+                editor.open(options);
+              } catch (error) { status.textContent = error.message; }
+            };
+          }
           registerColors(name, layers, function () { paint(viewer, models); }, models, payloads);
           frame(viewer, visible, stages[name]);
           viewer.resize();
@@ -1397,12 +1562,6 @@ _VIEWER_SCRIPT = """
     }, mine);
     ["af2", "af3", "af2c", "af3c"].forEach(function (name) { overlay(name, item, mine); });
   }
-  function resizeAll() {
-    Object.keys(viewers).forEach(function (name) {
-      viewers[name].resize();
-      viewers[name].render();
-    });
-  }
   var names = Object.keys(stages);
   names.forEach(function (name) {
     var root = field(name, "[data-secondary-navigator]");
@@ -1421,29 +1580,51 @@ _VIEWER_SCRIPT = """
       detailButton.setAttribute("aria-pressed", String(enabled));
       var viewer = viewers[name];
       secondary.atomicBackground(viewer, stages[name], enabled);
-      if (!enabled && document.fullscreenElement === figure) {
+      window.StructureView?.previewLighting(viewer, enabled, stages[name]);
+      if (!enabled && (document.fullscreenElement === figure || leaveWindow[name])) {
         viewer.setViewStyle({style: "ambientOcclusion", strength: 0.8});
       }
       repaint[name]();
       viewer.render();
     });
-    if (document.fullscreenEnabled && figure.requestFullscreen) {
+    if ((document.fullscreenEnabled && figure.requestFullscreen) || window.StructureView?.fillPreview) {
       var full = field(name, ".atom-full");
+      var returnToPreview;
       full.hidden = false;
-      full.addEventListener("click", function () {
-        var request = document.fullscreenElement === figure ? document.exitFullscreen() : figure.requestFullscreen();
-        request.catch(function () { field(name, ".atom-status").textContent = "Full screen is unavailable."; });
-      });
-      figure.addEventListener("fullscreenchange", function () {
-        var expanded = document.fullscreenElement === figure;
+      function syncScreen() {
+        var expanded = document.fullscreenElement === figure || !!leaveWindow[name];
         full.textContent = expanded ? "Exit full screen" : "Full screen";
         var viewer = viewers[name];
         if (viewer) {
           viewer.setViewStyle(expanded || atomicDetail(name) ? {style: "ambientOcclusion", strength: 0.8} : {});
+          viewer._atomView?.resize?.();
           viewer.resize();
           viewer.render();
         }
+        if (!expanded && returnToPreview) {
+          returnToPreview();
+          returnToPreview = null;
+        }
+      }
+      async function toggleScreen() {
+        if (leaveWindow[name]) return leaveWindow[name]();
+        if (document.fullscreenElement === figure) return document.exitFullscreen();
+        returnToPreview = window.StructureView?.previewReturn?.(full);
+        if (document.fullscreenEnabled && figure.requestFullscreen) {
+          try { await figure.requestFullscreen(); return; }
+          catch (error) { if (!window.StructureView?.fillPreview) throw error; }
+        }
+        if (!figure.isConnected || leaveWindow[name]) return;
+        leaveWindow[name] = window.StructureView.fillPreview(figure, full, function () {
+          delete leaveWindow[name];
+          syncScreen();
+        });
+        syncScreen();
+      }
+      full.addEventListener("click", function () {
+        toggleScreen().catch(function () { field(name, ".atom-status").textContent = "Full screen is unavailable."; });
       });
+      figure.addEventListener("fullscreenchange", syncScreen);
     }
   });
   function updateColors() {
@@ -1461,10 +1642,14 @@ _VIEWER_SCRIPT = """
   updateColors();
   if (picker) picker.addEventListener("change", function () { draw(Number(picker.value)); });
   draw(0);
-  window.addEventListener("resize", resizeAll);
+  function resizeAll() {
+    Object.keys(viewers).forEach(function (name) {
+      if (!stages[name].hidden) viewers[name]._atomView?.resize?.();
+    });
+  }
   if (window.ResizeObserver) {
     var observer = new ResizeObserver(resizeAll);
     names.forEach(function (name) { if (stages[name]) observer.observe(stages[name]); });
-  }
+  } else window.addEventListener("resize", resizeAll);
 })();
 """

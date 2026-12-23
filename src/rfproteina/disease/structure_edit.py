@@ -8,6 +8,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from rfproteina.disease.edited_structures import STRUCTURE_LIMIT, edited_bonds, read_edited_cif
 from rfproteina.disease.results_compare import looks_like_pdb
 
 if TYPE_CHECKING:
@@ -126,11 +127,13 @@ def export_atom_edits(
     binder_chains: frozenset[str] | None = None,
 ) -> tuple[str, bytes]:
     """Return an edited copy of the source or of its registered binder chains."""
-    edits, additions = _changes(payload)
     try:
         text = source.decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise ValueError("The source structure is unreadable.") from error
+    if isinstance(payload, dict) and payload.get("version") == 2:
+        return "cif", _export_document(text, payload, binder_chains).encode()
+    edits, additions = _changes(payload)
     if looks_like_pdb(text):
         if binder_chains is not None:
             raise ValueError("Binder-only downloads require a generated mmCIF structure.")
@@ -139,6 +142,158 @@ def export_atom_edits(
             result = b"\xef\xbb\xbf" + result
         return "pdb", result
     return "cif", _edit_cif(text, edits, additions, binder_chains).encode("utf-8")
+
+
+def _export_document(text: str, payload: dict, chains: frozenset[str] | None) -> str:
+    """Check the editor's complete table against the registered snapshot, never a client chain list.
+
+    Stable atom-site IDs survive insertions and deletions. Compare every field on
+    protected sites, including alt IDs and user annotations. Only take scoped
+    coordinate and connectivity data from the editor for a binder download.
+    """
+    import gemmi
+
+    if (
+        set(payload) != {"version", "model", "cif"} or type(payload["version"]) is not int
+        or not isinstance(payload["model"], str)
+    ):
+        raise ValueError("Expected a model and an edited mmCIF document.")
+    model, content = payload["model"], payload["cif"]
+    if not isinstance(content, str) or len(content.encode()) > STRUCTURE_LIMIT:
+        raise ValueError("The edited copy exceeds the 12 MiB structure limit.")
+    if looks_like_pdb(text):
+        raise ValueError("Binder-only downloads require a generated mmCIF structure.")
+    original = read_edited_cif(text).sole_block()
+    result = read_edited_cif(content).sole_block()
+    mutable = {"_atom_site.", "_atom_site_anisotrop.", "_human_bond.", "_struct_conn."}
+    categories = set(original.get_mmcif_category_names()) | set(result.get_mmcif_category_names())
+    if original.name != result.name or any(
+        original.get_mmcif_category(name, raw=True) != result.get_mmcif_category(name, raw=True)
+        for name in categories if name.lower() not in mutable
+    ):
+        raise ValueError("The saved structure metadata must be preserved.")
+    original_sites = original.find_mmcif_category("_atom_site.")
+    sites = result.find_mmcif_category("_atom_site.")
+    columns = [tag.lower() for tag in original_sites.tags]
+    if columns != [tag.lower() for tag in sites.tags] or "_atom_site.label_asym_id" not in columns:
+        raise ValueError("The atom table does not match the saved structure.")
+    index = columns.index("_atom_site.id")
+    chain = columns.index("_atom_site.label_asym_id")
+    model_tag = "_atom_site.pdbx_pdb_model_num"
+    frame = columns.index(model_tag) if model_tag in columns else None
+
+    def key(row: gemmi.cif.Table.Row) -> str:
+        return gemmi.cif.as_string(row[index])
+
+    def same_model(row: gemmi.cif.Table.Row) -> bool:
+        return (gemmi.cif.as_string(row[frame]) or "1" if frame is not None else "1") == model
+
+    def editable(row: gemmi.cif.Table.Row) -> bool:
+        return same_model(row) and (chains is None or gemmi.cif.as_string(row[chain]) in chains)
+
+    labels = {gemmi.cif.as_string(row[chain]) for row in original_sites}
+    if chains is not None and (not chains or not chains.issubset(labels)):
+        raise ValueError("The registered binder chains are missing from the source structure.")
+    if not any(editable(row) for row in original_sites) or not any(editable(row) for row in sites):
+        raise ValueError("A registered model must retain at least one atom.")
+
+    def protected(table: gemmi.cif.Table) -> list[list[str]]:
+        return [list(row) for row in table if not editable(row)]
+
+    if protected(original_sites) != protected(sites):
+        raise ValueError("Only atoms of the selected model and registered chains may change.")
+
+    # An editable row can change its coordinates and identity. It cannot
+    # relabel the source's alternate locations or change arbitrary annotations.
+    fields = {
+        "_atom_site." + name for name in (
+            "cartn_x", "cartn_y", "cartn_z", "type_symbol", "label_atom_id", "auth_atom_id",
+            "label_asym_id", "auth_asym_id", "label_comp_id", "auth_comp_id", "label_seq_id", "auth_seq_id",
+        )
+    }
+    fixed = [i for i, name in enumerate(columns) if name not in fields and name != "_atom_site.label_entity_id"]
+    entity = columns.index("_atom_site.label_entity_id") if "_atom_site.label_entity_id" in columns else None
+    previous = {key(row): i for i, row in enumerate(original_sites)}
+    by_chain: dict[str, set[str]] = {}
+    if entity is not None:
+        for row in original_sites:
+            by_chain.setdefault(gemmi.cif.as_string(row[chain]), set()).add(gemmi.cif.as_string(row[entity]))
+    for row in sites:
+        if not editable(row):
+            continue
+        old = original_sites[previous[key(row)]] if key(row) in previous else None
+        if old is not None and any(old[i] != row[i] for i in fixed):
+            raise ValueError("The saved atom metadata must be preserved.")
+        if entity is not None:
+            label = gemmi.cif.as_string(row[chain])
+            allowed = by_chain.get(label, {""})
+            if gemmi.cif.as_string(row[entity]) not in allowed:
+                raise ValueError("The entity does not belong to the selected chain.")
+
+    def protected_bonds(block: gemmi.cif.Block) -> dict[tuple[str, str], int]:
+        atoms = block.find_mmcif_category("_atom_site.")
+        return {
+            (key(atoms[a]), key(atoms[b])): order
+            for a, b, order in edited_bonds(block)
+            if not (editable(atoms[a]) and editable(atoms[b]))
+            and key(atoms[a]) in kept and key(atoms[b]) in kept
+        }
+
+    kept = {key(row) for row in sites}
+    if protected_bonds(original) != protected_bonds(result):
+        raise ValueError("A bond lies outside the selected model or registered chains.")
+    _check_protected_metadata(original, result, kept, {key(row) for row in sites if editable(row)}, chains, model)
+    if chains is None:
+        return content
+    retained = [i for i, row in enumerate(sites) if gemmi.cif.as_string(row[chain]) in chains]
+    return _binder_cif(result, retained, chains)
+
+
+def _check_protected_metadata(
+    original: gemmi.cif.Block, result: gemmi.cif.Block, kept: set[str], editable: set[str],
+    chains: frozenset[str] | None, model: str,
+) -> None:
+    """Protect native connection and anisotropic records, including those in other frames."""
+    import gemmi
+
+    def tensors(block: gemmi.cif.Block, *, before: bool) -> dict[str, list[str]]:
+        table = block.find_mmcif_category("_atom_site_anisotrop.")
+        identifiers = block.find_values("_atom_site_anisotrop.id")
+        return {
+            site: list(row) for row, value in zip(table, identifiers, strict=True)
+            if (site := gemmi.cif.as_string(value)) not in editable and (not before or site in kept)
+        }
+
+    # A single link can apply to every coordinate model. Editing one frame
+    # splits that row and gives each copy a unique connection ID. Compare
+    # the meaning of each protected link, including its order and metadata.
+    frame_keys = {"pdbx_ptnr1_pdb_model_num", "pdbx_ptnr2_pdb_model_num"}
+    models = {gemmi.cif.as_string(v) or "1" for v in original.find_values("_atom_site.pdbx_PDB_model_num")} or {"1"}
+    shared: set[tuple[tuple[str, str], ...]] = set()
+
+    def connections(block: gemmi.cif.Block) -> Counter:
+        table = block.find_mmcif_category("_struct_conn.")
+        records = Counter()
+        if not table:
+            return records
+        fields = [name.split(".", 1)[1].lower() for name in table.tags]
+        for row in table:
+            data = {k: v for k, raw in zip(fields, row, strict=True) if (v := gemmi.cif.as_string(raw))}
+            labels = {data.get(f"ptnr{i}_label_asym_id") for i in (1, 2)}
+            frames = {data[k] for k in frame_keys if k in data}
+            if (chains is not None and labels.isdisjoint(chains)) or len(frames) > 1:
+                records[tuple(sorted(data.items()))] += 1
+                continue
+            signature = tuple(sorted((k, v) for k, v in data.items() if k not in frame_keys and k != "id"))
+            if block is original and not frames:
+                shared.add(signature)
+            identifier = None if signature in shared else data.get("id")
+            for other in (frames or models) - {model}:
+                records[other, identifier, signature] += 1
+        return records
+
+    if tensors(original, before=True) != tensors(result, before=False) or connections(original) != connections(result):
+        raise ValueError("The edit changes records outside the selected model or registered chains.")
 
 
 def _edit_cif(
@@ -240,6 +395,9 @@ def _binder_cif(source: gemmi.cif.Block, retained: Sequence[int], chains: frozen
     _copy_scoped_category(source, target, "_entity.", {"id": frozenset(entities - {""})})
 
     atom_ids = [gemmi.cif.as_string(value) for value in source.find_values("_atom_site.id")]
+    if len(atom_ids) == len(atoms):
+        included = frozenset(atom_ids[index] for index in retained)
+        _copy_scoped_category(source, target, "_human_bond.", {"atom_id_1": included, "atom_id_2": included})
     if len(atom_ids) == len(atoms) and source.find_mmcif_category("_atom_site_anisotrop."):
         counts = Counter(atom_ids)
         unique = frozenset(atom_ids[index] for index in retained if counts[atom_ids[index]] == 1) - {""}

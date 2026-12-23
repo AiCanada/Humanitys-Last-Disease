@@ -465,7 +465,7 @@ test("ribbon display preserves picks, camera and inspection while switching view
   assert.equal(viewer.shapes.size, ribbonCount);
 });
 
-test("Alternate Display works without ribbons and follows its preview across renderer reuse", async () => {
+test("Default works without ribbons and follows its preview across renderer reuse", async () => {
   const a = makeCard("a"), b = makeCard("b");
   const mock = harness(a, b);
   const open = async (card, model) => {

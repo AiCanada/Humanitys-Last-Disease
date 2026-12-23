@@ -466,7 +466,7 @@ def _restore_pdb_record_types(lines: Sequence[str], structure: gemmi.Structure, 
 
 def _pdb_bonds(lines: Sequence[str], structure: gemmi.Structure) -> list[list[int]]:
     """Map covalent CONECT fields to normalized CIF row IDs, within the appropriate model."""
-    if not any(line.startswith("CONECT") for line in lines):
+    if not any(line.startswith(("CONECT", "REMARK 950 HUMAN BOND ")) for line in lines):
         return []
     from biotite.structure.io.pdb.hybrid36 import decode_hybrid36
 
@@ -507,6 +507,16 @@ def _pdb_bonds(lines: Sequence[str], structure: gemmi.Structure) -> list[list[in
                     if last is not None and first != last and order <= 3:
                         pair = (min(first, last), max(first, last))
                         bonds[pair] = max(order, bonds.get(pair, 0))
+    # PDB cannot express an explicit absence in CONECT. The editor stores
+    # overrides by frame ordinal and serial number, never by display index.
+    for line in lines:
+        match = re.fullmatch(r"REMARK 950 HUMAN BOND (\d{1,6}) (\d{1,5}) (\d{1,5}) ([0-3])\s*", line)
+        if match:
+            frame, a, b, order = map(int, match.groups())
+            lookup = serials.get(frame, {})
+            left, right = lookup.get(a), lookup.get(b)
+            if left is not None and right is not None and left != right:
+                bonds[min(left, right), max(left, right)] = order
     return [[a, b, order] for (a, b), order in sorted(bonds.items())]
 
 
@@ -609,6 +619,16 @@ def secondary_structure_view(text: str, *, require_coordinates: bool = False) ->
         if require_coordinates:
             raise ValueError("Expected one coordinate block with finite x, y and z values for each atom.") from error
         return empty
+    if "_human_bond." in text:
+        import gemmi
+
+        from rfproteina.disease.edited_structures import edited_bonds
+
+        try:
+            empty["component_bonds"] = edited_bonds(gemmi.cif.read_string(text).sole_block())
+        except (RuntimeError, ValueError, IndexError) as error:
+            if require_coordinates:
+                raise ValueError("Invalid editor bond records.") from error
     models = _coordinate_models(atoms)
     if len(models) > 1:
         empty["coordinate_models"] = [[model, spans] for model, spans in models.items()]
@@ -843,7 +863,12 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
     const atoms = new Map(model.selectedAtoms({}).map(atom => [atom.serial, atom]));
     function setBond(from, to, order) {
       const i = from.bonds.indexOf(to.index);
-      if (i === -1) {
+      if (!order) {
+        if (i !== -1) {
+          from.bonds.splice(i, 1);
+          from.bondOrder.splice(i, 1);
+        }
+      } else if (i === -1) {
         from.bonds.push(to.index);
         from.bondOrder.push(order);
       } else from.bondOrder[i] = order;
@@ -851,7 +876,7 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
     for (const row of rows) {
       if (!Array.isArray(row) || row.length !== 3) continue;
       const [a, b, order] = row;
-      if (a === b || !Number.isInteger(order) || order < 1 || order > 3) continue;
+      if (a === b || !Number.isInteger(order) || order < 0 || order > 3) continue;
       const left = atoms.get(a), right = atoms.get(b);
       if (![left, right].every(atom => atom && Number.isInteger(atom.index) &&
           Array.isArray(atom.bonds) && Array.isArray(atom.bondOrder))) continue;
@@ -996,31 +1021,99 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
     const depth = Math.min(width, a.depth + (b.depth - a.depth) * ease);
     return {p, t, w, n, width: width * scale, depth: depth * scale};
   }
-  const rim = Array.from({length: 12}, (_, i) => {
-    const theta = (i + 0.5) * Math.PI / 6;
-    return [Math.cos(theta), Math.sin(theta)];
-  });
-  function addRing(mesh, frame, cap = 0) {
+  // Across a broad, twisting ribbon a single pair of triangles forms a
+  // visible crease in the depth buffer. Subdivide both long faces, keeping
+  // the rounded edges and the same sampling pattern across loop transitions.
+  function crossSection(sides, divisions) {
+    const points = [];
+    for (let i = 0; i < sides; i++) {
+      const face = (i + 1) % (sides / 2) === sides / 4;
+      const count = face ? divisions : 1;
+      for (let j = 0; j < count; j++) {
+        const theta = (i + 0.5 + j / count) * 2 * Math.PI / sides;
+        const x = Math.cos(theta), y = Math.sin(theta);
+        const offset = face ? Math.sign(y) * (1 - 2 * j / count) : Math.sign(x);
+        points.push([x, y, offset]);
+      }
+    }
+    return points;
+  }
+  const roundRim = crossSection(12, 1), wideRim = crossSection(16, 8), compactRim = crossSection(12, 4);
+  function ring(frame, rim) {
     const {p, t, w, n, width, depth} = frame;
-    for (const [x, y] of rim) {
-      const side = x * depth + Math.sign(x) * (width - depth);
-      mesh.vertexArr.push(add(p, add(mul(w, side), mul(n, y * depth))));
-      mesh.normalArr.push(cap ? mul(t, cap) : add(mul(w, x), mul(n, y)));
+    const points = [], normals = [];
+    for (const [x, y, offset] of rim) {
+      const side = x * depth + offset * (width - depth);
+      points.push(add(p, add(mul(w, side), mul(n, y * depth))));
+      normals.push(add(mul(w, x), mul(n, y)));
+    }
+    return {points, normals, t};
+  }
+  // The cross-section alone gives the right normal for a straight extrusion.
+  // A twisting or tapering strip also needs a component along the trace.
+  // Project the normal perpendicular to the local longitudinal edge by
+  // changing only that component. Keep the rim normal at a folded edge.
+  function orient(before, current, after) {
+    const {t, normals} = current;
+    for (let i = 0; i < normals.length; i++) {
+      const edge = sub(after.points[i], before.points[i]);
+      const advance = dot(t, edge);
+      if (advance <= 1e-6) continue;
+      const normal = normals[i];
+      normals[i] = unit(sub(normal, mul(t, dot(normal, edge) / advance)), normal);
     }
   }
-  function addCap(mesh, frame, direction) {
+  function addCap(mesh, ring, direction) {
     const start = mesh.vertexArr.length;
-    addRing(mesh, frame, direction);
-    for (let i = 1; i < rim.length - 1; i++) {
+    mesh.vertexArr.push(...ring.points);
+    for (let i = 0; i < ring.points.length; i++) mesh.normalArr.push(mul(ring.t, direction));
+    for (let i = 1; i < ring.points.length - 1; i++) {
       const j = start + i;
       if (direction > 0) mesh.faceArr.push(start, j, j + 1);
       else mesh.faceArr.push(start, j + 1, j);
     }
   }
+  function joinRing(mesh, ring) {
+    const count = ring.points.length, start = mesh.vertexArr.length - count;
+    mesh.vertexArr.push(...ring.points);
+    mesh.normalArr.push(...ring.normals);
+    for (let k = 0; k < count; k++) {
+      const left = start + k, right = start + (k + 1) % count;
+      mesh.faceArr.push(left, right, left + count, right, right + count, left + count);
+    }
+  }
+  // A numeric palette can otherwise produce one draw per color on every
+  // depth, light and export pass. Concatenate the completed, opaque
+  // meshes. Separate vertices at a color boundary keep the same normals
+  // and prevent the GPU from interpolating between different swatches.
+  function flushRibbons(meshes, flush, opacity) {
+    const cc = window.$3Dmol?.CC;
+    if (meshes.size <= 3 || opacity < 1 || !cc?.color || [...meshes.keys()].some(c => !Number.isInteger(c))) {
+      for (const [color, mesh] of meshes) flush(color, mesh);
+      return;
+    }
+    let batch;
+    for (const [color, mesh] of meshes) {
+      meshes.delete(color);
+      if (batch && batch.vertexArr.length + mesh.vertexArr.length > 64000) {
+        flush(undefined, batch);
+        batch = null;
+      }
+      batch ||= {vertexArr: [], normalArr: [], colorArr: [], faceArr: []};
+      const offset = batch.vertexArr.length, paint = cc.color(color);
+      for (let i = 0; i < mesh.vertexArr.length; i++) {
+        batch.vertexArr.push(mesh.vertexArr[i]);
+        batch.normalArr.push(mesh.normalArr[i]);
+        batch.colorArr.push(paint);
+      }
+      for (const index of mesh.faceArr) batch.faceArr.push(index + offset);
+    }
+    if (batch) flush(undefined, batch);
+  }
   function drawRibbons(viewer, model, data, options = {}) {
     if (!viewer.addShape || !viewer.removeShape) return null;
     const visible = options.visibleAtoms && new Set(options.visibleAtoms);
-    const groups = observedGroups(model, data.secondary_residues, false,
+    const groups = options.groups || observedGroups(model, data.secondary_residues, false,
       atom => records.has(atom) && (!visible || visible.has(atom)));
     // The assignment covers the whole residue, including unobserved sites.
     // The residue index only covers finite coordinates with positive occupancy.
@@ -1036,12 +1129,14 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
       const prev = trace[trace.length - 1];
       if (prev) {
         const d = sub(atom, prev.atom), distance2 = dot(d, d);
-        if (prev.modelId !== modelId || prev.chain !== chain || prev.number + 1 !== number ||
+        if (group.breakBefore || prev.modelId !== modelId || prev.chain !== chain || prev.number + 1 !== number ||
             distance2 < 2.5 ** 2 || distance2 > 4.5 ** 2) trace = [];
       }
       if (!trace.length) traces.push(trace);
-      const {code, color} = records.get(atom);
-      const tint = options.colorMode === "role" ? options.roleColor(atom) : options.palette?.[code] ?? color;
+      const assignment = records.get(atom);
+      const code = options.backbone ? "C" : assignment?.code ?? ({h:"H",s:"E"})[atom.ss] ?? "C";
+      const tint = options.color ? options.color(atom) :
+        options.colorMode === "role" ? options.roleColor(atom) : options.palette?.[code] ?? assignment?.color;
       trace.push({...group, code, color: tint,
         radius: code === "H" ? 1.26 : code === "E" ? 1.14 : 0.31,
         depth: code === "H" ? 0.23 : code === "E" ? 0.19 : 0.31});
@@ -1054,14 +1149,18 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
       const shape = viewer.addShape({color, opacity: options.opacity ?? 1});
       shapes.push(shape);
       shape.addCustom(mesh);
+      // GLShape would otherwise repaint the per-vertex palette on attachment.
+      if (mesh.colorArr) shape.color = undefined;
       shape.finalize();
     }
     // Keep each batch below the WebGL 16-bit index limit. Share draws across
     // chains of a color but never share faces between disconnected spans.
-    const steps = groups.length > 3000 ? 4 : groups.length > 1000 ? 6 : 10;
     try {
       for (const span of traces) {
         if (span.length < 2) continue;
+        const broad = span.some(p => p.code === "H" || p.code === "E");
+        const rim = !broad ? roundRim : groups.length > 1000 ? compactRim : wideRim;
+        const steps = groups.length > 3000 ? 4 : groups.length > 1000 ? 6 : broad ? 16 : 10;
         traceFrames(span);
         for (const [i, point] of span.entries()) {
           for (const atom of point.members) atoms.add(atom);
@@ -1070,10 +1169,14 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
             point.radius = 0.11;
           }
         }
-        let previous, lastMesh;
+        const sample = (a, b, u) => ring(section(a, b, u, b.tip, options.scale), rim);
+        let current = sample(span[0], span[1], 0), before = current, lastMesh;
         for (let i = 1; i < span.length; i++) {
           const a = span[i - 1], b = span[i];
           for (let j = 1; j <= steps; j++) {
+            const next = sample(a, b, j / steps);
+            orient(before, current, next);
+            if (lastMesh) joinRing(lastMesh, current);
             const color = b.tip || j <= steps / 2 ? a.color : b.color;
             let mesh = meshes.get(color);
             if (mesh && mesh.vertexArr.length > 60000) {
@@ -1084,24 +1187,23 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
               mesh = {vertexArr: [], normalArr: [], faceArr: []};
               meshes.set(color, mesh);
             }
-            if (!previous) {
-              previous = section(a, b, 0, b.tip, options.scale);
-              addCap(mesh, previous, -1);
+            // A material or index boundary duplicates the same ring, including
+            // its normals. Only the end caps have a hard lighting seam.
+            if (!lastMesh) addCap(mesh, current, -1);
+            if (lastMesh !== mesh) {
+              mesh.vertexArr.push(...current.points);
+              mesh.normalArr.push(...current.normals);
             }
-            if (lastMesh !== mesh) addRing(mesh, previous);
-            const start = mesh.vertexArr.length - rim.length;
-            previous = section(a, b, j / steps, b.tip, options.scale);
-            addRing(mesh, previous);
-            for (let k = 0; k < rim.length; k++) {
-              const left = start + k, right = start + (k + 1) % rim.length;
-              mesh.faceArr.push(left, right, left + rim.length, right, right + rim.length, left + rim.length);
-            }
+            before = current;
+            current = next;
             lastMesh = mesh;
           }
         }
-        addCap(lastMesh, previous, 1);
+        orient(before, current, current);
+        joinRing(lastMesh, current);
+        addCap(lastMesh, current, 1);
       }
-      for (const [color, mesh] of meshes) flush(color, mesh);
+      flushRibbons(meshes, flush, options.opacity ?? 1);
     } catch (error) {
       remove();
       console.warn("Ribbon rendering unavailable. Showing atoms.", error);
@@ -1180,13 +1282,18 @@ SECONDARY_STRUCTURE_SCRIPT = r"""
       const state = records.get(atom);
       const component = components.get(atom)?.group;
       if ((!state && !component) || ![atom.x, atom.y, atom.z].every(Number.isFinite)) return null;
-      const labels = [];
-      if (state) labels.push(state.code + " · " + state.label);
-      if (component) labels.push(component.name + " · " + component.label);
-      return viewer.addLabel(labels.join(" · "), {
+      const caption = translate => {
+        const labels = [];
+        if (state) labels.push(state.code + " · " + translate(state.label));
+        if (component) labels.push(component.name + " · " + translate(component.label));
+        return labels.join(" · ");
+      };
+      const style = {
         position: {x: atom.x, y: atom.y, z: atom.z}, alignment: "bottomLeft",
         fontSize: 13, fontColor: "white", backgroundColor: state ? state.color : 0x385565, backgroundOpacity: 0.92
-      });
+      };
+      if (window.StructureView?.previewLabel) return window.StructureView.previewLabel(viewer, caption, style);
+      return viewer.addLabel(caption(value => value), style);
     }
   };
 })();

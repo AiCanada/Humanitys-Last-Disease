@@ -1,0 +1,67 @@
+# H.U.M.A.N interface review
+
+23 December 2026 · Windows desktop and standalone Android
+
+The strongest parts of this build are the **WebGL 2 viewer**, the **handoff between Results and editing**, and the **export checks**. The biggest remaining uncertainty is outside the browser. A convincing display or a successful interaction with a simulated job says nothing about the scientific quality of a generated result.
+
+## Ratings
+
+These are engineering judgments about this build. I used 9 for a potential strength at the leading edge, 8 for a strong feature with meaningful gaps, and 7 for a usable feature with narrower evidence. A 10 would require independent comparisons on multiple machines and user studies. The scores are neither pass percentages nor rankings against another product. Untested capabilities are left unscored.
+
+| Area | Score | Strongest evidence | What still needs work |
+| --- | --- | --- | --- |
+| Viewer and presentation graphics | 9/10 | 16 distinct editor views, 96 view and light combinations, two GPU families, three camera bookmarks and layered transparency. | Compare dense overlapping surfaces on more hardware. Add reference images for more scene sizes. |
+| Image and movie export | 9/10 | Up to 4,096 pixels for stills and 2,160 square for video. Fine smoothing reduced mean color error in 128 of 128 comparisons. Every frame decoded in six import cases. | Compare other encoders, long captures and native Android playback. |
+| Editor and Results | 8.5/10 | The embedded viewer keeps the current camera and drawing surface. Selection and undo survive pause, resume and a graphics reset. The standalone editor has the same tools in its own window. | Unsaved drafts are in memory. Process termination can still lose them. A large file corpus would give better format coverage. |
+| Local files and named copies | 8.5/10 | Tests cover duplicate names, failed and retried saves, reopening both formats and retaining other frames. Simulated phone backups matched the saved bytes. | PDB rounds coordinates. Other readers may ignore app-specific bond records. Phone storage can be reclaimed. |
+| Disease and Longevity navigation | 8/10 | Two separate forms and uploads, overlapping progress, independent Results and recovery in four browsers across three engines. | Check longer user sessions with assistive technology and more independent windows. |
+| Generation controls and status | 8/10 | Simulated starts, unavailable services, interruption, stale responses, repeated input and recovery with no automatic resubmission. | A live execution, provider response, output quality and hardware comparison are untested. |
+| Results, archive and report controls | 8/10 | Test archives of 100, 1,000 and 5,000 records, identical names, delayed responses, selected PDFs and report previews. | More measurements with unusually large reports and many concurrent windows. Contents and scientific conclusions were outside this review. |
+| Standalone Fold6 interface | 8/10 | Real navigation on both displays of the original installation. Signed update checked with the app's scripts and policy at four Fold6 sizes. Cold browser restart with archive unavailable. | Test the updated WebView directly through another physical fold cycle, file picker and Android Downloads. |
+| Accessibility and Québec French | 8/10 | Keyboard navigation, skip links, focus recovery, readable compact controls, matching language for labels and errors. | Do a manual review with TalkBack and desktop screen readers. Automated checks cannot establish accessibility compliance. |
+| Machines, model settings and paired mode | 7.5/10 | Isolated settings tests, refusal and recovery, two browser profiles, repeated taps, simulated session renewal and independent tabs. | Live external providers, remote machines and an end-to-end live Mirror connection were outside this test. |
+| Scientific generation and validation | Unscored | No live model or scientific evaluation was run. | No performance, correctness, affinity, reproducibility or clinical claim follows from the interface scores. |
+
+## How to interpret the tests
+
+- **Graphics.** Chrome and Edge ran on the RTX 4060 Laptop GPU with the high-performance request and on Intel UHD Graphics with the browser's selection. Each tested all 16 representations against six lighting presets. Available choices depend on the content. The ordinary sample produced 15 images, the working copy produced 16, and the synthetic cage enabled 11. WebGL 1 and unavailable graphics paths were checked separately.
+- **Light and depth.** With the direct lights held constant, the Bounce setting brightened about a third of covered pixels on a space-filling sample in both projections without changing its silhouette. The transparency test reversed the order of overlapping shapes, checked the resulting color and opacity, and placed an opaque object between them. Indirect light uses visible surfaces. Hidden objects and offscreen geometry cannot contribute to it.
+- **Framing.** Chrome, Edge, Firefox and WebKit each passed 116 checks across both projections, window changes and fullscreen. The tests distinguish an intentional close-up from a whole-object view. Three camera bookmarks retain framing and projection within a session. Chrome, Edge and WebKit also passed 14 touch layouts each.
+- **Motion.** In one short drag of an 8,192-point synthetic selection per browser and adapter, median browser frame intervals were 8.4 ms in Chrome and 8.3 ms in Edge on the RTX. The 95th percentiles were 16.7 and 12.6 ms. Intel medians were both 8.4 ms, with 95th percentiles of 12.5 and 16.6 ms. Each trace covers 44 or 45 frames on one laptop. For a ribbon colored by residue order, batching reduced mesh draw calls from 436 to 6 with the same 495,584 triangles submitted across passes. The draw count alone cannot establish a speedup.
+- **Still images.** An independent 8 × 8 grid of offsets served as a reference for decoded 688 × 688 transparent PNGs. For each pixel covered by either image, the test measures the mean absolute difference of the three premultiplied RGB channels on a 0–255 scale. Mean and root mean square error fell in all 128 comparisons of 16× against 4× smoothing. The sample covers 16 views, two projections, two browsers and two adapters. There is still residual error. The reference tests sampling consistency with the same renderer.
+- **Export.** At matched display size, the proportion of dark pixels in a mesh changed from 33.34% in the viewport to 32.39% in the 4,096-pixel export. Illustration cartoon changed from 17.14% to 15.81%. Both samples returned to their initial measurements after capture. This is a line-weight regression check.
+- **Movies.** Chrome and Edge on both adapters decoded every frame of the 720, 1,080, 1,440 and 2,160 square recordings. Separate checks covered mesh completion before capture, restoring the starting frame and keeping the previous clip on cancellation. A second decoder, FFmpeg, read 144 distinct frames from the six-second 2,160 × 2,160 example. Actual sizes depend on encoder availability. The phone's native fallback remains at 720.
+- **Previews.** The regular Results and saved report fixtures passed 624 image checks in 208 layout cases across Chromium, Firefox and WebKit, including both Chrome and Edge. A separate rotation sweep reduced cut-off pin labels from 56 of 288 placements to zero. Full screen was exercised with native support, denial and unavailable APIs.
+- **Workflow UI.** The matrix included 30 end-to-end browser runs on inert forms. Chrome, Edge and WebKit each ran both themes on desktop, narrow, 320-pixel and touch layouts. Firefox used the first three layouts with both themes. The tests deliberately introduced outages and rejected requests. The harness checks those expected diagnostics separately from application errors.
+- **Simultaneous windows.** A WebKit run exposed a race when one window closed a session before the other received its last update. Both Chrome and WebKit reproduced the failure. The updated interface keeps the current document and disables expired actions. The regression test covers unchanged active and background forms in all four browsers.
+- **Workspaces.** Each Chromium audit exercised the 11 panels at 28 sizes in both languages, plus seven keyboard widths. The six synthetic movie imports contained 1, 1, 2, 50, 1,000 and 1,001 frames. Browser playback, export and decoding used simulated data. No provider calls or live jobs were submitted.
+- **Android.** The installed package was checked by signature and read back by SHA-256. Its separate model split stayed unchanged. On the original installation, one observed fold-to-cover interruption matched Android's fold-to-sleep transition. The same activity resumed, with no new recorded crash. That one observation cannot rule out other shutdown causes. Chrome and Edge checked the signed interface in standalone, layout and paired modes. The checks use the real download script and a simulated native receiver. It cannot attest to a file being written by Android.
+
+### PNG sampling by adapter
+
+Each row covers 32 exports per setting. The mean weights covered pixels equally across that row. High-error pixels have an absolute RGB difference above 32 using the definition above. Small differences between runs are possible.
+
+| Browser | Adapter | Mean at 4× | Mean at 16× | High-error pixels at 4× | High-error pixels at 16× |
+| --- | --- | --- | --- | --- | --- |
+| Chrome | RTX 4060 Laptop | 2.3201 | 0.9301 | 11,521 | 0 |
+| Edge | RTX 4060 Laptop | 2.3201 | 0.9301 | 11,521 | 0 |
+| Chrome | Intel UHD | 2.3186 | 1.0227 | 11,531 | 0 |
+| Edge | Intel UHD | 2.3186 | 1.0227 | 11,531 | 0 |
+
+## Reference points
+
+The comparison uses documented capabilities as a checklist. No head-to-head performance test was run against another viewer.
+
+- [Mol* quick styles](https://molstar.org/me-docs/quick-styles/) and [viewport controls](https://molstar.org/me-docs/viewport/) give a reference for outlines, occlusion, lighting and transparency. The viewer's lighting is a screen-space approximation. Multiple transparent layers remain a useful stress case.
+- [Mol* illumination](https://molstar.org/illumination/) illustrates the limits of screen-space lighting. [Weighted blended transparency](https://jcgt.org/published/0002/02/09/) and [floating-point color buffers](https://developer.mozilla.org/en-US/docs/Web/API/EXT_color_buffer_float) provide context for transparent surfaces and fallback behavior.
+- [Viridis and Inferno](https://bids.github.io/colormap/) informed the color scales. [Mol* snapshots](https://molstar.org/me-docs/snapshot/) and [3Dmol camera controls](https://3dmol.csb.pitt.edu/doc/GLViewer.html) informed the camera bookmarks. These bookmarks store the viewpoint and projection only.
+- [Mol* image export](https://molstar.org/viewer-docs/Images_Movies/) distinguishes viewport and publication-size output. The nearest equivalent here is a 2,048- or 4,096-pixel longest edge plus a transparent background option.
+- [WebCodecs encoder support](https://developer.mozilla.org/en-US/docs/Web/API/VideoEncoder/isConfigSupported_static) guides the video choices. The recording tests decode actual outputs because support for a configuration alone cannot guarantee a complete clip.
+- [WebGL resource guidance](https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/WebGL_best_practices) and [context restoration](https://developer.mozilla.org/en-US/docs/Web/API/HTMLCanvasElement/webglcontextrestored_event) informed render-target reuse and recovery tests. [Chrome's page lifecycle](https://developer.chrome.com/docs/web-platform/page-lifecycle-api) informed suspend and wake tests.
+- [W3C touch target guidance](https://www.w3.org/WAI/WCAG22/Understanding/target-size-enhanced.html) and [Android accessibility guidance](https://developer.android.com/guide/topics/ui/accessibility/views/apps-views) guided checks of control size and reachable actions. Web CSS pixels and Android density-independent pixels are different measures.
+- [Android screen and window testing](https://developer.android.com/training/testing/different-screens) separates changes to the available space from changes to the activity lifecycle. The browser tests cover the former. A second physical fold cycle on the updated app is still needed.
+- [IndexedDB transaction completion](https://developer.mozilla.org/en-US/docs/Web/API/IDBTransaction/complete_event) is the success signal for a phone save. [Browser storage limits](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria) explain why the library offers a separate backup. [Samsung's foldable guide](https://www.samsung.com/ca/support/mobile-devices/galaxy-foldable-use-when-it-is-opened-or-closed/) describes cover-screen continuation settings.
+
+## Reproduce
+
+Use the [editor and graphics checks](README.md#structure-editor-checks), [inert workflow checks](README.md#isolated-workflow-and-viewer-checks), [desktop audit](README.md#repeatable-browser-audit) and [Android package checks](../Cell/android/README.md#check-the-installed-interface). The desktop audit used replay seeds `abb7690e` and `403eab6c`. The Android layout fixture uses `17a7936a`. Windows browser coverage included Chrome 159, Edge 159, Firefox 162 and Playwright WebKit 27.2. WebKit on Windows does not establish behavior in Safari on iOS.

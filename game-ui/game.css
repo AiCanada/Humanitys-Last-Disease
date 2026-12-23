@@ -27,6 +27,9 @@ button, input, select, textarea { color: inherit; font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: 0.43; }
 :focus-visible, .file-action:focus-within { outline: 2px solid var(--mint); outline-offset: 3px; }
+#panel-scroll :is(input, textarea, select, button, summary, a[href], .file-action), .rail button {
+  scroll-margin-block: 9px;
+}
 
 .workspace {
   --edge: clamp(18px, 2.25vw, 36px);
@@ -45,6 +48,7 @@ button:disabled { cursor: default; opacity: 0.43; }
 }
 
 .workspace[data-panel="closed"] { --panel-slot: 0px; }
+.workspace[data-starting] :is(.rail, .scene, .space) { transition: none; }
 .workspace[data-rail="compact"] { --rail: var(--compact-rail, 82px); }
 
 .space {
@@ -142,11 +146,21 @@ button:disabled { cursor: default; opacity: 0.43; }
 html:lang(fr) .tabs button { white-space: normal; line-height: 1.15; }
 html:lang(fr) .tabs button span { overflow-wrap: anywhere; max-width: 100%; }
 html:lang(fr) .workspace:not([data-rail="compact"]) .tabs button { font-size: 11px; gap: 7px; }
-html:lang(fr) .workspace[data-rail="compact"] .tabs button { font-size: 9px; min-height: 48px; }
+html:lang(fr) .workspace[data-rail="compact"] .tabs button { min-height: 48px; }
 html:lang(fr) .panel-head h2 { font-size: 14px; line-height: 1.2; }
 html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: normal; line-height: 1.15; }
-@media (max-width: 975px) and (min-width: 801px), (max-width: 560px) {
-  .masthead .local-signal span:last-child { display: none; }
+@media (max-width: 975px) and (min-width: 801px), (max-width: 560px), (max-width: 800px) and (max-height: 540px) and (orientation: landscape) {
+  .masthead .local-signal span:last-child {
+    position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+  }
+}
+@media (min-width: 561px) and (max-width: 1350px) {
+  .masthead .local-signal[data-status="error"] {
+    max-width: 158px;
+    padding: 4px 9px;
+    line-height: 1.25;
+    letter-spacing: .06em;
+  }
 }
 @media (max-width: 425px) {
   .language-switch button { min-width: 28px; padding-inline: 4px; }
@@ -223,6 +237,14 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 
 .rail, .panel { position: absolute; top: var(--header); max-height: calc(100% - var(--header) - var(--footer)); }
 .rail { z-index: 4; left: var(--edge); width: var(--rail); overflow: auto; scrollbar-width: thin; transition: width 180ms ease; }
+/* Expanded sheets and maximized windows take their full width immediately.
+   Keep the tabs at their final width for hit testing on the first frame. */
+.workspace:is(.expanded, :has(> .panel[data-maximized])) > .rail { transition: none; }
+.workspace:not([data-windows])[data-rail="full"] > .rail {
+  background: var(--raised, var(--panel));
+  border-radius: 7px;
+  box-shadow: 0 0 0 3px var(--raised, var(--panel)), 5px 7px 24px #0004;
+}
 .rail-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 39px; padding: 0 3px 6px 8px; }
 .rail-head > span { white-space: nowrap; }
 .tabs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; counter-reset: tab; }
@@ -258,7 +280,7 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
   .rail-head { justify-content: center; padding-inline: 0; }
   .rail-head > span, .tabs button::after { display: none; }
   :is(#tab-longevity, #tab-viewer, #tab-dynamics, #tab-edits, #tab-power) span {
-    padding-inline: 4px;
+    padding-inline: 1px;
     white-space: normal;
     text-align: center;
     line-height: 1.1;
@@ -269,7 +291,8 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
     min-height: clamp(39px, calc((100dvh - 248px) / 12), 54px);
     padding: 2px 0;
     gap: 2px;
-    font-size: 10px;
+    font: 500 11px/1.18 system-ui,sans-serif;
+    letter-spacing: -.01em;
   }
 }
 
@@ -354,17 +377,36 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 .panel-head .square-button { border-color: transparent; background: transparent; }
 .panel .panel-head { gap: 6px; padding-inline: 12px 8px; }
 #workflow-progress { flex: none; }
-#workflow-progress label {
+#workflow-progress > div {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 3px 9px;
-  padding: 6px 12px;
+  align-items: center;
+  gap: 1px 9px;
+  padding: 2px 12px 6px;
   font-size: 11px;
   border-bottom: 1px solid var(--line);
 }
-#workflow-progress strong { color: var(--mint); }
+#workflow-progress button { color: var(--mint); padding: 3px 0; min-height: 26px; font-size: 12px; }
 #workflow-progress span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #workflow-progress progress { grid-column: 1 / -1; width: 100%; height: 9px; accent-color: var(--mint); }
+#workflow-connection {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--amber) 7%, transparent);
+  max-height: 32dvh;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+}
+#workflow-connection strong { color: var(--amber); }
+#workflow-connection p { flex: 1 1 18em; min-width: 0; overflow-wrap: anywhere; }
+#workflow-connection .action { min-height: 32px; padding: 5px 9px; }
+#workflow-confirm { display: flex; gap: 6px; flex-wrap: wrap; }
 .page-nav { display: flex; gap: 2px; }
 .page-nav .square-button { width: 29px; height: 32px; font-size: 16px; }
 #expand-panel { display: none; }
@@ -389,6 +431,7 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 }
 #workspace-panel #workflow-session #workflow-frame[data-fill-window] {
   position: fixed;
+  visibility: visible;
   inset: 0;
   z-index: 1;
   width: 100%;
@@ -397,7 +440,11 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
   border: 0;
   border-radius: 0;
 }
-.workspace:has(> #workspace-panel[data-fill-window]) > :not(#workspace-panel) { visibility: hidden; }
+/* Hide the desktop once and restore visibility on the full-size panel.
+   A universal descendant match here made each archive row a candidate
+   whenever a count changed, even outside fullscreen. */
+.workspace:has(> #workspace-panel[data-fill-window], #workflow-frame[data-fill-window]) { visibility: hidden; }
+.workspace > #workspace-panel[data-fill-window] { visibility: visible; }
 .emblem { display: grid; flex: none; place-items: center; width: 33px; height: 33px; border: 1px solid #30636a; border-radius: 5px 2px; background: #142e38; }
 .panel-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-color: #385864 transparent; scrollbar-width: thin; }
 .panel-content { padding: 17px; }
@@ -567,16 +614,28 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 .option-filter:focus-within kbd, .option-filter:has(input:not(:placeholder-shown)) kbd { display: none; }
 #option-search { padding-inline: 35px 9px; min-height: 41px; }
 .page-run {
+  --run-issue: #ffbd89;
+  --run-well: #08141d;
+  container: actions / inline-size;
   padding: 8px 10px 10px;
   background: #0c1c24;
   border-bottom: 1px solid #284852;
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
-.classic .page-run { background: var(--paper, #f4f7f8); border-bottom-color: #d5e0e6; }
+.classic .page-run {
+  --run-issue: #92291b;
+  --run-well: white;
+  background: var(--paper, #f4f7f8);
+  border-bottom-color: #d5e0e6;
+}
 .run-availability { padding: 10px 12px; margin-bottom: 14px; border-left: 2px solid var(--amber); background: #10242e; }
 .run-availability .overline { margin: 0; font-size: 11px; color: var(--amber); }
 .classic .run-availability { background: var(--raised); }
 .classic .run-availability .overline { color: var(--ink); }
 .page-run > summary {
+  min-height: 24px;
+  line-height: 1.6;
   margin: 0 0 6px;
   cursor: pointer;
   font-size: 12px;
@@ -585,9 +644,112 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
   color: var(--amber);
 }
 .page-run:not([open]) > summary { margin-bottom: 0; }
-#checkpoint-choice, #generations-per-structure { margin-bottom: 6px; }
-#generations-per-structure { width: 6rem; }
-#run-selected { margin-top: 8px; }
+#start-indicator {
+  color: var(--mint);
+  display: block;
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 11px;
+  margin-block-start: 3px;
+}
+.page-run[open] #start-indicator { display: none; }
+.page-run :is(.feedback, #start-indicator)[data-error="true"] { color: var(--run-issue); }
+.page-run .feedback { line-height: 1.55; }
+.page-run .run-target {
+  padding: 8px 10px;
+  line-height: 1.5;
+  background: var(--run-well);
+  border-inline-start: 2px solid var(--mint);
+  color: var(--ink);
+}
+#start-options { margin: 0; padding: 0; border: 0; min-width: 0; }
+#start-options .field { display: block; font-size: 12px; margin: 8px 0 4px; }
+#start-options .input-help { font-size: 11px; line-height: 1.55; margin: 4px 0; color: var(--muted); }
+#start-options summary, #start-replies summary {
+  padding: 8px 2px;
+  line-height: 1.45;
+  cursor: pointer;
+  color: var(--ink);
+}
+#start-options .shortcuts { margin-top: 4px; }
+#start-options .shortcuts:first-child { border-top: 0; }
+#checkpoint-choice, #generations-per-structure {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px 8px;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--run-well);
+  border: 1px solid var(--field-border, #436573);
+  border-radius: 4px;
+  text-overflow: ellipsis;
+}
+#generations-per-structure { width: 8.5em; }
+#generations-per-structure[aria-invalid] { border-color: var(--run-issue); }
+.page-run .check-line { min-height: 32px; gap: 8px; cursor: pointer; }
+.page-run .check-line:has(:disabled) { cursor: default; color: var(--muted); }
+.start-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin-top: 6px;
+}
+#run-selected, #start-stop { flex: 1 1 auto; }
+#start-stop { border-color: var(--run-issue); color: var(--run-issue); }
+#start-wait { margin: 7px 0 0; font: 500 12px/1.45 system-ui,sans-serif; }
+@container actions (width < 420px) {
+  .start-footer {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 6px;
+    & button { min-width: 0; min-height: 40px; font: 500 12px/1.25 system-ui,sans-serif; padding: 4px; }
+    #start-count { align-self: center; font: 500 12px/1.35 system-ui,sans-serif; text-align: center; text-wrap: balance; }
+    &:has(#start-stop:not([hidden])) #start-count { display: none; }
+  }
+}
+#start-count { color: var(--muted); margin: 0; font-size: 11px; }
+#start-status { color: var(--mint); margin-bottom: 0; }
+#start-replies { border-top: 1px solid var(--line); margin-top: 8px; }
+#start-log {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 5px;
+  max-height: 19em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  margin: 6px 0 0;
+  padding: 0;
+}
+#start-log li {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-wrap: wrap;
+  background: var(--run-well);
+  padding: 8px;
+  line-height: 1.5;
+  color: var(--muted);
+  counter-increment: action;
+}
+#start-log li::before { content: counter(action, decimal-leading-zero); font-size: 11px; }
+#start-log strong { color: var(--ink); flex: 1 1 6em; font-weight: 500; }
+#start-log span { font-size: 11px; }
+#start-log li[data-outcome="reply"] span { color: var(--mint); }
+#start-log li[data-outcome="pending"] span { color: var(--amber); }
+#start-log li[data-outcome="issue"] :is(span, p) { color: var(--run-issue); }
+#start-log p { flex: 1 0 100%; min-width: 0; }
+@container actions (min-width: 600px) {
+  #start-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; align-items: start; }
+  #start-options .shortcuts:first-child { grid-row: span 4; }
+  .start-footer { justify-content: flex-start; }
+  #run-selected, #start-stop { flex: 0 1 auto; min-width: 14em; }
+}
 .start-list { max-height: 220px; overflow: auto; padding-bottom: 6px; }
 #panel-scroll:has(> #disease:not([hidden])) .start-list { max-height: none; overflow: visible; }
 .start-list .check-line { margin: 0; padding: 4px 2px; }
@@ -635,6 +797,7 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 @keyframes refresh { to { transform: rotate(360deg); } }
 .file-options, .viewer-actions, #longevity-library .library-actions { display: flex; gap: 7px; flex-wrap: wrap; }
 .file-options label, .viewer-actions button { flex: 1 0 auto; width: auto; }
+.viewer-actions button { max-width: 100%; overflow-wrap: anywhere; }
 .file-options + .input-help { margin-top: 8px; font-size: 11px; }
 .text-button { display: block; background: transparent; border: 0; padding: 9px 0; text-align: left; color: var(--mint); font-size: 12px; }
 .text-button:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -810,6 +973,7 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 #generation-report-title, #saved-report-header { margin-bottom: 10px; }
 #generation-report-title, #saved-report-title { font-size: 14px; }
 #pdf-archive-status { margin-bottom: 12px; }
+#retry-archive { margin-bottom: 12px; }
 #wet-lab-handoff { margin: 22px 0; padding: 16px 0 4px; border-top: 1px solid var(--line); min-width: 0; }
 #handoff-title { margin: 0 0 10px; font-size: 14px; }
 #handoff-project {
@@ -1084,6 +1248,9 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 .pdf-list { max-height: min(27dvh, 250px); overflow-y: auto; margin: 0 0 12px; padding: 0 9px; border: 1px solid var(--line); border-radius: 4px; scrollbar-width: thin; }
 .pdf-list .check-line { margin: 0; border-bottom: 1px solid var(--soft); font-size: 11px; line-height: 1.5; }
 .pdf-list .check-line:has(:checked) { color: var(--mint); }
+/* Keep the native menu and its keyboard behaviour. The shared picker can
+   move thousands of options into a panel scrolled well below the header. */
+.saved-run-picker { content-visibility: auto; contain-intrinsic-block-size: auto 18px; }
 .pdf-match-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 #results-to-pdf + .input-help { margin: 6px 0 12px; }
 #report-search { margin-top: 8px; }
@@ -1133,6 +1300,16 @@ html:lang(fr) .scene.file-hover::after { content: "Déposez les fichiers de stru
 .scene-title h2 { font-size: clamp(18px, 1.85vw, 29px); font-weight: 400; line-height: 1.15; letter-spacing: -0.055em; }
 .scene-title p { margin-top: 7px; color: #afcbd1; font-size: 11px; letter-spacing: 0.07em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .orbit-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+#scene-edit-structure {
+  display: inline-flex; gap: 6px; align-items: center; justify-content: center; padding: 0 12px;
+  color: var(--mint); border: 1px solid #377268; background: #10292d; border-radius: 24px; font-size: 12px;
+}
+#scene-edit-structure:enabled:hover { background: #194047; }
+#viewer-edit-structure { margin: 12px 0; }
+@container (max-width: 680px) {
+  #scene-edit-structure { padding: 0 9px; }
+  #scene-edit-structure span { display: none; }
+}
 .stage { position: relative; min-height: 0; container-type: size; }
 .stage:focus-visible { outline: 1px dashed #7abbb5; outline-offset: -4px; }
 .render-square { position: absolute; inset: 50% auto auto 50%; width: min(100cqw, 100cqh); aspect-ratio: 1; transform: translate(-50%, -50%); }
@@ -1343,6 +1520,7 @@ dialog .input-help { margin-top: 5px; }
 }
 
 @media (max-width: 810px) {
+  .workspace[data-rail="compact"] .tabs button { font-size: 10px; }
   .workspace { --edge: 13px; --gap: 12px; --header: 70px; --footer: 51px; --panel-width: min(308px, max(265px, 40vw)); --compact-rail: 76px; }
   .brand-mark { width: 36px; }
   .brand-mark .icon { width: 24px; height: 24px; }
@@ -1367,26 +1545,17 @@ dialog .input-help { margin-top: 5px; }
   .axis { bottom: 45px; }
 }
 
-/* A narrow desktop window keeps the side dock. Float it over the scene
-   when there is no usable center column left, even at high browser zoom. */
-@media (pointer: fine) and (max-width: 500px) {
-  .workspace { --panel-slot: 0px; --panel-width: min(265px, calc(100% - 2 * var(--edge) - var(--rail-slot) - var(--gap))); }
-  .panel .panel-head { gap: 3px; padding-inline: 8px 4px; }
-  .panel .panel-head .square-button { width: 27px; }
-  .panel-head h2 { font-size: 15px; }
-  .panel-content { padding: 10px; }
-}
-
-/* Both the side dock and bottom sheet use the same expand button on touch. */
-@media (pointer: coarse) and (width < 791px) {
+/* Use the same sheet at high zoom as on touch. The window manager sets
+   data-windows for a wide workspace, regardless of the input device. */
+.workspace:not([data-windows]) {
   #expand-panel { display: grid; }
-  .workspace.expanded .panel {
+  &.expanded .panel {
     width: calc(100% - 2 * var(--edge) - var(--rail-slot) - var(--gap));
     height: calc(100% - var(--header) - var(--footer));
     max-height: none;
   }
-  .workspace.expanded #expand-panel { transform: rotate(180deg); }
-  .workspace.expanded[data-panel="open"]:not([data-viewer-expanded]) .scene:not(:fullscreen) {
+  &.expanded #expand-panel { transform: rotate(180deg); }
+  &.expanded[data-panel="open"]:not([data-viewer-expanded]) .scene:not(:fullscreen) {
     visibility: hidden;
     content-visibility: hidden;
   }
@@ -1395,14 +1564,14 @@ dialog .input-help { margin-top: 5px; }
   .panel-head h2 { font-size: 15px; }
 }
 
-@media (pointer: coarse) and (560px <= width < 791px) and (orientation: landscape) {
+@media (560px <= width < 671px) and (orientation: landscape), (pointer: coarse) and (560px <= width < 791px) and (orientation: landscape) {
   .workspace { --panel-width: clamp(254px, 40vw, 308px); }
   .orbit-controls { gap: 3px; }
   .scene-header .circle-button { width: 30px; height: 30px; }
 }
 
-@media (pointer: coarse) and (width < 791px) and (orientation: portrait), (pointer: coarse) and (width < 560px) {
-  .workspace { --panel-slot: 0px; --panel-width: calc(100% - 2 * var(--edge) - var(--rail-slot) - var(--gap)); --sheet: min(39dvh, 420px); }
+@media (width < 671px) and (orientation: portrait), (pointer: coarse) and (width < 791px) and (orientation: portrait), (width < 560px) {
+  .workspace { --panel-slot: 0px; --panel-width: calc(100% - 2 * var(--edge) - var(--rail-slot) - var(--gap)); --sheet: clamp(var(--sheet-min, 0px), 39dvh, 420px); }
   .panel { top: auto; bottom: var(--footer); height: var(--sheet); max-height: var(--sheet); }
   .workspace[data-panel="closed"] .panel { transform: translateY(9px); }
   .workspace[data-panel="open"]:not([data-viewer-expanded]) .scene:not(:fullscreen),
@@ -1428,13 +1597,33 @@ dialog .input-help { margin-top: 5px; }
 }
 
 @media (max-width: 375px) {
-  .local-signal span:last-child { display: none; }
   .workspace { --edge: 8px; --gap: 7px; --compact-rail: 71px; }
-  .workspace[data-rail="compact"] .tabs button { font-size: 9px; }
+  .workspace[data-rail="compact"] .tabs button { font-size: 9.5px; }
   .option-row { font-size: 11px; }
   .file-options .icon { display: none; }
   .file-options label { padding-inline: 5px; font-size: 11px; }
   .wordmark { font-size: 14px; letter-spacing: 0.055em; }
+}
+
+/* Fit the orbit controls to the drawing area left by the navigation rail.
+   The touch layout has one fewer button than a narrow desktop window. */
+@container (width < 292px) {
+  .scene-header .orbit-controls { gap: 3px; }
+  .scene-header .orbit-controls > button {
+    flex: 1 1 0;
+    min-width: 25px;
+    max-width: 36px;
+    height: auto;
+    aspect-ratio: 1;
+  }
+  #scene-edit-structure { padding-inline: 0; }
+  .scene-foot { font: 500 11.5px/1.25 system-ui,sans-serif; }
+}
+@container (width < 260px) {
+  .scene-header { gap: 4px; }
+  .scene-header .scene-title h2 { font-size: 16px; }
+  .scene-header .orbit-controls { gap: 2px; }
+  .scene-header .orbit-controls > button { min-width: 24px; height: 28px; padding: 0; }
 }
 
 @media (min-width: 791px) and (max-height: 935px), (pointer: fine) and (max-height: 935px) {
@@ -1450,7 +1639,7 @@ dialog .input-help { margin-top: 5px; }
 }
 
 @media (max-height: 640px) and (orientation: portrait) {
-  .workspace { --sheet: 37dvh; }
+  .workspace { --sheet: max(var(--sheet-min, 0px), 37dvh); }
   .scene-title p { margin-top: 3px; }
   .axis { display: none; }
   .workspace[data-rail="compact"] .tabs button { min-height: 42px; }
@@ -1466,7 +1655,7 @@ dialog .input-help { margin-top: 5px; }
 
 @media (max-width: 800px) and (max-height: 540px) and (orientation: landscape) {
   .masthead { padding-bottom: 0; }
-  .masthead .brand > div:nth-child(2), .masthead .local-signal span:last-child { display: none; }
+  .masthead .brand > div:nth-child(2) { display: none; }
   .workspace-title { bottom: auto; font-size: clamp(15px, 4.2vw, 21px); }
 }
 
@@ -1490,10 +1679,40 @@ dialog .input-help { margin-top: 5px; }
   .axis { padding: 0; }
 }
 
-/* Reserve an orientation instrument outside the reticle while a touch panel is
-   open. The square viewer and the reticle keep the same center and radius. */
-@media (pointer: coarse) and (orientation: portrait) and (min-height: 641px), (pointer: coarse) and (orientation: landscape) {
-  .workspace[data-panel="open"]:not([data-viewer-expanded], [data-viewer-wide]) .scene:not(:fullscreen)
+/* With both the navigation rail and the bottom sheet in view, keep
+   enough height for the actual drawing even at high browser zoom. */
+@media (orientation: portrait) and (height < 600px) {
+  .workspace { --header: 56px; --footer: 42px; }
+  .masthead { padding-bottom: 0; }
+  .masthead .workspace-title, .scene-foot { display: none; }
+}
+@media (width < 560px) and (height < 490px) {
+  /* Keep both the button and its validation message in the scrollport. */
+  .workspace:has(> #workspace-panel > #panel-scroll > #home-start[open]:not([hidden])) {
+    --sheet-min: min(152px, 48dvh);
+  }
+  .workspace:not([data-draft], [data-viewer-expanded]) .scene:not(:fullscreen) {
+    padding: 0;
+    .scene-header { padding: 2px 4px 0; gap: 4px; }
+    .scene-title h2 { display: none; }
+  }
+  /* The pin already names this window. Leave a row for its controls. */
+  .workspace[data-viewer-wide] .panel:not(:has(#workflow-current:not([hidden]), #workflow-result-tabs:not([hidden]))) .panel-titles {
+    display: none;
+  }
+}
+@media (width < 560px) and (height < 375px) {
+  .workspace:not([data-draft], [data-viewer-expanded]) .scene:not(:fullscreen) .scene-title { display: none; }
+  .workspace[data-viewer-wide] .panel #wide-pin { min-height: 30px; }
+  .workspace:not([data-windows]) .panel .panel-head { min-height: 36px; padding-block: 2px; }
+}
+
+/* Reserve space for the axes on touch and in narrow desktop windows.
+   The square viewer and the reticle keep the same center and radius. */
+@media (pointer: coarse) and (orientation: portrait) and (min-height: 641px),
+       (width < 791px) and (orientation: portrait) and (641px <= height < 850px),
+       (pointer: coarse) and (orientation: landscape), (width < 671px) and (orientation: landscape) {
+  .workspace[data-panel="open"]:not([data-draft], [data-viewer-expanded], [data-viewer-wide]) .scene:not(:fullscreen)
   .stage:has(> #reticle:not([hidden])):has(> .axis:not([hidden])) {
     --axis-dock: 54px;
     > #reticle { bottom: var(--axis-dock); height: max(0px, calc(100% - var(--axis-dock))); }
@@ -1516,7 +1735,21 @@ dialog .input-help { margin-top: 5px; }
   }
 }
 
-html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
+/* Keep all seven page controls in one row on short landscape screens.
+   A second row can occupy half the drawing when a window is pinned. */
+@media (max-height: 460px) and (orientation: landscape) {
+  .workspace:not([data-draft], [data-viewer-expanded]) .scene:not(:fullscreen) {
+    padding: 0;
+    .scene-header { padding: 2px 0 0; }
+    @container (width < 251px) {
+      .scene-title h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .scene-header .orbit-controls { gap: 1px; }
+      .scene-header .orbit-controls > button { min-width: 24px; height: 30px; padding: 0; }
+    }
+  }
+}
+
+html:has(> body > .workspace[data-viewer-expanded]) { overflow: hidden; }
 .workspace[data-viewer-expanded] > :not(.scene) { visibility: hidden; }
 .workspace[data-viewer-expanded] .scene,
 .workspace .scene:fullscreen {
@@ -1528,8 +1761,7 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   transition: none;
 }
 
-/* Only the transparent drawing surface crosses the desktop panels.
-   Keep the toolbar in place so repeated zoom clicks stay on the same button. */
+/* Keep the toolbar in place so repeated zoom clicks stay on the same button. */
 .workspace[data-viewer-wide] .stage,
 .workspace[data-viewer-expanded] .stage,
 .scene:fullscreen .stage {
@@ -1549,9 +1781,108 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
 .workspace[data-viewer-wide] .orbit-controls,
 .workspace[data-viewer-expanded] .orbit-controls,
 .scene:fullscreen .orbit-controls { position: relative; z-index: 8; }
-.workspace[data-viewer-wide] .scene-foot, .workspace[data-viewer-wide] .stage[data-pass-through] { pointer-events: none; }
-.workspace[data-viewer-wide] :is(.rail, .panel, .masthead, .hud-footer, #window-stack):is(:hover, :has(:focus-visible)) { z-index: 9; }
-.workspace[data-viewer-wide]:has(#window-stack:hover, #window-stack :focus-visible) .panel { z-index: 10; }
+
+/* Page view leaves the drawing at viewport resolution. A single, opaque
+   backdrop keeps the model off the window contents in either theme. */
+#wide-pin { display: none; }
+.workspace[data-viewer-wide] {
+  --chrome-bg: var(--raised, var(--panel));
+  #molecule > canvas { translate: var(--page-center); }
+  .stage { overflow: clip; background: var(--studio-bg, #09131c); }
+  /* The full list overlays the sheet on narrow displays. */
+  .rail { z-index: 11; }
+  .rail-head { background: var(--chrome-bg); border-radius: 6px; padding-bottom: 0; margin-bottom: 5px; }
+  .masthead, .hud-footer {
+    z-index: 11;
+    &::before {
+      content: ""; position: absolute; inset: 0 calc(-1 * var(--edge));
+      background: var(--chrome-bg); z-index: -1;
+    }
+  }
+  .scene-foot { pointer-events: none; }
+  .axis { right: var(--page-right, 8px); bottom: var(--page-bottom, var(--footer)); }
+  &[data-panel=open]:is(:not([data-windows]), :has(#wide-pin[aria-pressed=true])) {
+    .axis { padding: 0 2px; }
+    .axis span { display: none; }
+    #axes { width: 44px; height: 42px; }
+    @media (orientation: landscape), (height > 640px) {
+      .scene-foot { margin-right: 56px; min-height: 48px; align-content: center; }
+    }
+  }
+  #window-stack { z-index: 9; }
+  &[data-windows] {
+    --stack-offset: calc(min(var(--layers), 2) * var(--peek));
+    @media (max-height: 670px) { --stack-offset: calc(min(var(--layers), 1) * var(--peek)); }
+    #window-stack {
+      height: var(--stack-offset);
+      width: min(var(--panel-width), var(--window-area));
+      overflow: auto;
+      pointer-events: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+    }
+    .window-layer { height: var(--peek); width: 100%; }
+  }
+  .panel { z-index: 10; backdrop-filter: none; }
+
+  /* Keep keyboard navigation and the existing form and scroll positions.
+     The pin stays put as the user moves from it to the window below. */
+  &:not(.expanded) > .panel:not([data-maximized], [data-fill-window], :fullscreen, :has(#workflow-frame:is(:fullscreen, [data-fill-window]))) {
+    #wide-pin {
+      display: flex; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0;
+      font-size: 12px; min-height: 38px; padding-inline: 8px; border: none; border-bottom: 1px solid var(--line);
+      background: var(--chrome-bg); color: var(--mint);
+      &:focus-visible { outline: 3px solid currentColor; outline-offset: -4px; }
+      svg { flex: none; transform: rotate(36deg); }
+      span:last-child { flex: none; }
+      .wide-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: auto; color: var(--ink); }
+      @container (width < 265px) {
+        .wide-name { font: 600 12px/1.2 system-ui,sans-serif; }
+      }
+      &:hover { text-decoration: underline; }
+      &[aria-pressed=true] {
+        background: var(--mint); color: var(--chrome-bg);
+        .wide-name { color: inherit; }
+        svg { transform: none; }
+      }
+    }
+    &:not([data-peek], :has(:focus-visible, iframe:focus, #wide-pin[aria-pressed=true])) {
+      background: none;
+      box-shadow: none;
+      border-color: transparent;
+      pointer-events: none;
+      &::before, &::after { display: none; }
+      > :not(#wide-pin) { opacity: 0; }
+      #wide-pin { pointer-events: auto; border-radius: 5px; box-shadow: 0 0 0 1px var(--line); }
+    }
+  }
+  @media (width < 671px) and (orientation: portrait), (pointer: coarse) and (width < 791px) and (orientation: portrait), (width < 480px) {
+    &[data-panel=open]:not(.expanded) {
+      .panel { padding-bottom: 0; }
+      #wide-pin { order: 1; }
+      &:not(:has(#wide-pin[aria-pressed=true])) .scene { bottom: calc(var(--footer) + 47px); }
+    }
+  }
+  /* A pinned bottom sheet would leave the drawing only a few pixels
+     tall. Use the available width in landscape instead. */
+  @media (480px <= width < 560px) and (orientation: landscape) {
+    &[data-panel=open]:not(.expanded) {
+      --panel-width: min(218px, 41vw);
+      --panel-slot: var(--panel-width);
+      > .panel { top: var(--header); height: auto; max-height: none; }
+      .scene { bottom: var(--footer); }
+    }
+  }
+}
+
+.masthead .local-signal[data-status="error"] > span:first-child {
+  display: grid;
+  place-content: center;
+  height: 14px;
+  background: none;
+  font: 800 15px/1 system-ui, sans-serif;
+}
+.local-signal[data-status="error"] > span:first-child::before { content: "!"; }
 .workspace[data-viewer-expanded] #scene-page, .scene:fullscreen #scene-page { display: none; }
 
 /* A covering panel owns the canvas even when the pointer leaves it. Skip
@@ -1565,19 +1896,38 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
 .workspace[data-viewer-expanded] .scene, .scene:fullscreen { grid-template-rows: auto 1fr; }
 .workspace[data-viewer-expanded] .scene-foot, .scene:fullscreen .scene-foot { align-self: end; }
 
-.workspace:has(#workspace-panel #home:not([hidden]) > #home-menu:not([hidden])):not([data-viewer-expanded], :has(.scene:fullscreen)) {
+/* Keep letters clear of bright points on the backdrop. A page-wide
+   drawing deliberately crosses the HUD, so put the labels above it. */
+.scene { --caption-bg: #071420e6; }
+.scene[data-paper] { --caption-bg: #f6f8faf0; }
+#viewer-hint { width: fit-content; margin-inline: auto; }
+.scene:is(:not([data-backdrop]), [data-backdrop=midnight]) #viewer-hint, :root:not(.classic) .rail-head > span {
+  background: #07142075;
+  box-shadow: 0 0 4px 2px #07142075;
+}
+.workspace[data-viewer-wide] .scene-foot { grid-row: 3; }
+.workspace:is([data-viewer-expanded],[data-viewer-wide]) .scene, .scene:fullscreen {
+  :is(.scene-title, .scene-foot) { position: relative; z-index: 8; pointer-events: none; }
+  .scene-title :is(h2,p), #viewer-hint {
+    width: fit-content;
+    max-width: 100%;
+    border-radius: 2px;
+    background: var(--caption-bg);
+    box-shadow: 0 0 0 4px var(--caption-bg);
+  }
+  .axis { background: #0e1e32e0; border-radius: 7px; }
+}
+
+.workspace:has(> #workspace-panel > #panel-scroll > #home:not([hidden]) > #home-menu:not([hidden])):not([data-viewer-expanded], :has(> .scene:fullscreen)) {
   --scene-gap: min(8px, var(--gap) / 2);
   --scene-headroom: 6px;
 
-  .scene { grid-template-rows: auto minmax(0, 1fr); }
-  .scene-foot { position: absolute; inset: auto 0 0; pointer-events: none; }
-
-  @media (pointer: fine) {
+  @media (pointer: fine) and (width >= 671px) {
     .render-square { inset: 0; width: 100%; height: 100%; aspect-ratio: auto; transform: none; }
   }
 
-  @media (pointer: coarse) and (max-width: 790px) and (orientation: portrait), (pointer: coarse) and (max-width: 575px) {
-    --sheet: min(31dvh, 350px);
+  @media (orientation: portrait), (width < 560px) {
+    --sheet: clamp(var(--sheet-min, 0px), 31dvh, 350px);
   }
 }
 
@@ -1587,7 +1937,7 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   --window-area: calc(100% - 2 * var(--edge) - var(--rail) - var(--gap));
   --work-height: calc(100% - var(--header) - var(--footer));
   /* Fit the open title bars above the front window, even with all tabs open. */
-  --peek: clamp(12px, (60dvh - var(--header) - var(--footer)) / max(1, var(--layers)), 32px);
+  --peek: clamp(25px, (60dvh - var(--header) - var(--footer)) / max(1, var(--layers)), 32px);
   --stack-offset: calc(var(--layers) * var(--peek));
 
   .tabs button { position: relative; }
@@ -1616,7 +1966,7 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   }
   /* The viewer is already hidden. Let the browser scroll the workflow
      independently without blurring the entire area behind it. */
-  &:has(:is(#tab-disease, #tab-longevity)[aria-selected="true"]) .panel[data-maximized] {
+  &:has(> .rail > .tabs > :is(#tab-disease, #tab-longevity)[aria-selected="true"]) .panel[data-maximized] {
     backdrop-filter: none;
     .panel-scroll { will-change: scroll-position; }
   }
@@ -1628,11 +1978,11 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
   :is(#minimize-panel, #maximize-panel) { display: grid; font-size: 19px; }
   #maximize-panel { color: var(--mint); border-color: var(--line); }
   #maximize-panel[aria-pressed="true"] { font-size: 15px; }
-  &:has(:is(#tab-disease, #tab-longevity)[aria-selected="true"]) #maximize-panel {
-    color: cyan;
-    background: yellow;
-    border-color: yellow;
-    &[aria-pressed="true"] { color: #08141d; }
+  &:has(> .rail > .tabs > :is(#tab-disease, #tab-longevity)[aria-selected="true"]) #maximize-panel {
+    color: #08141d;
+    background: #ffcb62;
+    border-color: #ffcb62;
+    &:hover { background: #ffdf9d; }
   }
   .panel:not([data-maximized]) #panel-resize {
     position: absolute;
@@ -1707,14 +2057,13 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
 .window-pick span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .window-pick .icon { width: 16px; height: min(16px, var(--peek) - 2px); }
 .window-pick::before { position: absolute; inset: 0; z-index: 1; content: ""; }
-.window-pick::after { content: "↗"; margin-left: auto; color: cyan; }
+.window-pick::after { content: "↗"; margin-left: auto; color: var(--mint); }
 .window-pick:is(:hover, :focus-visible) { background: #1a3b44; color: var(--mint); }
 .classic .window-layer { background: #fff; }
 .classic .window-pick .icon { filter: brightness(.4) saturate(2) hue-rotate(39deg); }
 .classic .window-pick { background: var(--raised); }
 .classic .window-pick:is(:hover, :focus-visible) { background: var(--hover); }
-/* The English Longevity title can split evenly at the slash. */
-.panel:has(#longevity:not([hidden])) #panel-title:lang(en) { text-wrap: balance; line-break: anywhere; }
+.panel:has(#longevity:not([hidden])) #panel-title { text-wrap: balance; }
 /* Reserve the top row for the two titles when window controls need a second row. */
 @container (max-width: 635px) {
   .panel-head:has(#workflow-current:not([hidden])),
@@ -1725,17 +2074,53 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
     .page-nav { margin-left: auto; }
   }
 }
+@container (max-width: 410px) {
+  .panel-head:has(#workflow-current:not([hidden])) {
+    .emblem { display: none; }
+    .panel-titles { flex-basis: 100%; gap: 3px 7px; }
+    #panel-title { font: 500 14px/1.25 system-ui,sans-serif; flex: 1 1 52%; text-wrap: balance; }
+    #workflow-current {
+      font: 500 13px/1.3 system-ui,sans-serif;
+      flex: 0 1 42%;
+      min-width: min(46%,96px);
+      padding-left: 7px;
+    }
+  }
+}
 @container (max-width: 350px) {
   .workspace[data-windows] .panel-head .emblem { display: none; }
   .workspace[data-windows] .panel-head h2 { font-size: 14px; }
   .workspace[data-windows] .panel-head .square-button { width: 25px; }
 }
+@container (max-width: 268px) {
+  .workspace:not([data-windows]) .panel-head { flex-wrap: wrap; }
+  .workspace:not([data-windows]) .panel-titles { flex-basis: 100%; }
+  .workspace:not([data-windows]) #panel-title { font: 600 14px/1.25 system-ui,sans-serif; }
+  .workspace:not([data-windows]) .page-nav { margin-right: auto; }
+}
 @container (max-width: 245px) {
+  .panel-head:has(#workflow-current:not([hidden])) .panel-titles {
+    flex-wrap: wrap;
+    #workflow-current { flex-basis: 100%; padding-left: 0; border-left: 0; }
+  }
   .workspace[data-windows] .panel-head { flex-wrap: wrap; }
   .workspace[data-windows] .panel-titles { flex-basis: 100%; }
 }
-@media (max-width: 670px) {
-  .workspace[data-windows] { --panel-slot: 0px; }
+/* Leave the active window usable on short screens. Scroll the list of
+   open windows instead of shrinking their title buttons below 24px. */
+@media (max-height: 670px) {
+  .workspace[data-windows] {
+    --stack-offset: min(27dvh, var(--layers) * var(--peek));
+    #window-stack {
+      height: var(--stack-offset);
+      width: min(var(--panel-width), var(--window-area));
+      overflow: auto;
+      pointer-events: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+    }
+    .window-layer { height: var(--peek); width: 100%; }
+  }
 }
 
 @media (pointer: coarse) {
@@ -1846,20 +2231,31 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
 #longevity-library .action, .record-print-tools .primary { flex: 1 1 auto; }
 #longevity-library #longevity-export { flex-basis: 100%; }
 #longevity-library ul { max-height: min(42dvh, 450px); }
+.reference-jump {
+  display: flex; align-items: center; gap: 7px;
+  min-height: 32px; margin-block: 5px; padding-block: 5px;
+}
+#longevity-skip::after { content: "↓"; }
+#longevity-return::after { content: "↑"; }
 #longevity-library li { border-top: 1px solid var(--line); padding: 8px 4px 11px; }
 #longevity-library li:has(:checked) { background: color-mix(in srgb, var(--mint) 8%, transparent); }
 #longevity-library li label { margin: 0; padding: 4px 0; align-items: flex-start; line-height: 1.5; }
 #longevity-library li input { margin-top: 2px; }
 #longevity-library li a {
-  display: block;
+  display: flex;
+  align-items: center;
+  min-height: 28px;
   width: fit-content;
   max-width: calc(100% - 24px);
   margin-left: 24px;
   overflow-wrap: anywhere;
   color: var(--mint);
-  font-size: 11px;
-  line-height: 1.8;
+  font-size: 12px;
+  line-height: 1.5;
   text-underline-offset: 2px;
+}
+@media (pointer: coarse) {
+  #longevity-library li a { min-height: 40px; }
 }
 
 .record-print-tools {
@@ -1931,10 +2327,10 @@ html:has(.workspace[data-viewer-expanded]) { overflow: hidden; }
 #workflow-owner:not([hidden]) + #workflow-destinations { margin-top: 9px; }
 #workflow-destinations .action { flex: 1 1 auto; padding: 5px 7px; min-height: 31px; width: auto; font-size: 11px; }
 #workflow-destinations #workflow-dynamics { gap: 5px; }
-#workspace-panel:has(#workflow-result-tabs:not([hidden])) {
+#workspace-panel:has(> .panel-head > .panel-titles > #workflow-result-tabs:not([hidden])) {
   #disease { padding: 6px; }
   #workflow-stage { margin: 0; padding: 4px 6px; }
-  #workflow-frame { margin-top: 5px; }
+  #workflow-frame:not([data-fill-window], :fullscreen) { margin-top: 5px; }
 }
 @container (max-width: 960px) {
   #workflow-destinations:has(#workflow-create-pdf) {

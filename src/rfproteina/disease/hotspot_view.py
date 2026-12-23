@@ -95,7 +95,7 @@ def render_hotspot_picker(
   <label><input type="checkbox" name="hotspot_none" value="{key}"{without_checked}> Generate without hotspots</label>
   <label data-picker-display hidden><input type="checkbox" data-picker-ribbons autocomplete="off" checked>
     Show protein ribbons</label>
-  <button type="button" data-picker-atomic aria-pressed="false" hidden>Alternate Display</button>
+  <button type="button" data-picker-atomic aria-pressed="false" hidden>Default</button>
 </div>
 <details class="hotspot-picker" data-hotspot-picker="{endpoint}" data-hotspot-picker-mode="{mode}">
   <summary>{label}<span class="hotspot-picker-summary" data-picker-summary{opt_in_visibility}>{badge}</span></summary>

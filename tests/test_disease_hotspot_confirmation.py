@@ -128,7 +128,7 @@ def test_hotspot_exclusion_shares_the_top_ribbon_controls_and_remains_available_
         strip = article.partition('<div class="hotspot-picker-display">')[2].partition("</div>")[0]
         assert f'name="hotspot_none" value="{card.selector}"> Generate without hotspots' in strip
         assert 'data-picker-ribbons' in strip and 'Show protein ribbons' in strip
-        assert '<button type="button" data-picker-atomic aria-pressed="false" hidden>Alternate Display</button>' in strip
+        assert '<button type="button" data-picker-atomic aria-pressed="false" hidden>Default</button>' in strip
         assert article.index('data-picker-atomic ') < article.index('class="hotspot-picker-stage"')
         assert article.index('name="hotspot_none"') < article.index("<details") < article.index("data-hotspot-evidence")
 

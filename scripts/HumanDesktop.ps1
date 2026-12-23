@@ -10,6 +10,52 @@ function Get-HumanWslPath([string]$WindowsPath) {
     return $full -replace '\\', '/'
 }
 
+function Get-HumanGameBrowser {
+    param(
+        [Parameter(Mandatory)]
+        [ValidatePattern('^http://127\.0\.0\.1:[0-9]{1,5}/(?:#(?:viewer|edits))?$')]
+        [string]$Page,
+        [switch]$UseDefaultBrowser
+    )
+    # A tab in an existing browser inherits the GPU selected at startup.
+    # Give H.U.M.A.N its own browser process and keep its local preferences
+    # between launches. Never restart the user's regular browser.
+    if (-not $UseDefaultBrowser -and $env:LOCALAPPDATA) {
+        $association = Get-ItemPropertyValue -ErrorAction SilentlyContinue -Name ProgId -LiteralPath (
+            'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice')
+        $edge = 'Microsoft\Edge\Application\msedge.exe'
+        $chrome = 'Google\Chrome\Application\chrome.exe'
+        $choices = if ($association -like 'ChromeHTML*') { $chrome, $edge } else { $edge, $chrome }
+        foreach ($relative in $choices) {
+            foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+                if (-not $root) { continue }
+                $browser = Join-Path $root $relative
+                if (-not (Test-Path -LiteralPath $browser -PathType Leaf)) { continue }
+                $name = [IO.Path]::GetFileNameWithoutExtension($browser)
+                $data = Join-Path $env:LOCALAPPDATA "Humanitys-Last-Disease\GameUI\$name"
+                $arguments = @(
+                    "--app=$Page", ('"--user-data-dir=' + $data + '"'),
+                    '--force-high-performance-gpu', '--no-first-run', '--no-default-browser-check', '--disable-sync'
+                )
+                return @{ FilePath = $browser; ArgumentList = $arguments }
+            }
+        }
+    }
+    return @{ FilePath = $Page }
+}
+
+function Open-HumanGameWindow {
+    param([string]$Page, [switch]$UseDefaultBrowser)
+    $launch = Get-HumanGameBrowser -Page $Page -UseDefaultBrowser:$UseDefaultBrowser
+    try {
+        Start-Process @launch -ErrorAction Stop
+    } catch {
+        if (-not $launch.ArgumentList) { throw }
+        Write-Warning "Could not open the dedicated graphics window. Opening the default browser."
+        Start-Process -FilePath $Page
+    }
+}
+
 function Set-HumanDesktopShortcut {
     param(
         [ValidateSet("Human", "GameUI")][string]$Launcher,

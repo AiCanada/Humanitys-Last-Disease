@@ -46,6 +46,8 @@ from rfproteina.disease.dispatch import is_local_host, start_local
 from rfproteina.disease.dynamics import ANALYST_LABEL
 from rfproteina.disease.dynamics import TASK_MODES as DYNAMICS_TASK_MODES
 from rfproteina.disease.dynamics import TASK_PURPOSE as DYNAMICS_TASK_PURPOSE
+from rfproteina.disease.edited_structures import REPOSITORY as STRUCTURE_REPOSITORY
+from rfproteina.disease.edited_structures import SAVE_REQUEST_LIMIT, save_edited_structure
 from rfproteina.disease.focus import (
     DISTINCTION,
     MECHANISMS,
@@ -160,6 +162,7 @@ from rfproteina.disease.structure_edit import MAX_EDIT_BYTES, export_atom_edits
 from rfproteina.disease.structure_view import (
     StructureTrio,
     catalog_entry,
+    editor_asset,
     render_structure_views,
     viewer_javascript,
 )
@@ -316,7 +319,9 @@ h1 { margin: 0 0 12px; font-size: 14px; }
 /* Results tabs. Radios and sibling selectors, the way the screen board does
    it, so the page keeps working with no JavaScript. The inputs post a
    `results-tab` field, which is how the active tab survives a click. */
-.results-tabbed > input[type=radio] { position: absolute; opacity: 0; pointer-events: none; }
+.results-tabbed > input[type=radio] { position: absolute; margin: 0; width: 1px; height: 1px;
+  opacity: 0; clip-path: inset(50%); pointer-events: none; }
+.results-tabbed > input:focus-visible + label.results-tab { outline: 2px solid #1f4fd8; outline-offset: 2px; }
 .results-tab { display: inline-block; padding: 7px 14px; margin: 0 4px 10px 0; cursor: pointer;
   border: 1px solid #c8ccd4; border-radius: 8px 8px 0 0; background: #f2f4f8; font-weight: 600; }
 .results-tabbed > input:checked + label.results-tab { background: #1f4fd8; color: #fff;
@@ -711,10 +716,20 @@ _PAGE_SCRIPT = """
   // Keep asking until this document unloads. One replace that does not complete
   // must not strand the tab on the page it already showed.
   var results = null;
+  // The enclosing desktop can keep an edited form on screen when a
+  // different window advances. Never block this window's own redirect.
+  function keepDraft(reason) {
+    if (submitting || !window.CustomEvent) return false;
+    var change = new window.CustomEvent("workflow-before-replace", {cancelable: true, detail: reason});
+    if (form.dispatchEvent(change)) return false;
+    leaving = true;
+    return true;
+  }
   function follow(data) {
     if (leaving || !data) return;
     if (data.closed) {
       if (form.getAttribute("data-closed") === "true") return;
+      if (keepDraft("closed")) return;
       leaving = true;
       window.location.replace("/closed");
       return;
@@ -726,6 +741,7 @@ _PAGE_SCRIPT = """
       if (results === null) {
         results = String(data.results);
       } else if (String(data.results) !== results) {
+        if (keepDraft("updated")) return;
         leaving = true;
         window.location.reload();
         return;
@@ -735,6 +751,7 @@ _PAGE_SCRIPT = """
     if (data.step === undefined || data.step === null) return;
     var next = String(data.step);
     if (!digits(next) || next === shown) return;
+    if (keepDraft("advanced")) return;
     window.location.replace("/step/" + next);
     return true;
   }
@@ -938,7 +955,17 @@ _PAGE_SCRIPT = """
   async function readPollJSON(path, controller) {
     var deadline = window.setTimeout(function () { controller.abort(); }, 8000);
     try {
-      var response = await fetch(path, {cache: "no-store", signal: controller.signal});
+      // WebKit rejects reads from a frame while its form waits to navigate.
+      // Keep the same status URL, timeout and cancellation. A same-origin
+      // parent can make the read until the new document takes over.
+      var options = {cache: "no-store", signal: controller.signal};
+      var embeddedStatus = path === "/progress" && window.frameElement;
+      var response = submitting && embeddedStatus ?
+        await window.parent.fetch(path, options) : await fetch(path, options);
+      if (embeddedStatus && response.status === 409 && !controller.signal.aborted) {
+        // Let the host check the session identity before asking again.
+        form.dispatchEvent(new window.Event("workflow-progress-conflict"));
+      }
       if (!response.ok) throw new Error("Panel request failed");
       return await response.json();
     } finally {
@@ -1013,8 +1040,19 @@ _PAGE_SCRIPT = """
   var activePoll = null;
   var timer = null;
   var pollDelay = 300;
+  var pollingPaused = false;
+  function cancelRead() {
+    window.clearTimeout(timer);
+    if (activePoll) activePoll.controller.abort();
+    activePoll = null;
+  }
+  form.addEventListener("workflow-polling", function (event) {
+    pollingPaused = !event.detail;
+    if (pollingPaused) cancelRead();
+    else if (!leaving) watch();
+  });
   async function watch() {
-    if (leaving || activePoll) return;
+    if (leaving || pollingPaused || activePoll) return;
     var poll = {controller: new AbortController(), evidence: false};
     activePoll = poll;
     try {
@@ -1052,9 +1090,7 @@ _PAGE_SCRIPT = """
   // does not: the old page stays up until the next step loads.
   window.addEventListener("pagehide", function () {
     leaving = true;
-    window.clearTimeout(timer);
-    if (activePoll) activePoll.controller.abort();
-    activePoll = null;
+    cancelRead();
   });
   window.addEventListener("pageshow", function (event) {
     if (!event.persisted) return;
@@ -3273,7 +3309,10 @@ class BrowserSession:
             return None
         try:
             text = data.decode("utf-8-sig")
-            view = {"cif": text, **secondary_structure_view(text)}
+            display = secondary_structure_view(text)
+            if "cif" in display:
+                display["pdb"] = text
+            view = {"cif": text, **display}
         except ValueError:
             return None
         with self._lock:
@@ -3521,7 +3560,7 @@ class BrowserSession:
         tools = _results_tools(result, payload, payload_name, payload_token, active, action_record) if catalog else ""
         notice = f'<p class="screen-readout">{_esc(result)}</p>' if validation and result and not catalog else ""
         body = downloads + structures + tools + notice + validation + board
-        return _page(PANEL_TITLE, body, "Close", restart=not validation_only)
+        return _page(PANEL_TITLE, body, "Close", restart=not validation_only, local_assets=bool(structures))
 
     def close(self) -> None:
         """Unblock the waiting page, close the panel window, and stop the server."""
@@ -3594,6 +3633,14 @@ class BrowserSession:
                         self._missing()
                         return
                     self._send(script, "application/javascript", etag=_viewer_etag(script))
+                    return
+                if path.startswith("/viewer/"):
+                    asset = editor_asset(path)
+                    if asset is None:
+                        self._missing()
+                        return
+                    data, mime = asset
+                    self._send(data, mime, etag=_viewer_etag(data))
                     return
                 if path.startswith("/structure/hotspot/"):
                     choice_view = session.hotspot_structure(path.removeprefix("/structure/hotspot/"))
@@ -3694,9 +3741,22 @@ class BrowserSession:
                         self._refuse(413 if size.isascii() and size.isdecimal() else 400)
                         return
                     path, _, query = self.path.partition("?")
-                    if path.startswith(("/structure/edit/", "/structure/sequence/", "/structure/refine/")):
+                    if path == "/api/structures/save":
+                        address = self.server.server_address
+                        if (
+                            not isinstance(address, tuple) or self.headers.get("X-Game-UI") != "1"
+                            or self.headers.get("Host") != f"127.0.0.1:{address[1]}"
+                            or self.headers.get("Origin") != f"http://127.0.0.1:{address[1]}"
+                        ):
+                            self._refuse(403)
+                            return
+                        self._structure_request("save", "", length, binder_only=False)
+                        return
+                    if path.startswith((
+                        "/structure/edit/", "/structure/copy/", "/structure/sequence/", "/structure/refine/"
+                    )):
                         _, _, action, token = path.split("/", 3)
-                        if query and (action != "edit" or query != "scope=binder"):
+                        if query and (action not in ("edit", "copy") or query != "scope=binder"):
                             self._refuse(400)
                             return
                         self._structure_request(action, token, length, binder_only=bool(query))
@@ -3734,8 +3794,8 @@ class BrowserSession:
                         session.mark_sent()
 
             def _structure_request(self, action: str, token: str, length: int, *, binder_only: bool) -> None:
-                """All three routes accept the same bounded JSON request."""
-                if length > MAX_EDIT_BYTES:
+                """Only the full-document routes accept more than one MiB."""
+                if length > (SAVE_REQUEST_LIMIT if action in ("copy", "save") else MAX_EDIT_BYTES):
                     self._refuse(413)
                     return
                 if self.headers.get_content_type() != "application/json":
@@ -3751,7 +3811,20 @@ class BrowserSession:
                     self._refuse(400)
                     return
                 try:
-                    if action == "edit":
+                    if action == "save":
+                        try:
+                            name = save_edited_structure(STRUCTURE_REPOSITORY, payload)
+                        except FileExistsError:
+                            self._refuse(409)
+                            return
+                        except OSError:
+                            self._refuse(500)
+                            return
+                        self._send(json.dumps({"name": name}).encode(), "application/json", status=201)
+                        return
+                    if action in ("edit", "copy"):
+                        if action == "copy" and (not isinstance(payload, dict) or payload.get("version") != 2):
+                            raise ValueError("Expected an edited document.")
                         result = session.edited_structure(token, payload, binder_only=binder_only)
                     else:
                         prepare = (
@@ -7865,7 +7938,7 @@ def _page_titles() -> tuple[str, str]:
 
 def _page(
     title: str, body: str, submit: str, *, restart: bool = True, extra_actions: str = "",
-    extra_style: str = "", extra_script: str = "",
+    extra_style: str = "", extra_script: str = "", local_assets: bool = False,
 ) -> str:
     """One panel page. The project name is the top heading on every page.
 
@@ -7875,15 +7948,18 @@ def _page(
     session = _session_buttons() if restart else ""
     page_title, heading = _page_titles()
     step = "" if title == PANEL_TITLE else f'<p class="step-title">{_esc(title)}</p>\n'
+    # Results with an interactive structure must work fully offline. Use
+    # the same locally installed wordmark font stack as the desktop viewer.
+    font = "" if local_assets else """<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Russo+One&amp;display=swap" rel="stylesheet">"""
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{page_title}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Russo+One&amp;display=swap" rel="stylesheet">
+{font}
 <style>{_PAGE_STYLE}{extra_style}</style>
 </head>
 <body>
@@ -8158,7 +8234,8 @@ def _launch_script(url: str) -> str:
         "if(Test-Path -LiteralPath $candidate){$browser=$candidate; break}}",
         (
             "if($browser){Start-Process -FilePath $browser -ArgumentList @("
-            "'--app=' + $url,'--user-data-dir=' + $dir,'--no-first-run','--disable-sync'"
+            "('--app=' + $url),('\"--user-data-dir=' + $dir + '\"'),'--no-first-run','--disable-sync',"
+            "'--no-default-browser-check','--force-high-performance-gpu'"
             ")} else {Start-Process $url}"
         ),
     ]

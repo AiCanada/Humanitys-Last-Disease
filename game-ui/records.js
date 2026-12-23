@@ -51,10 +51,16 @@
 
   // Keep every row in the light DOM for find, keyboard navigation, translation
   // and form submission. Let the browser skip layout for offscreen groups.
-  function groupRows(list, rows, rowHeight) {
-    if (rows.length < 256 && !list.shadowRoot) return;
+  function rowGroups(list) {
+    if (list.shadowRoot) return list.shadowRoot;
+    if (list.childElementCount < 256) return;
     if (!window.HTMLSlotElement?.prototype.assign || !CSS.supports("content-visibility", "auto")) return;
-    const root = list.shadowRoot || list.attachShadow({ mode: "open", slotAssignment: "manual" });
+    return list.attachShadow({ mode: "open", slotAssignment: "manual" });
+  }
+
+  function groupRows(list, rows, rowHeight) {
+    const root = rowGroups(list);
+    if (!root) return;
     const chunk = 64;
     const count = Math.ceil(rows.length / chunk);
     const measureEnd = list.id === "structure-results";
@@ -454,7 +460,7 @@
 
   function populate(section) {
     const category = section.dataset.records;
-    const select = document.createElement("select");
+    const select = node("select", "", "saved-run-picker");
     select.translate = false; // Only saved names are added here, never UI captions.
     const label = node("label", "Saved run", "field");
     label.htmlFor = select.id = category + "-run";
@@ -668,6 +674,10 @@
     if (refilter) selection.scrollTop = 0;
     let count = 0, matches = 0, selectedMatches = 0;
     const ids = [], visible = refilter || regroup ? [] : null;
+    // A manual slot only displays its assigned rows. Writing thousands of
+    // redundant hidden attributes made every search restyle the checklist.
+    // Ungrouped lists still need their normal HTML visibility flags.
+    const grouped = visible && rowGroups(selection);
     if (!pdfReady) {
       matches = runs.length;
       count = selectedMatches = activeId && followRun.checked ? 1 : 0;
@@ -679,11 +689,12 @@
         count++;
         ids.push(item.box.value);
       }
-      let hidden = item.row.hidden;
+      let hidden = item.filtered;
       if (refilter) {
         const hide = !terms.every(term => (item.label ??= fold(runNames[i])).includes(term));
         if (hidden !== hide) {
-          item.row.hidden = hidden = hide;
+          item.filtered = hidden = hide;
+          if (!grouped) item.row.hidden = hide;
           regroup = true;
         }
       }
@@ -729,8 +740,8 @@
   }
   function setChecked(next, matchingOnly) {
     followRun.checked = false;
-    for (const {row, box} of pdfRows) {
-      if ((!matchingOnly || !row.hidden) && box.checked !== next) box.checked = next;
+    for (const {filtered, box} of pdfRows) {
+      if ((!matchingOnly || !filtered) && box.checked !== next) box.checked = next;
     }
     syncPDFControls();
     invalidatePDF();
@@ -748,9 +759,14 @@
     if (changed && !pending) invalidatePDF();
   }
   function setMatches(ids) {
+    // Equal counts need not mean equal results. Always refresh the IDs,
+    // but leave an unchanged caption (including a translation) in place.
     matchesForPDF = new Set(ids);
-    resultsToPDF.disabled = !matchesForPDF.size || pending;
-    resultsToPDF.textContent = "Use matches for PDF · " + matchesForPDF.size;
+    const disabled = !matchesForPDF.size || pending;
+    if (resultsToPDF.disabled !== disabled) resultsToPDF.disabled = disabled;
+    const caption = "Use matches for PDF · " + matchesForPDF.size;
+    if ((window.gameLocale?.original(resultsToPDF) ?? resultsToPDF.textContent) !== caption)
+      resultsToPDF.textContent = caption;
   }
   resultsToPDF.onclick = () => {
     if (pending || !matchesForPDF.size) return;
@@ -881,7 +897,7 @@
     box.setAttribute("autocomplete", "off");
     box.value = runs[i].id;
     row.append(box, runNames[i]);
-    return {row, box};
+    return {row, box, filtered: false};
   }
 
   // Only build detached controls in idle time. Opening either view can

@@ -26,7 +26,8 @@
   let menuOrigin = null;
   const panelBack = element("panel-back");
   const panelForward = element("panel-forward");
-  const desktop = matchMedia("(pointer: fine), (min-width: 791px)");
+  // At high zoom there's no room for a window stack beside the scene.
+  const desktop = matchMedia("(pointer: fine) and (min-width: 671px), (min-width: 791px)");
   const windows = setupWindows();
   let lastStep = 0;
   function newUuid() {
@@ -39,6 +40,21 @@
     return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
   }
   const session = newUuid();
+
+  // Firefox can leave a partly visible control clipped inside a second
+  // scrollable area. Finish the browser's Tab move without changing focus
+  // or overriding explicit focus({preventScroll:true}) on window changes.
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Tab" || event.ctrlKey || event.altKey || event.metaKey) return;
+    requestAnimationFrame(() => {
+      const target = document.activeElement;
+      if (event.defaultPrevented || !panelScroll.contains(target) || !target.matches(":focus-visible")) return;
+      if (target.matches("button, input, select, textarea, summary, a[href]")) {
+        const control = target.closest(".file-action") || target;
+        control.scrollIntoView({block: "nearest", inline: "nearest", behavior: "instant"});
+      }
+    });
+  });
 
   // Only remember navigation and report filters. Never replay an action or file picker.
   function reportOption(jump) {
@@ -136,7 +152,8 @@
 
   function activate(content, jump) {
     const id = content.id;
-    element("panel-title").textContent = content.dataset.panelTitle || activeTab.dataset.title;
+    const title = content.dataset.panelTitle || activeTab.dataset.title;
+    element("panel-title").textContent = element("wide-name").textContent = title;
     const hotspots = workflow?.activate(id, jump);
     void window.gameRecords.show(id, reportOption(jump)?.value);
     activateOptional(id);
@@ -144,7 +161,7 @@
     const resultView = id === "dynamics" && element("dynamic-live").contains(element("workflow-frame"));
     if ((hotspots || resultView) && !desktop.matches) setExpanded(true);
     else if (["edits", "dynamics", "viewer"].includes(id)) setExpanded(false);
-    window.gameViewer.editing(id === "edits" && !hotspots);
+    window.gameViewer.editing(id === "edits" && !element("edit-highlights").hidden);
     if (id === "machines") void loadMachines();
     if (id === "structures") directories?.activate(jump);
     if (id === "pdf") generationReport?.activate(jump);
@@ -347,6 +364,9 @@
     const stack = element("window-stack");
     const maximize = element("maximize-panel");
     const grip = element("panel-resize");
+    // Rotating a foldable can expose the window stack mid-session. Keep
+    // background tabs usable as navigation in the installed phone workspace.
+    const phone = !!element("phone-connection");
     // The Workspace list stays in place while open windows change their stacking order.
     const entries = new Map();
     const openTabs = new Set();
@@ -354,7 +374,7 @@
 
     function makeWindow(tab) {
       const id = tab.getAttribute("aria-controls");
-      const title = tabLabel(tab);
+      const title = locale?.original(tab, "data-title") ?? tab.dataset.title;
       const layer = node("div", "", "window-layer");
       const pick = button("", () => openPanel(tab, {focus: true}), "window-pick");
       const preview = node("div", "", "window-preview");
@@ -363,7 +383,7 @@
       const icon = node("canvas", "", "icon");
       icon.setAttribute("aria-hidden", "true");
       window.previewArt.drawIcon(icon, tab.dataset.iconName);
-      pick.append(icon, node("span", tab.dataset.title));
+      pick.append(icon, node("span", title));
       pick.title = "Bring " + title + " to front";
       pick.setAttribute("aria-label", pick.title);
       layer.append(pick, preview);
@@ -425,11 +445,13 @@
       for (const tab of tabs) {
         const open = openTabs.has(tab);
         const expanded = desktop.matches ? String(open) : null;
-        if (tab.getAttribute("aria-expanded") !== expanded) {
+        if (tab.getAttribute("aria-expanded") !== expanded || (phone && open)) {
           if (expanded === null) tab.removeAttribute("aria-expanded");
-          else tab.setAttribute("aria-expanded", expanded);
+          else if (tab.getAttribute("aria-expanded") !== expanded) tab.setAttribute("aria-expanded", expanded);
           const title = tabLabel(tab);
-          tab.title = open ? "Close " + title + " window" : title;
+          const action = !open ? title : phone && tab !== activeTab ?
+            "Bring " + title + " to front" : "Close " + title + " window";
+          if ((locale?.original(tab, "title") ?? tab.title) !== action) tab.title = action;
         }
         const state = entries.get(tab);
         if (!state) continue;
@@ -531,7 +553,7 @@
       else show(activeTab);
     });
     function toggle(tab) {
-      if (openTabs.has(tab)) minimize(tab);
+      if (openTabs.has(tab) && (!phone || tab === activeTab)) minimize(tab);
       else openPanel(tab);
     }
     return {show, minimize, collapse, close, toggle, toggleSize,
@@ -539,6 +561,29 @@
   }
 
   setRail(!compact.matches);
+  window.addEventListener("structure-editor-open", () => {
+    if (document.fullscreenElement && panel.contains(document.fullscreenElement)) void document.exitFullscreen();
+    panel.removeAttribute("data-fill-window");
+    element("workflow-frame").removeAttribute("data-fill-window");
+    openPanel(element("tab-edits"), {jump: "structure-mode", focus: true, top: true});
+    if (windows.maximized()) windows.toggleSize();
+    // In a short sheet the page header and view tabs can use the entire
+    // visible area. Bring the new editing tools into the sheet, preserving
+    // focus in the drawing surface for keyboard navigation.
+    if (!desktop.matches) requestAnimationFrame(() => {
+      const toolbar = element("edit-structure").querySelector(".se-toolbar");
+      if (!toolbar || activeTab !== element("tab-edits") || !toolbar.getClientRects().length) return;
+      const bounds = panelScroll.getBoundingClientRect();
+      if (toolbar.getBoundingClientRect().bottom > bounds.bottom) {
+        panelScroll.scrollTop += element("edit-structure").getBoundingClientRect().top - bounds.top;
+      }
+    });
+  });
+  window.addEventListener("structure-editor-close", event => {
+    if (!event.detail?.switching && activeTab === element("tab-edits")) {
+      openPanel(element("tab-viewer"), {focus: true, top: true});
+    }
+  });
   compact.addEventListener("change", event => {
     if (railBeforeExpand !== null) railBeforeExpand = !event.matches;
     setRail(!event.matches && railBeforeExpand === null);
@@ -629,6 +674,22 @@
       throw new ResponseError(problem.error || "Local request failed.", response.status);
     }
     return text ? response.text() : response.json();
+  }
+
+  // Read-only startup inventories can overlap with a refresh or a saved
+  // copy arriving. A slow read remains valid until explicitly superseded.
+  const pendingReads = new Map();
+  function readInventory(url, onSlow) {
+    pendingReads.get(url)?.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    pendingReads.set(url, controller);
+    const timer = setTimeout(() => { if (!signal.aborted) onSlow(); }, 10000);
+    const reply = request(url, { signal }).finally(() => {
+      clearTimeout(timer);
+      if (pendingReads.get(url) === controller) pendingReads.delete(url);
+    });
+    return { reply, signal };
   }
 
   function feedback(id, text, error = false) {
@@ -730,7 +791,7 @@
   // Home actions share the same panels and inputs as the persistent tab rail.
   const phoneCpu = document.documentElement.hasAttribute("data-phone-cpu");
   const shortcuts = [
-    ["Viewer", "Atomic Viewer", "viewer", "", "alternate display rotation zoom controls molecular viewer"],
+    ["Viewer", "Atomic Viewer", "viewer", "", "default display rotation zoom controls molecular viewer lighting camera views"],
     ["Viewer", "Forward Simulation / iid / MP4", "dynamics", "", "dynamic viewer MP4 maker movie clip playback animation frames video"],
     ["Viewer", "Manual Edits / Hotspots", "edits", "", "highlight mark pick atoms hotspot selection annotations helices sheets coils"],
     ["Saved results", "Generation results", "results", "report-generation", "binder filter saved runs history kind", "runs"],
@@ -1117,7 +1178,7 @@
       window.previewArt.drawIcon(card.querySelector("canvas"), provider.id);
       const add = card.querySelector("button");
       add.id = "add-" + provider.id;
-      add.setAttribute("aria-label", `Add ${provider.label} API key`);
+      add.setAttribute("aria-label", `Add API key for ${provider.label}`);
       add.onclick = () => editKey(provider);
       const row = node("div", "", "field");
       const select = node("select");
@@ -1395,8 +1456,15 @@
     retrySettings.disabled = true;
     modelFeedback("Loading model settings…");
     feedback("keys-status", "Loading provider settings…");
+    const { reply, signal } = readInventory("/api/settings", () => {
+      const message = "Settings are still loading. You can wait or retry.";
+      modelFeedback(message);
+      feedback("keys-status", message);
+      retrySettings.hidden = retrySettings.disabled = false;
+    });
     try {
-      const settings = await request("/api/settings");
+      const settings = await reply;
+      if (signal.aborted) return;
       const rows = readProviders(settings);
       if (typeof settings.checkpoint?.checkpoint !== "string" ||
           (settings.keys && rows.some(({id}) => !Array.isArray(settings.keys[id]?.slots) ||
@@ -1420,13 +1488,14 @@
       element("local-signal").lastElementChild.textContent = "Local session";
       retrySettings.hidden = true;
     } catch (error) {
+      if (signal.aborted) return;
       modelFeedback(error.message, true);
       feedback("keys-status", error.message, true);
       element("local-signal").dataset.status = "error";
       element("local-signal").lastElementChild.textContent = "Settings unavailable";
       retrySettings.hidden = false;
     } finally {
-      retrySettings.disabled = false;
+      if (!signal.aborted) retrySettings.disabled = false;
     }
   }
 
@@ -1448,7 +1517,6 @@
   const cageButton = element("show-cage");
   const structureLimit = 12 * 1024 * 1024;
   let library = null;
-  let archiveRefreshFailed = false;
   let archiveScope = null;
   let selection = 0;
   let pendingView;
@@ -1471,9 +1539,13 @@
     return promise;
   }
   let localFiles = [];
+  const deviceCopies = window.deviceStructureCopies;
+  let deviceFiles = [];
+  let deviceRefresh = 0;
   let localIndex = -1;
   let pendingLocalRead;
-  const refreshButtons = document.querySelectorAll("[data-refresh]");
+  const retryArchive = element("retry-archive");
+  const refreshButtons = document.querySelectorAll("[data-refresh], #retry-archive");
 
   const generationReport = window.createGenerationReport?.({ element, node, request, feedback });
   if (!generationReport) {
@@ -1586,7 +1658,7 @@
     const render = pendingLists.get(id);
     if (!render) return;
     pendingLists.delete(id);
-    if (library || localFiles.length) render();
+    if (library || localFiles.length || (id === "structures" && deviceFiles.length)) render();
   }
 
   // The run data is fixed between archive refreshes. Sort each requested
@@ -1652,7 +1724,12 @@
     showRows(runResults, rows, 84);
     window.gameRecords.setMatches(matchesForPDF);
     const label = rows.length ? `${rows.length} saved ${rows.length === 1 ? "run" : "runs"}` : "No matching runs.";
-    feedback("run-status", label + (library.truncated ? " · Structure index limited" : ""));
+    const message = label + (library.truncated ? " · Structure index limited" : "");
+    // Replacing an unchanged live region announces the same count repeatedly
+    // and forces style checks across the archive on every search keystroke.
+    const status = element("run-status");
+    if (status.dataset.error !== "false" || (locale?.original(status) ?? status.textContent) !== message)
+      feedback("run-status", message);
   }
 
   function browseScope(scope) {
@@ -1678,7 +1755,36 @@
   function fileRow({entry, index, local}) {
     const item = button(entry.name, local ? () => visitLocal(index) : () => void showSaved(entry), "result-button");
     if (local) item.append(localCaption(index, entry.webkitRelativePath || entry.name));
-    else {
+    else if (entry.category === "edited") {
+      const name = node("bdi", entry.name);
+      name.translate = false;
+      item.replaceChildren(name);
+      const onDevice = typeof entry.read === "function";
+      item.append(node("span", onDevice ? "Edited structures on this device" : "Edited structures"));
+      if (onDevice) {
+        // A backup must use the original saved bytes without reopening the
+        // editor, replacing a draft or converting the coordinate format.
+        const row = node("div", "", "device-copy");
+        const backup = button("", async () => {
+          backup.disabled = true;
+          try {
+            await deviceCopies.download(entry);
+            feedback("structure-status", "Download prepared.");
+          } catch (error) {
+            feedback("structure-status", error.message, true);
+          } finally {
+            backup.disabled = false;
+          }
+        }, "square-button");
+        backup.title = "Download " + entry.name;
+        backup.setAttribute("aria-label", backup.title);
+        backup.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" ' +
+          'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>';
+        row.append(item, backup);
+        return row;
+      }
+    } else {
       item.translate = !entry.disease;
       item.append(node("span", entry.disease ? `${entry.disease} · ${entry.target}` : "Project example · Calmodulin complex"));
     }
@@ -1697,6 +1803,7 @@
     const filter = sourceFilter.value;
     for (const file of listFiles()) {
       const {entry, local} = file;
+      if (filter === "edited" && entry.category !== "edited") continue;
       if (local ? archiveScope || filter === "saved" : filter === "local") continue;
       if (archiveScope && (archiveScope.disease !== entry.disease || archiveScope.target !== entry.target ||
           (archiveScope.id && archiveScope.id !== entry.runId))) continue;
@@ -1714,7 +1821,7 @@
   // Cache file rows and search text until the local collection or archive changes.
   let fileEntries;
   function listFiles() {
-    return fileEntries ??= [...localFiles, ...(library?.structures || [])].map((entry, index) => ({
+    return fileEntries ??= [...localFiles, ...deviceFiles, ...(library?.structures || [])].map((entry, index) => ({
       entry, index, local: entry instanceof File,
     }));
   }
@@ -1722,6 +1829,24 @@
   function refreshFiles() {
     fileEntries = undefined;
     if (!pendingLists.has("structures")) renderStructures();
+  }
+
+  // Phone copies remain readable even when the service archive is offline.
+  // Never pass their contents or names to the desktop's API.
+  async function refreshDeviceFiles() {
+    const revision = ++deviceRefresh;
+    const notice = element("device-copy-status");
+    try {
+      const entries = await deviceCopies.list();
+      if (revision !== deviceRefresh) return;
+      deviceFiles = entries;
+      notice.hidden = true;
+      refreshFiles();
+    } catch {
+      if (revision !== deviceRefresh) return;
+      notice.hidden = false;
+      feedback(notice.id, "Could not read edited structures on this device. Refresh to try again.", true);
+    }
   }
 
   function canSwitchFile(status = "structure-status") {
@@ -1732,18 +1857,20 @@
 
   async function showStructure(entry, {background = false} = {}) {
     if (!canSwitchFile()) return;
+    if (window.StructureEditor?.active && (background || !await window.StructureEditor.beforeSwitch())) return;
     // Only an explicit choice in an already expanded panel can reveal the
     // canvas. The startup example may finish after a user has started editing.
     const revealFrom = !background && workspace.classList.contains("expanded") ? activeTab : null;
     const { name } = entry;
     const local = entry instanceof File;
     const format = local ? localFormat(entry) : entry.format;
-    const current = nextView(local ? undefined : entry.id);
+    const onDevice = typeof entry.read === "function";
+    const current = nextView(local || onDevice ? undefined : entry.id);
     if (local) pendingLocalRead = current;
     window.gameViewer.setLoading(true);
     feedback("structure-status", "Loading coordinates…");
     try {
-      const coordinates = local ? await entry.text() : await readView(entry.id);
+      const coordinates = local ? await entry.text() : onDevice ? await entry.read() : await readView(entry.id);
       if (current !== selection) return;
       await window.gameViewer.load(coordinates, format, name, () => current === selection);
       if (current !== selection) return;
@@ -1839,6 +1966,7 @@
   for (const input of pairInputs) input.onchange = updatePair;
   pairShow.onclick = async () => {
     if (!canSwitchFile(pairStatus)) return;
+    if (window.StructureEditor?.active && !await window.StructureEditor.beforeSwitch()) return;
     const current = nextView();
     pairShow.disabled = true;
     for (const input of pairInputs) input.disabled = true;
@@ -1934,6 +2062,7 @@
 
   element("viewer-cage").addEventListener("click", () => cageButton.click());
   cageButton.addEventListener("click", async () => {
+    if (!canSwitchFile() || (window.StructureEditor?.active && !await window.StructureEditor.beforeSwitch())) return;
     const current = nextView();
     await window.gameViewer.showCage(() => current === selection);
     if (current !== selection) return;
@@ -1967,24 +2096,35 @@
     return {...catalog, byId, counts, orders: new Map([["newest", catalog.runs]])};
   }
 
+  function archiveNotice(text) {
+    retryArchive.hidden = !text;
+    for (const id of ["pdf-archive-status", "results-archive-status", "structures-archive-status"]) {
+      element(id).hidden = !text;
+      if (text) feedback(id, text, true);
+    }
+  }
+
   async function loadLibrary() {
+    if (deviceCopies) void refreshDeviceFiles();
+    const refocus = document.activeElement === retryArchive;
     for (const control of refreshButtons) control.disabled = true;
+    const { reply, signal } = readInventory("/api/library", () => {
+      archiveNotice(library ? "Refresh is taking longer than usual. The previous list is still displayed." :
+        "The archive is still loading. You can wait or refresh.");
+      for (const control of refreshButtons) control.disabled = false;
+    });
     try {
-      const catalog = await request("/api/library");
+      const catalog = await reply;
+      if (signal.aborted) return;
       const unchanged = catalog?.revision && catalog.revision === library?.revision;
       const next = unchanged ? library : prepareLibrary(catalog);
       if (!next) throw Error("Invalid archive");
-      element("pdf-archive-status").hidden = true;
+      archiveNotice("");
       element("pdf-count").hidden = false;
       if (unchanged) {
         // The saved-run report index and handoff review still need refreshing
         // when report contents change without changing any library entries.
         window.gameRecords.setLibrary(library.runs);
-        if (archiveRefreshFailed) {
-          if (!pendingLists.has("results")) renderRuns();
-          if (!pendingLists.has("structures")) renderStructures();
-        }
-        archiveRefreshFailed = false;
         return;
       }
       library = next;
@@ -1999,8 +2139,7 @@
         window.gameRecords.setMatches(library.runs.map(run => run.id));
       } else renderRuns();
       refreshFiles();
-      archiveRefreshFailed = false;
-      const example = library.structures.find(item => !item.runId && !item.disease);
+      const example = library.structures.find(item => !item.runId && !item.disease && !item.category);
       // Parsing the example and drawing all its ribbons blocks an emulated
       // CPU for minutes. In that guest, leave the example in Structures and
       // keep the lightweight cage until the user explicitly opens a file.
@@ -2008,20 +2147,26 @@
         void showStructure(example, {background: true});
       }
     } catch {
-      archiveRefreshFailed = true;
+      if (signal.aborted) return;
       const notice = library ? "The archive could not refresh. The previous list is still displayed." :
         "The archive could not load. Refresh to try again.";
-      feedback("run-status", notice, true);
-      feedback("structure-status", notice, true);
-      feedback("pdf-archive-status", notice, true);
-      element("pdf-archive-status").hidden = false;
+      archiveNotice(notice);
+      if (!library) {
+        feedback("run-status", "");
+        if (!selection && !localFiles.length && !deviceFiles.length) feedback("structure-status", "");
+      }
       element("pdf-count").hidden = !library;
     } finally {
-      if (!selection) window.gameViewer.setLoading(false);
-      for (const control of refreshButtons) control.disabled = false;
+      if (!signal.aborted) {
+        if (!selection) window.gameViewer.setLoading(false);
+        for (const control of refreshButtons) control.disabled = false;
+        if (refocus && document.activeElement === document.body)
+          (retryArchive.hidden ? element("generation-run") : retryArchive)?.focus({preventScroll: true});
+      }
     }
   }
 
+  window.addEventListener("structure-saved", deviceCopies ? refreshDeviceFiles : loadLibrary);
   const machineForm = element("machine-settings");
   const machineFields = machineForm.elements;
   const machineSearch = element("machine-search");
@@ -2243,6 +2388,7 @@
   function showSelectedRun() {
     const id = window.gameRecords.selectedId();
     const run = library?.byId.get(id);
+    if (run) clearRunError("run");
     const name = run ? [run.disease, run.target, run.name].filter(Boolean).join(" · ") : "";
     element("start-run").textContent = name
       ? "Selected run: " + name
@@ -2272,6 +2418,7 @@
       }
       box.checked = mode === "all" || (mode === "recommended" && box.dataset.recommended === "1");
     }
+    showCount();
   }
 
   function applyPlan(plan) {
@@ -2280,10 +2427,9 @@
       const byId = new Map(rows.map((item) => [item.id, item]));
       for (const box of boxes(group)) {
         const item = byId.get(box.dataset.method);
-        if (!item) continue;
-        box.disabled = item.installed === false;
-        box.dataset.recommended = item.recommended ? "1" : "";
-        box.title = item.reason || "";
+        box.disabled = !item || item.installed === false;
+        box.dataset.recommended = item?.recommended ? "1" : "";
+        box.title = item?.reason || "";
         if (box.disabled) box.checked = false;
       }
     }
@@ -2312,59 +2458,198 @@
     element("checkpoint-note").textContent = listed.note || "";
   }
 
-  let starting = false;
+  const runPanel = element("home-start");
+  const runOptions = element("start-options");
+  const countInput = element("generations-per-structure");
+  const runButton = element("run-selected");
+  const runStatus = element("start-status");
+  const runDetails = element("start-replies");
+  const runIndicator = element("start-indicator");
+  let lastReceipt = {text: "", issue: false}, invalidChoice;
+  const original = label => window.gameLocale?.original(label) ?? label.textContent;
+  const checkedActions = () => [...runOptions.querySelectorAll("input[data-kind]:checked:not(:disabled)")];
+
+  function showCount() {
+    const count = checkedActions().length;
+    if (count) clearRunError("action");
+    element("start-count").textContent = count === 1 ? "1 action selected" : count + " actions selected";
+  }
+
+  function clearCountError() {
+    if (!countInput.hasAttribute("aria-invalid")) return;
+    countInput.removeAttribute("aria-invalid");
+    feedback("generations-error", "");
+  }
+  countInput.addEventListener("input", clearCountError);
+  runOptions.addEventListener("change", () => {
+    if (!element("start-proteina").checked) clearCountError();
+    showCount();
+  });
+
+  function displayStatus(text, issue) {
+    feedback("start-status", text, issue);
+    runIndicator.hidden = !text;
+    runIndicator.dataset.error = String(issue);
+    runIndicator.textContent = issue ? "Check status" : text;
+  }
+
+  function runMessage(text, issue = false) {
+    invalidChoice = "";
+    lastReceipt = {text, issue};
+    displayStatus(text, issue);
+  }
+
+  function clearRunError(field) {
+    if (invalidChoice !== field) return;
+    invalidChoice = "";
+    displayStatus(lastReceipt.text, lastReceipt.issue);
+  }
+
+  function revealStatus() {
+    // Let the language observer finish before measuring a wrapped line.
+    queueMicrotask(() => {
+      if (runPanel.open && !runPanel.closest("[inert]")) runStatus.scrollIntoView({block: "nearest"});
+    });
+  }
+
+  function runError(field, message) {
+    invalidChoice = field;
+    displayStatus(message, true);
+    revealStatus();
+  }
+
+  // Capture every field before the first await. The archive and shared
+  // settings can change in another tab while a reply is outstanding.
+  function captureAction(box, runId, generations, checkpoint) {
+    const body = { kind: box.dataset.kind, runId };
+    if (box.dataset.method) body.method = box.dataset.method;
+    if (body.kind === "proteina" || body.kind === "design") body.checkpoint = checkpoint;
+    if (body.kind === "proteina") body.generations = generations;
+    const line = node("li");
+    const name = node("strong", original(box.labels[0].querySelector("span")));
+    const state = node("span", "Not sent");
+    line.append(name, state);
+    return {body, line, state};
+  }
+
+  function recordReply(item, outcome, text, detail = "") {
+    item.line.dataset.outcome = outcome;
+    item.state.textContent = text;
+    if (detail) item.line.append(node("p", detail));
+  }
+
+  const stopWaiting = element("start-stop");
+  const waitNote = element("start-wait");
+  let starting;
+  // This cancels a wait in this tab only. A sent request might already
+  // have been accepted, so record it separately from unsent requests.
+  stopWaiting.addEventListener("click", () => starting?.abort());
   async function runSelected() {
     if (starting) return;
-    const chosen = [...document.querySelectorAll("#home-start input[type=checkbox]:checked")];
+    const chosen = checkedActions();
     if (!chosen.length) {
-      feedback("start-status", "Select generation, a screen, a refold, a results action, or a validation check.", true);
-      return;
+      return runError("action", "Select an action.");
     }
     const runId = window.gameRecords.selectedId();
-    if (!runId) {
-      feedback("start-status", "Select a saved run in Generation Results.", true);
-      return;
-    }
-    const wantsGeneration = chosen.some((box) => box.dataset.kind === "proteina");
+    if (!runId) return runError("run", "Select a saved run in Generation Results.");
     const generations = generationCount();
-    if (wantsGeneration && generations === null) {
-      feedback("start-status", "Generations per structure must be a positive whole number.", true);
+    if (chosen.some(box => box.dataset.kind === "proteina") && generations === null) {
+      countInput.closest("details").open = true;
+      countInput.setAttribute("aria-invalid", "true");
+      feedback("generations-error", "Generations per structure must be a positive whole number.", true);
+      countInput.focus({preventScroll: true});
+      element("generations-field").scrollIntoView({block: "center"});
       return;
     }
-    starting = true;
-    const button = element("run-selected");
-    button.disabled = true;
-    const lines = [];
+    clearCountError();
+    const checkpoint = element("checkpoint-choice").value;
+    const actions = chosen.map(box => captureAction(box, runId, generations, checkpoint));
+    const total = actions.length;
+    const log = element("start-log");
+    element("start-subject").textContent = original(element("start-run"));
+    log.replaceChildren(...actions.map(item => item.line));
+    runDetails.open = false;
+    runDetails.hidden = false;
+    const refocus = document.activeElement === runButton;
+    starting = new AbortController();
+    const {signal} = starting;
+    stopWaiting.hidden = waitNote.hidden = false;
+    runOptions.disabled = runButton.disabled = true;
+    runButton.setAttribute("aria-busy", "true");
+    let replies = 0;
     try {
-      for (let index = 0; index < chosen.length; index += 1) {
-        const box = chosen[index];
-        feedback("start-status", `Running ${index + 1} of ${chosen.length}…`);
-        const body = { kind: box.dataset.kind, runId };
-        if (box.dataset.method) body.method = box.dataset.method;
-        if (body.kind === "proteina" || body.kind === "design") body.checkpoint = element("checkpoint-choice").value;
-        if (body.kind === "proteina") body.generations = generations;
-        const answer = await request("/api/start", { body });
-        lines.push(answer.sentence || "Started.");
+      for (const item of actions) {
+        recordReply(item, "pending", "Waiting for a reply…");
+        runMessage(`Sending request ${replies + 1} of ${total}…`);
+        let answer;
+        try {
+          answer = await request("/api/start", {body: item.body, signal});
+          signal.throwIfAborted();
+        } catch (error) {
+          if (signal.aborted) {
+            recordReply(item, "issue", "Outcome unknown",
+              "You stopped waiting. This request may still finish. Check the results before trying again.");
+            break;
+          }
+          const rejected = error.status >= 400 && error.status < 500;
+          recordReply(item, "issue", rejected ? "Request error" : "Outcome unknown",
+            rejected ? error.message : "No confirmation. Check the results before trying again.");
+          break;
+        }
+        // An empty 2xx response cannot establish that the action started.
+        if (typeof answer?.sentence !== "string" || !answer.sentence.trim()) {
+          recordReply(item, "issue", "Outcome unknown", "No confirmation. Check the results before trying again.");
+          break;
+        }
+        recordReply(item, "reply", "Reply received", answer.sentence);
+        replies++;
       }
-      showStartMessages(lines);
-    } catch (error) {
-      lines.push(error.message || "That did not start.");
-      showStartMessages(lines, true);
+      if (replies === total) {
+        runMessage(total === 1 ? "Reply received" : `Replies received · ${replies} of ${total}`);
+      } else {
+        const left = total - replies - 1;
+        runMessage(left ? `Stopped at request ${replies + 1} of ${total}. Unsent · ${left}.` :
+          `Check request ${replies + 1} of ${total}.`, true);
+      }
+      runDetails.open = true;
+      // Scroll inside the receipt only. Keep the affected row readable
+      // even when a long batch ends below the first screen.
+      const issue = log.querySelector('[data-outcome="issue"]');
+      log.scrollTop = issue ? log.scrollTop + issue.getBoundingClientRect().top - log.getBoundingClientRect().top : 0;
     } finally {
-      starting = false;
-      button.disabled = false;
+      const onStop = document.activeElement === stopWaiting;
+      starting = undefined;
+      stopWaiting.hidden = waitNote.hidden = true;
+      runOptions.disabled = runButton.disabled = false;
+      runButton.removeAttribute("aria-busy");
+      showCount();
+      // Do not reclaim focus or drag the workspace back if the user left.
+      if (onStop || (refocus && document.activeElement === document.body && runPanel.open && isVisibleAction())) {
+        (onStop ? runStatus : runButton).focus({preventScroll: true});
+      }
+      if (runPanel.open && (isVisibleAction() || onStop)) revealStatus();
     }
   }
 
-  function showStartMessages(lines, failed = false) {
-    const status = element("start-status");
-    status.dataset.error = String(failed);
-    status.replaceChildren(...lines.map((line, i) => node("span", (i ? " " : "") + line)));
+  function isVisibleAction() {
+    const rect = runButton.getBoundingClientRect();
+    const bounds = panelScroll.getBoundingClientRect();
+    return rect.width > 0 && rect.top < bounds.bottom && rect.bottom > bounds.top;
   }
 
+  const retryControls = element("retry-controls");
+  retryControls.onclick = () => void loadStarts();
   async function loadStarts() {
+    const refocus = document.activeElement === retryControls;
+    retryControls.disabled = true;
+    feedback("run-availability-message", "Checking available controls…");
+    const { reply, signal } = readInventory("/api/starts", () => {
+      feedback("run-availability-message", "Controls are still loading. You can wait or retry.");
+      retryControls.hidden = retryControls.disabled = false;
+    });
     try {
-      const data = await request("/api/starts");
+      const data = await reply;
+      if (signal.aborted) return;
       element("start-proteina-label").textContent = data.proteina.label;
       showCheckpoints(data.checkpoints);
       for (const [kind, entries] of Object.entries({
@@ -2372,16 +2657,26 @@
       })) {
         element("start-" + kind + "-list").replaceChildren(...entries.map(item => startChoice(kind, item)));
         const count = element("start-" + kind + "-count");
-        if (count) count.textContent = String(entries.length);
+        if (count) {
+          count.textContent = String(entries.length);
+          count.closest("details").hidden = !entries.length;
+        }
       }
-      if (latestPlan && plannedRun === window.gameRecords.selectedId()) usePlan(latestPlan);
+      usePlan(latestPlan && plannedRun === window.gameRecords.selectedId() ? latestPlan : {});
       element("run-availability").hidden = true;
       element("home-start").hidden = false;
+      retryControls.hidden = true;
+      if (refocus && (document.activeElement === document.body || document.activeElement === retryControls))
+        element("home-start-title").focus({preventScroll: true});
     } catch (error) {
+      if (signal.aborted) return;
       const unsupported = [404, 405, 501].includes(error.status);
-      element("run-availability-message").textContent = unsupported
+      retryControls.hidden = unsupported;
+      retryControls.disabled = false;
+      feedback("run-availability-message", unsupported
         ? "Run controls are unavailable on this server."
-        : "Run controls couldn’t load. Check the local connection or open a saved report.";
+        : "Run controls couldn’t load. Check the local connection or open a saved report.", !unsupported);
+      if (refocus && !unsupported && document.activeElement === document.body) retryControls.focus({preventScroll: true});
     }
   }
 
@@ -2411,6 +2706,11 @@
     if (runId === plannedRun) return;
     plannedRun = "";
     latestPlan = null;
+    // Never carry plan-dependent checks to another record while its plan
+    // is loading or unavailable. Leave the prior request details intact.
+    applyPlan({});
+    showCount();
+    feedback("start-plan-status", "");
     if (!runId) return;
     const controller = new AbortController();
     planRequest = { runId, controller };
@@ -2419,16 +2719,17 @@
       if (controller.signal.aborted || runId !== window.gameRecords.selectedId()) return;
       plannedRun = runId;
       latestPlan = plan;
-      if (document.querySelector("#start-screen-list input")) usePlan(plan);
+      usePlan(plan);
     } catch (error) {
-      if (!controller.signal.aborted && error.status !== 404)
-        feedback("start-status", error.message || "The run plan could not be read.", true);
+      if (!controller.signal.aborted) feedback("start-plan-status", error.message || "The run plan could not be read.", true);
     } finally {
       if (planRequest?.controller === controller) planRequest = undefined;
     }
   }
   renderOptions();
   restoreTab();
+  // Never animate the temporary Home layout into a restored tab.
+  requestAnimationFrame(() => requestAnimationFrame(() => delete workspace.dataset.starting));
   void loadSettings();
   void loadLibrary();
   void loadStarts();

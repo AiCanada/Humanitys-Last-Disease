@@ -721,6 +721,7 @@ async function smoke(binary, url, mode, archive) {
           expression: `(${archivePerformance})(${size})`, awaitPromise: true, returnByValue: true,
         }, 120000);
         console.log('Synthetic archive', size, result.value);
+        if (size === 5000) await checkRunPicker(call, checkPageState);
         assert.equal(errors, 0);
       }
       settings = testSettings();
@@ -973,6 +974,58 @@ async function archiveRefresh() {
 }
 
 // Wall time through the next frame and layout. Timing is diagnostic, correctness is mandatory.
+// Exercise the actual native control after it has moved between multiple
+// panels. Programmatically setting a value misses keyboard and popup regressions.
+async function checkRunPicker(call, check) {
+  const point = await check(async ({selectWindow, el, wait}) => {
+    selectWindow(el('tab-results'));
+    const picker = el('generation-run');
+    await wait(() => picker.length === 5000 && !picker.disabled, 'Full run picker');
+    picker.scrollIntoView({block: 'center', behavior: 'instant'});
+    picker.focus({preventScroll: true});
+    const box = picker.getBoundingClientRect();
+    return {x: Math.round(box.left + 10), y: Math.round(box.top + box.height / 2)};
+  });
+  async function key(name, code) {
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', {type, key: name, code: name, windowsVirtualKeyCode: code});
+    }
+  }
+  async function selected({el, wait}, id) {
+    const picker = el('generation-run');
+    await wait(() => document.activeElement === picker && picker.value === id &&
+      window.gameRecords.selectedId() === id && !picker.matches(':open'), 'Keyboard selection ' + id);
+    if (picker.labels[0]?.control !== picker || picker.scrollWidth > picker.clientWidth + 2)
+      throw Error('Run picker lost its label or overflowed');
+  }
+  for (const [name, code, id] of [['Home', 36, 'id0'], ['End', 35, 'id4999'], ['Home', 36, 'id0'],
+    ['ArrowDown', 40, 'id1']]) {
+    await key(name, code);
+    await check(selected, id);
+  }
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await call('Input.dispatchMouseEvent', {...point, type, button: 'left', clickCount: 1});
+  }
+  await check(async ({el, wait}) => {
+    await wait(() => el('generation-run').matches(':open'), 'Open run picker by pointer');
+  });
+  await key('End', 35);
+  await key('Enter', 13);
+  await check(selected, 'id4999');
+  await check(async ({el, edit, wait}) => {
+    // Replacing one group with another of the same length must update
+    // membership, even when the count label can stay unchanged.
+    edit('run-search', 'group7');
+    await wait(() => el('run-results').childElementCount === 500, 'First filter');
+    edit('run-search', 'group6');
+    await wait(() => el('run-results').firstElementChild.firstChild.data === 'Example 6', 'Second filter');
+    el('results-to-pdf').click();
+    const ids = window.gameRecords.pdfSettings().runs;
+    if (ids.length !== 500 || ids.some(id => !id.endsWith('6'))) throw Error('Stale matching runs');
+  });
+  console.log('5,000-run picker keyboard, pointer, focus and equal-size filters passed');
+}
+
 async function archivePerformance(size) {
   const el = id => document.getElementById(id);
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
@@ -1032,7 +1085,11 @@ async function archivePerformance(size) {
     search.push(await time(() => filter('run-search', i % 2 ? '' : 'group7'),
       () => results.childElementCount === (i % 2 ? size : size / 10)));
   }
+  const labels = [el('run-status'), el('results-to-pdf')];
+  const counts = labels.map(label => label.firstChild);
   for (let i = 0; i < 20; i++) same.push(await time(() => filter('run-search', i % 2 ? 'group' : 'gr')));
+  if (labels.some((label, i) => label.firstChild !== counts[i] || !label.textContent.includes(String(size))))
+    throw Error('Replaced or lost an unchanged count');
   const last = results.lastElementChild;
   last.scrollIntoView({block: 'center'});
   await wait(() => last.checkVisibility({contentVisibilityAuto: true}));
@@ -1043,9 +1100,18 @@ async function archivePerformance(size) {
   box.click();
   filter('pdf-search', 'group7');
   filter('pdf-search', 'GROUP7 ');
+  const other = pdf.children[6].querySelector('input');
+  if (other.checkVisibility() || (pdf.shadowRoot && other.parentNode.assignedSlot))
+    throw Error('Filtered checkbox is still visible');
+  other.focus();
+  if (document.activeElement === other) throw Error('Filtered checkbox can still receive focus');
+  if (!pdf.children[7].querySelector('input').checkVisibility()) throw Error('Matching checkbox is missing');
   el('pdf-select-matching').click();
   const ids = window.gameRecords.pdfSettings().runs;
   if (!ids.includes(box.value) || ids.length !== size / 10 + 2) throw Error('Lost a hidden PDF selection');
+  filter('pdf-search', 'no-such-run');
+  if (!pdf.hidden || window.gameRecords.pdfSettings().runs.join() !== ids.join())
+    throw Error('An empty search changed the PDF selection');
   filter('pdf-search', '');
   if (!box.checked || box.closest('label').hidden || (pdf.shadowRoot && !box.closest('label').assignedSlot))
     throw Error('Last checkbox was not restored');
@@ -1107,6 +1173,10 @@ async function archivePerformance(size) {
     }
     french.tabs = summary(switches);
     french.search = summary(filters);
+    const translated = labels.map(label => label.firstChild);
+    await time(() => filter('run-search', 'group'));
+    if (labels.some((label, i) => label.firstChild !== translated[i] || !label.textContent.includes(String(size))))
+      throw Error('Replaced or lost an unchanged French count');
     await language('en');
     checkCaption(results.lastElementChild, 'Example 4999', 'No indexed files');
     if (!box.checked || el('generation-run').value !== box.value) throw Error('Language change lost the selection');
@@ -2255,12 +2325,19 @@ async function checkIndependentWorkflows(selectWindow, checkViewer) {
   if (!el('power-llm').hidden || current() !== disease || !el('disease-intro').checkVisibility())
     return 'Disease setup did not return with its own instructions';
   current().querySelector('[data-workflow-close]').click();
+  if (!el('workflow-leave').open || document.activeElement !== el('workflow-stay') ||
+      current() !== disease || ids.value !== 'Q12345' ||
+      disease.querySelector('[name=structures_csv]').files[0]?.name !== 'draft.csv') return 'protect Disease draft on close';
+  el('workflow-end').click();
   if (!await wait(() => el('workflow-frame').hidden)) return 'close Disease';
   select('longevity');
   if (current() !== question.ownerDocument || el('ai-question').value !== 'Question draft' ||
       !checked?.isConnected || !checked.checked || el('ai-llm-models').querySelectorAll('[name=model]:checked').length !== 1 ||
       current().querySelectorAll('.llm-ask-actions button.nav').length !== 1) return 'Longevity draft lost on Disease close';
   current().querySelector('[data-workflow-close]').click();
+  if (!el('workflow-leave').open || document.activeElement !== el('workflow-stay') ||
+      el('ai-question').value !== 'Question draft') return 'protect Longevity draft on close';
+  el('workflow-end').click();
   return await wait(() => el('workflow-frame').hidden) ? 'ok' : 'close Longevity';
 }
 
@@ -3098,7 +3175,7 @@ async function checkGenerationMovie(count, format) {
   const picker = el('movie-files');
   const video = el('movie-preview');
   const download = el('movie-download');
-  for (let i = 0; i < 500 && (start.disabled || !el('specimen-detail').textContent.includes('Alternate Display')); i++)
+  for (let i = 0; i < 500 && (start.disabled || !el('specimen-detail').textContent.includes('Default')); i++)
     await pause();
   if (start.disabled || !picker.multiple || !picker.checkVisibility()) return 'generation recorder unavailable';
   const before = el('specimen-title').textContent;
@@ -3293,11 +3370,11 @@ async function checkMovie(selectWindow) {
   const pause = () => new Promise(done => setTimeout(done, 100));
   selectWindow(el('tab-dynamics'));
   for (let i = 0; i < 300; i++) {
-    if (!el('movie-start').disabled && el('specimen-detail').textContent.includes('Alternate Display')) break;
+    if (!el('movie-start').disabled && el('specimen-detail').textContent.includes('Default')) break;
     await pause();
   }
   if (el('movie-start').disabled) return 'Recording unavailable';
-  if (!el('specimen-detail').textContent.includes('Alternate Display')) return 'Unexpected default view';
+  if (!el('specimen-detail').textContent.includes('Default')) return 'Unexpected default view';
   // Drive two paints 100 ms apart. A slow browser must combine all four
   // rotation steps, then stop scheduling them when the user pauses.
   const spin = el('spin'), speed = el('speed');
@@ -3705,12 +3782,17 @@ async function checkDesktopWindows(checkArtwork) {
   if (el('maximize-panel').ariaPressed !== 'true' || panel.offsetWidth < innerWidth * 0.6 ||
       panel.offsetHeight <= size.height || !reachable(el('tab-home')) || !reachable(toggle) || !marked(homeButton))
     return 'maximize keeps the Workspace tabs accessible';
+  const clearRail = () => document.querySelector('.rail').getBoundingClientRect().right <= panel.getBoundingClientRect().left &&
+    reachable(homeButton) && reachable(toggle);
+  if (!clearRail()) return 'the panel covered the rail on the first maximized frame';
   const railToggle = el('rail-toggle');
   const compact = () => el('workspace').dataset.rail === 'compact' && railToggle.ariaExpanded === 'false';
   if (!compact()) return 'maximize should compact the Workspace list';
   railToggle.click();
   if (railToggle.ariaExpanded !== 'true') return 'cannot open the rail while maximized';
+  if (!clearRail()) return 'expanding the rail blocked a tab while maximized';
   railToggle.click();
+  if (!clearRail()) return 'collapsing the rail blocked a tab while maximized';
   key(el('maximize-panel'), 'Escape');
   if (railToggle.ariaExpanded !== 'true') return 'restore should reopen the original Workspace list';
   if (!sameSize() || !el('stage').checkVisibility({visibilityProperty: true}) ||
@@ -4569,6 +4651,10 @@ async function checkPage(reload, width, selectWindow, benchmarks) {
       ['where', 'hosts', 'remote_dir'].some(name => review.has(name))) return 'worker-only review fields';
   find('#machine-return').click();
   find('#workflow-close').click();
+  if (!find('#workflow-leave').open || document.activeElement !== find('#workflow-stay') ||
+      frame.hidden || !settings.where.disabled || posted().get('local_workers_custom') !== '7')
+    return 'retain review changes until close is confirmed';
+  find('#workflow-end').click();
   if (!await waitFor(() => frame.hidden && !settings.where.disabled && !settings.hosts.matches(':disabled')))
     return 'closing the workflow unlocks Machines';
   if (output.matches(':disabled') || download.matches(':disabled') || followOutput.matches(':disabled'))

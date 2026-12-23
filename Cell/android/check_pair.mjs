@@ -54,7 +54,7 @@ async function workspace({call, events, send, waitFor}, mirror) {
         if (path === '/api/machines') return reply({system:mirror ? 'Desktop' : 'Phone CPU', processors:4, hosts:[]});
         if (path.startsWith('/api/') && !['/api/locale/fr-CA','/api/ai/presets'].includes(path)) return reply({});
         const index = mirror && path === '/';
-        const file = await fetch(resources + (index ? '/desktop-fixture' : path), {redirect:'error'});
+        const file = await fetch(resources + (mirror ? '/desktop-fixture' : '') + path, {redirect:'error'});
         if (path === '/favicon.ico' && !file.ok) return reply({}, 'text/plain', 404);
         assert.ok(file.ok, 'Missing fixture ' + path);
         if (index && expired) { expired = false; renewals++; }

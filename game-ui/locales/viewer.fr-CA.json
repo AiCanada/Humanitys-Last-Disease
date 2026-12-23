@@ -31,6 +31,8 @@
   "Sheet strand": "Brin de feuillet",
   "Choose a residue or component": "Choisir un résidu ou un composant",
   "Chain {0}": "Chaîne {0}",
+  "chain {0}": "Chaîne {0}",
+  "Element {0}": "Élément {0}",
   "(label {0})": "(étiquette {0})",
   "{0} (label {1})": "{0} (étiquette {1})",
   "Ligand": "Ligand",

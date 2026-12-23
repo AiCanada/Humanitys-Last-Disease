@@ -4,13 +4,33 @@
   const key = "human-ui-language";
   const controls = document.getElementById("language-switch");
   const error = document.getElementById("language-error");
+  // Standalone Results shares the editor and the locale renderer. An
+  // embedded Results page is already observed by its enclosing workspace.
+  const standalone = !controls;
+  if (standalone && window.parent !== window) return;
+  // This first deferred script can apply the saved appearance while the
+  // large viewer bundle is still loading. The workspace later wires the
+  // controls, rechecking width so a resize during loading also takes effect.
+  if (!standalone) {
+    const workspace = document.getElementById("workspace");
+    if (workspace && matchMedia("(max-width: 1130px)").matches) workspace.dataset.rail = "compact";
+    try {
+      document.documentElement.classList.toggle("classic", localStorage.getItem("game-ui-theme") === "classic");
+    } catch { /* Storage is optional. */ }
+  }
   // A modal makes the masthead inert. Keep the switch available without
   // closing a preview or discarding a value in the key editor.
-  const switches = [controls];
-  const notices = [error];
-  for (const heading of document.querySelectorAll("dialog .panel-head h2")) {
+  const switches = controls ? [controls] : [];
+  const notices = error ? [error] : [];
+  for (const heading of standalone ? [] : document.querySelectorAll("dialog .panel-head h2")) {
     const group = controls.cloneNode(true);
     group.removeAttribute("id");
+    // Keep each modal's language names local, even while the masthead is inert.
+    for (const button of group.querySelectorAll("button[aria-labelledby]")) {
+      const labels = [...button.querySelectorAll("[id]")];
+      for (const label of labels) label.id += "-" + switches.length;
+      button.setAttribute("aria-labelledby", labels.map(label => label.id).join(" "));
+    }
     heading.after(group);
     switches.push(group);
     const notice = error.cloneNode(true);
@@ -191,6 +211,12 @@
     if (!parent || parent.matches("textarea, .result-button, .screen-board-page .results-tools th[scope=row]")) return;
     const source = original(node);
     let display = translate(source, parent.id.startsWith("screen-reason-"));
+    if (language === "fr-CA" && parent.matches(".atom-detail")) {
+      // Translate the role preceding each list. Chain IDs are file data,
+      // even when they happen to spell an English word in the catalog.
+      display = source.replace(/(^| · )(Chains?|Disease|Binder)(?= )/g,
+        (_, start, role) => start + translate(role));
+    }
     // The identical button caption is a command. Here it is a recorded status.
     if (language === "fr-CA" && source === "Clear" && parent.matches(".chip-clear strong"))
       display = translate("No signal detected");
@@ -277,21 +303,29 @@
   }
 
   function loadFrench() {
-    return ready ??= fetch("/api/locale/fr-CA", { credentials: "same-origin" }).then(reply => {
+    const url = standalone ? "/viewer/structure-editor.fr-CA.json" : "/api/locale/fr-CA";
+    return ready ??= fetch(url, { credentials: "same-origin", signal: AbortSignal.timeout?.(15000) }).then(reply => {
       if (!reply.ok) throw new Error("Language unavailable");
       return reply.json();
     }).then(prepare);
   }
 
+  function languageError(visible) {
+    // An editor can open after the saved preference was read, without a
+    // masthead of its own. Keep the failure visible until the next choice.
+    document.documentElement.toggleAttribute("data-language-error",visible);
+    for (const notice of notices) notice.hidden = !visible;
+  }
+
   async function select(next, save = true) {
     const request = ++choice;
-    for (const notice of notices) notice.hidden = true;
+    languageError(false);
     if (next === "fr-CA" && !dictionary) {
       try {
         await loadFrench();
       } catch {
         ready = undefined;
-        if (request === choice) for (const notice of notices) notice.hidden = false;
+        if (request === choice) languageError(true);
         return;
       }
     }
@@ -313,7 +347,7 @@
     if (!/[^\x00-\x7f]/.test(text)) return text.toLowerCase();
     return text.normalize("NFD").replace(/\p{Mark}/gu, "").toLowerCase().replace(/[’]/g, "'");
   }
-  window.gameLocale = { attach, original, translate, fold };
+  window.gameLocale = { attach, original, translate, fold, select };
   for (const group of switches) {
     group.hidden = false;
     for (const button of group.querySelectorAll("button")) button.onclick = () => select(button.dataset.language);
@@ -321,11 +355,7 @@
   window.addEventListener("storage", event => {
     if (event.key === key) void select(event.newValue === "fr-CA" ? "fr-CA" : "en", false);
   });
-  // This is the first deferred script. Start the saved French preference's
-  // request while the viewer and workspace scripts are still evaluating.
-  // Rendering waits for DOMContentLoaded as before; select handles any error.
-  try { if (localStorage.getItem(key) === "fr-CA") void loadFrench().catch(() => {}); } catch { /* Storage is optional. */ }
-  document.addEventListener("DOMContentLoaded", () => {
-    try { if (localStorage.getItem(key) === "fr-CA") void select("fr-CA", false); } catch { /* English is the default. */ }
-  }, { once: true });
+  // Keep observing nodes created by later deferred scripts. An explicit
+  // language change while the catalog is in flight always takes precedence.
+  try { if (localStorage.getItem(key) === "fr-CA") void select("fr-CA", false); } catch { /* English is the default. */ }
 })();

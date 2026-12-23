@@ -8,6 +8,8 @@
   const custom = control("custom");
   const customSeconds = control("seconds");
   const cycles = control("cycles");
+  const dimension = control("size");
+  const smooth = control("smooth");
   const loop = control("loop");
   const sampling = control("sampling");
   const start = control("start");
@@ -16,11 +18,14 @@
   const preview = control("preview");
   const status = control("status");
   const fps = 24;
-  const size = 720;
-  const config = {
-    codec: "avc1.42001f", width: size, height: size, framerate: fps, bitrate: 4_000_000,
-    avc: { format: "avc" }, latencyMode: "realtime",
-  };
+  // Constrained to the current encoder's supported H.264 levels. Give
+  // each size the same bit budget per pixel as the original 720 clip.
+  const levels = {720:"1f",1080:"28",1440:"2a",2160:"33"};
+  const supported = new Set();
+  function formatFor(size) {
+    return {codec:"avc1.4200"+levels[size],width:size,height:size,framerate:fps,
+      bitrate:Math.round(4_000_000*(size/720)**2),avc:{format:"avc"},latencyMode:"realtime"};
+  }
   let available = false;
   let phoneEncoder;
   let loading = true;
@@ -55,6 +60,16 @@
     cancel.hidden = !active;
     const locked = loading || !available || !viewer || Boolean(active);
     const sequence = mode.value === "generations";
+    for (const item of dimension.options) {
+      const size = Number(item.value);
+      item.disabled = phoneEncoder ? size!==720 : !supported.has(size) || (size!==720 && !viewer?.highResolution);
+    }
+    if (available && viewer && dimension.selectedOptions[0]?.disabled) {
+      dimension.value = Array.from(dimension.options).find(item=>!item.disabled)?.value || "720";
+    }
+    dimension.disabled = locked;
+    smooth.disabled = locked || !viewer?.smoothing;
+    smooth.parentElement.hidden = !viewer?.smoothing;
     picker.disabled = locked;
     control("explorer").inert = locked;
     fileCount.hidden = !sequence;
@@ -63,7 +78,7 @@
       !generations.length ? "Choose at least one generation file." :
       generations.length === 1 ? `1 file · 1 frame · ${clipSeconds()}s` :
       `${generations.length} files · ${generations.length} frames · ${clipSeconds()}s`;
-    start.disabled = locked || !viewer.canRecord || (sequence && !generations.length);
+    start.disabled = locked || !viewer.canRecord || dimension.selectedOptions[0]?.disabled || (sequence && !generations.length);
     control("timing").hidden = sequence;
     duration.disabled = cycles.disabled = locked || sequence;
     custom.hidden = duration.value !== "custom";
@@ -92,6 +107,9 @@
     if (loading || !available || !viewer?.canRecord || active) return;
     const files = mode.value === "generations" ? generations : null;
     if (files && !files.length) return;
+    const size = Number(dimension.value);
+    if (!levels[size] || dimension.selectedOptions[0]?.disabled) return;
+    const config = formatFor(size);
     const seconds = clipSeconds();
     if (seconds === null) {
       message("Enter a whole number of seconds from 1 to 30.", true);
@@ -108,7 +126,7 @@
     active = job;
     const fail = () => finish(job, "Could not record an MP4. Check the 3D view and browser video support.", true);
     try {
-      if (viewer.begin() === false) {
+      if (viewer.begin(size,smooth.checked && !smooth.disabled) === false) {
         finish(job, "The 3D viewer is busy. Try again when it is ready.", true);
         return;
       }
@@ -121,11 +139,15 @@
       const frame = document.createElement("canvas");
       frame.width = frame.height = size;
       const context = frame.getContext("2d", { alpha: false });
-      const center = size / 2;
-      const backdrop = context.createRadialGradient(center, center, 0, center, center, center * Math.SQRT2);
-      backdrop.addColorStop(0, "#123840");
-      backdrop.addColorStop(1, "#04080c");
+      let backdrop = viewer.backdrop(context,size);
+      if (!backdrop) {
+        const center = size / 2;
+        backdrop = context.createRadialGradient(center, center, 0, center, center, center * Math.SQRT2);
+        backdrop.addColorStop(0, "#123840");
+        backdrop.addColorStop(1, "#04080c");
+      }
       context.fillStyle = backdrop;
+      context.imageSmoothingQuality = "high";
       const chunks = [];
       let description;
       const local = phoneEncoder;
@@ -173,8 +195,8 @@
           const offset = frames > perCycle
             ? Math.round(sample * (frames - 1) / (perCycle - 1))
             : Math.floor(sample * frames / perCycle);
-          viewer.turn(i ? 360 * repeats / count : 0, offset);
-          source = viewer.canvas;
+          source = await viewer.turn(i ? 360 * repeats / count : 0, offset);
+          if (active !== job) return;
         }
         if (!source.width || !source.height) throw new Error("Viewer canvas unavailable");
         const scale = size / Math.max(source.width, source.height);
@@ -224,11 +246,15 @@
   window.addEventListener("pagehide", stop);
   controls();
   async function checkSupport() {
-    try {
-      available = Boolean(window.packMP4 && window.VideoFrame && (await window.VideoEncoder?.isConfigSupported(config))?.supported);
-    } catch {
-      available = false;
+    if (window.packMP4 && window.VideoFrame && window.VideoEncoder) {
+      await Promise.all(Object.keys(levels).map(async key=>{
+        const size = Number(key);
+        try {
+          if ((await window.VideoEncoder.isConfigSupported(formatFor(size)))?.supported) supported.add(size);
+        } catch { /* Keep the other encoder sizes available. */ }
+      }));
     }
+    available = !!phoneEncoder || supported.size>0;
     controls();
     if (!available) message("MP4 requires a browser with H.264 video encoding support.");
     else message(viewer ? "Render the current view locally. Keep this tab visible." : "Recording requires a live 3D view.");

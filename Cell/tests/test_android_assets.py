@@ -26,7 +26,21 @@ class AndroidAssetsTest(unittest.TestCase):
             self.assertNotIn("/shared-navigation.js", routes)
             html = (folder / routes["/"][0]).read_text(encoding="utf-8")
             self.assertIn('href="/cell-connection"', html)
+            self.assertLess(html.index('src="phone-cpu.js"'), html.index('src="device-copies.js"'))
+            self.assertLess(html.index('src="device-copies.js"'), html.index('src="bundles/workspace.js"'))
+            copies = folder / routes["/device-copies.js"][0]
+            self.assertEqual(copies.read_bytes(), (ANDROID / "device-copies.js").read_bytes())
             self.assertNotIn("shared-navigation", html)
+            self.assertIn('id="scene-edit-structure"', html)
+            self.assertIn('href="structure-editor.css"', html)
+            stylesheet, mime = routes["/structure-editor.css"]
+            self.assertEqual(mime, "text/css")
+            self.assertEqual((folder / stylesheet).read_bytes(), (assets.UI / "structure-editor.css").read_bytes())
+            workspace = (folder / routes["/bundles/workspace.js"][0]).read_bytes()
+            self.assertIn(b"window.StructureLighting =", workspace)
+            self.assertIn(b"window.StructureEditor =", workspace)
+            catalog = json.loads((folder / routes["/api/locale/fr-CA"][0]).read_bytes())
+            self.assertEqual(catalog["Edited structures"], "Structures modifiées")
             for path, (name, mime) in routes.items():
                 self.assertEqual(name, Path(name).name)
                 self.assertNotIn("\\", name)

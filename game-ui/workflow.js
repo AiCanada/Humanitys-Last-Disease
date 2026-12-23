@@ -6,6 +6,8 @@ window.createGameWorkflow = ({
 }) => {
   const ui = name => element("workflow-" + name);
   const recover = ui("recover"), steps = ui("steps"), close = ui("close");
+  const leave = ui("leave");
+  let closeIntent;
   let frame = ui("frame");
   const diseaseOpen = ui("open"), longevityOpen = element("longevity-open");
   const switchBack = element("longevity-switch-disease"), start = element("longevity-start");
@@ -41,10 +43,22 @@ window.createGameWorkflow = ({
   measureFrame.observe(frame);
   // Disease and both setup pages scroll with the outer panel. Measure the
   // body so the frame can shrink too, for example after filtering a list.
+  let fitRequest;
+  function sizePage(height) {
+    if (!height) return;
+    const value = Math.ceil(height) + 2 + "px"; // Include the frame border.
+    if (frame.style.getPropertyValue("--workflow-height") !== value) {
+      frame.style.setProperty("--workflow-height", value);
+    }
+  }
   const fitPage = new ResizeObserver(([entry]) => {
     if (entry.target !== form?.ownerDocument.body || !entry.contentRect.height) return;
-    const height = Math.ceil(entry.contentRect.height) + 2 + "px"; // Include the frame border.
-    frame.style.setProperty("--workflow-height", height);
+    // Resizing an iframe during a resize delivery can resize the very
+    // document being observed. Apply only the last reading, next frame.
+    cancelAnimationFrame(fitRequest);
+    fitRequest = requestAnimationFrame(() => {
+      if (entry.target === frame.contentDocument?.body) sizePage(entry.contentRect.height);
+    });
   });
 
   // The embedded pages already poll for progress. Keep both live readings
@@ -62,24 +76,37 @@ window.createGameWorkflow = ({
     showProgress();
   }
 
+  for (const id of ["disease", "longevity"]) {
+    element(id + "-progress-link").onclick = () => navigate(id, "workflow-frame");
+  }
+
   function showProgress() {
     for (const id of ["disease", "longevity"]) {
       const entry = owner === id ? live : parked?.owner === id ? parked : null;
       const source = entry?.status;
-      const bar = source?.querySelector("#run-progress");
+      const bar = source?.hidden ? null : source?.querySelector("#run-progress:not([hidden])");
       const row = element(id + "-progress");
-      row.toggleAttribute("hidden", !bar || source.hidden);
+      row.toggleAttribute("hidden", !entry || Boolean(entry.ended) || (!bar && !entry.waiting));
       if (row.hidden) continue;
-      const caption = source.querySelector("#run-status-label");
-      const text = window.gameLocale?.original(caption) ?? caption.textContent;
+      const caption = bar && source.querySelector("#run-status-label");
+      const text = (window.gameLocale?.original(caption) ?? caption?.textContent) || "Waiting for a reply…";
       const label = row.querySelector("span");
-      if ((window.gameLocale?.original(label) ?? label.textContent) !== text) {
-        label.textContent = label.title = text;
-      }
+      if ((window.gameLocale?.original(label) ?? label.textContent) !== text) label.textContent = label.title = text;
       const display = row.querySelector("progress");
-      if (display.max !== bar.max) display.max = bar.max;
-      if (!display.hasAttribute("value") || display.value !== bar.value) display.value = bar.value;
+      // HTML uses an absent value for indeterminate progress. Its .value
+      // getter returns zero in both cases, which can misrepresent a wait.
+      if (!bar?.hasAttribute("value")) {
+        display.removeAttribute("value");
+      } else {
+        if (display.max !== bar.max) display.max = bar.max;
+        if (!display.hasAttribute("value") || display.value !== bar.value) display.value = bar.value;
+      }
     }
+  }
+
+  function clearWaiting(entry) {
+    clearTimeout(entry.waitTimer);
+    entry.waiting = false;
   }
 
   // The remaining shared settings live in a separate document. Give them
@@ -126,12 +153,13 @@ window.createGameWorkflow = ({
     if (owner === "disease") {
       disease.toggleAttribute("required", Boolean(catalog.value.trim()) || !(hasIds || hasFiles));
     }
-    diseaseStart.toggleAttribute("disabled", live.submitting || !(hasIds || hasFiles));
+    diseaseStart.toggleAttribute("disabled", Boolean(live.ended) || live.submitting || !(hasIds || hasFiles));
   }
 
   ids.oninput = () => {
     if (!shortcut || live.submitting) return;
     live.ids = ids.value;
+    syncExitWarning();
     updateSearch();
   };
 
@@ -208,15 +236,18 @@ window.createGameWorkflow = ({
   }
 
   function configurePage() {
+    syncExitWarning();
     watchProgress();
+    connectionMessage();
     const { submitting = false } = live;
     const longevity = owner === "longevity";
     const setup = longevity && Boolean(shortcut);
-    const canSwitch = Boolean(shortcut) && !submitting;
+    const canSwitch = Boolean(shortcut) && !submitting && !live.ended;
     const open = !frame.hidden;
     const state = { open, owner, submitting, parked: Boolean(parked) };
     for (const panel of [binderSettings, edits, dynamics, search]) panel?.connect(form, state);
     fitPage.disconnect();
+    cancelAnimationFrame(fitRequest);
     if (form && (!longevity || shortcut)) fitPage.observe(form.ownerDocument.body);
     else frame.style.removeProperty("--workflow-height");
     close.hidden = steps.hidden = !open;
@@ -244,9 +275,9 @@ window.createGameWorkflow = ({
       const label = longevity ? "Open longevity workflow" : "Open disease workflow";
       opener.title = opener.lastChild.textContent = label;
     }
-    switchBack.hidden = !setup || submitting;
+    switchBack.hidden = !setup || !canSwitch;
     start.hidden = !setup;
-    start.disabled = submitting;
+    start.disabled = submitting || Boolean(live.ended);
     const destination = open ? owner : "disease";
     // Return to the settings at the top, even when the search button is below the fold.
     const jump = open ? "workflow-frame" : "workflow-open";
@@ -259,6 +290,7 @@ window.createGameWorkflow = ({
     }
     // Restore the setup fields before the section menu checks visibility.
     if (shortcut) configureSetup(longevity);
+    if (live.ended) disableStaleActions();
     pages?.connect(form, state);
   }
 
@@ -292,7 +324,7 @@ window.createGameWorkflow = ({
   }
 
   function switchSetup(id) {
-    if (!shortcut || live.submitting) return;
+    if (!shortcut || live.submitting || live.ended || live.interrupted) return;
     if (live.independent) {
       // The setup shortcut may carry the draft over to an unused tab. A
       // Longevity retry already belongs to its own search and stays there.
@@ -440,15 +472,102 @@ window.createGameWorkflow = ({
     else form.prepend(settings);
   }
 
+  // Keep the original document and FileLists on a passive step change.
+  // A top-level reload also drops the parked document and its file inputs.
+  // Only ask the browser to warn while one of the two drafts has changes.
+  function pendingDraft() {
+    return live.hasDraft?.() || parked?.hasDraft?.();
+  }
+  function warnOnExit(event) {
+    if (!pendingDraft()) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
+  function syncExitWarning() {
+    if (pendingDraft()) window.addEventListener("beforeunload", warnOnExit);
+    else window.removeEventListener("beforeunload", warnOnExit);
+  }
+
+  // Stop asking a closing session for updates. A failed close or a
+  // successful identity check can resume the same document exactly once.
+  function pauseReads(entry, paused) {
+    const panel = entry.frame.contentDocument?.querySelector("form.landing");
+    if (!panel || (paused ? entry.pausedPanel === panel : !entry.pausedPanel)) return;
+    const previous = entry.pausedPanel;
+    entry.pausedPanel = paused ? panel : null;
+    if (paused || previous === panel) {
+      panel.dispatchEvent(new CustomEvent("workflow-polling", {detail: !paused}));
+    }
+  }
+
+  // Track controls, never copies of their contents. An untouched page or
+  // a field that was restored to its initial value should still follow.
+  function protectDraft(entry, pageForm, setup) {
+    const touched = new Set();
+    function track({target}) {
+      if (!target.matches('textarea, select, input:not([type="hidden"])')) return;
+      // Results shares a form with real draft fields. Inspecting a residue
+      // or switching the displayed model changes only the camera preview.
+      if (target.matches(".atom-views :is([data-secondary-position], #atom-sample, #atom-representation, #atom-color-mode, .atom-models select)")) return;
+      touched.add(target);
+      syncExitWarning();
+    }
+    function changed(control) {
+      if (!pageForm.contains(control)) return false;
+      if (control.type === "file") return Boolean(control.files.length);
+      if (control.type === "checkbox" || control.type === "radio") {
+        return control.checked !== control.defaultChecked;
+      }
+      if (control.tagName === "SELECT") {
+        const options = Array.from(control.options);
+        const implicitFirst = !control.multiple && !options.some(option => option.defaultSelected);
+        return options.some((option, index) => option.selected !== (option.defaultSelected || (implicitFirst && !index)));
+      }
+      return control.value !== control.defaultValue;
+    }
+    entry.hasDraft = () => {
+      if (entry.frame.contentDocument !== pageForm.ownerDocument) return false;
+      if (setup && entry.ids) return true;
+      for (const control of touched) if (changed(control)) return true;
+      return false;
+    };
+    syncExitWarning();
+    pageForm.addEventListener("input", track, true);
+    pageForm.addEventListener("change", track, true);
+    pageForm.addEventListener("reset", () => setTimeout(syncExitWarning, 0));
+    pageForm.addEventListener("workflow-progress-conflict", () => {
+      if ((entry !== live && entry !== parked) || entry.frame.contentDocument !== pageForm.ownerDocument ||
+          entry.ended || entry.closing) return;
+      pauseReads(entry, true);
+      entry.interrupted = true;
+      // A parked or hidden page gets the same check when it returns.
+      if (entry === live) {
+        connectionMessage();
+        watchCurrent(true);
+      }
+    });
+    pageForm.addEventListener("workflow-before-replace", event => {
+      if ((entry !== live && entry !== parked) || entry.lastDocument !== pageForm.ownerDocument ||
+          entry.submitting || entry.closing || (entry.pending && !entry.pending.event.defaultPrevented)) return;
+      // Another window can close the session while its last progress
+      // response is in flight. Its /closed URL may already be retired.
+      // Keep the current document until the user dismisses it, including
+      // untouched or parked pages. Ordinary step changes can still follow.
+      if (event.detail !== "closed" && !entry.ended && !entry.hasDraft?.()) return;
+      event.preventDefault();
+      if (!entry.ended) endSession(event.detail === "closed" ? "closed" : "advanced", entry);
+    });
+  }
+
   function connect(resuming = false) {
     if (frame.hidden) return;
     const page = frame.contentDocument;
     const same = page && live.lastDocument === page;
     if (page?.URL === "about:blank" || (same && !resuming)) return;
     const borrowed = frame.parentElement !== steps;
-    // A new Disease step starts at the top. Returning to an existing draft
+    // A new step starts at the top. Returning to an existing draft
     // keeps the panel position saved when switching tabs.
-    if (!same && owner === "disease" && live.lastDocument) resetPageScroll?.(owner);
+    if (!same && live.lastDocument) resetPageScroll?.(owner);
     live.lastDocument = page;
     form = page?.querySelector("form.landing") || null;
     shortcut = form?.querySelector("[data-open-longevity]");
@@ -456,6 +575,10 @@ window.createGameWorkflow = ({
     // The previous document may already have lost its event listeners.
     const fresh = Boolean(shortcut && live.pending?.fresh && !live.pending.event.defaultPrevented);
     if (!same) {
+      if (leave.open) answerClose(false);
+      clearWaiting(live);
+      live.pausedPanel = null;
+      live.hasDraft = null;
       live.pending = null;
       live.submitting = false;
     }
@@ -501,14 +624,22 @@ window.createGameWorkflow = ({
       return;
     }
     syncTheme();
+    if (pages) page.documentElement.classList.add("game-workflow");
+    if (!same && !page.head.querySelector("link[data-workflow-style]")) {
+      // Compatibility with a launcher still serving the previous shell.
+      const style = page.createElement("link");
+      style.rel = "stylesheet";
+      style.href = "/workflow.css";
+      page.head.append(style);
+    }
+    // Size new and resumed pages before restoring scroll or letting a
+    // click land on the controls below the frame. A parked document can
+    // finish styling while its observer is detached.
+    if (owner !== "longevity" || shortcut) sizePage(page.body.getBoundingClientRect().height);
     if (same) return;
     window.gameViewer?.watchWorkflowScroll?.(page);
-    if (pages) page.documentElement.classList.add("game-workflow");
-    const style = page.createElement("link");
-    style.rel = "stylesheet";
-    style.href = "/workflow.css";
-    page.head.append(style);
     const entry = live;
+    protectDraft(entry, form, Boolean(shortcut));
     if (shortcut) {
       shortcut.onclick = () => switchSetup("longevity");
       form.addEventListener("change", event => {
@@ -524,9 +655,13 @@ window.createGameWorkflow = ({
       if (nav && event.detail > 0) nav.focus({ preventScroll: true });
     }, true);
     form.addEventListener("submit", event => {
-      if (live !== entry) {
+      if (live !== entry || entry.submitting || (entry.pending && !entry.pending.event.defaultPrevented) ||
+          entry.ended || entry.interrupted || entry.moving || entry.closing) {
         event.preventDefault();
         event.stopImmediatePropagation();
+        if (live === entry && (entry.ended || entry.interrupted)) {
+          (entry.ended ? release : check).focus({preventScroll: true});
+        }
         return;
       }
       if (shortcut && owner === "longevity") {
@@ -549,6 +684,13 @@ window.createGameWorkflow = ({
           return;
         }
         entry.submitting = true;
+        // Fast redirects should not flash a progress bar. Keep a slow POST
+        // visible even while this frame is parked behind its sibling.
+        entry.waitTimer = setTimeout(() => {
+          if (entry.pending !== pending || (live !== entry && parked !== entry)) return;
+          entry.waiting = true;
+          showProgress();
+        }, 450);
         if (live !== entry) return;
         configurePage();
         if (shortcut && owner === "longevity") feedback("workflow-status", "Waiting for search results…");
@@ -557,17 +699,22 @@ window.createGameWorkflow = ({
   }
   function onLoad(event) {
     if (event.target === frame) connect();
-    else if (event.target === parked?.frame) watchProgress();
+    else if (event.target === parked?.frame) {
+      clearWaiting(parked);
+      if (parked.frame.contentDocument !== parked.lastDocument) parked.hasDraft = null;
+      syncExitWarning();
+      watchProgress();
+    }
   }
   frame.addEventListener("load", onLoad);
 
   diseaseStart.onclick = () => {
-    if (!shortcut || live.submitting || owner !== "disease") return;
+    if (!shortcut || live.submitting || live.ended || owner !== "disease") return;
     form.querySelector('.page-actions-top > button[type="submit"]:not([name])')?.click();
   };
 
   start.onclick = () => {
-    if (!shortcut || live.submitting || owner !== "longevity") return;
+    if (!shortcut || live.submitting || live.ended || owner !== "longevity") return;
     // Do not leave a hidden submitter in the form. It would intercept Enter
     // on normal Disease pages. Keep Continue last for the panel's busy handler.
     const action = form.ownerDocument.createElement("button");
@@ -587,8 +734,8 @@ window.createGameWorkflow = ({
 
   function hide(message) {
     window.gameLocale?.attach(null);
-    clearInterval(watch);
-    watch = undefined;
+    stopWatch();
+    clearWaiting(live);
     live = { frame };
     recover.hidden = true;
     frame.hidden = true;
@@ -610,28 +757,145 @@ window.createGameWorkflow = ({
     frame.src = url.href;
   }
   recover.onclick = () => {
-    if (!live.url || frame.hidden) return;
+    if (!live.url || frame.hidden || live.ended || live.interrupted) return;
     feedback("workflow-status", "Loading the current step…");
     loadCurrent();
   };
 
-  function watchCurrent() {
-    clearInterval(watch);
-    const timer = watch = setInterval(async () => {
-      const tab = owner;
-      try {
-        const current = await request("/api/workflow" + (live.independent ? "?owner=" + tab : ""));
-        if (watch !== timer || owner !== tab || live.moving) return;
-        if (!current.running) hide("The workflow has closed.");
-        else if (live.session && current.session !== live.session) hide("The workflow changed in another window. Reopen to reconnect.");
-      } catch { /* A failed status check should leave the form intact. */ }
-    }, 3000);
+  // A failed read is not proof of a closed session. Keep the actual document
+  // mounted, including FileLists. Never reopen or replay a form in a retry.
+  const connection = ui("connection");
+  const check = ui("check");
+  const release = ui("release");
+  const confirm = ui("confirm");
+  const keep = ui("keep");
+  const discard = ui("discard");
+
+  function connectionMessage() {
+    const hidden = !live.ended && !live.interrupted;
+    connection.toggleAttribute("hidden", hidden);
+    if (hidden) return;
+    const reason = live.confirmDiscard ? "Discard this local draft and its file selections?" :
+      live.ended === "closed" ? "The session closed. Copy any unsaved text before closing this draft." :
+      live.ended === "changed" ? "The session changed. Copy any unsaved text before closing this draft." :
+      live.ended === "advanced" ? "The page changed elsewhere. Copy any unsaved text before closing this draft." :
+      live.checking ? "Checking the connection…" : "Connection interrupted. Your draft is still here.";
+    for (const [part, text] of [
+      [ui("connection-owner"), owner === "longevity" ? "Longevity" : "Disease"],
+      [ui("connection-text"), reason],
+    ]) {
+      if ((window.gameLocale?.original(part) ?? part.textContent) !== text) part.textContent = text;
+    }
+    check.hidden = Boolean(live.ended);
+    check.disabled = Boolean(live.checking);
+    release.hidden = !live.ended || Boolean(live.confirmDiscard);
+    confirm.hidden = !live.confirmDiscard;
   }
+
+  function confirmDiscard(value) {
+    if (!live.ended) return;
+    live.confirmDiscard = value;
+    connectionMessage();
+    (value ? keep : release).focus({preventScroll: true});
+  }
+  release.onclick = () => confirmDiscard(true);
+  keep.onclick = () => confirmDiscard(false);
+  discard.onclick = () => {
+    if (!live.ended || !live.confirmDiscard) return;
+    const opener = owner === "longevity" ? longevityOpen : diseaseOpen;
+    hide("The local draft was discarded.");
+    opener.focus({preventScroll: true});
+  };
+  check.onclick = () => {
+    if (live.interrupted && !live.ended && !live.checking) watchCurrent(true);
+  };
+
+  function stopWatch() {
+    if (!watch) return;
+    clearTimeout(watch.timer);
+    watch.controller?.abort();
+    watch.entry.checking = false;
+    watch = null;
+  }
+
+  function disableStaleActions() {
+    // Leave editable fields selectable for copying. A replacement session
+    // must never receive the old page's submit or close requests.
+    for (const control of form?.querySelectorAll(
+      'button[type="submit"], input[type="submit"], [data-longevity-continue], [data-open-longevity]'
+    ) || []) control.disabled = true;
+    const closer = form?.querySelector("[data-workflow-close]");
+    if (closer) closer.title = closer.lastChild.textContent = "Close draft";
+    diseaseStart.disabled = start.disabled = true;
+    switchBack.hidden = true;
+  }
+
+  function endSession(reason, entry = live) {
+    clearWaiting(entry);
+    pauseReads(entry, true);
+    entry.ended = reason;
+    entry.interrupted = false;
+    if (entry === live) {
+      stopWatch();
+      disableStaleActions();
+      connectionMessage();
+      if (leave.open) answerClose(false);
+    }
+    showProgress();
+  }
+
+  // A slow status endpoint must not accumulate overlapping reads. Cancel
+  // obsolete reads on owner/visibility changes and check promptly on return.
+  function watchCurrent(immediate = false) {
+    stopWatch();
+    if (!live.url || frame.hidden || document.hidden || live.ended) return;
+    const entry = live;
+    const current = watch = {entry};
+    async function poll() {
+      const tab = owner;
+      const controller = current.controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), 8000);
+      const valid = () => watch === current && entry === live && owner === tab && !entry.moving && !entry.closing;
+      try {
+        if (!valid()) return;
+        const url = "/api/workflow" + (entry.independent ? "?owner=" + tab : "");
+        const status = await request(url, {signal: controller.signal});
+        if (!valid()) return;
+        if (typeof status?.running !== "boolean" || (status.running && entry.session && !status.session)) {
+          throw new Error("Incomplete workflow status");
+        }
+        if (!status.running || (entry.session && status.session !== entry.session)) {
+          endSession(status.running ? "changed" : "closed");
+          return;
+        }
+        entry.interrupted = false;
+        pauseReads(entry, false);
+      } catch {
+        if (valid()) entry.interrupted = true;
+      } finally {
+        clearTimeout(deadline);
+        if (watch === current) {
+          current.controller = null;
+          entry.checking = false;
+          connectionMessage();
+          current.timer = setTimeout(poll, 3000);
+        }
+      }
+    }
+    if (immediate) {
+      entry.checking = entry.interrupted;
+      connectionMessage();
+      void poll();
+    } else current.timer = setTimeout(poll, 3000);
+  }
+  document.addEventListener("visibilitychange", () => watchCurrent(true));
 
   // Preserve the parked document and its viewport. Collapsing a long results
   // page to zero width forces a full layout on every trip between tabs.
   function select(id, next) {
+    if (leave.open) answerClose(false);
     const previous = live;
+    previous.confirmDiscard = false;
     previous.owner = owner;
     measureFrame.disconnect();
     parked = previous.session ? previous : null;
@@ -663,7 +927,7 @@ window.createGameWorkflow = ({
       connectWorkflowSettings(null, true, true);
       configurePage();
     }
-    watchCurrent();
+    watchCurrent(true);
   }
 
   async function open(id, transfer) {
@@ -733,27 +997,62 @@ window.createGameWorkflow = ({
       if (frame.hidden && !diseaseOpen.disabled) void open("disease");
     }, { once: true });
   }
-  close.onclick = async () => {
+  // Closing a live session and releasing a detached copy are different
+  // decisions. A confirmation belongs only to the page that opened it.
+  close.onclick = () => {
+    if (leave.open || live.closing) return;
+    if (live.ended) return confirmDiscard(true);
+    if (!live.hasDraft?.()) return closeSession();
+    closeIntent = {entry: live, page: frame.contentDocument};
+    ui("leave-title").textContent = owner === "longevity" ?
+      "Close the Longevity workflow?" : "Close the Disease workflow?";
+    leave.showModal();
+  };
+  function answerClose(discardChanges) {
+    const intent = closeIntent;
+    closeIntent = null;
+    leave.close();
+    if (intent?.entry !== live || intent.page !== frame.contentDocument || live.closing) return;
+    if (live.ended) return release.focus({preventScroll: true});
+    if (discardChanges) return closeSession();
+    form?.querySelector("[data-workflow-close]")?.focus({preventScroll: true});
+  }
+  leave.addEventListener("cancel", event => {
+    event.preventDefault();
+    answerClose(false);
+  });
+  ui("stay").onclick = () => answerClose(false);
+  ui("end").onclick = () => answerClose(true);
+
+  async function closeSession() {
     close.disabled = true;
     const closing = live;
+    closing.closing = true;
+    pauseReads(closing, true);
     try {
       await request("/api/workflow/stop", { body: { owner: live.independent ? owner : "disease", session: live.session } });
       if (closing === live) hide("The workflow is closed.");
       else if (closing === parked) {
+        clearWaiting(parked);
         parked.frame.remove();
         firstPage[parked.owner].hidden = false;
         if (parked.owner === "longevity") renderEvidence(null);
         parked = null;
+        syncExitWarning();
         watchProgress();
       }
     } catch (error) {
-      if (closing !== live) return;
-      if (error.status === 409) hide("The workflow changed in another window. Reopen to reconnect.");
-      else feedback("workflow-status", error.message, true);
+      if (closing !== live && closing !== parked) return;
+      if (error.status === 409) endSession("changed", closing);
+      else {
+        pauseReads(closing, false);
+        if (closing === live) feedback("workflow-status", error.message, true);
+      }
     } finally {
+      closing.closing = false;
       close.disabled = false;
     }
-  };
+  }
   return {
     options: () => pages?.options() || [],
     activate(id, jump) {

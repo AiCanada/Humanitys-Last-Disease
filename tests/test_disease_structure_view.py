@@ -564,11 +564,11 @@ def test_the_finished_page_serves_three_atomic_views(tmp_path: Path) -> None:
     assert "atom-reset" in section
     assert "Reset view" in section
     assert section.count('class="atom-atomic-detail"') == 7
-    assert section.count('aria-pressed="false" hidden>Alternate Display</button>') == 7
+    assert section.count('aria-pressed="false" hidden>Default</button>') == 7
     assert section.count('<details class="atom-preview" hidden>') == 3
     for figure in section.split("<figure>")[1:]:
         pane = figure.partition("</figure>")[0]
-        assert pane.index("Alternate Display</button>") < pane.index('class="atom-stage"')
+        assert pane.index("Default</button>") < pane.index('class="atom-stage"')
         if 'id="atom-af' in pane:
             assert "Edit atom preview" not in pane
         else:
@@ -970,7 +970,7 @@ def test_a_finished_complex_prepares_partial_diffusion_and_in_model_repack(
     session.note_structures([StructureTrio("test", "", source, ("B",), source, ("B",), ("A",))])
     token = _catalog(session.done_page())[0]["complex_token"]
     session._ensure()
-    started = _record_start(monkeypatch)
+    _record_start(monkeypatch)
     try:
         assert session._server is not None
         url = f"http://127.0.0.1:{session._server.server_address[1]}/structure/refine/{token}"

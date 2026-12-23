@@ -77,7 +77,11 @@ def build(assets: Path) -> None:
         'aria-label="Desktop connection" title="Desktop connection">API</a>',
     )
     # Restore the phone's last tab before the normal Game UI reads its initial hash.
-    html = html.replace("<script ", '<script src="phone-cpu.js" defer></script><script ', 1)
+    html = html.replace(
+        "<script ",
+        '<script src="phone-cpu.js" defer></script><script src="device-copies.js" defer></script><script ',
+        1,
+    )
     html = html.replace("</head>", '<link rel="stylesheet" href="phone.css"></head>')
     machine_form = '<form id="machine-settings"'
     if html.count(machine_form) != 1:
@@ -98,7 +102,8 @@ def build(assets: Path) -> None:
                   <tbody></tbody>
                 </table>
               </details>
-              <button type="button" class="action" id="phone-tools-check" aria-controls="phone-tools">Check installed tools</button>
+              <button type="button" class="action" id="phone-tools-check"
+                      aria-controls="phone-tools">Check installed tools</button>
               <div id="phone-tools" hidden></div>
             </section>
             """
@@ -107,10 +112,12 @@ def build(assets: Path) -> None:
     add("/", html.encode(), "text/html")
     for route, path, mime in (
         ("/game.css", UI / "game.css", "text/css"),
+        ("/structure-editor.css", UI / "structure-editor.css", "text/css"),
         ("/locale.js", UI / "locale.js", "application/javascript"),
         ("/workflow.css", UI / "workflow.css", "text/css"),
         ("/phone.css", HERE / "phone.css", "text/css"),
         ("/phone-cpu.js", HERE / "phone-cpu.js", "application/javascript"),
+        ("/device-copies.js", HERE / "device-copies.js", "application/javascript"),
         ("/assets/favicon.svg", ROOT / "website/assets/favicon.svg", "image/svg+xml"),
         ("/assets/cage.json", UI / "assets/cage.json", "application/json"),
         ("/assets/atomic-view.webp", UI / "assets/atomic-view.webp", "image/webp"),

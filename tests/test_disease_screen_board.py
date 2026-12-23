@@ -229,6 +229,8 @@ def test_close_targets_only_the_panel_window() -> None:
     launch = _launch_script("http://127.0.0.1:41947/")
     close = _close_script("41947")
     assert "--app=" in launch
+    assert "--force-high-performance-gpu" in launch
+    assert '"--user-data-dir=' in launch
     assert "http://127.0.0.1:41947/" in launch
     assert "rfd4-panel-" in launch
     assert "Start-Process $url" in launch

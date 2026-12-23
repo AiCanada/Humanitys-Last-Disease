@@ -25,10 +25,10 @@ from typing import TypeVar
 import zstandard
 
 from rfproteina.disease.archive import generation_archive_root
+from rfproteina.disease.edited_structures import STRUCTURE_LIMIT
 from rfproteina.disease.ligand_inputs import read_regular
 from rfproteina.utils.metrics_files import file_version
 
-STRUCTURE_LIMIT = 12 * 1024 * 1024
 ARCHIVE_LIMIT = 160
 RECORD_LIMIT = 16 * 1024
 _Input = TypeVar("_Input")
@@ -79,6 +79,7 @@ class Structure:
     disease: str = ""
     target: str = ""
     run_id: str = ""
+    edited: bool = False
 
     @cached_property
     def identifier(self) -> str:
@@ -92,6 +93,7 @@ class Structure:
         return {
             "id": self.identifier,
             "name": self.path.name,
+            **({"category": "edited"} if self.edited else {}),
             "disease": self.disease,
             "target": self.target,
             "runId": self.run_id,
@@ -350,6 +352,19 @@ def _scan_library(repository: Path, archive: Path, previous: LibrarySnapshot | N
     if example_regular:
         specimen = Structure(repository, example)
         structures[specimen.identifier] = specimen
+
+    # User copies do not consume generated-run slots or become example files.
+    edited = repository / "disease_runs" / "edited_structures"
+    if _directory(edited.parent) and _directory(edited):
+        with os.scandir(edited) as entries:
+            copies = sorted(
+                (entry.name for entry in entries
+                 if entry.name.lower().endswith((".cif", ".pdb")) and entry.is_file(follow_symlinks=False)),
+                key=str.casefold,
+            )
+        for name in copies:
+            item = Structure(repository, edited / name, edited=True)
+            structures[item.identifier] = item
 
     folders = _subfolders(archive) if _directory(archive.parent) else ()
     last_runs = previous.runs if previous is not None else {}

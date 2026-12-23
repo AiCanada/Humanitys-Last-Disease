@@ -1,0 +1,296 @@
+"""Two inert form servers behind the real Game UI proxy, for smoke-workflows.mjs only.
+
+No command, provider, job launcher, user's library or saved settings are used.
+Only the test's allowlisted requests reach the application handler.
+"""
+
+from __future__ import annotations
+
+import argparse
+import tempfile
+from http import HTTPStatus
+from pathlib import Path
+from threading import Event, Lock, Thread
+from time import sleep
+
+import serve
+from attached import AttachedWorkflow
+
+from rfproteina.disease import ui
+
+SETUP = """
+<div class="stack">
+<section class="panel-disease" data-disease-only>
+<label>Sample name <input type="text" name="disease" required></label>
+<label>Reference <input type="text" name="catalog"></label>
+<div class="uploads">
+<div><label>Sample files <input type="file" name="target_structure" multiple></label></div>
+<div><label>ID CSV <input type="file" name="structures_csv"></label></div>
+</div>
+<p><button type="button" data-open-longevity data-longevity-action="sample">Longevity</button></p>
+</section>
+<section class="panel-focus">
+<label>Draft note <input type="text" name="draft"></label>
+</section></div>"""
+REVIEW = """
+<section class="structure-rows">
+<h2>Review</h2>
+<label><input name="include" type="checkbox">Sample record</label>
+<label>Review notes <textarea name="memo"></textarea></label>
+</section>"""
+SUMMARY = """
+<section class="results-save">
+<h2>Results</h2>
+<label>Local notes <textarea name="notes"></textarea></label>
+</section>"""
+
+PAGES = [
+    ("Setup", SETUP, "Continue"),
+    ("Review", REVIEW, "Continue"),
+    (
+        "Generation",
+        '<section class="panel-focus"><label>Notes <input type="text" name="notes"></label></section>',
+        "Continue",
+    ),
+    ("Results", SUMMARY, "Close"),
+]
+
+
+def sample_page(step: int) -> str:
+    title, body, label = PAGES[step]
+    html = ui._page(title, body, label, local_assets=True)
+    return html.replace('<form class="landing"', f'<form class="landing" data-step="{step}"', 1)
+
+
+class SampleForms:
+    """Use the real revisions, redirect, progress, uploads and close semantics with inert pages."""
+
+    def __init__(self) -> None:
+        self.link: AttachedWorkflow | None = None
+        self.worker: Thread | None = None
+        self.events: list[dict] = []
+        self.release = Event()
+        self.closing = Event()
+        self.counts = Event()
+        self.counts.set()
+
+    def status(self) -> dict:
+        if self.link is None:
+            return {"running": False, "ready": False, "url": ""}
+        return self.link.status()
+
+    def upstream(self) -> tuple[str, int] | None:
+        return self.link.upstream() if self.link else None
+
+    def open(self) -> dict:
+        if not self.status()["running"]:
+            self.events.clear()
+            self.closing.clear()
+            self.release.clear()
+            ready = Event()
+            session = ui.BrowserSession(opener=lambda _: ready.set(), embedded=True)
+            self.worker = Thread(target=self._serve, args=(session,), daemon=True)
+            self.worker.start()
+            if not ready.wait(10):
+                raise RuntimeError("The sample panel did not open.")
+            self.link = AttachedWorkflow(session._server.server_address, session.cancel_waiting_form)
+        return self.status()
+
+    def _serve(self, session: ui.BrowserSession) -> None:
+        step = 0
+        try:
+            while not self.closing.is_set():
+                data = session.exchange(sample_page(step), step)
+                self.events.append({
+                    "step": step, "files": len(data.get("target_structure", [])),
+                    "CSV": len(data.get("structures_csv", [])), "shortcut": data.get("__action") == ["sample"],
+                })
+                if step == 2:
+                    # A deterministic barrier allows exercising background progress and busy-close.
+                    self.counts.wait(60)
+                    session.note_progress(1, 4, "Sample", "Working")
+                    self.release.wait(60)
+                    self.release.clear()
+                step = (step + 1) % len(PAGES)
+        except ui.DesktopClosedError:
+            pass
+        finally:
+            session.close()
+
+    def stop(self) -> dict:
+        if self.link:
+            self.link.stop()
+            self.worker.join(timeout=5)
+            assert not self.worker.is_alive()
+            self.link = None
+        return self.status()
+
+    def dispose(self) -> None:
+        self.closing.set()
+        self.counts.set()
+        self.release.set()
+        if self.worker and self.worker.is_alive():
+            try:
+                self.stop()
+            except serve.WorkflowError:
+                self.worker.join(timeout=5)
+
+
+def examples() -> dict:
+    return {
+        "diseases": [], "structures": [], "revision": "fixture",
+        "runs": [
+            {"id": key, "name": name, "disease": "Sample", "target": "Demo", "savedAt": "2026-01-01"}
+            for key, name in (("sample-a", "Blue"), ("sample-b", "Orange"))
+        ],
+    }
+
+
+SAMPLE_SETTINGS = {
+    "providers": [
+        {"id": "fixture", "label": "Offline", "selected": "demo", "choices": [{"id": "demo", "label": "Demo"}]},
+    ],
+    "keys": {"fixture": {"slots": []}}, "keyError": "", "customModels": [],
+    "checkpoint": {"checkpoint": "Offline sample"},
+}
+ACTIONS = {
+    "proteina": {"label": "Generation"},
+    "checkpoints": {
+        "selected": "first",
+        "choices": [{"id": "first", "label": "Blue"}, {"id": "second", "label": "Orange"}],
+        "note": "Offline sample",
+    },
+    "designs": [{"id": "alternate", "label": "Alternate"}],
+    "screens": [{"id": "preview", "label": "Preview"}],
+    "refolds": [], "validation": [], "results": [{"id": "summary", "label": "Summary"}],
+}
+
+
+class SampleHandler(serve.Handler):
+    def do_GET(self) -> None:
+        path = self.path.partition("?")[0]
+        if self.headers.get_all("Host") != [self.server.host]:
+            self.send_error(HTTPStatus.FORBIDDEN)
+        elif path == "/ui-check":
+            with self.server.notes:
+                self._json({
+                    "fixture": "two-sample-panels", "requests": self.server.calls,
+                    "disease": self.server.workflow.events, "longevity": self.server.longevity_workflow.events,
+                })
+        elif path in ("/api/library", "/api/settings", "/api/starts") and "offline" in self.server.faults:
+            self._json({"error": "Local request failed."}, HTTPStatus.SERVICE_UNAVAILABLE)
+        elif path == "/api/starts" and "legacy" in self.server.faults:
+            self._json({"error": "Unavailable"}, HTTPStatus.NOT_FOUND)
+        elif path == "/api/workflow" and "unreachable" in self.server.faults:
+            self._json({"error": "Sample unavailable"}, HTTPStatus.SERVICE_UNAVAILABLE)
+        elif path == "/api/starts":
+            self._json(ACTIONS)
+        elif path == "/api/plan":
+            self._json({"screens": [{"id": "preview", "installed": True, "recommended": False}]})
+        elif path == "/api/library":
+            self._json(examples())
+        elif path.startswith("/api/reports/"):
+            self._json({"reports": []})
+        elif path == "/api/machines":
+            self._json({"system": "Demo", "processors": 2, "hosts": []})
+        elif path == "/api/settings":
+            self._json(SAMPLE_SETTINGS)
+        elif path in ("/api/ai/providers", "/api/ai/presets"):
+            self._json({"providers": [], "presets": []})
+        elif path == "/":
+            page, mime = serve.STATIC["/"]
+            html, _ = serve._asset(page, serve._version(page))
+            self._send(html.replace(b"<title>", "<title>UI test · ".encode(), 1), mime)
+        elif path in serve.STATIC or path in serve.BUNDLES or path in {
+            "/api/locale/fr-CA", "/api/generation-report", "/api/workflow", "/assets/secondary.js",
+        } or serve.live_target(self.path) is not None:
+            super().do_GET()
+        else:
+            self.send_error(HTTPStatus.NOT_FOUND)
+
+    def do_POST(self) -> None:
+        if self.path in ("/api/workflow", "/api/workflow/stop") or (
+            (target := serve.live_target(self.path)) is not None and serve.panel_request(target)[1] == "/"
+        ):
+            return super().do_POST()
+        if (
+            self.path not in ("/ui-check", "/api/start", "/api/directories")
+            or self.headers.get("X-Game-UI") != "1"
+            or self.headers.get("Origin") != self.server.origin or self.headers.get_all("Host") != [self.server.host]
+        ):
+            self.send_error(HTTPStatus.FORBIDDEN)
+            return
+        data = self._read_json(limit=4096)
+        if self.path == "/api/directories":
+            # Opening Structures requests a folder listing. Never resolve
+            # a path or inspect anything on the machine during this test.
+            self._json({
+                "out_dir": "sample-output", "download_dir": "sample-output",
+                "generation_archive": "sample-archive", "query": "", "selected": "",
+                "entries": [], "reports": [], "hint": "Empty sample folder.",
+            })
+            return
+        if self.path == "/ui-check":
+            self.server.faults = set(data.get("faults", []))
+            if "hold-2" in self.server.faults:
+                self.server.release_reply.clear()
+            else:
+                self.server.release_reply.set()
+            if "counts" in data:
+                for panel in (self.server.workflow, self.server.longevity_workflow):
+                    if data["counts"]:
+                        panel.counts.set()
+                    else:
+                        panel.counts.clear()
+            if owner := data.get("release"):
+                self.server.workflow_for(owner).release.set()
+            if data.get("clear"):
+                with self.server.notes:
+                    self.server.calls.clear()
+            self._json({"ok": True})
+            return
+        with self.server.notes:
+            keys = ("kind", "runId", "method", "checkpoint", "generations")
+            self.server.calls.append({k: data[k] for k in keys if k in data})
+            index = len(self.server.calls)
+        faults = self.server.faults
+        if "slow" in faults:
+            sleep(0.8)
+        if index == 2 and "hold-2" in faults:
+            self.server.release_reply.wait(timeout=60)
+            # Disconnected clients have already stopped waiting.
+            self.close_connection = True
+        elif index == 2 and "long-2" in faults:
+            self._json({"error": "Sample " + "x" * 450 + "."}, HTTPStatus.BAD_REQUEST)
+        elif f"refuse-{index}" in faults:
+            self._json({"error": "Sample refused."}, HTTPStatus.BAD_REQUEST)
+        elif f"lost-{index}" in faults:
+            self.close_connection = True
+        elif f"empty-{index}" in faults:
+            self._json({})
+        else:
+            self._json({"sentence": f"Sample reply {index}."})
+
+
+def run(port: int) -> None:
+    with tempfile.TemporaryDirectory(prefix="panel-check-") as folder, serve.GameServer(port) as server:
+        serve.REPOSITORY = ui.STRUCTURE_REPOSITORY = Path(folder)
+        server.RequestHandlerClass = SampleHandler
+        server.workflow, server.longevity_workflow = SampleForms(), SampleForms()
+        server.notes, server.calls, server.faults = Lock(), [], set()
+        server.release_reply = Event()
+        print(server.origin, flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.release_reply.set()
+            server.workflow.dispose()
+            server.longevity_workflow.dispose()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=4195)
+    run(parser.parse_args().port)

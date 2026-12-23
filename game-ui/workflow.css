@@ -77,33 +77,71 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review, .longevity-setup)
       grid-template-columns: minmax(0, 1fr);
       gap: 6px 8px;
       margin-block: 6px;
+      > .report-picks { display: none; }
       > .atom-grid {
         display: grid;
         grid-column: 1 / -1;
         grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: clamp(3px, .6cqw, 9px);
+        gap: 0 clamp(5px, .7cqw, 10px);
+        margin: 0;
         figure { min-width: 0; margin: 0; }
       }
       .atom-summary:has(.atom-detail:empty + button[hidden]) { display: none; }
       figure:not(:fullscreen, [data-fill-window]) {
         .atom-stage { height: clamp(92px, 32cqw, 560px); }
-        .atom-stage + .atom-tools { float: left; gap: 4px; margin: 4px 7px 0 0; }
+        .atom-stage + .atom-tools { gap: 5px; margin: 6px 0; }
         .atom-stage + .atom-tools button { font-size: 11px; padding: 4px 6px; margin: 0; }
         :is(.atom-status, .atom-hover) { overflow: hidden; font-size: 11px; line-height: 1.35; margin-block: 4px 0; }
         .atom-hover:empty, .atom-status:has(+ .atom-hover:not(:empty)) { display: none; }
-        @container (max-width: 910px) {
-          .atom-stage + .atom-tools { float: none; margin-right: 0; }
+      }
+      @container (width < 760px) {
+        > .report-picks {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: clamp(5px, .7cqw, 10px);
+          .report-focus {
+            margin: 0;
+            min-height: 34px;
+            min-width: 0;
+            padding: 4px 1px;
+            font-size: clamp(10px, 3.8cqw, 12px);
+            letter-spacing: -.02em;
+            &[aria-pressed=true] {
+              background: var(--control);
+              color: var(--mint);
+              border-color: var(--mint);
+              box-shadow: inset 0 -3px var(--mint);
+            }
+          }
         }
-        @container (max-width: 790px) {
-          figcaption { font-size: 11px; min-height: 2.8em; line-height: 1.35; }
-        }
-        @container (max-width: 480px) {
-          figcaption { min-height: 4.1em; font-size: 10px; }
-          .atom-stage + .atom-tools button { width: 100%; padding-inline: 1px; font-size: 10px; }
+        > .atom-grid > figure:not(:fullscreen, [data-fill-window]) {
+          display: contents;
+          --pane: 1;
+          &:nth-child(2) { --pane: 2; }
+          &:nth-child(3) { --pane: 3; }
+          > .atom-stage { grid-area: 1 / var(--pane); width: 100%; height: auto; aspect-ratio: 1; }
+          &[data-report-active] > .atom-stage { border-color: var(--mint); }
+          > :not(.atom-stage) { grid-column: 1 / -1; grid-row: auto; }
+          &:not([data-report-active]) > :not(.atom-stage) { display: none; }
+          figcaption { margin: 10px 0 2px; font-size: 13px; }
+          .atom-detail { margin-block: 0; }
+          .atom-stage + .atom-tools button { font-size: 12px; }
+          :is(.atom-status, .atom-hover) { font-size: 12px; }
+          @container (max-width: 325px) {
+            .atom-stage + .atom-tools .atom-edit-structure { flex-basis: 100%; }
+          }
         }
       }
       @container (min-width: 760px) {
         &:has(> .atom-refine) { grid-template-columns: minmax(0, 2fr) minmax(210px, 1fr); }
+        @supports (grid-template-rows: subgrid) {
+          .atom-grid figure:has(.atom-inspection):not(:fullscreen, [data-fill-window]) {
+            display: grid;
+            grid-row: span 7;
+            grid-template: subgrid / minmax(0, 1fr);
+            align-items: start;
+          }
+        }
       }
       > :is(.report-view-options, .atom-refine) {
         min-width: 0;
@@ -403,6 +441,21 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review, .longevity-setup)
   /* The existing charts carry dark labels on transparent SVG backgrounds. */
   .scale-chart { background: #fbfdfe; border-radius: 4px; }
   .atom-views :is(.atom-detail, .atom-status, .atom-hover, .atom-legend, [data-secondary-value]) { color: var(--muted); }
+  &:not(.classic) .atom-views .atom-stage {
+    background: radial-gradient(ellipse at 45% 42%, #21394c, #0d1928 90%);
+    border-color: var(--line);
+  }
+  .atom-views .atom-tools .atom-edit-structure:enabled {
+    color: var(--surface);
+    background: var(--mint);
+    border-color: var(--mint);
+  }
+  .atom-views .atom-stage + .atom-tools {
+    margin-block: 7px;
+    gap: 6px;
+    button { margin: 0; padding: 5px 7px; }
+  }
+  .atom-views .atom-inspection :is(.atom-hover, .atom-status) { margin-block: 4px; }
   .atom-views :is(.atom-preview summary, .atom-edits, .atom-feedback) { color: var(--mint); }
   &:has([data-fill-window]) { overflow: hidden; }
   [data-fill-window] {
@@ -430,10 +483,6 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review, .longevity-setup)
     color: var(--ink);
   }
   .atom-views .atom-tools button[aria-pressed=true] { background: var(--mint); color: var(--surface); }
-  @media (max-width: 780px) {
-    .atom-grid { grid-template-columns: minmax(0, 1fr); }
-    .atom-grid .atom-stage { height: clamp(220px, 46vh, 400px); }
-  }
 }
 
 /* The workspace has its own progress bars and file pickers. */
@@ -664,18 +713,18 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review)) {
   form.landing.workflow-toolbar {
     column-gap: 5px;
     > .title-row { container-type: inline-size; }
-    .step-nav { display: flex; flex-wrap: nowrap; gap: 5px; }
-    .step-nav > button { flex: 1 1 auto; white-space: nowrap; }
+    .step-nav { display: flex; flex-wrap: wrap; gap: 5px; }
+    .step-nav > button { flex: 1 1 auto; min-width: 24px; white-space: nowrap; }
     .step-nav > button, > .workflow-continue > button {
       min-height: 31px;
       font-size: 11px;
       padding: 4px 7px;
     }
     &:has(> .workflow-continue) {
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr) fit-content(40%);
       > .title-row { grid-column: 1; margin-bottom: 8px; }
       > .workflow-continue { grid-area: 1 / 2; align-self: stretch; margin: 0 0 8px; }
-      > .workflow-continue > button { white-space: nowrap; padding-inline: 12px; }
+      > .workflow-continue > button { white-space: normal; overflow-wrap: anywhere; padding-inline: 12px; }
       /* Fields below the toolbar must not set the width of Continue. */
       > :not(.title-row, .workflow-continue) { grid-column: 1 / -1; }
     }
@@ -688,6 +737,9 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review)) {
     }
     @container (max-width: 940px) {
       .step-nav:lang(fr) { --nav-label: 0px; --nav-icon: block; }
+    }
+    @container (max-width: 158px) {
+      .step-nav:has(> :nth-child(5)) { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
     }
     .step-nav > button:has(svg) {
       padding-inline: .6em;

@@ -177,38 +177,73 @@
       context.stroke();
     }
   }
-
   function drawAxes(canvas, [x, y, z, w]) {
     const { context, width, height } = prepareCanvas(canvas);
-    const length = Math.min(width, height) * 0.29;
+    const size = Math.min(width, height);
+    if (size < 24) return;
+    const radius = Math.min(7.6, Math.max(5.4, size * .125));
+    const limit = size / 2 - radius - 1.5;
     const vectors = [
-      { label: "X", color: "#7ce9db", point: [1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)] },
-      { label: "Y", color: "#f2b565", point: [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)] },
-      { label: "Z", color: "#9ebfff", point: [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)] },
+      { label: "X", color: "#ff867c", point: [1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)] },
+      { label: "Y", color: "#70ebaf", point: [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)] },
+      { label: "Z", color: "#7dbbff", point: [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)] },
     ];
-    vectors.sort((first, second) => first.point[2] - second.point[2]);
+    // Keep the actual projected directions. If two tips overlap, move
+    // only their letter badges, never the underlying axes.
+    for (const v of vectors) {
+      v.x = v.tipX = limit * v.point[0];
+      v.y = v.tipY = -limit * v.point[1];
+    }
+    const clamp = n => Math.max(-limit, Math.min(limit, n));
+    const gap = 2 * radius + 1.5;
+    for (let pass = 0; pass < 7; pass++) {
+      let clear = true;
+      for (let i = 0; i < 2; i++) for (let j = i + 1; j < 3; j++) {
+        const a = vectors[i], b = vectors[j];
+        let dx = a.x - b.x, dy = a.y - b.y;
+        const length = Math.hypot(dx, dy);
+        if (length >= gap - .01) continue;
+        clear = false;
+        if (length < .01) { dx = -a.y; dy = a.x; }
+        const shift = (gap - length) / (2 * Math.hypot(dx, dy) || 1);
+        a.x = clamp(a.x + shift * dx);
+        a.y = clamp(a.y + shift * dy);
+        b.x = clamp(b.x - shift * dx);
+        b.y = clamp(b.y - shift * dy);
+      }
+      if (clear) break;
+    }
+    vectors.sort((a, b) => a.point[2] - b.point[2]);
     context.translate(width / 2, height / 2);
-    context.lineWidth = 1.35;
-    context.font = '10px "IBM Plex Mono", monospace';
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    for (const { label, color, point: [axisX, axisY, depth] } of vectors) {
-      const endX = axisX * length;
-      const endY = -axisY * length;
-      const labelOffset = Math.hypot(axisX, axisY) || 1;
-      context.globalAlpha = depth < 0 ? 0.65 : 1;
-      context.strokeStyle = context.fillStyle = color;
+    context.lineCap = "round";
+    for (const v of vectors) {
+      context.strokeStyle = v.color;
+      context.lineWidth = 1.8;
       context.beginPath();
       context.moveTo(0, 0);
-      context.lineTo(endX, endY);
+      context.lineTo(v.tipX, v.tipY);
+      context.lineTo(v.x, v.y);
       context.stroke();
-      context.fillText(label, endX + 8 * axisX / labelOffset, endY - 8 * axisY / labelOffset);
     }
-    context.globalAlpha = 1;
-    context.fillStyle = "#d3f5f4";
+    context.fillStyle = "#e4f9ff";
     context.beginPath();
     context.arc(0, 0, 2, 0, Math.PI * 2);
     context.fill();
+    context.font = `bold ${size < 50 ? 9 : 11}px "IBM Plex Mono", monospace`;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    for (const { label, x, y, point, color } of vectors) {
+      const depth = point[2];
+      context.beginPath();
+      context.arc(x, y, radius * (.93 + .07 * depth), 0, Math.PI * 2);
+      context.fillStyle = "#071522";
+      context.fill();
+      context.strokeStyle = color;
+      context.lineWidth = 1.3 + .5 * depth;
+      context.stroke();
+      context.fillStyle = color;
+      context.fillText(label, x, y);
+    }
   }
 
   for (const canvas of document.querySelectorAll("canvas[data-icon]")) drawIcon(canvas);

@@ -397,7 +397,10 @@ HETATM 4 O O2 . EDO X 1 .  2.05 0.65 0.00 O2 EDO L 17 1
       for (const atom of viewer.clickables) {
         if (${JSON.stringify(chain)} && atom.lchain !== ${JSON.stringify(chain)}) continue;
         if (allowed && !allowed.includes(atom.serial)) continue;
-        const pos = viewer.modelToScreen(atom);
+        // MouseEvent exposes integer CSS pixels even when DevTools accepts
+        // a fractional pointer position. Raycast the exact pixel we send.
+        const projected = viewer.modelToScreen(atom);
+        const pos = {x: Math.round(projected.x - scrollX) + scrollX, y: Math.round(projected.y - scrollY) + scrollY};
         if (document.elementFromPoint(pos.x - scrollX, pos.y - scrollY) !== viewer.getCanvas()) continue;
         const {x, y} = viewer.mouseXY(pos.x, pos.y);
         const hit = viewer.targetedObjects(x, y, viewer.clickables)[0]?.clickable;
@@ -429,7 +432,7 @@ HETATM 4 O O2 . EDO X 1 .  2.05 0.65 0.00 O2 EDO L 17 1
     const confirmedForm = await formValues();
     const confirmedCamera = await evalPage('smokeViewer.getView()');
     const detail = '[data-picker-atomic]';
-    assert.equal(await readCard('B', detail, 'textContent'), 'Alternate Display');
+    assert.equal(await readCard('B', detail, 'textContent'), 'Default');
     assert.ok(await evalPage(`(() => {
       const rect = selector => document.querySelector('#cardB ' + selector).getBoundingClientRect();
       const button = rect('[data-picker-atomic]');
@@ -442,7 +445,7 @@ HETATM 4 O O2 . EDO X 1 .  2.05 0.65 0.00 O2 EDO L 17 1
     assert.equal(await readCard('B', '[data-picker-atomic-legend]', 'hidden'), false);
     assert.equal(await readCard('B', '[data-picker-legend]', 'hidden'), true);
     assert.match(await readCard('B', '.hotspot-picker-mount', 'style.backgroundImage'), /radial-gradient/);
-    assert.ok(await drawnPixels() > 100, 'Alternate Display draws in WebGL');
+    assert.ok(await drawnPixels() > 100, 'Default draws in WebGL');
     assert.equal(await evalPage('smokeViewer.clickables.length'), allowedB.size);
     assert.ok(await visibleAtom('B'), 'the highlighted chain still has a visible click target');
     assert.deepEqual(await formValues(), confirmedForm);

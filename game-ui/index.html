@@ -7,6 +7,7 @@
   <title>Humanity's Last Disease · PROJECT H.U.M.A.N</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="game.css">
+  <link rel="stylesheet" href="structure-editor.css">
   <link rel="preload" href="/api/library" as="fetch" crossorigin="anonymous">
   <!-- Older running launchers serve this file verbatim. Current launchers
        combine the ordered scripts into bundles when serving the page. -->
@@ -24,11 +25,18 @@
   <script src="dynamic-viewer.js" defer></script>
   <script src="workflow-pages.js" defer></script>
   <script src="workflow.js" defer></script>
+  <script src="structure-model.js" defer></script>
+  <script src="structure-templates.js" defer></script>
+  <script src="structure-io.js" defer></script>
+  <script src="structure-lighting.js" defer></script>
+  <script src="structure-view.js" defer></script>
+  <script src="structure-canvas.js" defer></script>
+  <script src="structure-editor.js" defer></script>
   <script src="viewer.js" defer></script>
   <script src="game.js" defer></script>
 </head>
 <body>
-  <main class="workspace" id="workspace" data-panel="open" data-rail="full">
+  <main class="workspace" id="workspace" data-panel="open" data-rail="full" data-starting>
     <div class="space" aria-hidden="true"><canvas id="stars"></canvas></div>
 
     <header class="masthead">
@@ -38,10 +46,14 @@
       </div>
       <h1 class="workspace-title">Humanity's <span>Last Disease</span></h1>
       <div class="session-tools">
-        <div class="local-signal" id="local-signal" data-status="loading"><span aria-hidden="true"></span><span>Connecting</span></div>
+        <div class="local-signal" id="local-signal" role="status" data-status="loading"><span aria-hidden="true"></span><span>Connecting</span></div>
         <div class="language-switch" id="language-switch" role="group" aria-label="Language / Langue" translate="no" hidden>
-          <button type="button" lang="en" data-language="en" title="English" aria-label="English" aria-pressed="true"><span>EN</span><span>English</span></button>
-          <button type="button" lang="fr-CA" data-language="fr-CA" title="Français" aria-label="Français" aria-pressed="false"><span>FR</span><span>Français</span></button>
+          <button type="button" lang="en" data-language="en" title="English" aria-label="English" aria-labelledby="en-short en-name" aria-pressed="true">
+            <span id="en-short">EN</span><span id="en-name">English</span>
+          </button>
+          <button type="button" lang="fr-CA" data-language="fr-CA" title="Français" aria-label="Français" aria-labelledby="fr-short fr-name" aria-pressed="false">
+            <span id="fr-short">FR</span><span id="fr-name">Français</span>
+          </button>
         </div>
         <button type="button" class="square-button" id="theme-switch" aria-label="Dark theme" aria-pressed="true" title="Switch to original colors"></button>
       </div>
@@ -68,6 +80,13 @@
 
     <div id="window-stack" hidden></div>
     <aside class="panel" id="workspace-panel" aria-labelledby="panel-title">
+      <button type="button" id="wide-pin" title="Keep the window open in page view" aria-pressed="false" aria-controls="panel-scroll">
+        <span class="wide-name" id="wide-name"></span>
+        <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <path d="M4 2h10m-2 0v5l3 3v1H3v-1l3-3V2m3 9v6"/>
+        </svg>
+        <span>Pin window</span>
+      </button>
       <header class="panel-head">
         <span class="emblem"><canvas class="icon" id="panel-icon" data-icon="atom" aria-hidden="true"></canvas></span>
         <div class="panel-titles">
@@ -91,54 +110,87 @@
         <button class="square-button" id="close-panel" type="button" aria-label="Close panel" title="Close window"><canvas class="icon" data-icon="close" aria-hidden="true"></canvas></button>
       </header>
       <div id="workflow-progress">
-        <label id="disease-progress" hidden><strong>Disease</strong><span role="status"></span><progress></progress></label>
-        <label id="longevity-progress" hidden><strong>Longevity</strong><span role="status"></span><progress></progress></label>
+        <div id="disease-progress" hidden>
+          <button type="button" class="text-button" id="disease-progress-link" title="Return to disease workflow">Disease</button>
+          <span role="status" id="disease-progress-text"></span>
+          <progress aria-labelledby="disease-progress-link disease-progress-text"></progress>
+        </div>
+        <div id="longevity-progress" hidden>
+          <button type="button" class="text-button" id="longevity-progress-link" title="Return to longevity workflow">Longevity</button>
+          <span role="status" id="longevity-progress-text"></span>
+          <progress aria-labelledby="longevity-progress-link longevity-progress-text"></progress>
+        </div>
+      </div>
+      <div id="workflow-connection" hidden>
+        <p role="status" aria-atomic="true"><strong id="workflow-connection-owner"></strong> <span id="workflow-connection-text"></span></p>
+        <button type="button" class="action" id="workflow-check">Check again</button>
+        <button type="button" class="action" id="workflow-release" hidden>Close draft</button>
+        <div id="workflow-confirm" hidden>
+          <button type="button" class="action" id="workflow-keep">Keep draft</button>
+          <button type="button" class="action remove" id="workflow-discard">Discard draft</button>
+        </div>
       </div>
       <div class="panel-scroll" id="panel-scroll">
         <section class="run-availability" id="run-availability" aria-labelledby="run-availability-title">
           <h3 class="overline" id="run-availability-title">Runs</h3>
           <p id="run-availability-message" class="feedback" role="status">Checking available controls…</p>
+          <button type="button" class="text-button" id="retry-controls" aria-describedby="run-availability-message" hidden>Retry loading controls</button>
         </section>
         <details class="home-start page-run" id="home-start" aria-labelledby="home-start-title" hidden>
-          <summary id="home-start-title">Run from any page</summary>
-          <label class="field" for="checkpoint-choice">Generation checkpoint</label>
-          <select id="checkpoint-choice" disabled>
-            <option value="original">Original RFD4</option>
-          </select>
-          <p id="checkpoint-note" class="input-help"></p>
-          <p id="start-run" class="input-help">Select a saved run in Generation Results.</p>
-          <p class="input-help">These choices stay on every page. They are the screens, refolds, generation modes, results actions, and validation checks from the disease panel. Select any of them, then run that selection on the saved run.</p>
-          <p id="start-status" class="feedback" role="status"></p>
-          <details class="shortcuts" open>
-            <summary>Generation</summary>
-            <label class="field" for="generations-per-structure">Generations per structure</label>
-            <input id="generations-per-structure" type="text" inputmode="numeric" pattern="[0-9]+" value="1" maxlength="9" autocomplete="off" aria-describedby="generations-note">
-            <p id="generations-note" class="input-help">A positive whole number. Each selected structure is generated this many times, the same count as the generation page.</p>
-            <label class="check-line" for="start-proteina"><input type="checkbox" id="start-proteina" data-kind="proteina"><span id="start-proteina-label">Proteina</span></label>
-            <div id="start-design-list" class="start-list"></div>
+          <summary id="home-start-title"><span>Run from any page</span><span id="start-indicator" hidden></span></summary>
+          <p id="start-run" class="run-target">Select a saved run in Generation Results.</p>
+          <p class="feedback" id="start-plan-status" role="status"></p>
+          <fieldset id="start-options" aria-labelledby="home-start-title" aria-describedby="start-run">
+            <details class="shortcuts" open>
+              <summary>Generation</summary>
+              <label class="field" for="checkpoint-choice">Generation checkpoint</label>
+              <select id="checkpoint-choice" disabled>
+                <option value="original">Original RFD4</option>
+              </select>
+              <p id="checkpoint-note" class="input-help"></p>
+              <label class="field" for="generations-per-structure">Generations per structure</label>
+              <div id="generations-field">
+                <input id="generations-per-structure" type="text" inputmode="numeric" pattern="[0-9]+" value="1" maxlength="9" autocomplete="off" aria-describedby="generations-error generations-note">
+                <p id="generations-error" class="feedback" data-error="true" role="alert"></p>
+              </div>
+              <p id="generations-note" class="input-help">Enter a whole number of 1 or more for each structure.</p>
+              <label class="check-line" for="start-proteina"><input type="checkbox" id="start-proteina" data-kind="proteina"><span id="start-proteina-label">Proteina</span></label>
+              <div id="start-design-list" class="start-list"></div>
+            </details>
+            <details class="shortcuts" id="start-screens">
+              <summary>Screening · <span id="start-screen-count">0</span></summary>
+              <div class="folder-tools">
+                <button type="button" class="action" id="screens-all">Select installed</button>
+                <button type="button" class="action" id="screens-recommended">Select recommended</button>
+                <button type="button" class="action" id="screens-none">Clear</button>
+              </div>
+              <div id="start-screen-list" class="start-list"></div>
+            </details>
+            <details class="shortcuts" id="start-refolds">
+              <summary>Refolding · <span id="start-refold-count">0</span></summary>
+              <div id="start-refold-list" class="start-list"></div>
+            </details>
+            <details class="shortcuts" id="start-results">
+              <summary>Results actions · <span id="start-results-count">0</span></summary>
+              <div id="start-results-list" class="start-list"></div>
+            </details>
+            <details class="shortcuts">
+              <summary>Validation · <span id="start-validation-count">0</span></summary>
+              <div id="start-validation-list" class="start-list"></div>
+            </details>
+          </fieldset>
+          <div class="start-footer">
+            <button type="button" class="action primary" id="run-selected" aria-describedby="start-count start-run">Run selected</button>
+            <button type="button" class="action" id="start-stop" aria-describedby="start-wait" hidden>Stop waiting</button>
+            <span id="start-count" class="input-help"></span>
+          </div>
+          <p id="start-status" class="feedback" role="status" aria-atomic="true" tabindex="-1"></p>
+          <p id="start-wait" class="input-help" hidden>Stopping leaves later requests unsent. The current one may still finish.</p>
+          <details id="start-replies" hidden>
+            <summary>Request details</summary>
+            <p id="start-subject" class="run-target"></p>
+            <ol id="start-log" aria-labelledby="start-subject" tabindex="0"></ol>
           </details>
-          <details class="shortcuts" id="start-screens">
-            <summary>Screening · <span id="start-screen-count">0</span></summary>
-            <div class="folder-tools">
-              <button type="button" class="action" id="screens-all">Select installed</button>
-              <button type="button" class="action" id="screens-recommended">Select recommended</button>
-              <button type="button" class="action" id="screens-none">Clear</button>
-            </div>
-            <div id="start-screen-list" class="start-list"></div>
-          </details>
-          <details class="shortcuts" id="start-refolds">
-            <summary>Refolding · <span id="start-refold-count">0</span></summary>
-            <div id="start-refold-list" class="start-list"></div>
-          </details>
-          <details class="shortcuts" id="start-results">
-            <summary>Results actions · <span id="start-results-count">0</span></summary>
-            <div id="start-results-list" class="start-list"></div>
-          </details>
-          <details class="shortcuts">
-            <summary>Validation · <span id="start-validation-count">0</span></summary>
-            <div id="start-validation-list" class="start-list"></div>
-          </details>
-          <button type="button" class="action primary" id="run-selected">Run selected</button>
         </details>
         <section class="panel-content" id="home" role="tabpanel" aria-labelledby="tab-home" tabindex="0">
           <div id="home-menu">
@@ -287,7 +339,9 @@
             </div>
             <p class="feedback" id="longevity-count" role="status"></p>
             <button type="button" class="text-button" id="retry-longevity" aria-describedby="longevity-count" hidden>Retry loading this tool</button>
+            <button type="button" class="text-button reference-jump" id="longevity-skip" hidden>Skip reference list</button>
             <ul id="longevity-list" aria-label="References"></ul>
+            <button type="button" class="text-button reference-jump" id="longevity-return" hidden>Back to reference search</button>
           </div>
         </section>
         <section class="panel-content" id="pdf" role="tabpanel" aria-labelledby="tab-pdf" tabindex="0" hidden>
@@ -725,6 +779,8 @@
         <section class="panel-content" id="results" role="tabpanel" aria-labelledby="tab-results" tabindex="0" hidden>
           <div class="workflow workflow-host" id="results-workflow" hidden></div>
           <div id="saved-reports">
+            <p class="feedback" id="results-archive-status" role="status" hidden></p>
+            <button type="button" class="text-button" id="retry-archive" aria-describedby="results-archive-status" hidden>Refresh archive</button>
             <div data-records="generation"></div>
           </div>
           <button type="button" class="action primary" data-open="pdf" data-jump="pdf-title">Create PDF report</button>
@@ -1014,7 +1070,7 @@
             <label class="action file-action"><canvas class="icon" data-icon="import" aria-hidden="true"></canvas>Open files<input id="structure-file" type="file" accept=".pdb,.cif,.mmcif" multiple></label>
             <label class="action file-action"><canvas class="icon" data-icon="folder" aria-hidden="true"></canvas>Open folder<input id="structure-folder" type="file" webkitdirectory multiple></label>
           </div>
-          <p class="input-help">Choose multiple PDB or mmCIF files, or drop files on the viewer. Local files stay in this browser.</p>
+          <p class="input-help">Choose multiple PDB or mmCIF files, or drop files on the viewer. Local files stay in this browser until you choose Save to Structures.</p>
           <p id="file-status" class="feedback" role="status"></p>
           <div id="local-collection" hidden>
             <div class="field-head">
@@ -1031,22 +1087,26 @@
           <div class="field-head section-label"><label class="field" for="structure-search">Structure library</label>
             <button type="button" class="square-button" data-refresh aria-label="Refresh archive" title="Refresh archive"><canvas class="icon" data-icon="refresh" aria-hidden="true"></canvas></button>
           </div>
+          <p class="feedback" id="structures-archive-status" role="status" hidden></p>
+          <p class="feedback" id="device-copy-status" role="status" hidden></p>
           <input type="search" id="structure-search" placeholder="Search by name or target" autocomplete="off">
           <div id="structure-scope" hidden>
             <p id="scope-name"></p>
             <button class="text-button" type="button" id="clear-scope">Show all structures</button>
           </div>
           <label class="field section-label" for="structure-source">Show structures from</label>
-          <select id="structure-source"><option value="all">All sources</option><option value="local">Local files</option><option value="saved">Saved library</option></select>
+          <select id="structure-source"><option value="all">All sources</option><option value="local">Local files</option><option value="saved">Saved library</option><option value="edited">Edited structures</option></select>
           <p class="feedback" id="structure-status" role="status">Loading the structure library…</p>
           <div class="results" id="structure-results"></div>
         </section>
 
         <section class="panel-content" id="edits" role="tabpanel" aria-labelledby="tab-edits" tabindex="0" hidden>
           <div class="edit-views" role="group" aria-label="Manual Edits / Hotspots">
+            <button type="button" id="structure-mode" aria-pressed="false" aria-controls="edit-structure" disabled>Edit Structure</button>
             <button type="button" id="hotspot-mode" aria-pressed="false" aria-controls="edit-hotspots">Hotspots</button>
             <button type="button" id="highlight-mode" aria-pressed="true" aria-controls="edit-highlights">Viewer highlights</button>
           </div>
+          <div id="edit-structure" data-tool-view hidden></div>
           <section id="edit-hotspots" aria-labelledby="hotspot-title" data-tool-view hidden>
             <div class="field-head">
               <h3 id="hotspot-title" tabindex="-1">Target hotspots</h3>
@@ -1067,6 +1127,7 @@
             <div id="hotspot-review"></div>
           </section>
           <div id="edit-highlights" data-tool-view>
+          <p id="paused-highlights" class="input-help">Your working copy is visible. Finish editing to change viewer highlights.</p>
           <div class="active-file"></div>
           <div class="mark-toolbar">
             <label class="field">Click in viewer
@@ -1257,6 +1318,15 @@
             <label class="field section-label" for="movie-cycles">Turns or playback cycles per clip</label>
             <select id="movie-cycles"><option value="1">Once</option><option value="2">Twice</option><option value="3">3 times</option><option value="4">4 times</option></select>
           </div>
+          <label class="field section-label" for="movie-size">MP4 frame size</label>
+          <select id="movie-size" disabled aria-describedby="movie-size-help">
+            <option value="720">720 × 720</option>
+            <option value="1080" disabled>1080 × 1080</option>
+            <option value="1440" disabled>1440 × 1440</option>
+            <option value="2160" disabled>2160 × 2160</option>
+          </select>
+          <p class="input-help" id="movie-size-help">Sizes depend on the video encoder. Larger frames take longer and use more memory.</p>
+          <label class="check-line" hidden><input type="checkbox" id="movie-smooth">4× smoothing for MP4</label>
           <label class="check-line"><input type="checkbox" id="movie-loop">Loop video preview</label>
           <p class="input-help" id="movie-sampling" role="status" hidden></p>
           <div class="form-actions">
@@ -1282,13 +1352,14 @@
             <h3 id="specimen-title">Synthetic atomic cage</h3>
             <p id="specimen-detail">Ball &amp; stick</p>
           </div>
+          <button type="button" id="viewer-edit-structure" class="action" disabled>Edit Structure</button>
           <div id="viewer-models" hidden>
             <label class="field" for="viewer-model">Coordinate model</label>
             <select id="viewer-model"></select>
           </div>
           <label class="field" for="display-style">Representation</label>
           <select id="display-style" disabled>
-            <option value="alternate" selected>Alternate Display</option>
+            <option value="alternate" selected>Default</option>
             <option value="auto">Automatic</option>
             <option value="ball">Ball &amp; stick</option>
             <option value="space">Space filling</option>
@@ -1296,6 +1367,7 @@
             <option value="cartoon" disabled>Cartoon</option>
           </select>
           <div class="legend" id="atomic-legend" hidden><span>Helix</span><span>Sheet</span><span>Coil</span></div>
+          <div id="view-controls"></div>
           <div id="ribbon-options" hidden>
             <label class="field section-label" for="display-layers">Visible layers</label>
             <select id="display-layers">
@@ -1306,7 +1378,7 @@
             <label class="field section-label" for="ribbon-colors">Ribbon colors</label>
             <select id="ribbon-colors">
               <option value="secondary">Original structure view</option>
-              <option value="atomic">Alternate Display</option>
+              <option value="atomic">Default</option>
             </select>
           </div>
           <div class="form-actions">
@@ -1356,6 +1428,9 @@
       <div class="scene-header">
         <div class="scene-title"><h2 id="viewer-title">Atomic Viewer</h2><p id="viewer-caption">Synthetic atomic cage</p></div>
         <div class="orbit-controls" role="group" aria-label="Viewer controls">
+          <button type="button" id="scene-edit-structure" title="Edit Structure" aria-label="Edit Structure" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-5L17 3l4 4L9 19zM14 6l4 4"/></svg><span>Edit Structure</span>
+          </button>
           <button type="button" class="circle-button" id="spin" disabled aria-label="Pause rotation" title="Pause rotation"><canvas class="icon" data-icon="pause" aria-hidden="true"></canvas></button>
           <button type="button" class="circle-button" id="zoom-out" disabled aria-label="Zoom out" title="Zoom out"><canvas class="icon" data-icon="minus" aria-hidden="true"></canvas></button>
           <button type="button" class="circle-button" id="zoom-in" disabled aria-label="Zoom in" title="Zoom in"><canvas class="icon" data-icon="plus" aria-hidden="true"></canvas></button>
@@ -1443,6 +1518,19 @@
       </div>
     </footer>
   </main>
+
+  <dialog id="workflow-leave" role="alertdialog" aria-labelledby="workflow-leave-title" aria-describedby="workflow-leave-note">
+    <header class="panel-head">
+      <h2 id="workflow-leave-title">Close the Disease workflow?</h2>
+    </header>
+    <div class="panel-content">
+      <p id="workflow-leave-note">Unsaved changes and file selections in this workflow will be lost.</p>
+      <div class="form-actions">
+        <button type="button" id="workflow-stay" class="action primary" autofocus>Keep draft</button>
+        <button type="button" id="workflow-end" class="action remove">Discard and close</button>
+      </div>
+    </div>
+  </dialog>
 
   <dialog id="record-dialog" aria-labelledby="record-title">
     <header class="panel-head">

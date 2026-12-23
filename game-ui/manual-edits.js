@@ -1,5 +1,4 @@
-// Manual Edits has two independent views. Viewer highlights never change a
-// workflow. The workflow's existing review controls stay in their own document.
+// Each tab owns its own input mode. The workflow review stays in its document.
 window.createManualEdits = ({ element, feedback, switchEditView }) => {
   let frame = element("workflow-frame");
   const linked = new WeakSet();
@@ -10,6 +9,9 @@ window.createManualEdits = ({ element, feedback, switchEditView }) => {
   const highlights = element("edit-highlights");
   const showHotspots = element("hotspot-mode");
   const showHighlights = element("highlight-mode");
+  const structure = element("edit-structure");
+  const showStructure = element("structure-mode");
+  const views = [[showHotspots, hotspots], [showHighlights, highlights], [showStructure, structure]];
   const canMove = typeof slot.moveBefore === "function";
   let selected = null;
   let active = false;
@@ -21,6 +23,7 @@ window.createManualEdits = ({ element, feedback, switchEditView }) => {
 
   showHotspots.onclick = () => switchEditView(showHotspots.id);
   showHighlights.onclick = () => switchEditView(showHighlights.id);
+  showStructure.onclick = () => element("viewer-edit-structure").click();
 
   // moveBefore preserves the document, including pending requests, listeners,
   // field state and the embedded canvas. Appending an iframe would reload it.
@@ -43,14 +46,16 @@ window.createManualEdits = ({ element, feedback, switchEditView }) => {
   function activate(id, jump) {
     if (id === "edits") {
       const target = jump && element(jump);
-      if (target) selected = target === showHotspots || hotspots.contains(target);
-      const workflowMode = selected ?? !frame.hidden;
-      hotspots.hidden = !workflowMode;
-      highlights.hidden = workflowMode;
-      showHotspots.setAttribute("aria-pressed", String(workflowMode));
-      showHighlights.setAttribute("aria-pressed", String(!workflowMode));
+      if (target) selected = views.find(([button, body]) => button === target || body.contains(target))?.[1];
+      if (selected === structure && !window.StructureEditor?.active) selected = null;
+      const visible = selected ?? (frame.hidden ? highlights : hotspots);
+      for (const [button, body] of views) {
+        body.hidden = visible !== body;
+        button.setAttribute("aria-pressed", String(visible === body));
+      }
     }
     active = id === "edits" && !hotspots.hidden;
+    window.StructureEditor?.setEditing(id === "edits" && !structure.hidden);
     displayReview();
     return active;
   }
@@ -113,7 +118,7 @@ window.createManualEdits = ({ element, feedback, switchEditView }) => {
     const error = (window.gameLocale?.original(notice) ?? notice?.textContent)?.trim();
     feedback("hotspot-status", error || "", Boolean(error));
     sites.setAttribute("aria-invalid", String(Boolean(error)));
-    if (!open) selected = null;
+    if (!open && selected !== structure) selected = null;
     displayReview();
   }
 

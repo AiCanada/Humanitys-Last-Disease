@@ -122,6 +122,36 @@ Form entries, scroll position and downloads stay on the device where you used th
 For [browser access](../README.md#phone-browser-access), open the same Mirror
 URL in Chrome on Android or Safari on iPhone.
 
+## Edited structures on the phone
+
+In the standalone app, **Edit Structure** opens the tools in **Manual Edits / Hotspots**.
+Choose another tab to pause. Return to the editor to resume with the same
+working copy and history. Choose **Finish** to save, discard or keep editing.
+
+**Views** offers the same display styles and camera bookmarks while viewing
+and editing. A compact key and orthographic scale bar leave room for the
+model on the cover screen. Swipe vertically over a lighting slider to scroll.
+Drag horizontally to change the setting. The available lighting, transparency
+and smoothing controls depend on WebGL support and graphics memory.
+
+For video, use **MP4 frame size** to choose a supported square resolution.
+The phone's separate encoder bridge uses 720 × 720 when the page has no
+video encoder. The browser encoder can offer larger sizes. Choose
+**4× smoothing for MP4** for smoother edges during a turn.
+
+**Save to Structures** shows where the copy will go. In standalone and
+viewer-only mode, the app saves named PDB and mmCIF copies in its own
+WebView storage. Each file has a 12 MiB limit. A duplicate name in the
+same format leaves the draft open. Choose **Structures → Edited structures**
+and search by name to reopen a copy. The download arrow beside the file
+makes a backup without switching the current view.
+
+These copies belong to this installation and connection mode. Back up
+important files before clearing app data, uninstalling or changing phones.
+The device may reclaim browser storage under space pressure. Desktop
+connections use the connected service's library. Unsaved edits and undo
+history stay in memory and can be lost if Android stops the app.
+
 ## Check the installed interface
 
 Run the layout checks against the signed base APK in the full package. This
@@ -130,18 +160,32 @@ serves the APK's own interface. A desktop session and phone are optional.
 
 ```powershell
 python -B .\Cell\android\check_layout.py "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" --apk .\HUMAN.apk
+python -B .\Cell\android\check_layout.py "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" --apk .\HUMAN.apk --standalone
 python -B .\Cell\android\check_layout.py "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" --apk .\HUMAN.apk --pair
 python -B -m unittest Cell.tests.test_android_pair
 node --test Cell/tests/android-download.test.mjs Cell/tests/shared.test.mjs Cell/tests/shared-sync.test.mjs
 ```
 
-Replace `HUMAN.apk` with the actual path to the signed base APK.
+Replace `HUMAN.apk` with the actual path to the signed base APK. Replace
+`--apk .\HUMAN.apk` with `--source` to check a temporary build of the
+current interface before signing.
 The layout suite covers both Fold6 display sizes in portrait and landscape.
 The `--pair` check opens two isolated browser profiles, simulates an active
 phone job and renews the Mirror session. It verifies that repeated taps and
 two reloads send one start request and that desktop tabs stay separate from
 the phone. It uses local test responses and cannot start a real job.
-Folding, Android Back, app switching and file downloads still need a device.
+The `--standalone` check uses the app's WebView content policy and the
+packaged download script. It covers the synthetic sample, touch editing,
+two orientations on each screen, graphics recovery, the smaller viewport
+with a keyboard, camera bookmarks, layered transparency, and PNGs with
+up to 16× smoothing. It checks MP4 transfer using the browser encoder
+and the packaged fallback scripts connected by a message channel in the
+test browser. It interrupts a save, retries, tests name
+collisions, restarts the browser with the archive offline, reopens both
+file formats and verifies backups byte for byte. Older packages without
+the editor get the archived viewer checks. The Android message receiver
+is simulated. Physical folding, Android Back, process management and
+writing into Android Downloads still need a device.
 
 <details>
 <summary>Maintenance of older portable and USB-provisioned installations</summary>

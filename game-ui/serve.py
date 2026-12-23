@@ -31,6 +31,7 @@ import yaml
 import zstandard
 
 from rfproteina.disease import custom_llms
+from rfproteina.disease.edited_structures import SAVE_REQUEST_LIMIT, save_edited_structure
 from rfproteina.disease.generation_report_locale import REPORT_LANGUAGES
 from rfproteina.disease.home_start import (
     checkpoint_choices,
@@ -169,6 +170,7 @@ LANGUAGE_CATALOGS = (
     "forms",
     "workspace",
     "viewer",
+    "structure-editor",
     "service",
     "screening",
     "screening-availability",
@@ -189,10 +191,13 @@ _SCRIPTS = (
     "locale", "directories", "generation-report", "binder-settings", "manual-edits", "dynamic-viewer",
     "workflow", "workflow-pages", "game", "viewer", "movie", "mp4", "records", "wet-lab-handoff",
     "longevity-references", "assets/instruments",
+    "structure-model", "structure-templates", "structure-io", "structure-lighting",
+    "structure-view", "structure-canvas", "structure-editor",
 )
 STATIC = {
     "/": (UI / "index.html", "text/html; charset=utf-8"),
     "/game.css": (UI / "game.css", "text/css; charset=utf-8"),
+    "/structure-editor.css": (UI / "structure-editor.css", "text/css; charset=utf-8"),
     "/workflow.css": (UI / "workflow.css", "text/css; charset=utf-8"),
     **{f"/{name}.js": (UI / f"{name}.js", _JS) for name in _SCRIPTS},
     "/assets/cage.json": (UI / "assets/cage.json", _JSON),
@@ -209,12 +214,15 @@ BUNDLES = {
     ),
     "/bundles/workspace.js": (
         "/records.js", "/directories.js", "/generation-report.js", "/binder-settings.js",
-        "/manual-edits.js", "/dynamic-viewer.js", "/workflow-pages.js", "/workflow.js", "/viewer.js", "/game.js",
+        "/manual-edits.js", "/dynamic-viewer.js", "/workflow-pages.js", "/workflow.js",
+        "/structure-model.js", "/structure-templates.js", "/structure-io.js", "/structure-lighting.js",
+        "/structure-view.js", "/structure-canvas.js",
+        "/structure-editor.js", "/viewer.js", "/game.js",
     ),
     "/bundles/optional.js": ("/wet-lab-handoff.js", "/longevity-references.js"),
 }
 CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "default-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; media-src blob:; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; frame-src http://127.0.0.1:*"
 )
@@ -300,8 +308,11 @@ class DisplayCache:
         if not owner:
             return pending.result()
         try:
-            text = raw.decode("utf-8")
-            data = json.dumps({"cif": text, **secondary_structure_view(text)}, separators=(",", ":")).encode()
+            text = raw.decode("utf-8-sig")
+            display = secondary_structure_view(text)
+            if "cif" in display:
+                display["pdb"] = text
+            data = json.dumps({"cif": text, **display}, separators=(",", ":")).encode()
             size = len(raw) + len(data)
             if size <= self.limit:
                 with self.lock:
@@ -618,7 +629,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     self._json(self.server.phone_engine.installed_tools())
                 except (ImportError, OSError, RuntimeError, ValueError):
-                    raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE, "Could not check the installed phone tools.") from None
+                    raise RequestError(
+                        HTTPStatus.SERVICE_UNAVAILABLE, "Could not check the installed phone tools."
+                    ) from None
             elif path == "/api/machines":
                 search = parse_qs(query).get("q", [""])[0]
                 self._json(
@@ -655,11 +668,25 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/workflow", "/api/workflow/stop", "/api/machines/browse", "/api/directories",
                 "/api/generation-report", "/api/custom-models", "/api/account-models",
                 "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff",
-                "/api/phone-engine/test",
+                "/api/phone-engine/test", "/api/structures/save",
             ):
                 raise RequestError(HTTPStatus.NOT_FOUND, "Resource unavailable.")
             if self.headers.get("Origin") != self.server.origin or self.headers.get("X-Game-UI") != "1":
                 raise RequestError(HTTPStatus.FORBIDDEN, "This action is available from the local game UI.")
+            if self.path == "/api/structures/save":
+                data = self._read_json(limit=SAVE_REQUEST_LIMIT)
+                try:
+                    name = save_edited_structure(REPOSITORY, data)
+                except FileExistsError:
+                    raise RequestError(HTTPStatus.CONFLICT, "That name already exists. Choose another name.") from None
+                except ValueError as error:
+                    raise RequestError(HTTPStatus.UNPROCESSABLE_ENTITY, str(error)) from None
+                except OSError:
+                    raise RequestError(
+                        HTTPStatus.INTERNAL_SERVER_ERROR, "The edited structures folder is unavailable."
+                    ) from None
+                self._json({"name": name}, HTTPStatus.CREATED)
+                return
             # A generation report can carry the same long target lists as the workflow form.
             data = self._read_json(limit=PROXY_BODY_LIMIT if self.path in {
                 "/api/generation-report", "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff"
@@ -1148,6 +1175,13 @@ class Handler(BaseHTTPRequestHandler):
             reply_type = upstream_reply.getheader("Content-Type", "")
             if reply_type.startswith("text/html"):
                 payload = rewrite_panel_html(payload, session=session)
+                # The setup form can change height by hundreds of pixels
+                # under the embedded layout. Load its local style before the
+                # frame's load event, while leaving standalone pages alone.
+                if b'<form class="landing"' in payload and b"data-workflow-style" not in payload:
+                    payload = payload.replace(
+                        b"</head>", b'<link data-workflow-style rel="stylesheet" href="/workflow.css">\n</head>', 1
+                    )
             self.send_response(upstream_reply.status)
             started = True
             location = upstream_reply.getheader("Location")
@@ -1185,15 +1219,17 @@ class Handler(BaseHTTPRequestHandler):
     def _check_host(self) -> None:
         if self.headers.get_all("Host") != [self.server.host]:
             raise RequestError(HTTPStatus.FORBIDDEN, "Open the loopback address printed by the launcher.")
-        if self.server.phone_engine is not None:
-            # Loopback is shared by applications. No cross-origin page, including
-            # a second port on this phone, may use the workspace's credentials.
-            if (self.headers.get_all("Origin", []) not in ([], [self.server.origin])
-                    or self.headers.get_all("Sec-Fetch-Site", []) not in ([], ["none"], ["same-origin"])
-                    or self.headers.get("Transfer-Encoding") is not None
-                    or any(len(self.headers.get_all(k, [])) > 1 for k in
-                           ("Cookie", "Content-Length", "Content-Type", "X-Game-UI"))):
-                raise RequestError(HTTPStatus.FORBIDDEN, "Open this workspace from H.U.M.A.N.")
+        # Loopback is shared by applications. No cross-origin page, including
+        # a second port on this phone, may use the workspace's credentials.
+        if self.server.phone_engine is not None and (
+            self.headers.get_all("Origin", []) not in ([], [self.server.origin])
+            or self.headers.get_all("Sec-Fetch-Site", []) not in ([], ["none"], ["same-origin"])
+            or self.headers.get("Transfer-Encoding") is not None
+            or any(
+                len(self.headers.get_all(k, [])) > 1 for k in ("Cookie", "Content-Length", "Content-Type", "X-Game-UI")
+            )
+        ):
+            raise RequestError(HTTPStatus.FORBIDDEN, "Open this workspace from H.U.M.A.N.")
         if self.server.phone_session is not None:
             cookie_header = self.headers.get("Cookie", "")
             if sum(item.strip().startswith("HumanPhone=") for item in cookie_header.split(";")) != 1:
@@ -1231,6 +1267,7 @@ class Handler(BaseHTTPRequestHandler):
                           inventory: dict[str, int] | None = None) -> None:
         self.send_response(status)
         self.send_header("X-Game-UI-Protocol", GAME_UI_PROTOCOL)
+        self.send_header("X-Game-UI-Editor", "1")
         self.send_header("Content-Type", mime)
         if mime == "application/pdf":
             self.send_header("Content-Disposition", 'attachment; filename="generation-report.pdf"')

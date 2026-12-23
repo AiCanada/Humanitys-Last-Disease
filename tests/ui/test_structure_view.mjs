@@ -515,6 +515,30 @@ test("a refused download retains the preview and allows another attempt", async 
   assert.deepEqual(downloads, ["edited-structure.pdb"]);
 });
 
+test("standalone preview cameras preserve their margin and fit the shorter side without the shared helper", async () => {
+  for (const [mode, scale] of [["atoms", 0.85], ["ribbons", 1.02]]) {
+    const {viewers, stages, requests, representation} = start(tracePayload, traceAtoms);
+    representation.value = mode;
+    const sizes = [[600, 360], [180, 360], [0, 0]];
+    const cameras = [];
+    for (const [name, stage] of stages) {
+      const [width, height] = sizes[cameras.length % sizes.length];
+      stage.clientWidth = width;
+      stage.clientHeight = height;
+      const camera = {name, zoom: 1, expected: scale * (Math.min(1, width / height) || 1)};
+      viewers.get(name).zoom = (value, duration) => {
+        assert.equal(duration, 0);
+        camera.zoom *= value;
+      };
+      cameras.push(camera);
+    }
+    requests.forEach(resolve => resolve());
+    await settle();
+    assert.equal(cameras.length, 7);
+    for (const camera of cameras) assert.equal(camera.zoom, camera.expected, mode + " " + camera.name);
+  }
+});
+
 test("all seven panes draw only their own ribbons and restore the original atoms without refetching", async () => {
   const {viewers, requests, picker, colorMode, representation} = start(tracePayload, traceAtoms);
   colorMode.value = "secondary";
@@ -572,7 +596,7 @@ test("all seven panes draw only their own ribbons and restore the original atoms
   assert.equal(pane.shapes.length, 0);
 });
 
-test("Alternate Display is local to one pane and restores the display, pin and camera", async () => {
+test("Default is local to one pane and restores the display, pin and camera", async () => {
   const {stages, viewers, requests, representation, colorMode} = start(tracePayload, traceAtoms);
   const stage = stages.get("binder"), pane = viewers.get("binder");
   const toggle = stage.fields.get(".atom-atomic-detail"), legend = stage.fields.get(".atom-atomic-legend");
@@ -627,7 +651,7 @@ test("Alternate Display is local to one pane and restores the display, pin and c
   assert.equal(requests.size, 6);
 });
 
-test("Alternate Display works without ribbons and keeps overlays translucent across design changes", async () => {
+test("Default works without ribbons and keeps overlays translucent across design changes", async () => {
   const {stages, viewers, requests, picker, representation} = start();
   const pane = viewers.get("af2c"), fields = stages.get("af2c").fields;
   const toggle = fields.get(".atom-atomic-detail");
@@ -678,6 +702,83 @@ test("alternate ribbons enlarge all three cross sections and leave the overlay t
   for (let i = 0; i < 3; i++) assert.ok(Math.abs(enlarged[i] / initial[i] - 1.15) < 1e-6);
   toggle.click();
   assert.deepEqual(widths(), initial);
+});
+
+test("ribbon normals follow tapered edges across mesh boundaries without shifting the trace", () => {
+  const window = {}, pane = viewer();
+  runInNewContext(secondaryScript, {window});
+  const profile = "hhhhhhccssssssc";
+  const groups = Array.from({length:151}, (_,i) => {
+    const atom = {serial:i, atom:"CA", elem:"C", ss:profile[i%profile.length], x:3.6*i, y:0, z:0};
+    return {atom, members:[atom], anchor:i, number:i, chain:"A", modelId:1};
+  });
+  const original = structuredClone(groups);
+  window.rfSecondaryStructure.drawRibbons(pane, null, {}, {groups, color:()=>0x00aa88});
+  assert.deepEqual(groups,original);
+  const meshes = pane.shapes.map(shape=>shape.mesh);
+  assert.ok(meshes.length>1, "Exercise the 16-bit index boundary");
+  // The first cross-section is shared with a separate flat end cap.
+  const stride = meshes[0].vertexArr.findIndex(point=>point.x>0)/2;
+  assert.ok(Number.isInteger(stride) && stride>2);
+  const positions=[], normals=[];
+  for (const {vertexArr,normalArr} of meshes) {
+    assert.ok(vertexArr.length<65536);
+    if (positions.length) {
+      assert.deepEqual(positions.slice(-stride),Array.from(vertexArr.slice(0,stride)));
+      assert.deepEqual(normals.slice(-stride),Array.from(normalArr.slice(0,stride)));
+    }
+    positions.push(...vertexArr.slice(stride));
+    normals.push(...normalArr.slice(stride));
+  }
+  for (let i=stride; i<positions.length-2*stride; i++) {
+    const a=positions[i-stride], b=positions[i+stride], n=normals[i];
+    assert.ok(Math.abs(Math.hypot(n.x,n.y,n.z)-1)<1e-6);
+    const dot = (b.x-a.x)*n.x+(b.y-a.y)*n.y+(b.z-a.z)*n.z;
+    assert.ok(Math.abs(dot)<1e-6, "Normal must be perpendicular along the strip at vertex " + i);
+  }
+});
+
+test("opaque ribbons batch many colors without altering vertices, faces or normals", () => {
+  const window = {}, pane = viewer();
+  runInNewContext(secondaryScript, {window});
+  const groups = Array.from({length:172}, (_,i) => {
+    const atom = {serial:i, atom:"CA", elem:"C", ss:"h", x:3.6*i, y:Math.sin(i/3), z:0};
+    return {atom, members:[atom], anchor:i, number:i, chain:"A", modelId:1};
+  });
+  const color = a => a.serial % 71;
+  const draw = opacity => window.rfSecondaryStructure.drawRibbons(pane, null, {}, {groups,color,opacity});
+  const old = draw(1), separate = pane.shapes.slice();
+  assert.equal(separate.length, 71);
+  old.remove();
+  assert.equal(pane.shapes.length, 0);
+  window.$3Dmol = {CC:{color: value => ({value})}};
+  const blended = draw(0.38);
+  assert.equal(pane.shapes.length, separate.length);
+  assert.ok(pane.shapes.every(s => s.style.opacity === 0.38 && !s.mesh.colorArr));
+  blended.remove();
+  const packed = draw(1);
+  assert.ok(pane.shapes.length > 1 && pane.shapes.length <= 3);
+  let source = 0;
+  for (const {mesh,ready} of pane.shapes) {
+    const {vertexArr,normalArr,colorArr,faceArr} = mesh;
+    assert.ok(ready && vertexArr.length <= 64000);
+    assert.equal(vertexArr.length,normalArr.length);
+    assert.equal(vertexArr.length,colorArr.length);
+    let start = 0, face = 0;
+    while (start < vertexArr.length) {
+      const {style, mesh: original} = separate[source++];
+      const end = start + original.vertexArr.length;
+      assert.deepEqual(vertexArr.slice(start,end),original.vertexArr);
+      assert.deepEqual(normalArr.slice(start,end),original.normalArr);
+      assert.ok(colorArr.slice(start,end).every(c => c.value === style.color));
+      for (const i of original.faceArr) assert.equal(faceArr[face++],start+i);
+      start = end;
+    }
+    assert.equal(faceArr.length,face);
+  }
+  assert.equal(source, separate.length);
+  packed.remove();
+  assert.equal(pane.shapes.length, 0);
 });
 
 test("traces break at numbering gaps, missing anchors, model boundaries and coordinate jumps", () => {
@@ -752,6 +853,37 @@ test("a large continuous trace splits into bounded meshes with a seamless join",
   assert.ok(first.vertexArr.length < 64000);
   assert.ok(first.faceArr.every(i => i < first.vertexArr.length));
   assert.deepEqual(first.vertexArr.slice(-12), last.vertexArr.slice(0, 12));
+  layer.remove();
+  assert.equal(pane.shapes.length, 0);
+});
+
+test("broad ribbon faces are subdivided and join continuously across GPU batches", () => {
+  const window = {};
+  runInNewContext(secondaryScript, {window});
+  const secondary = window.rfSecondaryStructure;
+  const pane = viewer(() => Array.from({length: 148}, (_, serial) => ({
+    serial, x: 3.8 * serial, y: 0, z: 0, lchain: "A", atom: "CA", elem: "C",
+  })));
+  const model = pane.addModel("wide");
+  const data = {secondary_structure: [[0, 147, "H", 1, 0]],
+    secondary_residues: model.atoms.map((a, i) => [i, "1", "A", i + 1, [i, i]])};
+  secondary.applyView(model, data);
+  const layer = secondary.drawRibbons(pane, model, data);
+  assert.ok(pane.shapes.length > 1);
+  const [first, second] = pane.shapes.map(s => s.mesh);
+  const start = second.vertexArr[0].x;
+  const ring = second.vertexArr.filter(v => v.x === start);
+  assert.deepEqual(first.vertexArr.slice(-ring.length), ring);
+  assert.deepEqual(first.normalArr.slice(-ring.length), second.normalArr.slice(0, ring.length));
+  // No long triangle spanning the entire 2.52 Å face.
+  for (const [i, v] of ring.entries()) {
+    const next = ring[(i + 1) % ring.length];
+    assert.ok(Math.hypot(next.y-v.y, next.z-v.z) < 0.5);
+  }
+  for (const {mesh} of pane.shapes) {
+    assert.ok(mesh.vertexArr.length < 65536);
+    assert.ok(mesh.faceArr.every(i => i >= 0 && i < mesh.vertexArr.length));
+  }
   layer.remove();
   assert.equal(pane.shapes.length, 0);
 });
@@ -904,10 +1036,12 @@ test("model selector remains operable when a selected model has no atoms in the 
   select.change();
   assert.equal(pane.models.length, 0);
   assert.equal(fields.get(".atom-status").textContent, "This view has no atoms to draw.");
+  assert.equal(stages.get("disease").hidden, true);
   assert.equal(controls.hidden, false);
   select.value = "4";
   select.change();
   assert.equal(pane.models[0].text, "d0\nfirst\n");
+  assert.equal(stages.get("disease").hidden, false);
   assert.equal(pane.fits, 2);
 });
 

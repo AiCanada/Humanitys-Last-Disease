@@ -8,6 +8,7 @@ const sizes = [
   [320, 568, true], [320, 870, true], [375, 667, true], [390, 844, true], [430, 932, true],
   [560, 320, true], [568, 320, true], [667, 375, true], [740, 360, true], [768, 1024, true],
   [790, 414, true], [791, 414, true], [844, 390, true],
+  [320, 640, false], [390, 844, false],
   [500, 820, false], [820, 768, false], [1024, 720, false],
   [1130, 740, false], [1131, 740, false], [1240, 840, false],
   [1280, 800, false], [1366, 820, false], [1920, 1080, false],
@@ -85,6 +86,24 @@ async function inspectTabs(selectWindow, language) {
   const tabs = document.querySelectorAll('[role=tab][id^=tab-]');
   const scene = document.querySelector('.scene');
   const rail = el('workspace');
+  const navigation = document.querySelector('.rail');
+  const clearRail = () => navigation.getBoundingClientRect().right <=
+    el('workspace-panel').getBoundingClientRect().left + 1;
+  function checkGallery() {
+    const names = document.querySelectorAll('#view-controls .sv-gallery button > span');
+    if (names.length !== 16) issues.add('incomplete view gallery');
+    for (const caption of names) {
+      // overflow-wrap can leave a single trailing letter on an extra
+      // line without changing scrollWidth. Measure the word fragments.
+      const label = caption.firstChild;
+      const range = document.createRange();
+      for (const match of label.textContent.matchAll(/[\p{L}\d]+/gu)) {
+        range.setStart(label, match.index);
+        range.setEnd(label, match.index + match[0].length);
+        if (range.getClientRects().length !== 1) issues.add('broken gallery label ' + match[0]);
+      }
+    }
+  }
   const visible = item => item.checkVisibility({visibilityProperty: true});
   const inside = item => {
     const box = item.getBoundingClientRect();
@@ -102,6 +121,7 @@ async function inspectTabs(selectWindow, language) {
     await frame();
     await frame();
     const bounds = panels.getBoundingClientRect();
+    if (id === 'viewer') checkGallery();
     for (const selector of ['.masthead', '.hud-footer', '#workspace-panel', '#panel-fullscreen', '#close-panel']) {
       const item = document.querySelector(selector);
       if (!visible(item) || !inside(item)) issues.add(id + ' off-screen ' + selector);
@@ -122,6 +142,18 @@ async function inspectTabs(selectWindow, language) {
       issues.add(id + ' panel overflow');
     const orientation = document.querySelector('.axis');
     const reticle = el('reticle');
+    const hint = el('viewer-hint');
+    if (visible(scene) && visible(hint)) {
+      const text = hint.getBoundingClientRect();
+      const stage = el('stage').getBoundingClientRect();
+      if (text.top < stage.bottom - 1) issues.add(id + ' instructions cover the viewer');
+      const buttons = Array.from(scene.querySelectorAll('.orbit-controls button')).filter(visible)
+        .map(button => button.getBoundingClientRect());
+      if (buttons.some(button => button.width < 24 || button.height < 24))
+        issues.add(id + ' small orbit control');
+      if (innerWidth <= 390 && buttons.some(button => Math.abs(button.top - buttons[0].top) > 1))
+        issues.add(id + ' orbit controls wrap above the viewer');
+    }
     if (matchMedia('(pointer: coarse)').matches && visible(scene) && visible(orientation) && visible(reticle)) {
       const axis = orientation.getBoundingClientRect();
       const ring = reticle.getBoundingClientRect();
@@ -189,7 +221,9 @@ async function inspectTabs(selectWindow, language) {
     }
     const previous = rail.dataset.rail;
     size.click();
+    if (!clearRail()) issues.add(id + ' covered navigation on expansion');
     await frame();
+    if (id === 'viewer') checkGallery();
     if (!inside(size) || !inside(panels) || size.ariaPressed !== 'true' || rail.dataset.rail !== 'compact' ||
         visible(scene) || panels.scrollWidth > panels.clientWidth + 2) issues.add(id + ' expand panel');
     size.click();
@@ -204,6 +238,41 @@ async function inspectTabs(selectWindow, language) {
         issues.add(id + ' project document preview overflow');
       el('project-review').click();
     }
+  }
+  // Page view raises both the panel and the navigation above the drawing.
+  // At phone widths the full rail deliberately opens over the sheet.
+  // Test hit targets immediately, before a width transition can finish.
+  selectWindow(el('tab-viewer'));
+  await wait(() => el('tab-viewer').ariaSelected === 'true');
+  const toggle = el('rail-toggle');
+  if (visible(toggle)) {
+    const size = visible(el('maximize-panel')) ? el('maximize-panel') : el('expand-panel');
+    const pageView = rail.hasAttribute('data-viewer-wide');
+    const full = toggle.ariaExpanded === 'true';
+    if (!pageView) el('scene-page').click();
+    if (!full) toggle.click();
+    await Promise.all(navigation.getAnimations().map(animation => animation.finished.catch(() => {})));
+    size.click();
+    const checkRail = (expanded, phase) => {
+      if (toggle.ariaExpanded !== String(expanded) || (!expanded && !clearRail()))
+        issues.add('navigation width during ' + phase);
+      navigation.scrollTop = 0;
+      for (const control of [toggle, el('tab-home')]) {
+        const rect = control.getBoundingClientRect();
+        for (const x of [0.25, 0.75]) {
+          if (!control.contains(document.elementFromPoint(rect.left + rect.width * x, rect.y + rect.height / 2)))
+            issues.add(control.id + ' unreachable during ' + phase);
+        }
+      }
+    };
+    checkRail(false, 'page expansion');
+    toggle.click();
+    checkRail(true, 'navigation expansion');
+    toggle.click();
+    checkRail(false, 'navigation collapse');
+    size.click();
+    if (!full) toggle.click();
+    if (!pageView) el('scene-page').click();
   }
   return {tabs: tabs.length, issues: [...issues]};
 }

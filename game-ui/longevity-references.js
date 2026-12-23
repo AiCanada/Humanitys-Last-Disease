@@ -112,6 +112,19 @@ window.createLongevityReferences = () => {
   const selectShown = control("select");
   const clear = control("clear");
   const download = control("export");
+  const skip = control("skip");
+  const back = control("return");
+
+  // Keep all citation links in their regular order. A fragment link would
+  // change the workspace tab, so move keyboard focus directly.
+  function jump(target) {
+    // WebKit may otherwise leave the first line of the search box above
+    // the scrolling panel after a backwards jump.
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: "center", inline: "nearest", behavior: "instant"});
+  }
+  skip.addEventListener("click", () => jump(back));
+  back.addEventListener("click", () => jump(search));
 
   function link(label, url) {
     const anchor = document.createElement("a");
@@ -157,6 +170,7 @@ window.createLongevityReferences = () => {
         if (!item.checkbox.checked) selectShown.disabled = false;
       }
     }
+    skip.hidden = back.hidden = !shown;
     control("count").textContent = shown + " of " + items.length + " shown · " + count + " selected";
   }
 

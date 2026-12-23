@@ -18,6 +18,9 @@
 .PARAMETER Port
   Loopback port. Default 4174, the game UI's own port.
 
+.PARAMETER UseDefaultBrowser
+  Open the normal browser profile instead of a dedicated high-performance window.
+
 .EXAMPLE
   .\Start-GameUI.ps1
   .\Start-GameUI.ps1 -Distro Ubuntu
@@ -25,7 +28,8 @@
 [CmdletBinding()]
 param(
     [string]$Distro = "",
-    [int]$Port = 4174
+    [int]$Port = 4174,
+    [switch]$UseDefaultBrowser
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,6 +55,7 @@ function Get-GameUIPageState([string]$Address) {
             $response.Content.Contains('id="molecule"') -and
             ($response.Content.Contains('src="game.js"') -or $response.Content.Contains('src="bundles/workspace.js"'))) {
             if ($response.Headers['X-Game-UI-Protocol'] -eq '6' -and
+                $response.Headers['X-Game-UI-Editor'] -eq '1' -and
                 $response.Content.Contains('src="bundles/workspace.js"')) { return 'Ready' }
             return 'Incompatible'
         }
@@ -111,9 +116,12 @@ try {
         # REUSE_EXISTING from game_ui_lifecycle.py. Check the Windows side
         # too, since the browser can reach a different listener than WSL.
         $state = Get-GameUIPageState $page
-        if ($state -eq 'Incompatible' -and -not $PSBoundParameters.ContainsKey('Port')) {
-            Write-Host "Keep the existing workflow open on $page. Checking a separate Game UI on port 4175." -ForegroundColor Yellow
-            $Port = 4175
+        # Several older versions may already be serving workflows. Only
+        # inspect alternate ports. Never stop their listeners.
+        while ($check -eq 10 -and $state -eq 'Incompatible' -and
+               -not $PSBoundParameters.ContainsKey('Port') -and $Port -lt 65535) {
+            $Port++
+            Write-Host "Keep the existing workflow open on $page. Checking a separate Game UI on port $Port." -ForegroundColor Yellow
             $page = "http://127.0.0.1:$Port/"
             & $wsl @distroArgs --exec "$repoPath/.venv/bin/python" -B "$repoPath/scripts/game_ui_lifecycle.py" --inspect $Port
             $check = $LASTEXITCODE
@@ -127,7 +135,7 @@ try {
     }
     if ($check -eq 10) {
         Write-Host "Opening $page without interrupting work." -ForegroundColor Green
-        Start-Process $page
+        Open-HumanGameWindow -Page $page -UseDefaultBrowser:$UseDefaultBrowser
         exit 0
     }
     if ($check -ne 0) {
@@ -206,7 +214,7 @@ public class GameUiLaunch {
         exit 1
     }
 
-    Start-Process $page
+    Open-HumanGameWindow -Page $page -UseDefaultBrowser:$UseDefaultBrowser
     Write-Host "Game UI is running at $page" -ForegroundColor Green
     Write-Host "Closing this window leaves the server running." -ForegroundColor DarkGray
     exit 0

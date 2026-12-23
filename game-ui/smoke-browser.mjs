@@ -8,14 +8,33 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-export async function withBrowser(binary, test, {sharedWindow = false, sharedPort = 4175} = {}) {
+export async function withBrowser(binary, test, options = {}) {
+  const {sharedWindow, sharedPort = 4175, afterRestart} = options;
   if (sharedWindow) assert.ok([4175, 4183].includes(sharedPort), 'Unsupported shared Game UI port');
   const root = realpathSync(tmpdir());
   const profile = mkdtempSync(join(root, sharedWindow ? 'human-cell-' : 'human-ui-smoke-'));
+  try {
+    await runProfile(binary, test, profile, options);
+    // A new process rules out an in-memory cache surviving a page reload.
+    // Only the disposable profile created above can be reopened.
+    if (afterRestart) await runProfile(binary, afterRestart, profile, options);
+  } finally {
+    assert.equal(dirname(realpathSync(profile)), root);
+    assert.equal(realpathSync(profile), profile);
+    await rm(profile, {recursive: true, force: true, maxRetries: 4, retryDelay: 200});
+  }
+}
+
+async function runProfile(binary, test, profile, {
+  sharedWindow = false, sharedPort = 4175, highPerformance = false, webgl1Only = false, webglDisabled = false,
+}) {
   let browser, closed;
   try {
     browser = spawn(binary, [
       ...(sharedWindow ? [`--app=http://127.0.0.1:${sharedPort}/`, '--window-size=1100,810'] : ['--headless=new']),
+      ...(highPerformance ? ['--force-high-performance-gpu'] : []),
+      ...(webgl1Only ? ['--disable-webgl2'] : []),
+      ...(webglDisabled ? ['--disable-webgl'] : []),
       '--remote-debugging-pipe', `--user-data-dir=${profile}`,
       '--disable-background-networking', '--disable-component-update', '--disable-sync',
       '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--no-proxy-server',
@@ -82,8 +101,5 @@ export async function withBrowser(binary, test, {sharedWindow = false, sharedPor
   } finally {
     if (browser?.pid && browser.exitCode === null) browser.kill();
     await closed;
-    assert.equal(dirname(realpathSync(profile)), root);
-    assert.equal(realpathSync(profile), profile);
-    await rm(profile, {recursive: true, force: true, maxRetries: 4, retryDelay: 200});
   }
 }
