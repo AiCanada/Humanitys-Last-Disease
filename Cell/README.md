@@ -20,6 +20,32 @@ The base model runs locally. Online providers need connectivity and your
 own configuration. Some desktop screens and refolding models need additional
 software, weights or hardware. An entry in a menu does not establish availability.
 
+### On-device CPU generation benchmarks
+
+All four tests used four CPU threads on the phone's ARM64 processor.
+
+#### 100-residue monomer
+
+| Metric | Fold3 | Fold6 · Run 1 | Fold6 · Run 2 |
+| --- | ---: | ---: | ---: |
+| Generation time | 20m 28s | 13m 21s | ≈ 15m 54s |
+| Residues | 100 | 100 | 100 |
+| Atoms | 866 | 866 | 866 |
+| Highest sampled generator memory | 3.23 GiB | 3.17 GiB | 3.31 GiB |
+| Android-recorded peak generator memory | — | 3.50 GiB | 3.50 GiB |
+| Verification | ✅ Passed | ✅ Passed | ✅ Passed |
+
+#### 200-residue monomer
+
+| Metric | Fold3 |
+| --- | ---: |
+| Generation time | 1h 44m 43s |
+| Residues | 200 |
+| Atoms | 1,487 |
+| Peak observed generator memory | 3.69 GiB |
+| Minimum available RAM | 2.04 GiB |
+| Verification | ✅ Passed |
+
 ### Using both icons
 
 Open the green H and wait for the phone CPU. Then open the blue monitor.
