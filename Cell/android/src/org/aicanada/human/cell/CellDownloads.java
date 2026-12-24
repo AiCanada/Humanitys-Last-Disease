@@ -38,6 +38,7 @@ final class CellDownloads {
     private final String folder;
     private BlobTransfer activeBlob;
     private WebMessagePort requests;
+    private int pageVersion;
     private volatile boolean closed;
 
     CellDownloads(MainActivity activity, Uri origin) {
@@ -60,20 +61,35 @@ final class CellDownloads {
         }
     }
 
+    private static void closePort(WebMessagePort port) {
+        if (port == null) return;
+        try { port.close(); }
+        catch (RuntimeException ignored) { /* The renderer may have gone away. */ }
+    }
+
+    void pageChanged() {
+        pageVersion++;
+        closePort(requests);
+        requests = null;
+        if (activeBlob != null) activeBlob.close(false);
+        recorder.disconnect();
+    }
+
     void installBlobSupport(WebView view) {
         // A download attribute on a blob anchor does not reliably reach
         // WebView's HTTP DownloadListener. Give only this main-frame origin
         // a port for requesting transfers. No Java object is exposed to frames.
+        int version = ++pageVersion;
         view.evaluateJavascript(script, ignored -> {
-            if (closed || !activity.trustedPage(view)) return;
-            if (requests != null) requests.close();
+            if (closed || version != pageVersion || !activity.trustedPage(view)) return;
+            closePort(requests);
             WebMessagePort[] ports = view.createWebMessageChannel();
             requests = ports[0];
             requests.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
                 @Override
                 public void onMessage(WebMessagePort port, WebMessage message) {
                     String url = message.getData();
-                    if (port != requests || closed || url == null || url.length() > 2048
+                    if (port != requests || closed || version != pageVersion || url == null || url.length() > 2048
                             || !url.startsWith("blob:" + origin + "/")) return;
                     download(view, url, null, null, null);
                 }
@@ -140,7 +156,7 @@ final class CellDownloads {
             }
             long expected = connection.getContentLengthLong();
             if (expected >= 0 && file.written != expected) throw new IOException("Incomplete download");
-            file.finish();
+            file.finish(null);
             activity.toast("Saved in Downloads/" + folder + "/" + file.name);
         } catch (IOException | RuntimeException error) {
             if (file != null) file.abort();
@@ -177,9 +193,8 @@ final class CellDownloads {
     private final class BlobTransfer {
         private final WebMessagePort port;
         private final Runnable timeout = () -> close(false);
-        private volatile boolean closed;
+        private final DownloadProgress progress = new DownloadProgress();
         private SavedFile file;
-        private long expected;
 
         BlobTransfer(WebMessagePort port) { this.port = port; }
 
@@ -189,21 +204,20 @@ final class CellDownloads {
         }
 
         void receive(String data) {
-            if (closed) return;
-            if (data == null || data.length() > 66000) {
+            if (!progress.receive(data)) {
                 close(false);
                 return;
             }
             armTimeout();
             io.execute(() -> {
-                if (closed) return;
+                if (progress.closed()) return;
                 try {
                     JSONObject message = new JSONObject(data);
                     switch (message.getString("type")) {
                         case "start":
-                            if (file != null) throw new IOException("Duplicate download start");
-                            expected = message.getLong("size");
-                            if (expected < 0) throw new IOException("Invalid download size");
+                            Object size = message.get("size");
+                            if (!(size instanceof Integer || size instanceof Long)) throw new IOException("Invalid size");
+                            progress.start(((Number) size).longValue());
                             file = new SavedFile(message.getString("name"), message.getString("mime"));
                             break;
                         case "chunk":
@@ -211,21 +225,20 @@ final class CellDownloads {
                             String encoded = message.getString("data");
                             if (encoded.length() > 65536) throw new IOException("Oversized download chunk");
                             byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
-                            if (bytes.length == 0 || file.written + bytes.length > expected) {
-                                throw new IOException("Unexpected download length");
-                            }
+                            progress.chunk(bytes.length);
                             file.write(bytes, bytes.length);
                             break;
                         case "done":
-                            if (file == null || file.written != expected) throw new IOException("Incomplete download");
-                            file.finish();
+                            progress.checkComplete();
+                            file.finish(progress);
                             main.post(() -> close(true));
                             return;
                         default:
                             throw new IOException("Download unavailable");
                     }
                     main.post(() -> {
-                        if (closed) return;
+                        if (!progress.acknowledge()) return;
+                        armTimeout();
                         try { port.postMessage(new WebMessage("next")); }
                         catch (RuntimeException error) { close(false); }
                     });
@@ -236,15 +249,15 @@ final class CellDownloads {
         }
 
         void close(boolean success) {
-            if (closed) return;
-            closed = true;
+            if (progress.closed()) return;
+            progress.close();
             main.removeCallbacks(timeout);
-            port.close();
+            closePort(port);
             activeBlob = null;
             if (success) activity.toast("Saved in Downloads/" + folder + "/" + file.name);
             else {
                 io.execute(() -> { if (file != null) file.abort(); });
-                activity.toast("Could not save the download. Try again.");
+                if (!closed) activity.toast("Could not save the download. Try again.");
             }
         }
     }
@@ -276,7 +289,7 @@ final class CellDownloads {
                 output = activity.getContentResolver().openOutputStream(item);
                 if (output == null) throw new IOException("Could not open the download");
             } catch (IOException | RuntimeException error) {
-                activity.getContentResolver().delete(item, null, null);
+                deletePending();
                 throw error;
             }
         }
@@ -287,9 +300,12 @@ final class CellDownloads {
             written += count;
         }
 
-        void finish() throws IOException {
+        void finish(DownloadProgress progress) throws IOException {
             if (closed) throw new IOException("Download cancelled");
             output.close();
+            // The page or activity can close while storage is flushing.
+            if (closed) throw new IOException("Download cancelled");
+            if (progress != null) progress.checkComplete();
             ContentValues values = new ContentValues();
             values.put(MediaStore.Downloads.IS_PENDING, 0);
             if (activity.getContentResolver().update(item, values, null, null) != 1) {
@@ -298,18 +314,23 @@ final class CellDownloads {
             published = true;
         }
 
+        private void deletePending() {
+            try { activity.getContentResolver().delete(item, null, null); }
+            catch (RuntimeException ignored) {
+                // If storage disappeared, leave the row pending for MediaStore cleanup.
+            }
+        }
+
         void abort() {
             if (published) return;
-            try { output.close(); } catch (IOException ignored) { }
-            activity.getContentResolver().delete(item, null, null);
+            try { output.close(); } catch (IOException | RuntimeException ignored) { }
+            deletePending();
         }
     }
 
     void close() {
         closed = true;
-        recorder.close();
-        if (requests != null) requests.close();
-        if (activeBlob != null) activeBlob.close(false);
+        pageChanged();
         io.shutdown();
     }
 }

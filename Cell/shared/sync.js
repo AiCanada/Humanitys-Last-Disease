@@ -4,10 +4,31 @@
   let previous = selected(), pending, busy = false, timer, visibility = 0;
   const tabs = document.getElementById('tabs');
   if (!tabs) return;
+  const label = document.getElementById('mirror-label');
+  const report = globalThis.gameSession?.attachDesktop?.(recheck);
+  function connection(state) {
+    report?.(state);
+    if (!label?.dataset || label.dataset.link === state) return;
+    label.dataset.link = state;
+    const description = state === 'ready' ? 'Desktop connected' :
+      state === 'lost' ? 'Desktop connection interrupted' : 'Connecting';
+    document.getElementById('session-open')?.setAttribute('aria-description', description);
+  }
+  connection('connecting');
 
   function schedule(ms) {
     clearTimeout(timer);
     if (!document.hidden) timer = setTimeout(sync, ms);
+  }
+
+  // A manual check follows the same read-only path as resuming the app.
+  // Discard queued navigation and ignore any response already in flight.
+  function recheck() {
+    visibility++;
+    previous = selected();
+    pending = null;
+    connection('connecting');
+    schedule(0);
   }
 
   function changed() {
@@ -36,6 +57,7 @@
       });
       if (current !== visibility || document.hidden) return;
       if (response.status === 403 && response.headers.get('X-Cell-Session') === 'expired') {
+        connection('connecting');
         // A restarted relay can issue a fresh cookie only to its pinned phone.
         // Keep forms in place and discard stale actions, including this POST.
         pending = null;
@@ -47,14 +69,17 @@
       }
       if (!response.ok) throw Error();
       const {tab} = await response.json();
-      if (current !== visibility || pending || document.hidden || !tab || selected() === tab) return;
-      const button = document.getElementById('tab-' + tab);
-      if (!button || button.disabled || document.querySelector('dialog[open]')) return;
+      if (current !== visibility || document.hidden) return;
+      const button = typeof tab==='string' && tab && document.getElementById('tab-' + tab);
+      if (!button || tabs.contains?.(button)===false) throw Error();
+      connection('ready');
+      if (pending || selected()===tab || button.disabled || document.querySelector('dialog[open]')) return;
       const pick = button.getAttribute('aria-expanded') === 'true' &&
         document.querySelector('.window-pick[aria-controls="' + tab + '"]');
       (pick || button).click();
       previous = selected();
     } catch {
+      if (current === visibility && !document.hidden) connection('lost');
       interval = 1800;
     } finally {
       busy = false;
@@ -67,10 +92,7 @@
   document.addEventListener('visibilitychange', () => {
     // When the phone returns from standalone, read the desktop's current tab.
     // A selection queued before suspension must never move the desktop later.
-    visibility++;
-    previous = selected();
-    pending = null;
-    schedule(0);
+    recheck();
   });
   schedule(0);
 })();

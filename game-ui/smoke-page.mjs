@@ -29,7 +29,7 @@ export function withTestPage(binary, test, options) {
     const version = await call('Browser.getVersion');
     let touch = false;
     await test({
-      errors, version: version.product,
+      errors, version: version.product, call,
       async cancelReload() {
         const opened = waitFor('Page.javascriptDialogOpening', 5000);
         await Promise.all([call('Page.reload'), opened.then(async ({params}) => {
@@ -55,6 +55,12 @@ export function withTestPage(binary, test, options) {
         return result.value;
       },
       async key(key, shift = false) {
+        if (key === 'Control+k') {
+          for (const type of ['keyDown', 'keyUp']) {
+            await call('Input.dispatchKeyEvent', {key:'k', type, code:'KeyK', windowsVirtualKeyCode:75, modifiers:2});
+          }
+          return;
+        }
         const code = {Enter: 13, Tab: 9, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
           '0': 48, '=': 187, '-': 189}[key] ?? 0;
         const physical = {'0': 'Digit0', '=': 'Equal', '-': 'Minus'}[key] || key;
@@ -239,7 +245,10 @@ async function firefoxSession(binary, test) {
       key(key, shift = false) {
         const value = {Enter: '\uE006', Tab: '\uE004', Escape: '\uE00C', ArrowLeft: '\uE012',
           ArrowUp: '\uE013', ArrowRight: '\uE014', ArrowDown: '\uE015'}[key] || key;
-        const actions = [{type: 'keyDown', value}, {type: 'keyUp', value}];
+        const actions = key==='Control+k' ? [
+          {type:'keyDown',value:'\uE009'}, {type:'keyDown',value:'k'},
+          {type:'keyUp',value:'k'}, {type:'keyUp',value:'\uE009'},
+        ] : [{type: 'keyDown', value}, {type: 'keyUp', value}];
         if (shift) {
           actions.unshift({type: 'keyDown', value: '\uE008'});
           actions.push({type: 'keyUp', value: '\uE008'});

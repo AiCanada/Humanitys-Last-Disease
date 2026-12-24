@@ -494,7 +494,7 @@
   "Rotate right": "Pivoter vers la droite",
   "Rotate up": "Pivoter vers le haut",
   "Rotate down": "Pivoter vers le bas",
-  "Use the arrow keys to rotate, + or − to zoom, and 0 to reset.": "Utilisez les flèches pour pivoter, + ou − pour zoomer et 0 pour réinitialiser.",
+  "Use the arrow keys to rotate, Shift and arrows to pan, + or − to zoom, and 0 to reset.": "Utilisez les flèches pour pivoter, Maj et les flèches pour décaler la vue, + ou − pour zoomer et 0 pour réinitialiser.",
   "Color structures by": "Colorer les structures selon",
   "Protein secondary structure": "Structure secondaire de la protéine",
   "Structure role": "Rôle de la structure",

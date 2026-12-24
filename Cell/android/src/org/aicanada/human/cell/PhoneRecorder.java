@@ -14,7 +14,7 @@ final class PhoneRecorder {
     private final MainActivity activity;
     private final Uri origin;
     private WebView encoder;
-    private boolean closed;
+    private int pageVersion;
 
     PhoneRecorder(MainActivity activity, Uri origin) {
         this.activity = activity;
@@ -23,9 +23,10 @@ final class PhoneRecorder {
 
     void connect(WebView page) {
         if (!"http".equals(origin.getScheme())) return;
+        int version = pageVersion;
         page.evaluateJavascript("!window.VideoEncoder && !!window.gameMovie?.setPhoneEncoder"
                 + " && !window.__phoneMovieConnected", supported -> {
-            if (closed || !"true".equals(supported)) return;
+            if (version != pageVersion || !"true".equals(supported) || !activity.trustedPage(page)) return;
             if (encoder != null) encoder.destroy();
             WebView local = encoder = new WebView(activity);
             WebSettings settings = local.getSettings();
@@ -36,11 +37,12 @@ final class PhoneRecorder {
             local.setWebViewClient(new WebViewClient() {
                 @Override
                 public void onPageFinished(WebView view, String url) {
-                    if (closed || encoder != view) return;
+                    if (version != pageVersion || encoder != view || !activity.trustedPage(page)) return;
                     String script = CellDownloads.readScript(activity, "mp4.js") + "\n;"
                             + CellDownloads.readScript(activity, "encoder.js");
                     view.evaluateJavascript(script, ignored -> {
-                        if (closed || encoder != view || !page.isAttachedToWindow()) return;
+                        if (version != pageVersion || encoder != view || !page.isAttachedToWindow()
+                                || !activity.trustedPage(page)) return;
                         WebMessagePort[] ports = page.createWebMessageChannel();
                         view.postWebMessage(new WebMessage("encode", new WebMessagePort[]{ports[0]}),
                                 Uri.parse(PhoneWorkspace.LOCAL));
@@ -63,8 +65,8 @@ final class PhoneRecorder {
         });
     }
 
-    void close() {
-        closed = true;
+    void disconnect() {
+        pageVersion++;
         if (encoder != null) encoder.destroy();
         encoder = null;
     }

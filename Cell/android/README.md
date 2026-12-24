@@ -128,6 +128,21 @@ In the standalone app, **Edit Structure** opens the tools in **Manual Edits / Ho
 Choose another tab to pause. Return to the editor to resume with the same
 working copy and history. Choose **Finish** to save, discard or keep editing.
 
+In **Cell CPU** and **Desktop Mirror**, tap **+** or spread two fingers
+to zoom up to **32×** the fitted view. At close range the drawing can
+cover the tabs. The zoom number stays visible when you turn the phone.
+Slide two fingers together to pan or use the arrows
+under **Camera → Pan**. Select **Camera** first when editing. Tap
+**X**, **Y** or **Z** below the drawing to face that axis. The same
+letter switches sides, for example from **+X** to **−X**. The buttons
+give you more room to tap in close-up and fullscreen. **Restore
+viewer size** brings the tabs back and keeps your angle. **Reset view**
+also restores the original angle.
+
+Results opens with **Ribbons and atoms**. The structure appears in gray
+and the binder in dark green on the ribbons and carbon atoms. The other
+elements keep their own colors. The key follows you into **Edit Structure**.
+
 **Views** offers the same display styles and camera bookmarks while viewing
 and editing. A compact key and orthographic scale bar leave room for the
 model on the cover screen. Swipe vertically over a lighting slider to scroll.
@@ -170,6 +185,11 @@ Replace `HUMAN.apk` with the actual path to the signed base APK. Replace
 `--apk .\HUMAN.apk` with `--source` to check a temporary build of the
 current interface before signing.
 The layout suite covers both Fold6 display sizes in portrait and landscape.
+The current source checks for both `--standalone` and `--pair` cover touch
+zoom to 32×, panning, all six axis directions, taps near the corners of
+the axis buttons, resizing and camera reset. The standalone test opens
+and closes the editor at 32× and checks the actual distance traveled
+during an off-center two-finger drag, including the return trip.
 The `--pair` check opens two isolated browser profiles, simulates an active
 phone job and renews the Mirror session. It verifies that repeated taps and
 two reloads send one start request and that desktop tabs stay separate from

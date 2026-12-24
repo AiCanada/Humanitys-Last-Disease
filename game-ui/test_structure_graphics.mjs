@@ -8,19 +8,206 @@ for (const name of ["model","io","lighting","view","canvas"]) await import("./st
 const {Graph,edge}=StructureModel;
 const {ViewState,coloring,editMap,editSummary,traceGroups,surfaceSite,wireBatches}=StructureView;
 
+test("only complete and finite recovery views can replace a live camera",()=>{
+  const state={pose:[1,2,3,50,0,0,0,1],projection:"perspective",axis:1,near:-50,far:50,
+    distance:100,optics:{base:0,lens:1}};
+  assert.ok(StructureView.validCamera(state));
+  assert.ok(StructureView.validCamera({...state,projection:"orthographic",axis:.42,
+    optics:{base:25,lens:19.2},pose:[1,2,3,50,Math.SQRT1_2,0,Math.SQRT1_2,0]}));
+  for(const bad of [null,{},...[
+    {pose:state.pose.slice(1)},{pose:[0,0,0,1,0,0,0,0]},{pose:[NaN,0,0,1,0,0,0,1]},
+    {projection:"unknown"},{axis:0},{axis:2},{axis:"1"},{distance:-1},{near:51},{far:Infinity},
+    {optics:null},{optics:{base:0,lens:33}},{optics:{base:-10,lens:1}},
+  ].map(v=>({...state,...v}))]) assert.equal(StructureView.validCamera(bad),false);
+});
+
+test("a rigid selection follows its pivot without accumulating error or changing the originals",()=>{
+  const {vector}=StructureModel;
+  const atoms=[[1,2,5],[7,-9,-4],[-20,0,87],[4,8,6]].map((p,id)=>Object.freeze({id,p:Object.freeze(p)}));
+  const graph=new Graph(atoms);
+  const node={matrixAutoUpdate:true,matrix:{elements:new Float32Array(16)}};
+  const canvas=Object.assign(Object.create(StructureCanvas.prototype),{
+    editor:{graph},moving:{renderedMolObj:node,setStyle(){assert.fail("rebuilding a rigid group");}},
+  });
+  const drag={atoms,origin:vector.center(atoms),transform:"rotate",drawable:node,direction:[-3,.729,2]};
+  for (const angle of [90,-180,45,360,10,-720,140.05,0]) {
+    canvas.positionModel(drag,[0,0,0],angle);
+    assert.deepEqual(drag.centroid,drag.origin);
+    assert.equal(node.matrixAutoUpdate,false);
+    assert.equal(node.matrixWorldNeedsUpdate,true);
+    const e=node.matrix.elements;
+    for (const atom of atoms) {
+      assert.equal(graph.original.get(atom.id),atom);
+      const p=graph.atoms.get(atom.id).p;
+      const reference=vector.rotate(atom.p,drag.origin,drag.direction,angle);
+      assert.ok(vector.distance(p,reference)<1e-10);
+      const actual=p.map((_,j)=>atom.p[0]*e[j]+atom.p[1]*e[4+j]+atom.p[2]*e[8+j]+e[12+j]);
+      assert.ok(vector.distance(p,actual)<1e-5);
+    }
+  }
+  for (const a of atoms) assert.deepEqual(graph.atoms.get(a.id).p,a.p);
+});
+
+test("a boundary connection keeps its fixed end in place on every drag frame",()=>{
+  const atoms=[[2,7,4],[0,0,1],[9,5,2]].map((p,id)=>({id,p}));
+  const graph=new Graph(atoms,new Map([[edge(0,1),1],[edge(1,2),1]]));
+  graph.selected=new Set([0,1]);
+  let styles=0;
+  const moving={
+    addAtoms(list) {this.list=list;},selectedAtoms(){return this.list;},
+    setStyle(){styles++;},globj(){assert.fail("A stationary neighbor cannot share the moving transform");},
+  };
+  const canvas=Object.assign(Object.create(StructureCanvas.prototype),{
+    editor:{graph},viewer:{modelGroup:{},addModel:()=>moving},model:{setStyle(){}},
+    tools:{state:{style:"ball"},interaction(){},surface:{hide(){}},clearArrows(){}},
+  });
+  const drag={atoms:graph.selection,origin:StructureModel.vector.center(graph.selection),transform:"move"};
+  canvas.startMotion(drag);
+  assert.equal(drag.drawable,undefined);
+  for(const delta of [[2,-1,4],[8,12,1],[0,0,0]]) {
+    canvas.positionModel(drag,delta,0);
+    for (const a of canvas.dynamic) {
+      const original=atoms[a.editId];
+      const p=graph.selected.has(a.editId)?StructureModel.vector.add(original.p,delta):original.p;
+      assert.deepEqual([a.x,a.y,a.z],p);
+      assert.deepEqual(graph.atoms.get(a.editId).p,p);
+    }
+    assert.equal(graph.atoms.get(2),atoms[2]);
+    assert.equal(graph.undo.length,0);
+  }
+  assert.equal(styles,3);
+});
+
+function loadCompass() {
+  const win={};
+  runInNewContext(readFileSync(new URL("./assets/instruments.js",import.meta.url),"utf8"),{
+    window:win,devicePixelRatio:2.625,document:{querySelectorAll:()=>[],getElementById:()=>{}},
+    ResizeObserver:class { observe(){} },
+  });
+  return win.previewArt;
+}
+
+test("the six views of the compass face the requested axis and handle either quaternion sign",()=>{
+  const {axisView}=loadCompass();
+  const start = [.5,.5,.5,.5];
+  for (const [index,axis] of ["X","Y","Z"].entries()) {
+    const {current,pose} = axisView(axis,start);
+    assert.equal(current,false);
+    const out = ([x,y,z,w])=>[2*(x*z-w*y),2*(y*z+w*x),1-2*(x*x+y*y)];
+    for (const sign of [1,-1]) {
+      const opposite = axisView(axis,pose.map(v=>v*sign));
+      assert.ok(opposite.current && opposite.reverse);
+      assert.ok(Math.abs(out(pose)[index]-1)<1e-9);
+      assert.ok(Math.abs(out(opposite.pose)[index]+1)<1e-9);
+      const again=axisView(axis,opposite.pose);
+      assert.ok(again.current && !again.reverse);
+      assert.deepEqual(again.pose,pose);
+    }
+  }
+});
+
+test("touch zoom uses a continuous lens, preserves scale on fold and limits both ends",()=>{
+  for (const base of [4,35,135,2600]) for (const axis of [1,.91,.4]) {
+    let distance=base/axis, lens=1;
+    for (const [factor,ratio] of [[1.3,1.3],[2,2.6],[4,10.4],[10,32],[2,32],[.25,8],[.125,1],[.01,1/3],[3,1]]) {
+      const result=StructureView.zoomFrame(base,distance,lens,factor,axis);
+      ({distance,lens}=result);
+      assert.ok(distance>=Math.max(1,base*.6/axis) && lens>=1);
+      assert.ok(Math.abs(result.ratio-ratio)<1e-10);
+      const fov=StructureView.zoomFov(20,lens);
+      const scale=base*Math.tan(Math.PI/18)/(distance*axis*Math.tan(fov*Math.PI/360));
+      assert.ok(Math.abs(scale-ratio)<1e-10);
+      if (ratio<=1.3) assert.equal(fov,20);
+    }
+  }
+  for (const factor of [NaN,Infinity,0,-1]) assert.equal(StructureView.zoomFrame(10,10,1,factor,1),null);
+});
+
+test("a touch close-up stays on a visible point without moving any coordinates or changing depth",()=>{
+  const pts = [{x:0,y:0,z:99},{x:5,y:6,z:4},{x:40,y:7,z:-10}].map(Object.freeze);
+  const basis=[1,0,0,0,0,1,0,0,0,0,1,0], slab={near:-20,far:20};
+  for (const ortho of [true,false]) {
+    const pose=[0,0,0,140,0,0,0,1];
+    const keep=()=>StructureView.retainDetail(pts,2,pose,basis,10,2,.5,ortho,slab);
+    assert.equal(keep(),1);
+    const h=Math.tan(Math.PI/180)*(ortho?10:6);
+    assert.ok(Math.abs((pts[1].x+pose[0])/h-.37)<1e-10);
+    assert.ok(Math.abs((pts[1].y+pose[1])/h-.6)<1e-10);
+    assert.deepEqual(pose.slice(2),[0,140,0,0,0,1]);
+    const prior=pose.slice();
+    assert.equal(keep(),1);
+    assert.deepEqual(pose,prior);
+  }
+});
+
+test("a close-up can pan across the rendered sphere without catching on the pick radius",()=>{
+  const basis=[1,0,0,0,0,1,0,0,0,0,1,0], slab={near:-10,far:10};
+  const model={getRadiusFromStyle:(atom,s)=>atom.radius*s.scale};
+  for (const ortho of [true,false]) for(const sign of [-1,1]) {
+    const style={sphere:{scale:.5},clicksphere:{radius:9}};
+    const atom=Object.freeze({x:sign*.35,y:0,z:1,radius:1,style});
+    const view=[0,0,0,45,0,0,0,1];
+    const keep=()=>StructureView.retainDetail([atom],0,view,basis,10,2,.5,ortho,slab,model);
+    keep();
+    assert.equal(view[0],0);
+    view[0]+=sign*.35;
+    keep();
+    const limit=.37*Math.tan(Math.PI/180)*(ortho?10:9);
+    assert.ok(Math.abs(sign*(view[0]+atom.x)-limit-.4)<1e-10);
+    style.sphere.hidden=true;
+    keep();
+    assert.ok(Math.abs(sign*(view[0]+atom.x)-limit)<1e-10);
+    assert.deepEqual(view.slice(1),[0,0,45,0,0,0,1]);
+  }
+});
+
+test("panning along a rendered stick uses only visible endpoints in a partial preview",()=>{
+  const basis=[1,0,0,0,0,1,0,0,0,0,1,0], slab={near:-10,far:10};
+  const point=(index,x,z,bonds)=>Object.freeze({index,x,y:0,z,bonds,style:{stick:{radius:.12}}});
+  const a=point(8,-3,-1,[20]),b=point(20,3,1,[8]),other=point(14,3,1,[9]);
+  const connected=[a,b], partial=[a,other];
+  for(const ortho of [true,false]) for(const offset of [-2,-.1,0,.1,2]) {
+    const view=[offset,.15,0,45,0,0,0,1], before=view.slice();
+    const keep=list=>StructureView.retainDetail(list,1,view,basis,10,2,.5,ortho,slab);
+    assert.equal(keep(connected),0);
+    assert.deepEqual(view,before);
+    keep(partial);
+    assert.ok(Math.abs(view[0]-offset)>.6);
+    assert.deepEqual(view.slice(2),before.slice(2));
+  }
+  b.style.stick.hidden=true;
+  const view=[0,0,0,45,0,0,0,1];
+  StructureView.retainDetail(connected,1,view,basis,10,2,.5,true,slab);
+  assert.ok(Math.abs(view[0])>2);
+});
+
 test("orientation letters match the handles and stay separated at the display edges",()=>{
-  const labels=[],noop=()=>{},win={};
+  const labels=[],noop=()=>{},win={previewArt:loadCompass()};
   const ctx={setTransform:noop,clearRect:noop,translate:noop,stroke:noop,fill:noop,
     arc:noop,beginPath:noop,moveTo:noop,lineTo:noop,
     fillText(label,x,y) { labels.push({label,x,y,color:this.fillStyle}); }};
-  runInNewContext(readFileSync(new URL("./assets/instruments.js",import.meta.url),"utf8"),{
-    window:win,devicePixelRatio:2.625,document:{querySelectorAll:()=>[],getElementById:noop},
-    ResizeObserver:class { observe(){} },
-  });
   const canvas={getContext:()=>ctx,clientWidth:0,clientHeight:0};
   win.previewArt.drawAxes(canvas,[0,0,0,1]);
   assert.equal(labels.length,0);
   const hues={X:"#ff867c",Y:"#70ebaf",Z:"#7dbbff"};
+  for (const [width,height,diameter] of [[54,54,24],[56,54,24],[82,30,24],[80,39,24],[80,42,24],
+    [90,42,28],[90,66,28],[96,41,28],[96,62,28],[96,82,28],[116,76,36],[140,92,44]]) {
+    Object.assign(canvas,{clientWidth:width,clientHeight:height});
+    const buttons=["X","Y","Z"].map(()=>({offsetWidth:diameter,style:{}}));
+    for (let i=0;i<360;i++) {
+      const a=i*Math.PI/180, b=i*Math.PI/15;
+      const q=[Math.sin(a)*Math.cos(b),Math.sin(a)*Math.sin(b),0,Math.cos(a)];
+      win.previewArt.drawAxes(canvas,q,buttons);
+      const points=buttons.map(button=>button.style.translate.split(" ").map(parseFloat));
+      for (const [j,[x,y]] of points.entries()) {
+        assert.ok(Math.abs(x)<=(width-diameter)/2 && Math.abs(y)<=(height-diameter)/2);
+        for (const [u,v] of points.slice(j+1)) {
+          assert.ok(Math.hypot(x-u,y-v)>=diameter);
+          assert.ok(Math.max(Math.abs(x-u),Math.abs(y-v))>=diameter);
+        }
+      }
+    }
+  }
   for (const [width,height] of [[42,39],[44,41],[60,57],[75,72]]) {
     Object.assign(canvas,{clientWidth:width,clientHeight:height});
     // Include both an edge-on axis and exact overlap of projected tips.
@@ -76,6 +263,26 @@ test("the editor requests the fastest WebGL 2 device on the first paintable canv
   const preview={backgroundAlpha:1};
   assert.equal(create(preview,false),preview);
   assert.equal(calls.length,1,"small previews share the library context");
+});
+
+test("hidden viewports keep their last allocated buffers and resume when both dimensions return",()=>{
+  const calls=[];
+  const viewer={WIDTH:300,HEIGHT:250,updateSize(){calls.push([this.WIDTH,this.HEIGHT]);},
+    show(flag){calls.push(flag);return this;}};
+  const mol={createViewer:()=>viewer};
+  const created=StructureLighting.createViewer(mol,{ownerDocument:{}},{},false);
+  assert.equal(created,viewer);
+  created.updateSize();
+  for (const [WIDTH,HEIGHT] of [[0,780],[380,0],[0,0]]) {
+    Object.assign(created,{WIDTH,HEIGHT});
+    created.updateSize();
+    created.show("unavailable");
+  }
+  assert.deepEqual(calls,[[300,250]]);
+  Object.assign(created,{WIDTH:812,HEIGHT:644});
+  created.updateSize();
+  assert.equal(created.show("ready"),viewer);
+  assert.deepEqual(calls,[[300,250],[812,644],"ready"]);
 });
 
 test("try compatible WebGL 2 settings before falling back to WebGL 1",()=>{
@@ -152,6 +359,46 @@ test("a replacement renderer gets a fresh canvas, material hooks and a fresh, op
   assert.equal(calls[1].settings.powerPreference,"high-performance");
 });
 
+test("saved styles contain only validated presentation data and leave framing, files and export options out",()=>{
+  const {captureStyle,readStyle}=StructureView;
+  const state=Object.assign(new ViewState(),{projection:"orthographic",selection:[1,2],
+    filename:"private.txt",resolution:4096,annotations:true,showScale:false,transparent:true});
+  const probe=s=>readStyle(JSON.stringify(s));
+  for(const lighting of ["studio","scientific","gallery","softbox","soft","daylight","dramatic","illustration"]) {
+    state.update("lighting",lighting);
+    const saved=captureStyle(state);
+    assert.deepEqual(probe(saved),saved);
+    for(const key of ["projection","selection","filename","resolution","annotations","showScale","transparent",
+      "fine","smooth","bookmarks","camera","previousStyle"]) assert.equal(Object.hasOwn(saved,key),false,key);
+    state.update("material","metal");
+    state.update("tint","#43eAF0");
+    state.update("colorScale","viridis");
+    const custom=captureStyle(state);
+    assert.equal(custom.lighting,"custom");
+    assert.equal(custom.tint,"#43eAF0");
+    assert.deepEqual(probe(custom),custom);
+    assert.equal(saved.lighting,lighting);
+  }
+  const saved=captureStyle(state);
+  const legacy={...saved};
+  delete legacy.cast;
+  delete legacy.softness;
+  assert.deepEqual(probe(legacy),{...saved,cast:0,softness:40});
+  for (const key of Object.keys(saved)) {
+    const partial={...saved};
+    delete partial[key];
+    assert.equal(probe(partial),null,key);
+  }
+  for(const bad of [{style:"__proto__"},{lighting:"constructor"},{material:"toString"},
+      {color:["chain"]},{colorScale:"<svg>"},{background:null},{guides:0},{roughness:11},
+      {exposure:"0"},{key:-1},{tint:"#54321"},{tint:"#ee88ee00"},{cut:0},{opacity:96},
+      {original:4.5},{showKey:"false"},{layered:null},{azimuth:360},{unknown:true},
+      {cast:101},{softness:-1},{cast:"10"},{softness:30.5}])
+    assert.equal(probe({...saved,...bad}),null,JSON.stringify(bad));
+  for (const invalid of [null,"", "{","[]","null",1," ".repeat(2049)+JSON.stringify(saved)])
+    assert.equal(readStyle(invalid),null);
+});
+
 test("lighting presets switch all lights together without changing the camera, display or export",()=>{
   const state=new ViewState();
   assert.equal(state.style,"alternate");
@@ -172,12 +419,74 @@ test("lighting presets switch all lights together without changing the camera, d
   assert.equal(state.smooth,true);
   state.update("bounce",48);
   assert.equal(state.lighting,"custom");
+  state.update("lighting","softbox");
+  assert.deepEqual([state.material,state.cast,state.softness],["satin",78,56]);
+  state.update("softness",0);
+  assert.equal(state.lighting,"custom");
   state.update("lighting","studio");
+  assert.deepEqual([state.cast,state.softness],[0,40]);
   assert.equal(state.bounce,0);
   assert.equal(state.rim,new ViewState().rim);
   assert.equal(state.projection,"orthographic");
   assert.equal(state.resolution,"4096");
   assert.equal(state.style,"glass");
+});
+
+test("the light disc reaches the entire front hemisphere and preserves direction at the pole",()=>{
+  const {lampAngles}=StructureView;
+  assert.deepEqual(lampAngles(0,0,178),{azimuth:178,tilt:0});
+  assert.deepEqual(lampAngles(.5,0,0),{azimuth:0,tilt:45});
+  assert.deepEqual(lampAngles(0,-1,30),{azimuth:90,tilt:90});
+  assert.deepEqual(lampAngles(-2,0,30),{azimuth:180,tilt:90});
+  for(let tilt=5;tilt<=90;tilt+=5)for(let azimuth=0;azimuth<360;azimuth++) {
+    const a=azimuth*Math.PI/180;
+    assert.deepEqual(lampAngles(tilt/90*Math.cos(a),-tilt/90*Math.sin(a),0),{azimuth,tilt});
+  }
+});
+
+test("the light camera is finite, right handed and stable through both poles and the horizon",()=>{
+  const {lampBasis,lampBounds}=StructureLighting;
+  const dot=(a,b)=>a.reduce((sum,x,i)=>sum+x*b[i],0);
+  for(let tilt=0;tilt<=90;tilt+=5) for(let azimuth=0;azimuth<360;azimuth++) {
+    const a=azimuth*Math.PI/180, b=tilt*Math.PI/180;
+    const [u,v,w]=lampBasis([Math.sin(b)*Math.cos(a),Math.sin(b)*Math.sin(a),Math.cos(b)]);
+    for(const axis of [u,v,w]) assert.ok(Math.abs(dot(axis,axis)-1)<1e-12);
+    for(const pair of [[u,v],[v,w],[w,u]]) assert.ok(Math.abs(dot(...pair))<1e-12);
+    const cross=u.map((_,i)=>u[(i+1)%3]*v[(i+2)%3]-u[(i+2)%3]*v[(i+1)%3]);
+    assert.ok(dot(cross,w)>1-1e-12);
+  }
+  assert.equal(lampBounds([]),null);
+  assert.equal(lampBounds([{x:NaN,y:1,z:1}]),null);
+  assert.deepEqual(lampBounds([{x:11,y:4,z:20}]),{x:11,y:4,z:20,radius:3.5});
+  assert.deepEqual(lampBounds([{x:-3,y:4,z:10},{x:3,y:12,z:10}]),{x:0,y:8,z:10,radius:8.5});
+});
+
+test("material, exposure and light position are per viewer and reset with a preset",()=>{
+  const renderer={buildProgram:(fragment,vertex,values)=>values,isWebGL1:()=>false};
+  const state=new ViewState();
+  const paint=new StructureLighting({getRenderer:()=>renderer});
+  const code=renderer.buildProgram("original","varying vec3 vLightFront;",{directionalLightDirection:{}},{});
+  const vars=code.studioSurface.value;
+  state.update("lighting","gallery");
+  paint.update(state);
+  assert.equal(state.material,"ceramic");
+  assert.deepEqual(vars,[1,.28,0,1]);
+  state.update("material","metal");
+  state.update("exposure",10);
+  state.update("tilt",0);
+  paint.update(state);
+  assert.equal(state.lighting,"custom");
+  assert.equal(paint.key[2],1);
+  assert.deepEqual(vars,[1,.34,.85,2]);
+  state.update("material","unlit");
+  paint.update(state);
+  assert.equal(vars[0],2);
+  assert.equal(Math.hypot(...paint.contact.slice(0,3)),0);
+  state.update("lighting","studio");
+  paint.update(state);
+  assert.deepEqual(vars,[0,.4,0,1]);
+  assert.ok(Math.abs(Math.hypot(...paint.key.slice(0,3))-1)<1e-10);
+  assert.deepEqual(state,new ViewState());
 });
 
 test("material hooks are scoped to one WebGL2 context and update lighting without recompiling",()=>{
@@ -296,6 +605,20 @@ test("display targets invalidate on replacement, size and context loss without t
   canvas.dispatchEvent(new Event("webglcontextlost"));
   draw();
   assert.deepEqual(calls.splice(0),["init","allocate"]);
+  // With a visibility pass, replace the stock shader even when no resize
+  // callback runs between installation and the very first drawing call.
+  const lit=make({setShading(){},_currentProgram:null});
+  lit.initFrameBuffer();
+  lit.setFrameBuffer();
+  const stock=lit._AOshader;
+  attach(lit);
+  lit.setFrameBuffer();
+  assert.notEqual(lit._AOshader,stock);
+  const first=lit._AOshader;
+  lit.initFrameBuffer();
+  lit.setFrameBuffer();
+  assert.equal(lit._AOshader,first);
+  assert.deepEqual(calls.splice(0),["init","allocate","init","allocate","clear"]);
   for (const options of [{rows:2},{cols:2},{_bitmap:{}},{isWebGL1:()=>true},{clearShading:null}]) {
     const other=make(options);
     const init=other.initFrameBuffer, set=other.setFrameBuffer;
@@ -337,6 +660,93 @@ test("Results previews reuse their own lighting program while switching paper an
   assert.equal(a.values.studioLayer.value[3],0);
   assert.equal(b.values.studioLayer.value[3],1);
   assert.notDeepEqual(a.values.studioKey.value,b.values.studioKey.value);
+});
+
+test("closing a fullscreen preview resumes missing samples only on visible, unfinished cards",()=>{
+  const requested=[],lights=[];
+  let notify,focused=false;
+  const doc={
+    defaultView:{IntersectionObserver:class {
+      constructor(callback){ notify=callback; }
+      observe(){}
+    }},
+    documentElement:{matches:()=>false},
+    scrollingElement:{scrollTop:240},
+    querySelector:()=>null,
+    querySelectorAll:()=>cards,
+  };
+  const cards=[0,1,2].map(()=>({ownerDocument:doc}));
+  const button={ownerDocument:doc,getClientRects:()=>[{}],focus(){ focused=true; }};
+  const original=window.StructureLighting;
+  try {
+    window.StructureLighting=class {
+      constructor({id}) {
+        lights.push(this);
+        this.samples={queue:()=>requested.push(id),cancel(){}};
+      }
+      update(){}
+    };
+    cards.forEach((stage,id)=>StructureView.previewLighting({id,setBackgroundColor(){}},false,stage));
+    const close=StructureView.previewReturn(button);
+    doc.fullscreenElement={contains:node=>node===cards[0]};
+    doc.scrollingElement.scrollTop=0;
+    notify(cards.map((target,i)=>({target,isIntersecting:i!==2})));
+    lights[0].samples.refined=true;
+    assert.equal(lights[1].canRefine(),false);
+    requested.length=0;
+    doc.fullscreenElement=null;
+    close();
+    assert.deepEqual(requested,[1]);
+    assert.ok(focused);
+    assert.equal(doc.scrollingElement.scrollTop,240);
+    lights[1].samples.refined=true;
+    close();
+    assert.deepEqual(requested,[1]);
+    assert.equal(lights[2].canRefine(),false);
+    lights[2].samples.resumeRefinement=true;
+    assert.equal(lights[2].canRefine(),true);
+    close();
+    assert.deepEqual(requested,[1,2]);
+  } finally {
+    window.StructureLighting=original;
+  }
+});
+
+test("a lost context recovers its own previews and a page resume refreshes the entire visible set",()=>{
+  const doc=new EventTarget(), win=new EventTarget(), stages=[],calls=[];
+  let redraw;
+  win.requestAnimationFrame=fn=>{ redraw=fn; return 1; };
+  win.cancelAnimationFrame=()=>{ redraw=null; };
+  Object.assign(doc,{defaultView:win,documentElement:{matches:()=>false},querySelectorAll:()=>stages});
+  const shared=new EventTarget(), separate=new EventTarget(), lost=new Set();
+  const previous=window.StructureLighting;
+  try {
+    window.StructureLighting=null;
+    for (const [id,canvas] of [shared,shared,separate].entries()) {
+      const stage={ownerDocument:doc,setAttribute(){},clientWidth:200,clientHeight:200};
+      const gpu={getContext:()=>({canvas}),isLost:()=>lost.has(canvas)};
+      stages.push(stage);
+      StructureView.previewLighting({getRenderer:()=>gpu,setBackgroundColor(){},
+        show:()=>calls.push("show"+id),resize:()=>calls.push("resize"+id)},false,stage);
+    }
+    lost.add(shared);
+    shared.dispatchEvent(new Event("webglcontextlost"));
+    redraw();
+    assert.deepEqual(calls.splice(0),["resize0","resize1"]);
+    lost.clear();
+    doc.dispatchEvent(new Event("visibilitychange"));
+    lost.add(separate);
+    separate.dispatchEvent(new Event("webglcontextlost"));
+    redraw();
+    assert.deepEqual(calls.splice(0),["show0","show1","resize2"]);
+    lost.clear();
+    stages[0].clientHeight=0;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    redraw();
+    assert.deepEqual(calls,["show1","show2"]);
+  } finally {
+    window.StructureLighting=previous;
+  }
 });
 
 test("orthographic scale uses CSS pixels and is independent of orientation and translation",()=>{
@@ -458,6 +868,31 @@ test("switching projection keeps the pivot at the same scale for wide, square an
     const perspective=700/(2*distance*Math.tan(10*Math.PI/180));
     assert.ok(Math.abs(ortho-perspective)<1e-8);
   }
+});
+
+test("Results colors follow recorded roles across labels, working copies and partial views",()=>{
+  const atoms = [
+    {elem:"C",lchain:"B",chain:"A"}, {elem:"C",chain:"unknown"},
+    {elem:"C",chain:"A"}, {elem:"C",chain:"10"},
+  ].map(Object.freeze);
+  assert.equal(StructureView.roleColors(null,atoms),null);
+  assert.equal(StructureView.roleColors({target:[],binder:[]},atoms),null);
+  const roles = {target:["A","10"],binder:["B"]};
+  assert.equal(StructureView.resultColorMode(roles,atoms),"role");
+  assert.equal(StructureView.resultColorMode(null,atoms),"default");
+  assert.equal(StructureView.resultColorMode({byChain:true},[atoms[0]]),"default");
+  assert.equal(StructureView.resultColorMode({byChain:true},[atoms[0],atoms[2]]),"chain");
+  assert.equal(StructureView.resultColorMode({byChain:true,...roles},atoms),"role");
+  const chains = coloring("chain",[atoms[0],atoms[2]]);
+  assert.deepEqual(chains.legend.map(([name])=>name),["A","B"]);
+  assert.notEqual(chains.get(atoms[0]),chains.get(atoms[2]));
+  const colors = StructureView.roleColors(roles,atoms);
+  assert.deepEqual(atoms.map(colors.get),[0x006400,0xffa500,0xa9a9a9,0xa9a9a9]);
+  assert.deepEqual(colors.legend,[["Disease",0xa9a9a9],["Binder",0x006400],["Other",0xffa500]]);
+  assert.equal(colors.get({elem:"C",chain:"B"}),0x006400);
+  assert.deepEqual(StructureView.roleColors(roles,[atoms[0]]).legend,[["Binder",0x006400]]);
+  assert.deepEqual(StructureView.roleColors(roles,atoms.slice(2)).legend,[["Disease",0xa9a9a9]]);
+  assert.deepEqual(StructureView.roleColors(roles,atoms.toReversed()).legend,colors.legend);
 });
 
 test("chain labels have 128 stable swatches and distinguish blank IDs, zero and literal dashes",()=>{

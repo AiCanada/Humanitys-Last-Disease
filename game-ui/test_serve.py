@@ -142,6 +142,11 @@ class SettingsTest(unittest.TestCase):
         for path in ("/", "/api/workflow"):
             with self.subTest(path=path), urlopen(self.server.origin + path, timeout=4) as response:
                 self.assertEqual(response.headers["X-Game-UI-Protocol"], "6")
+                self.assertEqual(response.headers["X-Game-UI-Editor"], "1")
+                self.assertEqual(response.headers["Cross-Origin-Resource-Policy"], "same-origin")
+                self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+                self.assertEqual(response.headers["Permissions-Policy"],
+                                 "camera=(), microphone=(), geolocation=(), payment=()")
 
     def test_wet_lab_handoff_inventory_counts_future_artifacts(self) -> None:
         from zipfile import ZipFile
@@ -442,6 +447,10 @@ class SettingsTest(unittest.TestCase):
             response = connection.getresponse()
             self.assertEqual(response.status, expected_status)
             self.assertEqual(response.getheader("Cache-Control"), expected_cache)
+            self.assertEqual(response.getheader("X-Frame-Options"), "SAMEORIGIN")
+            self.assertEqual(response.getheader("Cross-Origin-Resource-Policy"), "same-origin")
+            self.assertEqual(response.getheader("Permissions-Policy"),
+                             "camera=(), microphone=(), geolocation=(), payment=()")
             self.assertEqual(response.getheader("ETag"), tag if expected_status == 304 else None)
             self.assertEqual(response.read(), expected_body)
         self.assertEqual(requests, [("/viewer/3dmol.js", tag), ("/step/1", None)])

@@ -1,4 +1,9 @@
 /* The Game UI hosts specific views of the active workflow document. */
+.display-still *, .display-still *::before, .display-still *::after {
+  transition: none !important; animation: none !important;
+}
+.display-contrast :focus-visible { outline: 3px solid var(--mint); outline-offset: 1px; }
+.display-contrast :is(input:not([type=range]),textarea,select,button) { border-color: var(--line); }
 @font-face {
   font-family: "IBM Plex Mono";
   src: url("assets/plex-mono.woff2") format("woff2");

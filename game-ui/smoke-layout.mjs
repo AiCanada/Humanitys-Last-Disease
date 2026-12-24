@@ -71,11 +71,15 @@ async function inspectTabs(selectWindow, language) {
   const panels = el('panel-scroll');
   const frame = () => new Promise(done => requestAnimationFrame(done));
   const wait = async predicate => {
+    const start=performance.now();
     for (let i = 0; i < 200; ++i) {
       if (predicate()) return;
       await frame();
     }
-    throw Error('Layout not ready: ' + predicate);
+    const state = {size:[innerWidth,innerHeight], language, elapsed:Math.round(performance.now()-start),
+      records:!!window.gameRecords?.selectedId(),settings:el('save-models')?.disabled,
+      reads:[...document.querySelectorAll('[data-read]')].map(e=>[e.dataset.read,e.dataset.state])};
+    throw Error('Layout not ready: ' + predicate + ' ' + JSON.stringify(state));
   };
   await wait(() => window.gameRecords?.selectedId() && !el('save-models').disabled);
   document.querySelector('[data-language="' + language + '"]').click();

@@ -102,12 +102,18 @@
         editor.host?.stage.querySelector(".axis"),editor.host?.stage.closest(".scene")?.querySelector(".orbit-controls"),
       ].filter(Boolean);
       if (!editor.host) {
+        root.addEventListener("keydown",event=>{
+          if (!event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !event.key.startsWith("Arrow")) return;
+          this.tools.camera.pan(event.key);
+          event.preventDefault();
+        });
         this.viewer.setViewChangeCallback(() => {
+          if (this.tools.orbiting) return;
           this.tools.updateScale();
           this.overlay();
         });
         this.resize = new ResizeObserver(() => {
-          if (!root.clientWidth || !root.clientHeight) return;
+          if (this.tools.orbiting || !root.clientWidth || !root.clientHeight) return;
           this.tools.resize();
           this.overlay();
         });
@@ -141,6 +147,7 @@
       this[key] = null;
     }
     clear() {
+      this.drag?.events?.abort();
       this.drag = null;
       this.tools.clear();
       for (const key of ["model","ghost","moving"]) this.remove(key);
@@ -172,7 +179,8 @@
       const viewer = this.viewer;
       this.syncModel();
       this.remove("moving");
-      this.tools.paint(this.model,this.rendered,{graph,preview,data:this.editor.options.data,...this.editor.host?.layers()});
+      const {data,roles} = this.editor.options;
+      this.tools.paint(this.model,this.rendered,{graph,preview,data,roles,...this.editor.host?.layers()});
       if (preview) {
         this.drawPreview(preview);
       } else this.remove("ghost");
@@ -251,8 +259,12 @@
       return {origin,right,down,out,scale,inverse,projection,shown};
     }
     inFrame() {
-      const rect = this.gl.getBoundingClientRect(), {shown} = this.basis();
+      const rect = this.gl.getBoundingClientRect();
       if (!rect.width || !rect.height) return true;
+      // A deep close-up may contain a visible bond or sphere edge without
+      // a single projected centre. Keep the lens when opening the editor.
+      if (this.tools.camera.keepVisible()) return true;
+      const {shown} = this.basis();
       const points = [...this.editor.graph.atoms.values()].map(a=>a.p);
       return this.project(points).some(([x,y],i)=>x>=0 && x<rect.width && y>=0 && y<rect.height && shown(points[i]));
     }
@@ -275,10 +287,10 @@
     overlay() {
       const {graph,preview,mode} = this.editor;
       if (!this.model || !graph) return;
-      const selection = preview?.atoms ?? graph.selection;
+      const selection = preview?.atoms ?? this.drag?.live ?? graph.selection;
       if (!this.editor.editing || !selection.length || mode === "camera" || !this.root.clientWidth)
         return this.svg.replaceChildren();
-      const pos = center(selection);
+      const pos = this.drag?.centroid ?? center(selection);
       const {origin,projection,scale,shown} = this.basis(pos);
       const [x,y] = origin;
       if (![x,y].every(Number.isFinite) || !shown(pos)) return this.svg.replaceChildren();
@@ -369,8 +381,22 @@
           preview, offset:editor.triple("shift"), angles:editor.triple("pose"), basis:this.basis(center(atoms)),
           tip:this.tips?.[axis]};
         root.setPointerCapture(e.pointerId);
+        this.watchGesture(this.drag);
         editor.syncExitWarning();
-      } catch (error) { this.drag = null; editor.error(error); }
+      } catch (error) { this.cancel(); editor.error(error); }
+    }
+    watchGesture(drag) {
+      // A tab switch or a renderer replacement can consume the final
+      // pointer event. Never commit the last preview when the view returns.
+      const doc=this.root.ownerDocument;
+      const gl=this.viewer.getRenderer().getContext();
+      const events=drag.events=new AbortController();
+      const options={signal:events.signal};
+      const cancel=()=>{ if (this.drag===drag) this.cancel(); };
+      doc.addEventListener("visibilitychange",()=>{ if (doc.hidden) cancel(); },options);
+      doc.defaultView.addEventListener("pagehide",cancel,options);
+      doc.defaultView.addEventListener("blur",cancel,options);
+      gl.canvas.addEventListener("webglcontextlost",cancel,options);
     }
     move(e) {
       const drag = this.drag;
@@ -380,8 +406,8 @@
       drag.change = change;
       drag.frame ??= requestAnimationFrame(()=>this.flush(drag));
     }
-    // Freeze the surrounding geometry for the gesture. Only the selected
-    // atoms and their incident bonds are re-uploaded on each animation frame.
+    // Freeze surrounding geometry for the gesture. Rebuild moving geometry
+    // only when a bond must stretch across the selection boundary.
     startMotion(drag) {
       const {graph} = this.editor;
       this.tools.interaction(true);
@@ -412,6 +438,49 @@
       // Lines alone disappear entirely for large sets of isolated points.
       drag.style = this.dynamic.length>1800 ? {line:{color:0xffcf68},sphere:{radius:.27,color:0xffcf68}} :
         {sphere:{scale:.29,colorfunc:a=>current(a)?0xffcf68:0x74bfbf},stick:{radius:.135,color:0xffcf68}};
+      // With no stationary neighbors the whole buffer undergoes a single
+      // rigid transform. Keep a mesh in the original coordinate frame for
+      // the gesture. A bond crossing the selection boundary must still be
+      // redrawn so its stationary end stays attached.
+      if (connected.size===drag.atoms.length && this.moving.globj && this.viewer.modelGroup) {
+        this.moving.setStyle({},drag.style);
+        this.moving.globj(this.viewer.modelGroup,this.viewer.getRenderer().supportedExtensions());
+        const node=this.moving.renderedMolObj;
+        if (node?.matrixAutoUpdate && node.matrix?.elements?.length===16 && node.matrix.elements.set)
+          drag.drawable=node;
+      }
+    }
+    positionModel(drag,delta,angle) {
+      const {origin,direction,atoms}=drag;
+      const rotating=drag.transform==="rotate";
+      const [x,y,z]=rotating ? axes.map(p=>rotate(p,[0,0,0],direction,angle)) : axes;
+      // Make private working positions once. Always map the original points
+      // so a long gesture never accumulates rounding or changes history.
+      drag.live ??= atoms.map(a=>{
+        const live={...a,p:a.p.slice()};
+        this.editor.graph.atoms.set(a.id,live);
+        return live;
+      });
+      drag.centroid=rotating ? origin : add(origin,delta);
+      for (let i=0;i<atoms.length;i++) {
+        const source=atoms[i].p, p=drag.live[i].p;
+        if (rotating) {
+          const a=source[0]-origin[0],b=source[1]-origin[1],c=source[2]-origin[2];
+          for (let j=0;j<3;j++) p[j]=origin[j]+(a*x[j]+b*y[j]+c*z[j]);
+        } else {
+          for (let j=0;j<3;j++) p[j]=source[j]+delta[j];
+        }
+      }
+      const node=drag.drawable;
+      if (node && node===this.moving.renderedMolObj) {
+        const shift=rotating ? rotate([0,0,0],origin,direction,angle) : delta;
+        node.matrixAutoUpdate=false;
+        node.matrix.elements.set([...x,0,...y,0,...z,0,...shift,1]);
+        node.matrixWorldNeedsUpdate=true;
+        return;
+      }
+      for (const a of this.dynamic) Object.assign(a,xyz(this.editor.graph.atoms.get(a.editId).p));
+      this.moving.setStyle({},drag.style);
     }
     flush(drag) {
       if (drag!==this.drag || !drag.change) return;
@@ -419,7 +488,7 @@
       drag.frame = null;
       if (!drag.moved) this.startMotion(drag);
       drag.moved = true;
-      const {axis,transform,direction,tip,origin,atoms,basis,change} = drag;
+      const {axis,transform,direction,tip,atoms,basis,change} = drag;
       drag.change = null;
       const {editor} = this;
       const {right,down,out,scale,inverse,projection} = basis;
@@ -432,19 +501,19 @@
         delta = mul(direction,pixels/denominator);
       }
       const angle = (change[0]-change[1])*.7;
-      const map = transform === "rotate" ? p=>rotate(p,origin,direction,angle) : p=>add(p,delta);
       if (drag.preview) {
         if (transform === "move") editor.setTriple("shift",add(drag.offset,delta));
         else editor.setTriple("pose",add(drag.angles,mul(direction,angle)));
         editor.updatePreview(true);
       } else {
-        for (const a of atoms) editor.graph.atoms.set(a.id,{...a,p:map(a.p)});
-        for (const a of this.dynamic) Object.assign(a,xyz(editor.graph.atoms.get(a.editId).p));
-        this.moving.setStyle({},drag.style);
-        editor.setTriple("at",center(editor.graph.selection));
+        this.positionModel(drag,delta,angle);
+        editor.setTriple("at",drag.centroid);
       }
       const now = performance.now();
-      if (!drag.feedbackAt || now-drag.feedbackAt>100) {
+      // A rigid move of the entire scene preserves every distance and
+      // angle. Partial moves still need live feedback about fixed points.
+      const relativeMotion=drag.preview || atoms.length!==editor.graph.atoms.size;
+      if (relativeMotion && (!drag.feedbackAt || now-drag.feedbackAt>100)) {
         editor.feedback();
         drag.feedbackAt = now;
       }
@@ -464,6 +533,7 @@
       const drag = this.drag;
       if (!drag || e.pointerId !== drag.pointer) return;
       this.flush(drag);
+      drag.events.abort();
       this.drag = null;
       if (!drag.moved) return this.editor.syncExitWarning();
       this.tools.interaction(false);
@@ -480,17 +550,19 @@
       const drag = this.drag;
       if (!drag) return;
       this.drag = null;
+      drag.events?.abort();
       cancelAnimationFrame(drag.frame);
-      this.tools.interaction(false);
       if (this.root.hasPointerCapture(drag.pointer)) this.root.releasePointerCapture(drag.pointer);
+      if (!drag.moved) return this.editor.syncExitWarning();
       if (drag.preview) {
         this.editor.setTriple("shift",drag.offset);
         this.editor.setTriple("pose",drag.angles);
-        this.editor.updatePreview();
       } else {
         for (const a of drag.atoms) this.editor.graph.atoms.set(a.id,a);
-        this.editor.refresh();
       }
+      this.tools.interaction(false);
+      if (drag.preview) this.editor.updatePreview();
+      else this.editor.refresh();
     }
   }
   Canvas.handleLayout = handleLayout;

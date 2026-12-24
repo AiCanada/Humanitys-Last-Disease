@@ -33,9 +33,22 @@
       (pick || tab).click();
     });
   }
-  connection.textContent = "CPU";
-  connection.title = "Phone CPU connection";
-  connection.setAttribute("aria-label", connection.title);
+  const label = document.createElement("span");
+  label.translate = false;
+  label.lang = "en";
+  label.textContent = "Cell CPU";
+  connection.replaceChildren(label);
+  function connectionStatus(available) {
+    const state = available == null ? "checking" : available ? "ready" : "unavailable";
+    if (connection.dataset.cpu === state) return;
+    connection.dataset.cpu = state;
+    connection.title = state === "checking" ? "Checking phone service…" :
+      available ? "Phone CPU connection" : "Phone CPU engine unavailable";
+    connection.setAttribute("aria-label", state === "checking" ? "Cell CPU · Checking" :
+      available ? "Cell CPU" : "Cell CPU · Unavailable");
+  }
+  // The packaged viewer can open even if the phone service is offline.
+  connectionStatus(null);
 
   const panel = document.getElementById("phone-cpu-test");
   const run = document.getElementById("phone-cpu-run");
@@ -122,9 +135,8 @@
 
   function show(data) {
     if (data.mode !== "phone-cpu" || !data.test) throw Error("Phone CPU engine unavailable.");
-    connection.textContent = "CPU";
-    connection.title = "Phone CPU connection";
-    connection.setAttribute("aria-label", connection.title);
+    connectionStatus(Number.isSafeInteger(data.threads) && data.threads > 0 &&
+      ["idle", "running", "complete", "failed"].includes(data.test.state));
     clearTimeout(timer);
     current = data.test;
     panel.hidden = false;
@@ -152,20 +164,22 @@
   }
 
   async function refresh() {
+    // The dot can report an overdue read without cancelling or replaying work.
+    const overdue = setTimeout(() => connectionStatus(false), 7000);
     try {
       show(await request("/api/phone-engine"));
     } catch (error) {
-      connection.textContent = "CPU!";
-      connection.title = "Phone CPU engine unavailable";
-      connection.setAttribute("aria-label", connection.title);
+      connectionStatus(false);
       panel.hidden = false;
       result.hidden = true;
       profile.hidden = true;
       run.disabled = true;
       residues.disabled = true;
       status.dataset.error = "true";
-      status.textContent = "The phone CPU engine is unavailable. Start it on this phone to reconnect.";
+      status.textContent = "The phone service didn’t respond. You can still open local files, edit and save copies on this phone.";
       timer = setTimeout(refresh, 5000);
+    } finally {
+      clearTimeout(overdue);
     }
   }
 

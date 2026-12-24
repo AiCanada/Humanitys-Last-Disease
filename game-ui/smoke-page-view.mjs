@@ -29,7 +29,12 @@ async function setup(fr) {
   const zoom = el('zoom-in').getBoundingClientRect();
   window.zoomToPage = () => {
     el('viewer').focus();
-    for (let i = 0; i < 9; i++) el('zoom-in').click();
+    // Check the whole-structure fit at expansion. Further taps on touch
+    // screens intentionally crop the image and are checked separately.
+    for (let i = 0; i < 9; i++) {
+      el('zoom-in').click();
+      if (matchMedia('(pointer: coarse)').matches && el('workspace').hasAttribute('data-viewer-wide')) break;
+    }
   };
   window.pageViewState = async () => {
     await delay(340); // Includes the workspace transition after pinning.
@@ -198,6 +203,21 @@ await withTestPage(binary, async ({version, viewport, navigate, evaluate, move, 
     await key('Escape');
     const last = await state();
     assert.ok(!last.wide && !last.pinned && last.width === initial, message({initial, last}));
+    if (touch) {
+      const result = await evaluate(`(() => {
+        const el=id=>document.getElementById(id), v=document.querySelector('#molecule canvas')._3dmol_viewer;
+        const scale=()=>el('molecule').clientHeight*v.camera.projectionMatrix.elements[5]/
+          (v.camera.ortho?1:v.getPerceivedDistance());
+        el('reset').click();
+        for (let i=0;i<9;i++) el('zoom-in').click();
+        const detail=el('workspace').hasAttribute('data-viewer-detail'), before=scale();
+        el('zoom-in').click();
+        return {detail,ratio:scale()/before};
+      })()`);
+      assert.ok(result.detail && Math.abs(result.ratio-1.17)<.001,message(result));
+      await key('Escape');
+      assert.ok(!(await state()).wide, 'Escape from touch detail '+context);
+    }
     console.log(context, '24 unobstructed frames and 12 hits');
   }
 });

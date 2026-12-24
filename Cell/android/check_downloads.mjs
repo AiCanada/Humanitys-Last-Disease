@@ -31,6 +31,22 @@ function receiver() {
         } else if (msg.type === 'done') {
           if (receipt.bytes !== receipt.size) return fail('Short file');
           const file = new Blob(parts, {type: receipt.mime});
+          if (file.type === 'application/json') {
+            if (!/^HUMAN-copies-[0-9TZ-]+\.json$/.test(receipt.name)) return fail('Backup name');
+            const text = await file.text();
+            const data = JSON.parse(text);
+            const copies = await deviceStructureCopies.list();
+            if (copies.length !== data.files.length) return fail('Wrong copy count');
+            for (const copy of copies) {
+              if (data.files.find(entry => entry.name === copy.name)?.content !== await copy.read()) {
+                return fail('Altered copy');
+              }
+            }
+            window.testBackupText = text;
+            receipt.done = true;
+            port1.close();
+            return;
+          }
           if (['chemical/x-pdb', 'chemical/x-mmcif'].includes(file.type)) {
             const doc = StructureIO.read(await file.text(), file.type === 'chemical/x-pdb' ? 'pdb' : 'cif');
             const saved = (await deviceStructureCopies.list()).find(row => row.name === receipt.name);

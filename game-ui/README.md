@@ -130,6 +130,10 @@ Use the Workspace tabs on the left to open multiple windows. A yellow mark on th
 
 The main view starts with the project’s calmodulin example in **Default**. It retains the original atomic colors and uses the available display annotations for ribbons. Files opened locally are parsed in the browser. The synthetic cage remains available in Atomic Viewer.
 
+After a run, Results starts with **Ribbons and atoms** and **Structure role**. In the combined preview, gray ribbons and carbon atoms mark the original structure. Dark green marks the binder. Other carbon atoms are orange. The rest of the elements retain their individual colors. Choose **Display** to isolate one layer, or **Color structures by** to see secondary structure. When a ribbon is unavailable the atoms remain visible.
+
+**Edit Structure** carries the role colors into the working view and its image key. A file opened from a run in **Structures** may have only chain IDs. In that case a multichain file starts in **Chain colors (default)** with its actual IDs in the key. This display setting leaves the source file unchanged.
+
 ### Current workflow
 
 Start in **Disease · 02** or **Longevity · 03**. Step headings such as **Confirm inference**
@@ -195,9 +199,11 @@ Open **Views** in Atomic Viewer or in the editing panel. Changing a view, light 
 
 For residue order, B-factor and occupancy, choose **Classic**, **Viridis**, **Inferno** or **Grayscale** under **Color scale**. **Reverse colors** flips the mapping in the scene and key together. A constant or missing numeric field has no gradient. **Show color key** puts the legend on the canvas. A compact key keeps the model visible on small screens.
 
-Choose **Scientific**, **Studio**, **Bounce**, **Daylight**, **Dramatic** or **Illustration**. Open **Views → Lighting & background** to check the active WebGL version, lighting mode and GPU name when the browser provides it. The name stays on the device.
+Choose **Scientific**, **Studio**, **Gallery**, **Softbox**, **Bounce**, **Daylight**, **Dramatic** or **Illustration**. In **Lighting & background**, check the active WebGL version, lighting mode and GPU name when the browser provides it. The name stays on the device.
 
-The viewer requests high-performance WebGL 2 first. The browser chooses the adapter. **Advanced lighting** starts automatically on supported hardware. Adjust light direction, key, fill, rim, gloss, contact shadows, indirect light, ambient occlusion, outline and depth shading. WebGL 1 uses standard 3Dmol materials with depth shading, outlines and background color. A drag temporarily reduces resolution. If the browser resets its graphics context the editor redraws the working copy with its selection, camera and undo history.
+The viewer requests high-performance WebGL 2 first. The browser chooses the adapter. **Advanced lighting** starts automatically on supported hardware. Adjust light direction, key, fill, rim, gloss, exposure, contact shadows, indirect light, ambient occlusion, outline and depth shading. **Surface finish** offers Classic, Satin, Porcelain, Metallic and Unlit. WebGL 1 uses standard 3Dmol materials with depth shading, outlines and background color.
+
+**Softbox** uses a satin finish and projected shadows. Adjust **Cast shadows** for strength and **Shadow softness** for the edge. Opaque objects can cast shadows from outside the camera frame. Shadows appear at rest and in PNG exports. Cutaway, Unlit and movement skip this pass. If the browser cannot create a shadow map, the other lighting controls remain available.
 
 **4× smoothing** combines four slightly offset samples after the camera stops. A new gesture cancels this work. Results previews also support smoothing, including around pinned labels. **Bounce** adds a screen-space approximation of reflected light at rest and in smoothed exports. On a touchscreen, drag across a slider to adjust it or swipe vertically to scroll.
 
@@ -205,19 +211,35 @@ On a transparent surface, **Blend overlapping layers** combines multiple visible
 
 **Camera** offers seven orientations and perspective or orthographic projection. In orthographic mode **Show scale bar** adds a length reference in ångströms that updates with zoom. Perspective has no single length scale across depths.
 
+Tap an arrow under **Camera → Pan** to move the structure across the screen. With the drawing focused, **Shift** plus an arrow key does the same thing. Each step moves the view by one eighth of its shorter side. At high magnification the camera limits the pan to keep part of the structure visible.
+
+Tap **X**, **Y** or **Z** on the orientation guide below the structure to look along that axis. Tap the same letter again for the opposite side. The filled letter shows the current direction, for example **+X** or **−X**. These controls pause rotation and keep the current magnification. During editing, they turn the camera without changing the selection or undo history. The handles attached to the selection still move it.
+
 Use **Store A**, **Store B** or **Store C** to bookmark an angle and its framing. **Recall** restores the camera, zoom and projection with your current colors and style. Recall leaves your selection and edits alone. **Clear** frees a slot. Bookmarks carry from Atomic Viewer into the main editor and survive a pause. They clear when you finish editing, open a different file or reload the page.
+
+**Saved styles** has four slots. Choose **Save style** in an empty slot, then **Apply style** to reuse that appearance. **Previous style** switches back and forth for comparison. **Clear** asks before freeing a slot. The browser keeps the view, color, lighting and display options for this site. Files, images, camera, selection, edits and export settings stay out of the saved style. When persistent storage is blocked, temporary styles last in the current page only.
 
 **PNG export** uses the viewport size or a longest edge of 2,048 or 4,096 pixels. Transparent backgrounds and annotations are independent options. Annotations include the legend, any displayed measurement and the enabled orthographic scale bar. The editing handles stay out of the image.
 
 On supported WebGL 2 devices, **16× smoothing for PNGs** improves fine lines using extra graphics memory during export. If the driver refuses the buffer, the viewer reports the fallback and the sample count used. This setting adds no work during editing.
 
-Surface mesh and Illustration line widths scale with the output size. A 4,096-pixel export keeps the aspect ratio of the current canvas. Enlarge the view first to change the composition. Restoring the window returns to its previous position in the page.
+Surface mesh and Illustration line widths scale with the output size. **Current view** keeps the canvas shape and zoom. Choose **Fit structure**, square, landscape (16∶9), portrait (4∶5) or vertical (9∶16) to frame the whole structure at the current angle without moving the live camera. The optional 300 or 600 ppi setting records the intended print size in the PNG. Changing this setting alone leaves the pixels unchanged.
+
+Choose **Preview PNG** to inspect the image at 100%, drag to pan or check a transparent edge against a different background. **Pin as A** holds a reference image in memory. Close the preview, change the view or working copy, then choose **Match camera** under PNG export to reuse the framing. Open **Preview PNG** again to move the divider between A and B. **Save pair** exports both images side by side at their original pixel sizes. Clear the pin with **Remove pin**. Save important references before switching files or leaving the editor.
+
+**360° export** records a complete turn at 24 frames per second without editing handles or labels. Choose MP4 for a compact clip or **Animated PNG** for lossless frames and optional transparency. Choose **Create preview**, then inspect the result before saving. The camera returns to its starting position after capture or cancellation. Animated PNG has a 128 MiB limit. Use a smaller square size or a shorter duration if a clip exceeds it. MP4 sizes depend on the encoder. **High detail** uses a higher bitrate where available. The phone encoder uses 720 × 720 pixels.
 
 ### Edit Structure in Atomic Viewer and Results
 
 Choose a coordinate model, then **Edit Structure** in the viewer or under a disease, complex or binder preview. The desktop pauses rotation, shows a working copy on the main canvas and opens **Manual Edits / Hotspots → Edit Structure**. Results opened outside the desktop has its own editor with the same tools.
 
-Leaving the editing panel pauses editing and keeps the working copy visible. Return to **Edit Structure** to resume with the same selection and undo history. Choose **Finish** to view the saved copy in the main viewer or **Discard** to restore the original. If you have unsaved changes, you can save a copy, discard the changes or cancel and continue editing. The original file and run stay unchanged.
+Leaving the editing panel pauses editing and keeps the working copy visible. Return to **Edit Structure** to resume with the same selection and undo history. Choose **Finish** to view the saved copy in the main viewer or **Discard** to restore the original. With unsaved changes you can save a copy, keep a local draft when available, discard the changes or cancel and continue editing. The original file and run stay unchanged.
+
+In **History & Save**, use the slider or the step list to choose a point in the edit history. Choose **Go to step** to apply it. Step 0 is the original. Beyond 250 actions, enter the step number directly. You can return to later actions until you make a new edit.
+
+Dragging temporarily reduces display resolution. Switching tabs, losing pointer capture or losing the graphics context cancels an unfinished drag. When the view returns, the editor keeps completed edits, selection and history.
+
+For an optional checkpoint, open **Local recovery** and choose **Enable for this edit**. You can also enable recovery for future edits in this browser. Wait for **Up to date** after a change. **Keep draft** at Finish waits for a confirmed local write. If that fails, the editor stays open. Reopen the same file, model and subset in the same browser profile on the same site and choose **Restore draft**. This restores the selection, undo and redo history, camera and display settings. Restoring claims the draft for that window. A different window with older edits can still save a separate copy. Saving or discarding removes the corresponding recovery draft. Browser storage can be cleared, so keep a separate backup.
 
 1. Choose **Select by** and click an atom. Use **Shift** to extend a selection or **Multiple atoms** to pick in order. Two, three and four atoms give a distance, bond angle and torsion respectively. **Segment** selects a continuous run of the same secondary structure or an inserted fragment.
 2. Drag the XYZ handles, choose **Move** to drag freely or enter coordinates in ångströms and choose **Set position**. With a group selected this moves its center. **Rotate** accepts a named axis or custom direction and an angle in degrees. **Camera** orbits the view. **Focus** frames the selection or placement preview.
@@ -326,7 +348,11 @@ Use **Customize by type** to combine different counts and elements in one batch.
 
 Zoom in until the structure crosses the outer ring of the reticle. Atomic Viewer automatically draws the structure across the page and hides the reticle. Press **Escape** or select **Restore viewer size** to return to the docked view. **Reset view** also restores the starting pose and reticle.
 
-On desktop, you can also select **Expand across page** (diagonal arrows beside **Full screen**) at any zoom level. Move the pointer to a panel to use its controls. **Full screen** remains a separate control. Both enlarged views fit the structure to the window as it rotates.
+On desktop, you can also select **Expand across page** (diagonal arrows beside **Full screen**) at any zoom level. Move the pointer to a panel to use its controls. **Full screen** remains a separate control. Both enlarged views initially fit the structure to the window as it rotates.
+
+On **Cell CPU** and **Desktop Mirror**, tap **+** repeatedly or spread two fingers to zoom up to **32×** the fitted scale. At close range the drawing can cover the tabs. The magnification stays beside the pan hint in portrait and landscape. Drag with one finger to turn the camera. Slide two fingers together or use the arrows under **Camera → Pan** to move the view. While editing, first select **Camera**.
+
+Tap **X**, **Y** or **Z** on the compass to look along that axis. Tap the same letter to see the opposite side. The buttons accept taps around each letter and grow in close-up. To reach the tabs again, zoom back out, pin a window or choose **Restore viewer size**. Restoring the size keeps the viewing angle. **Reset view** restores the starting angle too.
 
 The local file list lasts until you clear it or reload the page. You can add more files without replacing the list. The interface imposes no file count limit. Browser memory and the per-file size limit still apply.
 
@@ -556,7 +582,7 @@ node game-ui/smoke.mjs "$CHROME_BINARY" 4174
 Run the editor tests from the repository root. They use the configured Python environment and the bundled example.
 
 ```bash
-node --test game-ui/test_structure_editor.mjs game-ui/test_structure_graphics.mjs tests/ui/test_structure_view.mjs
+node --test game-ui/test_structure_editor.mjs game-ui/test_structure_graphics.mjs game-ui/test_structure_recovery.mjs game-ui/test_structure_export.mjs tests/ui/test_structure_view.mjs
 .venv/bin/python -B -m pytest -q game-ui/test_edited_structures.py
 .venv/bin/python -B game-ui/smoke-editor.py --port 4194
 ```
@@ -566,13 +592,29 @@ With that temporary library running, run these checks in a second terminal. Each
 ```bash
 node game-ui/smoke-editor.mjs "$CHROME_BINARY" 4194
 node game-ui/smoke-editor.mjs "$EDGE_BINARY" 4194
+node game-ui/smoke-recovery.mjs "$CHROME_BINARY" 4194
+node game-ui/smoke-exports.mjs "$CHROME_BINARY" 4194
+node game-ui/smoke-exports.mjs "$EDGE_BINARY" 4194 --touch
 node game-ui/smoke-views.mjs "$CHROME_BINARY" 4194
 node game-ui/smoke-views.mjs "$EDGE_BINARY" 4194
 node game-ui/smoke-previews.mjs "$CHROME_BINARY" 4194
 node game-ui/smoke-previews.mjs "$EDGE_BINARY" 4194 --touch
 ```
 
-The view tests compare WebGL pixels across 16 representations and six lighting presets. They check frontmost surface and mesh selection in both projections, camera bookmarks, layered transparency, pause and resume, dragging 8,192 points together, recovery after a forced graphics reset, and PNG size and transparency. They request the same high-performance GPU as the Windows shortcut and print the actual renderer. Append `--system-gpu` to compare the regular browser's GPU selection.
+The export tests run in the main editor and standalone Results. They check preview pixels, print density, fitted images, comparisons, transparent animation, MP4 when supported and preservation of camera and history. The recovery tests use temporary browser storage across restarts. They cover competing writers, storage errors, a confirmed close and navigation through 255 edits.
+
+The view tests compare WebGL pixels across 16 representations and eight lighting presets. They check frontmost surface and mesh selection in both projections, camera bookmarks, layered transparency, pause and resume, group dragging, recovery after a forced graphics reset, and PNG size and transparency. They request the same high-performance GPU as the Windows shortcut and print the actual renderer. Append `--system-gpu` to compare the regular browser's GPU selection.
+
+Run each of these options separately with `smoke-views.mjs`.
+
+| Option | Checks |
+| --- | --- |
+| `--styles` | Four saved styles, comparisons, framing, incompatible views, unavailable storage and other tabs. |
+| `--materials` | Five finishes in both projections for every view. |
+| `--shadows` | Projected shadows, hidden casters, light direction and visible depth against geometric reference shapes. |
+| `--motion` | Translation and rotation of 8,192 points, graphics uploads, interruption, undo, redo and camera stability. |
+| `--precision` | Pixel comparisons for 4× and 16× smoothing, memory use across repeated redraws, graphics resets and the fallback when half-float buffers are unavailable. |
+| `--editor-access --axe=path/to/axe.min.js --readability` | Keyboard access, accessible names and rendered text in English and French. Add `--phone` or `--reflow` for a narrow layout. |
 
 Use `--sampling` for a separate WebGL 2 audit of the exported PNGs. It compares 4× and 16× smoothing against an independent 64-sample reference for each style and projection. Use `--video` in its own session to check all four movie sizes, camera restoration, cancellation and asynchronous surface frames. This test requires both H.264 encoding and decoding at the tested sizes. It inspects every sample of the completed clips.
 
@@ -580,7 +622,7 @@ For a separate fallback check, append `--webgl1` to the view test. This disables
 
 Use `--no-webgl` in a separate run to test a static viewer and unavailable editor. An independent offscreen canvas can still display previews on some systems. The test also exercises a browser with neither rendering path.
 
-The preview checks exercise the three embedded and standalone Results cards, highlighting, pin labels, full screen, focus return and recovery after a graphics reset. For the saved report layout start the editor fixture on a separate port with `--gallery`, then pass that port to `smoke-previews.mjs`.
+The preview checks exercise the three embedded and standalone Results cards, both default layers, role colors in the previews and the editor, highlighting, pin labels, full screen, focus return and recovery after a graphics reset. For the saved report layout start the editor fixture on a separate port with `--gallery`, then pass that port to `smoke-previews.mjs`.
 
 For a visual review, append `--proof=gallery.png` to one view test in a local output directory. Use a fresh filename. The test preserves existing files. It writes the 16-view contact sheet, six lighting examples (`gallery.lighting.png`), 4,096-pixel ribbons, layered transparency, a Viridis key and 16× smoothing examples. The two transparent measurement images are `gallery.annotated.png` and `gallery.ortho.annotated.png`. The orthographic example includes a scale bar.
 
@@ -605,6 +647,8 @@ node game-ui/smoke-keyboard.mjs "$CHROME_BINARY" 4195
 For `smoke-workflows.mjs`, use `--phone` for a narrow window, `--reflow` for 320 CSS pixels or `--touch` for touch input. Add `--classic` for the light theme. Use a Firefox executable for the mouse and keyboard cases. To test an existing Playwright WebKit installation, replace the executable argument with `--webkit` or `--webkit=path/to/playwright/index.mjs`. The same browser choices work for the preview checks.
 
 Use `--peers --closing` to run just the two-window and session closure checks. They cover changed fields, unchanged pages and a last update that arrives before the desktop learns the session has closed. Both the visible and background pages should remain readable, with expired actions disabled.
+
+For keyboard navigation through all panels, use `--panels --focus`. Add `--axe=path/to/axe.min.js` to use a local copy of axe-core. Chromium also accepts `--readability` with that option to sample visible text and check button names. Automated checks leave screen reader behavior and manual visual review to a person.
 
 ### Repeatable browser audit
 

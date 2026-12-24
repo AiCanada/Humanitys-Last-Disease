@@ -30,7 +30,10 @@
     const sizes = new DataView(new ArrayBuffer(count * 4));
     const keys = [];
     const frames = chunks.map((chunk, i) => {
-      if (i && chunk.timestamp <= chunks[i - 1].timestamp) throw new Error("Video frames are out of order.");
+      // The time table below has a constant one-tick step. Reject missing
+      // or substituted frames before publishing a plausible but mistimed MP4.
+      if (!chunk.byteLength || chunk.timestamp!==Math.round(1e6*i/fps))
+        throw new Error("Video frames are missing or out of order.");
       if (chunk.type === "key") keys.push(i + 1); // MP4 uses one-based sample numbers.
       const frame = new Uint8Array(chunk.byteLength);
       chunk.copyTo(frame);
@@ -65,5 +68,33 @@
     // starts after both header boxes and the eight-byte mdat header.
     offset.setUint32(0, sizeOf(header) + 8);
     return new Blob([...header, ...box("mdat", frames)], { type: "video/mp4" });
+  };
+  const levels = {720:"1f",1080:"28",1440:"2a",2160:"33"};
+  const fineRates = {720:12,1080:18,1440:40,2160:80};
+  window.packMP4.sizes = Object.keys(levels).map(Number);
+  window.packMP4.configuration = (size,framerate,hardwareAcceleration="no-preference",fine=false)=>{
+    if (!Object.hasOwn(levels,size)) throw new Error("Unsupported MP4 size.");
+    return {codec:"avc1.4200"+levels[size],width:size,height:size,framerate,
+      bitrate:fine ? 1e6*fineRates[size] : Math.round(4_000_000*(size/720)**2),
+      avc:{format:"avc"},latencyMode:fine ? "quality" : "realtime",hardwareAcceleration};
+  };
+  // Probe the actual request. An encoder may allow one size or speed
+  // preference and reject another, or never answer during driver recovery.
+  window.packMP4.supports = async config=>{
+    if (!window.VideoEncoder?.isConfigSupported || !window.VideoFrame) return false;
+    let timer;
+    try {
+      const result = await Promise.race([window.VideoEncoder.isConfigSupported(config),
+        new Promise(resolve=>{ timer = setTimeout(resolve,4500); })]);
+      return !!result?.supported && (config.hardwareAcceleration==="no-preference" ||
+        result.config?.hardwareAcceleration===config.hardwareAcceleration);
+    } catch { return false; }
+    finally { clearTimeout(timer); }
+  };
+  window.packMP4.estimate = (config,seconds)=>{
+    const unit = key=>window.gameLocale?.translate(key) || key;
+    const amount = (config.bitrate*seconds/8e6).toLocaleString(document.documentElement.lang || "en",
+      {maximumFractionDigits:1});
+    return config.bitrate/1e6+" "+unit("Mb/s")+" · ≈ "+amount+" "+unit("MB");
   };
 })();

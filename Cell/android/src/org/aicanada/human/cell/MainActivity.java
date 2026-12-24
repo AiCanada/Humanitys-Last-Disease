@@ -6,8 +6,8 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -45,20 +45,22 @@ import java.util.Collections;
 
 /** Independent phone workspace or shared desktop, each in its own installed app. */
 public final class MainActivity extends Activity {
-    private static final int FILE_REQUEST = 501;
+    private static final String LAST_FILE_REQUEST = "last_file_request";
     private static final int BACKGROUND = Color.rgb(12, 24, 39);
     private static final String CONNECTION = "desktop_connection";
     private static final String LOG_TAG = "HumanCell";
+    private static final int MIRROR_WAIT_MS = 10000;
 
     private volatile Uri origin;
     private PhoneWorkspace workspace;
     private FrameLayout root;
+    private CameraHeader cameraHeader;
     private volatile WebView webView;
     private LinearLayout status;
     private TextView statusText;
     private Button retry;
     private Button changeDesktop;
-    private ValueCallback<Uri[]> fileCallback;
+    private final DocumentRequests<ValueCallback<Uri[]>> documents = new DocumentRequests<>();
     private CellDownloads downloads;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
@@ -67,21 +69,25 @@ public final class MainActivity extends Activity {
     private boolean onDevice;
     private boolean embedded;
     private int connectionAttempt;
+    private final Runnable slowMirror = () -> {
+        if (!isFinishing() && !isDestroyed() && workspace == null && !loadFailed
+                && status.getVisibility() == View.VISIBLE) {
+            // Keep the current connection alive. Never resubmit a request
+            // or replace the user's saved address on a slow network.
+            showStatus("Still waiting for the shared desktop. Check that Mirror is running on your computer.", true);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) documents.restore(state.getInt(LAST_FILE_REQUEST));
         root = new FrameLayout(this);
         root.setBackgroundColor(BACKGROUND);
         if (Build.VERSION.SDK_INT >= 30) {
             // Android 15 enforces edge-to-edge for this app's target SDK.
             if (Build.VERSION.SDK_INT < 35) enableEdgeToEdgeBeforeAndroid15();
-            root.setOnApplyWindowInsetsListener((view, insets) -> {
-                Insets safe = insets.getInsets(WindowInsets.Type.displayCutout()
-                        | WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
-                return insets;
-            });
+            cameraHeader = new CameraHeader(root);
         }
         setContentView(root);
         if ("org.aicanada.human".equals(getPackageName())) workspace = new PhoneWorkspace(getAssets());
@@ -145,14 +151,28 @@ public final class MainActivity extends Activity {
     private void makeStatus() {
         status = new LinearLayout(this);
         status.setOrientation(LinearLayout.VERTICAL);
+        // The full-window connection panel owns input until a trusted page
+        // is ready. Its individual controls remain accessible.
+        status.setClickable(true);
+        status.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         status.setGravity(Gravity.CENTER);
         status.setBackgroundColor(BACKGROUND);
         int margin = Math.round(28 * getResources().getDisplayMetrics().density);
         status.setPadding(margin, margin, margin, margin);
+        if (workspace == null) {
+            TextView label = new TextView(this);
+            label.setText("Desktop Mirror");
+            label.setTextSize(14);
+            label.setTextColor(Color.rgb(175, 220, 255));
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(0, 0, 0, margin / 2);
+            status.addView(label, new LinearLayout.LayoutParams(-1, -2));
+        }
         statusText = new TextView(this);
         statusText.setTextColor(Color.WHITE);
         statusText.setTextSize(17);
         statusText.setGravity(Gravity.CENTER);
+        if (workspace == null) statusText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.addView(statusText, new LinearLayout.LayoutParams(-1, -2));
         retry = new Button(this);
         retry.setText("Retry");
@@ -169,6 +189,8 @@ public final class MainActivity extends Activity {
     }
 
     private void showStatus(String message, boolean canRetry) {
+        if (cameraHeader != null) cameraHeader.pageChanged(null);
+        if (webView != null) webView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         statusText.setText(message);
         retry.setVisibility(canRetry ? View.VISIBLE : View.GONE);
         changeDesktop.setVisibility(!embedded && (canRetry || origin == null) ? View.VISIBLE : View.GONE);
@@ -337,20 +359,33 @@ public final class MainActivity extends Activity {
     }
 
     private void connect() {
+        root.removeCallbacks(slowMirror);
+        cancelPageRequests();
         if (!CellNetwork.available(this, origin)) {
             Log.w(LOG_TAG, "Desktop VPN route unavailable.");
             loadFailed = true;
             showStatus("The desktop VPN route is unavailable. Connect Tailscale on this phone and retry.", true);
             return;
         }
+        if (workspace == null && webView != null && status.getVisibility() == View.VISIBLE) {
+            // An explicit retry owns a new view. A late completion from the
+            // previous attempt cannot dismiss its status or change the page.
+            WebView previous = webView;
+            webView = null;
+            root.removeView(previous);
+            previous.destroy();
+        }
         if (webView == null) makeWebView();
         loadFailed = false;
         showStatus("Connecting to H.U.M.A.N…", false);
+        if (workspace == null) root.postDelayed(slowMirror, MIRROR_WAIT_MS);
         webView.loadUrl(origin.toString() + "/");
     }
 
     private void connectionFailed() {
+        root.removeCallbacks(slowMirror);
         loadFailed = true;
+        cancelPageRequests();
         showStatus(onDevice ? "The phone workspace could not open. Check the CPU engine and retry." : workspace == null
                 ? "Mirror is unavailable. Connect Tailscale and keep the shared desktop window open."
                 : "The installed workspace could not open. Retry or change your API connection.", true);
@@ -366,7 +401,23 @@ public final class MainActivity extends Activity {
                 && origin != null && DesktopAddress.sameOrigin(origin.toString(), view.getUrl());
     }
 
+    private void cancelPageRequests() {
+        cancelFilePicker();
+        if (downloads != null) downloads.pageChanged();
+        if (cameraHeader != null) cameraHeader.pageChanged(null);
+    }
+
     private final class CellWebViewClient extends WebViewClient {
+        @Override
+        public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            if (view == webView) cancelPageRequests();
+        }
+
+        @Override
+        public void onScaleChanged(WebView view, float oldScale, float newScale) {
+            if (view == webView && cameraHeader != null) cameraHeader.onScaleChanged(view, newScale);
+        }
+
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri address = request.getUrl();
@@ -405,9 +456,12 @@ public final class MainActivity extends Activity {
         @Override
         public void onPageFinished(WebView view, String url) {
             if (trustedPage(view) && sameOrigin(Uri.parse(url))) {
+                root.removeCallbacks(slowMirror);
                 status.setVisibility(View.GONE);
+                view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
                 if ("/".equals(Uri.parse(url).getPath())) {
                     Log.i(LOG_TAG, workspace == null ? "Mirror page loaded." : "Installed workspace loaded.");
+                    if (cameraHeader != null) cameraHeader.pageChanged(view);
                     downloads.installBlobSupport(view);
                 }
             }
@@ -440,22 +494,22 @@ public final class MainActivity extends Activity {
     private final class CellChromeClient extends WebChromeClient {
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-            if (!trustedPage(view) || fileCallback != null || params.getMode() == FileChooserParams.MODE_SAVE) {
+            boolean many = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+            if (!trustedPage(view) || documents.pending() || (!many && params.getMode() != FileChooserParams.MODE_OPEN)) {
                 callback.onReceiveValue(null);
                 return true;
             }
-            fileCallback = callback;
+            int request = documents.begin(callback, many);
             // Chemical structure extensions rarely have an Android MIME mapping.
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*")
-                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE)
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             try {
-                startActivityForResult(picker, FILE_REQUEST);
+                startActivityForResult(picker, request);
             } catch (ActivityNotFoundException | SecurityException error) {
-                fileCallback.onReceiveValue(null);
-                fileCallback = null;
+                cancelFilePicker();
                 toast("No document picker is available.");
             }
             return true;
@@ -468,6 +522,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             customView = view;
+            if (cameraHeader != null) cameraHeader.customView(true);
             customViewCallback = callback;
             root.addView(view, new FrameLayout.LayoutParams(-1, -1));
             immersive();
@@ -483,21 +538,21 @@ public final class MainActivity extends Activity {
         if (customView == null) return;
         root.removeView(customView);
         customView = null;
+        if (cameraHeader != null) cameraHeader.customView(false);
         customViewCallback.onCustomViewHidden();
         customViewCallback = null;
         immersive();
     }
 
     private void cancelFilePicker() {
-        ValueCallback<Uri[]> callback = fileCallback;
-        fileCallback = null;
+        ValueCallback<Uri[]> callback = documents.cancel();
         if (callback != null) callback.onReceiveValue(null);
     }
 
-    private boolean allowedDocuments(Uri[] files) {
-        if (!trustedPage(webView) || files == null || files.length == 0) return false;
+    private boolean allowedDocuments(int request, Uri[] files) {
+        if (!trustedPage(webView) || files == null || !documents.accepts(request, files.length)) return false;
         for (Uri uri : files) {
-            if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null
+            if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null || uri.getAuthority().isEmpty()
                     || checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
                     Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) return false;
         }
@@ -507,12 +562,25 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == FILE_REQUEST && fileCallback != null) {
-            ValueCallback<Uri[]> callback = fileCallback;
-            fileCallback = null;
-            Uri[] files = WebChromeClient.FileChooserParams.parseResult(result, data);
-            callback.onReceiveValue(allowedDocuments(files) ? files : null);
+        if (!documents.matches(request)) return;
+        Uri[] selection = null;
+        if (result == RESULT_OK && data != null) {
+            try {
+                Uri[] files = WebChromeClient.FileChooserParams.parseResult(result, data);
+                if (allowedDocuments(request, files)) selection = files;
+            } catch (RuntimeException ignored) {
+                // A malformed picker response or a revoked grant is a cancelled choice.
+            }
         }
+        ValueCallback<Uri[]> callback = documents.take(request);
+        if (callback != null) callback.onReceiveValue(selection);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        // Never persist a URI or a callback from the previous document.
+        state.putInt(LAST_FILE_REQUEST, documents.lastId());
     }
 
     private void immersive() {
@@ -578,6 +646,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        root.removeCallbacks(slowMirror);
         if (unregisterBack != null) unregisterBack.run();
         cancelFilePicker();
         if (downloads != null) downloads.close();

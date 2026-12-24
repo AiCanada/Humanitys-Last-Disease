@@ -2,8 +2,12 @@
 [CmdletBinding()]
 param([string]$Phone, [string]$Browser, [ValidateSet('4177','4182')][string]$MirrorPort = '4177',
     [ValidateSet('4175','4183')][string]$DesktopPort = '4175',
-    [switch]$Independent)
+    [switch]$Independent, [string]$SecondPhone)
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('SecondPhone') -and
+        ($Independent -or -not $Phone -or -not $SecondPhone -or $Phone -eq $SecondPhone)) {
+    throw 'For two Mirror windows, specify different -Phone and -SecondPhone addresses.'
+}
 . (Join-Path $PSScriptRoot 'Cell.Common.ps1')
 $tailscale = Get-CellTailscale
 if (-not $tailscale) { throw 'Tailscale is required.' }
@@ -34,5 +38,7 @@ if (-not $Browser -or -not $Phone) { throw 'Supply -Browser and -Phone.' }
 $version = [version](& node.exe -p 'process.versions.node')
 if ($version -lt [version]'24.2.0') { throw 'Shared Cell needs Node.js 24.2 or later.' }
 $port = if ($Independent) { '4180' } else { $MirrorPort }
-& node.exe (Join-Path $PSScriptRoot 'shared.mjs') $Browser $Phone $tailscale $port $DesktopPort
+$relayArgs = @($Browser, $Phone, $tailscale, $port, $DesktopPort)
+if ($SecondPhone) { $relayArgs += $SecondPhone }
+& node.exe (Join-Path $PSScriptRoot 'shared.mjs') @relayArgs
 if ($LASTEXITCODE -ne 0) { throw 'Shared Cell stopped unexpectedly.' }

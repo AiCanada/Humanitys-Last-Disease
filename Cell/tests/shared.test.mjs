@@ -2,7 +2,100 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {request as httpRequest} from 'node:http';
-import {identity,mirrorPage,pinPeer,relay} from '../shared.mjs';
+import {identity,mirrorPage,pinPeer,relay,shareTargets,verifyDesktop} from '../shared.mjs';
+
+test('one launcher assigns two explicit same-account phones separate windows and ports',()=>{
+  const host='100.64.0.1',one='100.64.0.2',two='100.64.0.3';
+  const device=(address,id)=>({ID:id,OS:'android',UserID:1,Online:true,TailscaleIPs:[address]});
+  const status={BackendState:'Running',Self:{UserID:1,TailscaleIPs:[host]},
+    Peer:{first:device(one,'a'),second:device(two,'b')}};
+  assert.deepEqual(shareTargets(status,one,4177,two),[
+    {host,id:'a',phone:one,port:4177},{host,id:'b',phone:two,port:4182},
+  ]);
+  assert.deepEqual(shareTargets(status,two,4182,one),[
+    {host,id:'b',phone:two,port:4182},{host,id:'a',phone:one,port:4177},
+  ]);
+  assert.deepEqual(shareTargets(status,one,4180),[{host,id:'a',phone:one,port:4180}]);
+  assert.throws(()=>shareTargets(status,one,4180,two),/one phone/);
+  assert.throws(()=>shareTargets(status,one,4177,one),/different phones/);
+  assert.throws(()=>shareTargets(status,one,4194,two),/Unsupported/);
+  for(const update of [{ID:'a'},{Online:false},{UserID:2},{Expired:true}]){
+    status.Peer.second={...device(two,'b'),...update};
+    assert.throws(()=>shareTargets(status,one,4177,two));
+    assert.equal(shareTargets(status,one,4177).length,1);
+  }
+});
+
+test('a late peer lookup cannot reinstate a disconnected phone or keep a session across sleep',async()=>{
+  const trusted={id:'verified',host:'100.64.0.1'};
+  let time=0,closed=0,revoked=0;
+  const checks=[];
+  const read=()=>new Promise((resolve,reject)=>checks.push({resolve,reject}));
+  const peer=pinPeer(read,trusted,{closeAllConnections(){closed++;}},()=>revoked++,()=>time);
+  const first=peer.check(),second=peer.check();
+  checks[1].reject(Error('VPN unavailable'));
+  await second;
+  assert.equal(peer.authorized(),false);
+  checks[0].resolve(trusted);
+  await first;
+  assert.equal(peer.authorized(),false);
+  const resume=peer.check();
+  checks[2].resolve(trusted);
+  await resume;
+  assert.equal(peer.authorized(),true);
+  time+=15000;
+  assert.equal(peer.authorized(),false);
+  assert.deepEqual([closed,revoked],[2,2]);
+  const reconnect=peer.check();
+  checks[3].resolve(trusted);
+  await reconnect;
+  time+=50000;
+  const afterSleep=peer.check();
+  checks[4].resolve(trusted);
+  await afterSleep;
+  assert.deepEqual([closed,revoked],[3,3]);
+  assert.equal(peer.authorized(),true);
+});
+
+test('Mirror only opens a complete desktop with the current camera, drafts and reports',async()=>{
+  const shell='<span id="tab-home"></span><span id="session-label"></span><script src="bundles/workspace.js"></script>';
+  const bundle=['session-panel','structure-recovery','report-reader'].map(name=>
+    readFileSync(new URL('../../game-ui/'+name+'.js',import.meta.url),'utf8'));
+  const mock=({html=shell,editor='1',protocol='6',scripts=bundle,status=200,type='application/javascript'}={})=>{
+    const calls=[];
+    const read=async(url,options)=>{
+      assert.equal(options.redirect,'error');
+      assert.ok(options.signal instanceof AbortSignal);
+      assert.equal(options.method??'GET','GET');
+      calls.push(url);
+      return url.endsWith('/bundles/workspace.js')?
+        new Response(scripts.join('\n'),{status,headers:{'content-type':type}}):
+        new Response(html,{headers:{'content-type':'text/html; charset=utf-8',
+          'x-game-ui-protocol':protocol,'x-game-ui-editor':editor}});
+    };
+    return {calls,read};
+  };
+  for(const [port,desktop] of [[4177,4183],[4182,4175]]){
+    const {calls,read}=mock();
+    await verifyDesktop(port,desktop,read);
+    const base='http://127.0.0.1:'+desktop+'/';
+    assert.deepEqual(calls,[base,base+'bundles/workspace.js']);
+  }
+  for(const bad of [{editor:''},{protocol:'5'},{html:shell.replace('bundles/workspace.js','session-panel.js')},
+    {status:404},{type:'text/html'},...bundle.map((_,i)=>({scripts:bundle.filter((_,j)=>i!==j)}))]){
+    const {read,calls}=mock(bad);
+    await assert.rejects(verifyDesktop(4177,4175,read),/outdated or incomplete.*-DesktopPort 4183/);
+    assert.ok(calls.length<=2);
+    assert.ok(calls.every(url=>url.startsWith('http://127.0.0.1:4175/')));
+  }
+  const api=mock({editor:'',html:'<span id="tab-home"></span>'});
+  await verifyDesktop(4180,4175,api.read);
+  assert.deepEqual(api.calls,['http://127.0.0.1:4181/']);
+  const offline=async()=>{throw Error('Disconnected');};
+  await assert.rejects(verifyDesktop(4177,4175,offline),/Start Game UI/);
+  await assert.rejects(verifyDesktop(4177,4183,async(url,options)=>
+    url.endsWith('.js') ? offline() : mock().read(url,options)),/-DesktopPort 4175/);
+});
 
 function query(server,port,path='/',headers={},method='GET'){
   const host='127.0.0.1';
@@ -32,6 +125,9 @@ test('Mirror has its own browser name and home screen icon and exactly one sync 
   const html=readFileSync(new URL('../../game-ui/index.html',import.meta.url),'utf8');
   const page=mirrorPage(html);
   assert.match(page,/<title>H\.U\.M\.A\.N Mirror<\/title>/);
+  assert.equal(page.match(/>Desktop Mirror<\/span>/g)?.length,1);
+  assert.match(page,/aria-labelledby="mirror-label session-label session-open"/);
+  assert.doesNotMatch(html,/id="mirror-label"|>Cell CPU</);
   assert.match(page,/rel="apple-touch-icon" sizes="180x180" href="\/mirror-180.png"/);
   assert.equal(page.match(/src="\/shared-navigation.js"/g).length,1);
   assert.doesNotMatch(page,/href="assets\/favicon.svg"/);

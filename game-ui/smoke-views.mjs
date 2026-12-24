@@ -10,10 +10,28 @@ const proof=process.argv.find(arg=>arg.startsWith("--proof="))?.slice(8);
 const webgl1Only=process.argv.includes("--webgl1");
 const webglDisabled=process.argv.includes("--no-webgl");
 const sampling=process.argv.includes("--sampling");
-const video=process.argv.includes("--video");
+const longVideo=process.argv.includes("--long-video");
+const video=longVideo || process.argv.includes("--video");
+const materials=process.argv.includes("--materials");
+const shadowCheck=process.argv.includes("--shadows");
+const precision=process.argv.includes("--precision");
+const motionCheck=process.argv.includes("--motion");
+const savedStyles=process.argv.includes("--styles");
+const editorAccess=process.argv.includes("--editor-access");
+const axe=process.argv.find(arg=>arg.startsWith("--axe="))?.slice(6);
+assert.ok(!editorAccess || (axe && ![savedStyles,webglDisabled,webgl1Only,video,materials,sampling,proof].some(Boolean)),
+  "Use --editor-access --axe=<path> [--readability] in a separate WebGL 2 session.");
 const proofFile=tag=>proof.replace(/\.png$/i,"")+tag+".png";
-assert.ok(binary && /^\d+$/.test(port),"Usage: node smoke-views.mjs <browser executable> [fixture port] [--proof=gallery.png|--sampling|--video] [--system-gpu] [--webgl1|--no-webgl]");
+assert.ok(binary && /^\d+$/.test(port),"Usage: node smoke-views.mjs <browser executable> [fixture port] [--proof=gallery.png|--sampling|--video|--long-video|--materials|--styles|--shadows|--precision|--motion] [--system-gpu] [--webgl1|--no-webgl]");
+assert.ok(!precision || ![motionCheck,shadowCheck,editorAccess,savedStyles,materials,webglDisabled,webgl1Only,video,sampling,proof].some(Boolean),
+  "The precision checks need their own WebGL 2 session.");
+assert.ok(!motionCheck || ![shadowCheck,editorAccess,savedStyles,materials,webglDisabled,webgl1Only,video,sampling,proof].some(Boolean),
+  "Use a separate WebGL 2 session for the group gesture audit.");
+assert.ok(!shadowCheck || ![editorAccess,savedStyles,materials,webglDisabled,webgl1Only,video,sampling].some(Boolean),
+  "Use a separate WebGL 2 session for the shadow and depth audit.");
+assert.ok(!(savedStyles && (sampling || video || materials || proof || webglDisabled)),"Use a separate session for the saved style audit.");
 assert.ok(!(video && (sampling || proof || webgl1Only || webglDisabled)),"The video audit needs its own WebGL 2 session.");
+assert.ok(!(materials && (sampling || video || webgl1Only || webglDisabled)),"Use a separate WebGL 2 session for the material audit.");
 assert.ok(!(sampling && (proof || webgl1Only || webglDisabled)),"The sampling audit needs its own WebGL 2 session.");
 assert.ok(!(webglDisabled && webgl1Only),"Choose one fallback mode.");
 assert.ok(!(proof && (webgl1Only || webglDisabled)),"The proof gallery uses the full WebGL 2 test.");
@@ -160,7 +178,7 @@ function page() {
     else one('.window-pick[aria-controls="'+tab+'"]').click();
   };
   Object.assign(window,{one,el,reveal,change,view,field,configure,action,edit,coords,message,choice,
-    current,point,handle,snapshot,state,area,savePng,imageStats,openViewer,traceSamples});
+    current,point,handle,snapshot,state,area,savePng,imageStats,openViewer,traceSamples,stats});
 }
 
 // Count storage operations on the real GL context. A render can legitimately
@@ -327,17 +345,24 @@ async function shadowProbe() {
       await frame();
       for(const angle of [0,180]){
         const normal=await paint(angle,0),shaded=await paint(angle,100);
-        let left=0,right=0,alpha=0,light=0,covered=0;
+        let left=0,right=0,alpha=0,light=0,covered=0,brightest=null;
         for(let i=0;i<normal.length;i+=4) {
           if (normal[i+3]!==shaded[i+3])alpha++;
           if (!normal[i+3]) continue;
           covered++;
           const delta=normal[i+1]-shaded[i+1];
-          if (delta<0) light++;
+          if (delta<0) {
+            light++;
+            if (!brightest || -delta>brightest.increase) {
+              brightest={increase:-delta,x:i/4%gl.drawingBufferWidth,y:Math.floor(i/4/gl.drawingBufferWidth),
+                before:[...normal.slice(i,i+4)],after:[...shaded.slice(i,i+4)]};
+            }
+          }
           if(delta<4) continue;
           if (i/4%gl.drawingBufferWidth<gl.drawingBufferWidth/2) left++; else right++;
         }
-        result.push({projection,flipped,angle,left,right,alpha,light,covered});
+        result.push({projection,flipped,angle,left,right,alpha,light,covered,brightest,
+          size:[gl.drawingBufferWidth,gl.drawingBufferHeight],distance:viewer.getPerceivedDistance(),fov:viewer.fov});
       }
     }
   }
@@ -427,6 +452,23 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
       assert.ok(Math.abs(restored[k]-data[k])<=Math.max(8,data[k]*.02),
         before.style+" "+k+" changed after context loss "+JSON.stringify({data,restored}));
     }
+  }
+  async function checkPan(label) {
+    const pose = () => run("current()._3dmol_viewer.getView()");
+    const before = await pose();
+    const step = async direction => {
+      await run('reveal(area().querySelector("[data-pan=Arrow'+direction+']")).click()');
+      await frames();
+      return pose();
+    };
+    for (const [out,back] of [["Left","Right"],["Up","Down"]]) {
+      const moved = await step(out);
+      assert.ok(moved.slice(0,3).some((v,i)=>Math.abs(v-before[i])>1e-5),label+" pan "+out);
+      assert.deepEqual(moved.slice(3),before.slice(3),label+" pan preserves zoom and orientation");
+      const returned = await step(back);
+      assert.ok(returned.every((v,i)=>Math.abs(v-before[i])<1e-5),label+" reverse "+out+" pan");
+    }
+    console.log(label+" panned in four directions and returned to its starting camera.");
   }
   async function checkFrameTargets(label) {
     const data=await run("("+frameTargetProbe+")()");
@@ -542,6 +584,7 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
   }
   async function gallery(editor) {
     const hashes=new Set();
+    let combinations=0;
     for (const style of styles) {
       if (style==="difference" && !editor) {
         await check('area().querySelector("[data-style=difference]").disabled');
@@ -554,7 +597,7 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
       }
       if (editor) {
         const lights=new Set([result.hash]);
-        for (const preset of ["scientific","illustration","dramatic","daylight","soft"]) {
+        for (const preset of ["scientific","illustration","dramatic","daylight","gallery","softbox","soft"]) {
           await run('configure("lighting","'+preset+'")');
           await frames();
           if (preset==="soft") {
@@ -565,7 +608,8 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
           assert.ok(lit.bright>35 && lit.color>12,style+" unlit with "+preset);
           lights.add(lit.hash);
         }
-        assert.equal(lights.size,6,"Lighting presets should be distinct for "+style);
+        assert.equal(lights.size,8,"Lighting presets should be distinct for "+style);
+        combinations+=lights.size;
         await run('configure("lighting","studio")');
       }
       hashes.add(result.hash);
@@ -573,7 +617,7 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
     }
     assert.equal(hashes.size,styles.length-(editor ? 0 : 1),"Every view should produce a distinct image on this fixture");
     if (proof && editor) await saveSheet(proof);
-    if (editor) console.log(styles.length*6,"view and lighting combinations passed.");
+    if (editor) console.log(combinations,"view and lighting combinations passed.");
     console.log((editor?"Editor":"Atomic Viewer")+" graphics:",hashes.size,"distinct images. All presets rendered.");
   }
   async function presentation() {
@@ -768,9 +812,20 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
   await until('el("specimen-detail").textContent.includes("2,133") && !el("viewer-edit-structure").disabled',35000);
   await run('if(el("auto-spin").checked) el("auto-spin").click();window.initialCanvas=current();true');
   await check('choice()==="alternate" && el("display-style").selectedOptions[0].textContent==="Default"');
+  if (savedStyles) {
+    const {styleAudit}=await import("./smoke-styles.mjs");
+    await styleAudit({run,until,frames,render,check,standalone,go,webgl1Only,stillImage});
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(posts,[]);
+    assert.equal((await (await fetch(origin+"/editor-test-fixture")).json()).source,fixture.source);
+    return;
+  }
   if (webgl1Only) {
     await check('current()._3dmol_viewer.getRenderer().isWebGL1()');
     await check('area().dataset.renderer==="standard" && one(".sv-material").hidden');
+    await check('field("lighting").querySelector("[value=gallery]").disabled');
+    await check('field("lighting").querySelector("[value=softbox]").disabled && field("cast").parentElement.hidden && field("softness").parentElement.hidden');
+    await check('field("lighting").querySelector("[value=softbox]").disabled && field("cast").parentElement.hidden');
     await check('field("lighting").querySelector("[value=soft]").disabled && field("bounce").disabled');
     await check('area().querySelector(".sv-api").textContent==="WebGL 1"');
     await check('area().querySelector(".sv-renderer span").textContent==="Standard lighting"');
@@ -807,9 +862,49 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
   }
   await check('area().dataset.renderer==="studio" && !one(".sv-material").hidden');
   await checkRenderer("Main renderer");
+  if (precision) {
+    const {precisionAudit}=await import("./smoke-precision.mjs");
+    await precisionAudit({run,until,resize,render,check,frames,styles,interruptDisplay,stillImage});
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(posts,[]);
+    assert.equal((await (await fetch(origin+"/editor-test-fixture")).json()).source,fixture.source);
+    return;
+  }
+  if (motionCheck) {
+    const {motionAudit}=await import("./smoke-motion.mjs");
+    await motionAudit({run,check,frames,mouse,until,openPoints,resize,call});
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(posts,[]);
+    assert.equal((await (await fetch(origin+"/editor-test-fixture")).json()).source,fixture.source);
+    return;
+  }
+  if (shadowCheck) {
+    const {shadowAudit}=await import("./smoke-shadows.mjs");
+    await shadowAudit({run,until,frames,render,styles,check,png,interruptDisplay,stillImage,standalone,go,printGrid});
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(posts,[]);
+    assert.equal((await (await fetch(origin+"/editor-test-fixture")).json()).source,fixture.source);
+    return;
+  }
+  if (editorAccess) {
+    const {editorAudit}=await import("./smoke-editor-access.mjs");
+    await editorAudit({run,until,frames,render,check,call,origin,stillImage,resize,axe,go,standalone});
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(posts,[]);
+    assert.equal((await (await fetch(origin+"/editor-test-fixture")).json()).source,fixture.source);
+    return;
+  }
+  if (materials) {
+    const {materialAudit}=await import("./smoke-materials.mjs");
+    await materialAudit({run,until,frames,render,styles,check,resize,call,mouse,png,proof,standalone,go});
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(posts,[]);
+    assert.equal((await (await fetch(origin+"/editor-test-fixture")).json()).source,fixture.source);
+    return;
+  }
   if (video) {
     const {videoAudit}=await import("./smoke-video.mjs");
-    await videoAudit({run,until,frames,render,check,resize});
+    await videoAudit({run,until,frames,render,check,resize,call,longVideo});
     assert.deepEqual(errors,[]);
     assert.deepEqual(posts,[]);
     assert.equal((await (await fetch(origin+"/editor-test-fixture")).json()).source,fixture.source);
@@ -969,6 +1064,7 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
   await stillImage(true);
   await stillImage();
   await render("hybrid");
+  await checkPan("Main viewer");
   await bookmark("A");
   await check('area().querySelector("[data-bookmark=A] canvas")');
   await run('el("viewer-edit-structure").click()');
@@ -1045,12 +1141,12 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
   if (proof) await presentation();
   await render("ribbon");
   const lightHashes = [];
-  for (const name of ["scientific","illustration","dramatic","daylight","soft","studio"]) {
+  for (const name of ["scientific","illustration","dramatic","daylight","soft","gallery","softbox","studio"]) {
     await run('configure("lighting","'+name+'")');
     await frames();
     lightHashes.push((await run("snapshot()")).hash);
   }
-  assert.equal(new Set(lightHashes).size,6,"Lighting presets must be visibly distinct");
+  assert.equal(new Set(lightHashes).size,8,"Lighting presets must be visibly distinct");
   await checkSliders();
   assert.equal((await run("snapshot()")).hash,lightHashes.at(-1),"Restoring the studio preset");
   for (const [control,value] of [["azimuth",210],["gloss",80],["rim",5],["fill",20],["key",60],
@@ -1108,6 +1204,7 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
   await run('configure("showScale",true)');
   await render("surface");
   await checkFrameTargets("Orthographic editor");
+  await checkPan("Orthographic editor");
   await stillImage();
   await run('view("cut");configure("cut",30)');
   await frames();
@@ -1212,7 +1309,7 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
   await check('!one(".sv-shot canvas")');
   // A larger offline scene of disconnected points checks interactive cost
   // without involving any network data, jobs, model inputs or saved structures.
-  const openPoints=async depth=>{
+  async function openPoints(depth) {
     const name=depth ? "depth.pdb" : "grid.pdb";
     await run('('+function(depth,name){
     const pdb=[];
@@ -1229,7 +1326,7 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
     el("structure-file").dispatchEvent(new Event("change"));
     }.toString()+')('+depth+','+JSON.stringify(name)+')');
     await until('el("specimen-title").textContent==='+JSON.stringify(name)+' && !el("scene-edit-structure").disabled');
-  };
+  }
   await openPoints(false);
   await run('openViewer("viewer");configure("color","occupancy")');
   assert.deepEqual(await run(legend),["1"]);
@@ -1378,7 +1475,8 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
     assert.equal(alpha,0,"Shadow affected opacity "+info);
     assert.equal(light,0,"Shadow brightened primary color "+info);
   }
-  console.log("Single-paint lighting and directional shadows passed under both projections and rotations.");
+  console.log("Single-paint lighting and directional shadows passed under both projections and rotations.",
+    JSON.stringify(shadows[0]));
   await go("about:blank");
   attached=false;
   await go(origin+"/#viewer");
@@ -1412,6 +1510,7 @@ await withBrowser(binary,async({call,events,waitFor,profile})=>{
   await run('configure("smooth",true)');
   await render("glass");
   await checkFrameTargets("Standalone editor");
+  await checkPan("Standalone editor");
   await stillImage();
   await bookmark("A");
   // One local catalog request fails. The retry must use the active editor,

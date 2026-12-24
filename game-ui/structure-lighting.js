@@ -7,6 +7,7 @@
     uniform vec4 studioKey;       // xyz direction, intensity
     uniform vec4 studioFinish;    // fill, rim, gloss, cel shading
     uniform vec4 studioLayer;     // mesh width or fine-stroke fill, glass, depth, paper
+    uniform vec4 studioSurface;   // shading model, roughness, metallic fraction, exposure
   `;
   // The depth pass contains real spheres, bonds and meshes. Work in the
   // same coordinate system as the molecule so the contact radius survives
@@ -45,6 +46,47 @@
       vec2 weight = 1.0-smoothstep(0.005,0.15,vec2(dot(e,e),dot(f,f))/max(1e-12,dot(local,local)));
       return local*0.5+left*weight.x+right*weight.y;
     }
+    // Compare depths from the key light's viewpoint. Sample at pixel
+    // centers and correct for receiver slope before comparing depths.
+    uniform highp sampler2D lampDepth;
+    uniform mat4 lampClip;
+    uniform vec3 lampOptions;
+    float lampGap(vec3 origin, vec2 delta, vec2 slope, float bias) {
+      float stepSize=lampOptions.y;
+      vec2 uv=(floor((origin.xy+delta)/stepSize)+0.5)*stepSize;
+      float correction=dot(slope,uv-origin.xy);
+      return origin.z+correction-bias-texture2D(lampDepth,uv).r;
+    }
+    float lampVisibility(vec3 p,vec3 normal,float noise) {
+      if (lampOptions.x<=0.0) return 1.0;
+      vec3 pos=(lampClip*vec4(p,1.0)).xyz*0.5+0.5;
+      if (any(lessThanEqual(pos,vec3(0.0))) || any(greaterThanEqual(pos,vec3(1.0)))) return 1.0;
+      vec3 n=normalize(mat3(lampClip)*normal);
+      float incidence=-n.z;
+      if (incidence<=0.09) return 1.0;
+      float texel=lampOptions.y;
+      vec2 slope=n.xy/max(0.28,incidence);
+      float bias=texel*(0.70+1.4*(1.0-incidence));
+      float theta=6.2831853*noise;
+      vec2 dir=vec2(cos(theta),sin(theta));
+      mat2 turn=mat2(-0.737369,0.67549,-0.67549,-0.737369);
+      float count=0.0, distanceSum=0.0;
+      for (int i=0;i<8;i++) {
+        float gap=lampGap(pos,dir*(float(i)*0.52*texel),slope,bias);
+        if (gap>0.0) {distanceSum+=gap;count+=1.0;}
+        dir=turn*dir;
+      }
+      float spread=clamp(distanceSum/max(1.0,count)*lampOptions.z,1.25*texel,0.012);
+      float blocked=0.0;
+      for(int i=0;i<20;i++) {
+        float t=sqrt((float(i)+0.5)/20.0);
+        float gap=lampGap(pos,dir*(t*spread),slope,bias);
+        blocked+=smoothstep(0.0,0.5*texel,gap);
+        dir=turn*dir;
+      }
+      return 1.0-lampOptions.x*smoothstep(0.09,0.64,incidence)*(blocked/20.0);
+    }
+
     // The depth map stores the closest visible surface. Follow the key
     // toward the eye, ignoring unrelated layers and incomplete edge rays.
     // The first three components encode direction scaled by shadow strength.
@@ -120,30 +162,72 @@
         }
       }
       float visibility = 1.0-1.14*total_strength*shadow/float(directions);
-      gl_FragDepthEXT = clamp(visibility*keyVisibility(p,normal,up,noise),0.17,1.0);
+      // Contact and lamp shadows describe the same light. Do not darken
+      // twice when both projections see the same obstruction.
+      float key=min(keyVisibility(p,normal,up,noise),lampVisibility(p,normal,noise));
+      gl_FragDepthEXT = clamp(visibility*key,0.17,1.0);
     }
   `;
 
   const shade = `
-    vec4 studioColor(vec3 base,vec3 normal,vec3 eye,float alpha,float wire,bool twoSided) {
-      // Orthographic rays stay parallel, including when focusing moves the
-      // eye plane through the model. Only meshes need back-face lighting.
-      vec3 V = projectionMatrix[3][3]>0.5 ? vec3(0.0,0.0,1.0) : normalize(eye);
-      vec3 N = normalize(normal);
-      if (twoSided && dot(N,V)<0.0) N = -N;
+    // GGX with height-correlated Smith visibility and Schlick Fresnel.
+    // Fold the source's angular size into the lobe to soften small highlights
+    // on the projected bonds. Intensities are relative to a Lambertian white.
+    vec3 panelLight(vec3 N, vec3 V, vec3 L, vec3 diffuse, vec3 f0, float width) {
+      float nl = max(dot(N,L),0.0);
+      if (nl<=0.0) return vec3(0.0);
+      vec3 H = normalize(V+L);
+      float nv = max(0.001,dot(N,V));
+      float nh = clamp(dot(N,H),0.0,1.0);
+      float vh = clamp(dot(V,H),0.0,1.0);
+      float alpha = studioSurface.y*studioSurface.y;
+      float a2 = mix(alpha*alpha,1.0,width*width);
+      float d = 1.0+(a2-1.0)*nh*nh;
+      float distribution = a2/(d*d);
+      float gV = nl*sqrt(nv*nv*(1.0-a2)+a2);
+      float gL = nv*sqrt(nl*nl*(1.0-a2)+a2);
+      float visibility = 0.5/max(0.0001,gL+gV);
+      vec3 fresnel = f0+(1.0-f0)*pow(1.0-vh,5.0);
+      return ((1.0-fresnel)*diffuse+fresnel*(distribution*visibility))*nl;
+    }
+    vec3 finishColor(vec3 base, vec3 N, vec3 V, float visibility) {
+      vec3 albedo = mix(base/12.92,pow((base+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),base));
+      float metallic = studioSurface.z;
+      float roughness = studioSurface.y;
+      vec3 diffuse = albedo*(1.0-metallic);
+      vec3 f0 = mix(vec3(0.01+0.105*studioFinish.z),albedo*(0.58+0.42*studioFinish.z),metallic);
+      vec3 key = panelLight(N,V,studioKey.xyz,diffuse,f0,0.16);
+      vec3 fill = panelLight(N,V,normalize(vec3(0.81,-0.18,0.57)),diffuse,f0,0.48);
+      vec3 rim = panelLight(N,V,normalize(vec3(0.64,0.68,-0.35)),diffuse,f0,0.31);
+      vec3 light = vec3(1.04,1.0,0.94)*studioKey.w*key;
+      light += vec3(0.72,0.86,1.0)*(0.49*studioFinish.x)*fill;
+      light += vec3(0.65,0.85,1.0)*(0.88*studioFinish.y)*rim;
+
+      // Broad sky, floor and reflected horizon. This is an analytic
+      // studio environment, independent of the presentation backdrop.
+      float sky = clamp(0.5*N.y+0.5,0.0,1.0);
+      vec3 ambient = mix(vec3(0.11,0.09,0.10),vec3(0.34,0.41,0.48),sky);
+      vec3 R = reflect(-V,N);
+      float horizon = smoothstep(-0.16-roughness,0.18+roughness,R.y);
+      vec3 env = mix(vec3(0.11,0.10,0.11),vec3(0.40,0.52,0.68),horizon);
+      float edge = 1.0-clamp(dot(V,N),0.0,1.0);
+      vec3 reflectance = f0+(max(f0,vec3(1.0-roughness))-f0)*pow(edge,5.0);
+      float ambientLevel = 0.26+0.86*studioFinish.x;
+      light += ambientLevel*(ambient*diffuse+env*reflectance);
+      // Preserve a small amount of light in deeply occluded areas.
+      light *= mix(0.08,1.0,visibility*(0.35+0.65*visibility))*studioSurface.w;
+      vec3 highlights = max(vec3(0.0),light-0.63);
+      light = min(light,vec3(0.63))+0.37*highlights/(highlights+0.37);
+      return mix(12.92*light,1.055*pow(max(light,vec3(0.0)),vec3(1.0/2.4))-0.055,step(vec3(0.0031308),light));
+    }
+    vec3 classicColor(vec3 base,vec3 N,vec3 V,float edge,float visibility) {
       vec3 L = studioKey.xyz;
       vec3 H = normalize(L+V);
       float key = max(0.0,dot(L,N));
-      float edge = 1.0-clamp(dot(N,V),0.0,1.0);
       float fill = max(0.0,dot(N,vec3(0.81,-0.14,0.57)));
       float sky = N.y*0.5+0.5;
       float rim = pow(max(0.0,dot(N,vec3(0.64,0.68,-0.35))),2.0);
       float gloss = studioFinish.z;
-      float visibility = 1.0;
-      #ifdef SHADED
-        vec2 uv = gl_FragCoord.xy/vec2(textureSize(shading,0));
-        visibility = clamp(texture2D(shading,uv).r,0.0,1.0);
-      #endif
 
       // Work in linear light. A large soft key, skylight, bounce, a cool
       // grazing light and a narrower softbox reflection describe curvature.
@@ -166,8 +250,30 @@
       }
       // A soft highlight shoulder retains hue instead of clipping to white.
       color = max(color,vec3(0.0));
+      color *= studioSurface.w;
       vec3 bright = max(color-vec3(0.72),vec3(0.0));
-      color = sqrt(min(vec3(0.72),color)+0.28*bright/(bright+0.28));
+      return sqrt(min(vec3(0.72),color)+0.28*bright/(bright+0.28));
+    }
+    vec4 studioColor(vec3 base,vec3 normal,vec3 eye,float alpha,float wire,bool twoSided) {
+      // Keep the unlit palette intact even on glass and white backgrounds.
+      // A mesh still needs its structural ink to show the triangle edges.
+      if (studioSurface.x>1.5) {
+        if (wire>=0.0) base = mix(vec3(0.015,0.04,0.09),base,wire);
+        return vec4(base,clamp(alpha,0.0,1.0));
+      }
+      // Orthographic rays stay parallel, including when focusing moves the
+      // eye plane through the model. Only meshes need back-face lighting.
+      vec3 V = projectionMatrix[3][3]>0.5 ? vec3(0.0,0.0,1.0) : normalize(eye);
+      vec3 N = normalize(normal);
+      if (twoSided && dot(N,V)<0.0) N = -N;
+      float edge = 1.0-clamp(dot(N,V),0.0,1.0);
+      float visibility = 1.0;
+      #ifdef SHADED
+        vec2 uv = gl_FragCoord.xy/vec2(textureSize(shading,0));
+        visibility = clamp(texture2D(shading,uv).r,0.0,1.0);
+      #endif
+      vec3 color = studioSurface.x>0.5 ?
+        finishColor(max(vec3(0.0),base),N,V,visibility) : classicColor(base,N,V,edge,visibility);
 
       // On a narrow projected bond almost every pixel is a silhouette.
       // Give these strokes a little more diffuse fill, retaining the
@@ -200,6 +306,15 @@
       if (fogNear!=fogFar && studioLayer.z>0.0) {
         float f = smoothstep(fogNear,fogFar,eye.z);
         color = mix(color,fogColor,f*studioLayer.z);
+      }
+      // Distribute fractional RGBA8 levels over a fixed 4×4 Bayer tile.
+      // One threshold for RGB preserves neutrals. Keep it stationary across
+      // shadow passes, frames and restarts, without quantizing transparent
+      // layers before compositing or altering the unlit palette above.
+      if (alpha>=1.0) {
+        ivec2 p = ivec2(gl_FragCoord.xy);
+        int rank = ((p.x^p.y)&1)*8+(p.y&1)*4+((p.x^p.y)&2)+(p.y&2)/2;
+        color = floor(color*255.0+(float(rank)+0.5)/16.0)/255.0;
       }
       return vec4(color,clamp(alpha,0.0,1.0));
     }
@@ -258,7 +373,141 @@
     return {vertexShader,fragmentShader};
   }
 
-  // Keep the bundled analytical sphere / cylinder depth and clipping code.
+  // Recover the ray from the true sample center. Interpolating fragment
+  // positions from the quad's rounded vertices can shift a silhouette.
+  // vWidth and vHeight are set on every draw by the WebGL 2 renderer.
+  const cameraRay = `
+    uniform float vWidth;
+    uniform float vHeight;
+    vec3 samplePlane(float z,out vec3 dir) {
+      vec2 ndc=gl_FragCoord.xy*(2.0/vec2(vWidth,vHeight))-1.0;
+      vec2 scale=vec2(projectionMatrix[0][0],projectionMatrix[1][1]);
+      if (projectionMatrix[3][3]==0.0) {
+        dir=normalize(vec3((ndc+projectionMatrix[2].xy)/scale,-1.0));
+        return dir*(z/dir.z);
+      }
+      dir=vec3(0.0,0.0,-1.0);
+      return vec3((ndc-projectionMatrix[3].xy)/scale,z);
+    }
+  `;
+  function exactProgram(vertex,fragment) {
+    // A single primitive shares its endpoints and radius at every corner.
+    const flat=source=>source.replace(/varying (?:vec3 (?:p[12]|center)|float (?:r|rval));/g,m=>"flat "+m);
+    return {vertexShader:flat(vertex),fragmentShader:flat(fragment.replace("void main(",cameraRay+"void main("))};
+  }
+
+  // The stock stick quad uses a cross product that vanishes end-on.
+  // Bound the projected segment by the larger endpoint disc, then intersect
+  // in a local frame. A parallel ray can hit a cap even with no side hit.
+  function cylinderProjection(fragmentShader,vertexShader,outline) {
+    const from=vertexShader.indexOf("vec3 norm = to.xyz-pt.xyz;");
+    const to=vertexShader.indexOf(outline ? "vLight = vec3(" : "vec4 lDirection =",from);
+    const start=fragmentShader.indexOf("vec3 pos = cposition;");
+    const end=fragmentShader.indexOf("vec4 clipPos =",start);
+    if (from<0 || to<0 || start<0 || end<0 || !vertexShader.includes("attribute float radius;") ||
+        (outline && !vertexShader.includes("float scale ="))) return null;
+    const quad=`
+      bool perspective=projectionMatrix[3][3]==0.0;
+      vec2 a=p1.xy, b=p2.xy;
+      float z=min(-p1.z,-p2.z);
+      ${outline ? `if (outlineMaxPixels>0.0 && vWidth>0.0) {
+        float pixel=(perspective ? max(0.0,z) : 1.0)/(vWidth*abs(projectionMatrix[0][0]));
+        r=min(r,abs(scale*radius)+pixel*outlineMaxPixels);
+      }` : ""}
+      float bound=r;
+      if (perspective && z>r) {
+        a*=z/(-p1.z);
+        b*=z/(-p2.z);
+        // A ray tangent to the nearer cap, at the largest off-axis
+        // distance of either endpoint, bounds both projected radii.
+        float q=(z-r)*(z+r), rho=max(length(a),length(b));
+        bound=r*(z*sqrt(q+rho*rho)+rho*r)/q;
+      }
+      // Leave the silhouette to the analytic hit test, even when the
+      // quad itself rounds inward on the rasterizer's subpixel grid.
+      bound*=1.003;
+      vec2 delta=b-a;
+      vec2 axis=dot(delta,delta)>1.e-15 ? normalize(delta) : vec2(1.0,0.0);
+      vec2 corner=vec2(axis.y,-axis.x)*sign(radius)-axis;
+      vec2 point=color.z>=0.0 ? a+bound*corner : b-bound*corner;
+      cposition=vec3(point,-z);
+      gl_Position=projectionMatrix*vec4(cposition,1.0);
+    `;
+    const ray=`
+      vec3 dir;
+      vec3 plane=samplePlane(max(p1.z,p2.z),dir);
+      vec3 rod=p2-p1;
+      float size=length(rod);
+      vec3 axis=rod/max(1.e-10,size);
+      vec3 side=cross(dir,axis);
+      float slope=dot(side,side);
+      vec3 qi, norm;
+      bool cap=true;
+      vec3 center=dot(dir,rod)>0.0 ? p1 : p2;
+      if (slope>1.e-12) {
+        vec3 offset=plane-p1;
+        float separation=dot(side,offset);
+        float gap=r*r*slope-separation*separation;
+        if (gap<0.0) discard;
+        float t=-(dot(offset,cross(axis,side))+sqrt(gap))/slope;
+        vec3 hit=offset+t*dir;
+        float axial=dot(hit,axis);
+        cap=axial<0.0 || axial>size;
+        center=axial<0.0 ? p1 : p2;
+        qi=p1+hit;
+        norm=normalize(hit-axial*axis);
+      }
+      if (cap) {
+        vec3 offset=plane-center;
+        vec3 foot=offset-dot(dir,offset)*dir;
+        float span=r*r-dot(foot,foot);
+        if (span<0.0) discard;
+        vec3 hit=foot-sqrt(span)*dir;
+        qi=center+hit;
+        norm=normalize(hit);
+      }
+    `;
+    return exactProgram(vertexShader.slice(0,from)+quad+vertexShader.slice(to),
+      fragmentShader.slice(0,start)+ray+fragmentShader.slice(end));
+  }
+
+  // The library's sphere billboard uses a parallel ray in both projections.
+  // In a perspective camera the depth of an off-axis sphere then describes
+  // a different surface from the one seen by a light. Project the extrema
+  // of each tangent cone and solve the eye ray in sphere-local coordinates
+  // to avoid subtracting two large, nearly equal camera distances.
+  function sphereProjection(fragmentShader,vertexShader,outline) {
+    const first=fragmentShader.indexOf("float lensqr = dot(mapping,mapping);");
+    const end=fragmentShader.indexOf("vec4 clipPos =",first);
+    const last=vertexShader.lastIndexOf("}");
+    if (first<0 || end<0 || last<0 || !vertexShader.includes("varying float rval;") ||
+        !vertexShader.includes("varying vec3 center;") || !vertexShader.includes("attribute vec3 normal;")) return null;
+    const quad = `
+      float d=-center.z;
+      if (projectionMatrix[3][3]==0.0 && d>rval) {
+        float denom=(d-rval)*(d+rval);
+        vec2 offset=center.xy*(rval*rval/denom);
+        vec2 extent=(d*rval/denom)*sqrt(denom+center.xy*center.xy);
+        mapping=offset+sign(normal.xy)*extent*1.003;
+      } else mapping=sign(normal.xy)*rval*1.003;
+      gl_Position=projectionMatrix*vec4(center+vec3(mapping,0.0),1.0);
+    `;
+    const ray = `
+      vec3 dir;
+      vec3 plane=samplePlane(center.z,dir)-center;
+      vec3 closest=plane-dir*dot(dir,plane);
+      float span=rval*rval-dot(closest,closest);
+      if (span<0.0) discard;
+      vec3 hit=closest-dir*sqrt(span);
+      vec3 cameraPos=center+hit;
+      ${outline ? "cameraPos.z-=outlinePushback;" : ""}
+    `;
+    const tail=fragmentShader.slice(end).replace("normalize(vec3(mapping.x,mapping.y,z))","normalize(hit)");
+    return exactProgram(vertexShader.slice(0,last)+quad+vertexShader.slice(last),
+      fragmentShader.slice(0,first)+ray+tail);
+  }
+
+  // Retain the library's depth conversion and clipping.
   // If its interface changes, leave the original material in place.
   function analytical(program,sphere) {
     if (!program) return null;
@@ -355,6 +604,21 @@
     finally { delete scope.OffscreenCanvas; }
   }
 
+  function guardViewport(viewer) {
+    // GLViewer binds its own resize listeners in the constructor. They
+    // still run while a background tab or folded panel has no layout.
+    // Preserve the last complete framebuffer and projection. GLViewer's
+    // next positive resize calls updateSize and show with the new shape.
+    if (!viewer?.updateSize || !viewer.show) return viewer;
+    for (const key of ["updateSize","show"]) {
+      const implement = viewer[key];
+      viewer[key] = function(...args) {
+        if (this.WIDTH>0 && this.HEIGHT>0) return implement.apply(this,args);
+      };
+    }
+    return viewer;
+  }
+
   // Display the adapter only on the local lighting panel. Some browsers
   // withhold this name. Capability checks never depend on the device string.
   function adapterName(gl) {
@@ -371,7 +635,7 @@
   // screen quad and framebuffer. setFrameBuffer then allocates four images
   // on *every* paint. Retain these resources per canvas. The library still
   // owns the formats, resize path, clears, pass order and final composition.
-  function reuseFrameTargets(renderer) {
+  function reuseFrameTargets(renderer,hasVisibilityPass) {
     const gl = renderer.getContext?.();
     const init = renderer.initFrameBuffer, allocate = renderer.setFrameBuffer;
     if (renderer._bitmap || renderer.rows!==1 || renderer.cols!==1 ||
@@ -388,6 +652,9 @@
       program = this._AOshader;
     };
     renderer.setFrameBuffer = function() {
+      // A viewer can render immediately, before its first ResizeObserver
+      // callback. Replace the vendor's initial visibility program then too.
+      if (hasVisibilityPass && (!program || this._AOshader!==program)) this.initFrameBuffer();
       if (width!==this._viewportWidth || height!==this._viewportHeight || !current()) {
         allocate.call(this);
         width = this._viewportWidth;
@@ -628,7 +895,7 @@
       const locations = (program,names)=>Object.fromEntries(names.split(" ").map(k=>[k,gl.getUniformLocation(program,k)]));
       this.draw = linkPass(gl,shellFragment,shellVertex);
       this.locations = locations(this.draw,"projectionMatrix modelViewMatrix normalMatrix opacity fogNear fogFar "+
-        "studioKey studioFinish studioLayer fogColor corner slab");
+        "studioKey studioFinish studioLayer studioSurface fogColor corner slab");
       this.resolve = linkPass(gl,shellResolve);
       this.offset = gl.getUniformLocation(this.resolve,"corner");
       gl.useProgram(this.resolve);
@@ -651,9 +918,19 @@
     }
     target(width,height) {
       const {gl} = this;
-      // Limit the two half-float textures to 40 MiB, even for a 4K PNG.
+      // Full precision keeps thin shells from changing colour with draw
+      // order. Rendering to a float texture and blending into it require
+      // different extensions. Keep the two targets within 40 MiB in either
+      // mode, including rectangular viewports and the last partial tile.
+      const full = this.full ??= !!gl.getExtension("EXT_float_blend");
       const fit = n=>Math.min(2048,Math.ceil(n/128)*128);
-      const w = fit(width), h = fit(height);
+      let w = fit(width), h = fit(height);
+      if (full && w*h>2048*1024) {
+        const limit = n=>Math.floor(2048*1024/n/128)*128;
+        if (w<=1408) h = limit(w);
+        else if (h<=1408) w = limit(h);
+        else w = h = 1408;
+      }
       if (this.tile?.w>=w && this.tile.h>=h) return this.tile;
       this.release();
       const tile = this.tile = {w,h,buffer:gl.createFramebuffer(),layers:gl.createTexture(),weights:gl.createTexture()};
@@ -667,10 +944,15 @@
         gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
         gl.framebufferTexture2D(gl.FRAMEBUFFER,point,gl.TEXTURE_2D,texture,0);
       };
-      attach(tile.layers,gl.RGBA16F,gl.COLOR_ATTACHMENT0);
-      attach(tile.weights,gl.R16F,gl.COLOR_ATTACHMENT1);
+      attach(tile.layers,full ? gl.RGBA32F : gl.RGBA16F,gl.COLOR_ATTACHMENT0);
+      attach(tile.weights,full ? gl.R32F : gl.R16F,gl.COLOR_ATTACHMENT1);
       gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) throw Error("Layer targets incomplete");
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) {
+        if (!full) throw Error("Layer targets incomplete");
+        this.release();
+        this.full = false;
+        return this.target(width,height);
+      }
       return tile;
     }
     paint(objects,camera,fog) {
@@ -693,6 +975,7 @@
         gl.uniform4fv(u.studioKey,m.key);
         gl.uniform4fv(u.studioFinish,m.finish);
         gl.uniform4fv(u.studioLayer,m.layer);
+        gl.uniform4fv(u.studioSurface,m.surface);
         gl.uniform3f(u.fogColor,fog?.color.r||0,fog?.color.g||0,fog?.color.b||0);
         gl.uniform1f(u.fogNear,fog?.near||0);
         gl.uniform1f(u.fogFar,fog?.far||0);
@@ -806,31 +1089,44 @@
         precision highp int;
         uniform highp sampler2D pixels;
         uniform bool straight;
+        uniform int samples;
         out vec4 rgba;
         ${indirect ? indirectLight : ""}
         void main() {
           ivec2 point = ivec2(gl_FragCoord.xy);
           rgba = texelFetch(pixels,point,0);
           ${indirect ? "if (rgba.a>=0.999) rgba.rgb=reflected(rgba.rgb,point);" : ""}
+          // Half floats represent every integer from -2048 to 2048.
+          // Center each byte so even 16 samples fit exactly. Reflected
+          // light has fractional values and keeps its sub-byte detail.
+          if (samples<0) {
+            rgba = ${indirect ? "rgba*255.0" : "floor(rgba*255.0+0.5)"} - 127.0;
+            return;
+          }
+          if (samples>0) {
+            rgba = rgba/float(samples)+127.0;
+            if (straight && rgba.a>0.0) rgba.rgb *= 255.0/rgba.a;
+            rgba = floor(rgba+0.5)/255.0;
+            return;
+          }
           if (straight && rgba.a>0.0) rgba.rgb /= rgba.a;
         }`);
       const location = name => gl.getUniformLocation(program,name);
-      return indirect ? {program,depth:location("zImage"),clip:location("viewClip"),gain:location("bounce")} :
-        {program,straight:!this.premultiplied && location("straight")};
+      const pass = {program,samples:location("samples")};
+      return indirect ? {...pass,depth:location("zImage"),clip:location("viewClip"),gain:location("bounce")} :
+        {...pass,straight:!this.premultiplied && location("straight")};
     }
     // Idle sampling spans two animation frames. Keep the current picture
-    // intact until all four samples are ready, even if interrupted. A 4×
-    // PNG needs no extra target. For sixteen samples, averaging directly
-    // into an 8-bit buffer would accumulate visible rounding errors.
-    begin(width,height,fine=false) {
+    // intact until all four samples are ready, even if interrupted.
+    begin(width,height,wide) {
       const {gl} = this;
       const buffer = gl.createFramebuffer(), texture = gl.createTexture();
-      this.pending = {buffer,texture,width,height};
+      this.pending = {buffer,texture,width,height,wide};
       if (!buffer || !texture) throw Error("Smoothing buffer unavailable");
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D,texture);
       try {
-        gl.texStorage2D(gl.TEXTURE_2D,1,fine ? gl.RGBA16F : gl.RGBA8,width,height);
+        gl.texStorage2D(gl.TEXTURE_2D,1,wide ? gl.RGBA16F : gl.RGBA8,width,height);
         gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
         gl.bindFramebuffer(gl.FRAMEBUFFER,buffer);
@@ -859,8 +1155,10 @@
       // Match the winding left by the regular full-screen pass.
       gl.frontFace(gl.CCW);
       gl.cullFace(gl.BACK);
-      gl.useProgram((bounce || plain).program);
+      const shader=bounce || plain;
+      gl.useProgram(shader.program);
       try {
+        gl.uniform1i(shader.samples,pending?.wide ? -1 : 0);
         if (bounce) {
           gl.activeTexture(gl.TEXTURE1);
           gl.bindTexture(gl.TEXTURE_2D,renderer._depthTexture);
@@ -872,12 +1170,15 @@
         gl.bindTexture(gl.TEXTURE_2D,renderer._targetTexture);
         if (!bounce && plain.straight) gl.uniform1i(plain.straight,0);
         if (pass>1) {
-          // Running mean of premultiplied RGBA. Coverage and transparent
-          // surfaces use precisely the same weights as the visible color.
+          // Add the samples directly in a float buffer. A low-memory
+          // target still uses a running mean of premultiplied RGBA.
           gl.enable(gl.BLEND);
           gl.blendEquation(gl.FUNC_ADD);
-          gl.blendColor(0,0,0,1/pass);
-          gl.blendFunc(gl.CONSTANT_ALPHA,gl.ONE_MINUS_CONSTANT_ALPHA);
+          if (pending?.wide) gl.blendFunc(gl.ONE,gl.ONE);
+          else {
+            gl.blendColor(0,0,0,1/pass);
+            gl.blendFunc(gl.CONSTANT_ALPHA,gl.ONE_MINUS_CONSTANT_ALPHA);
+          }
         }
         gl.drawArrays(gl.TRIANGLES,0,3);
         if (pending && pass===this.passCount) {
@@ -888,6 +1189,7 @@
           // averaging coverage, to avoid dark transparent edges.
           // The accumulated image already contains the reflected light.
           if (bounce) gl.useProgram(plain.program);
+          gl.uniform1i(plain.samples,pending.wide ? this.passCount : 0);
           if (plain.straight) gl.uniform1i(plain.straight,1);
           gl.drawArrays(gl.TRIANGLES,0,3);
         }
@@ -908,11 +1210,11 @@
         }
       }
     }
-    capture(fine) {
+    capture(fine,still=false) {
       if (fine && this.fineAvailable && this.draw(0,printOffsets.length)) return printOffsets.length;
-      return this.draw() ? offsets.length : 1;
+      return this.draw(0,offsets.length,still) ? offsets.length : 1;
     }
-    draw(start=0,end=offsets.length) {
+    draw(start=0,end=offsets.length,still=false) {
       const {gl,renderer,viewer} = this;
       const fine = end===printOffsets.length;
       const pattern = fine ? printOffsets : offsets, divisor = fine ? 16 : 4;
@@ -939,7 +1241,20 @@
             this.onError?.();
           }
         }
-        if (!start && (fine || this.shared || end<pattern.length)) this.begin(width,height,fine);
+        if (!start) {
+          const idle=end<pattern.length;
+          // Limit the optional 4× target to 32 MiB. Movies keep the
+          // allocation-free path and shared previews keep basic smoothing.
+          if (fine) this.begin(width,height,true);
+          else if ((idle || still) && width*height<=4194304 && !this.limited && this.fineAvailable) {
+            try { this.begin(width,height,true); }
+            catch {
+              this.release();
+              this.limited=true;
+            }
+          }
+          if (!this.pending && (this.shared || idle)) this.begin(width,height,false);
+        }
         for (let i=start;i<end;i++) {
           const [x,y] = pattern[i];
           // Add a fraction of one physical pixel times the homogeneous w
@@ -956,7 +1271,10 @@
           try { renderer.render(viewer.scene,viewer.camera); }
           finally { if (bitmap) renderer._bitmap = bitmap; }
         }
-        if (end===pattern.length) this.refined = true;
+        if (end===pattern.length) {
+          this.refined = true;
+          this.resumeRefinement = false;
+        }
         return true;
       } catch {
         if (fine) {
@@ -1010,6 +1328,54 @@
     }
   }
 
+  // The renderer removes each child mesh when its model is restyled.
+  // The model itself can be a group with no geometry to dispose. Reclaim
+  // detached buffers after additions and removals are both processed, so
+  // a mesh shared with a replacement node keeps its storage.
+  function disposeRemovedBuffers(renderer) {
+    const init=renderer?.initWebGLObjects, gl=renderer?.getContext?.();
+    if (!init || !gl?.deleteBuffer || !renderer.disableAttributes) return;
+    const owned=new WeakSet();
+    renderer.initWebGLObjects=function(scene) {
+      const added=scene.__objectsAdded?.length;
+      const removed=scene.__objectsRemoved?.length &&
+        scene.__objectsRemoved.filter(node=>node.__webglInit && node.geometry?.geometryGroups?.length);
+      const result=init.apply(this,arguments);
+      if ((!added && !removed?.length) || !scene.__webglObjects) return result;
+      const retired=new Set();
+      for (const node of removed || []) {
+        for (const group of node.geometry.geometryGroups) retired.add(group);
+        // A reused node must reinitialize its buffers on the next attach.
+        delete node.__webglInit;
+      }
+      for (const {buffer} of scene.__webglObjects) {
+        retired.delete(buffer);
+        if (added && buffer?.__webglVertexBuffer) owned.add(buffer.__webglVertexBuffer);
+      }
+      // A screen pass can be the first draw after a scene is emptied.
+      // Unbind retired attributes even when no geometry replaces them.
+      if (retired.size) {
+        this.disableAttributes();
+        this._currentGeometryGroupHash=-1;
+      }
+      for (const group of retired) {
+        // A new context can inherit a pending removal from the lost one.
+        if (!owned.delete(group.__webglVertexBuffer)) continue;
+        releaseGroup(group,gl);
+        if (this.info?.memory?.geometries>0) this.info.memory.geometries--;
+      }
+      return result;
+    };
+  }
+
+  function releaseGroup(group,gl) {
+    for (const key of Object.keys(group)) {
+      if (!/^__webgl\w+Buffer$/.test(key)) continue;
+      if (gl && group[key]) gl.deleteBuffer(group[key]);
+      delete group[key];
+    }
+  }
+
   // GLViewer regenerates the models, labels and materials after a context
   // loss, but GLShape reuses its geometry. Its old WebGLBuffer handles
   // belong to a different context. Keep the CPU arrays and let the new
@@ -1019,11 +1385,7 @@
     for (const shape of viewer.shapes || []) {
       for (const geo of [shape?.geo,shape?.linegeo]) {
         if (!geo) continue;
-        for (const group of geo.geometryGroups || []) {
-          for (const key of Object.keys(group)) {
-            if (/^__webgl\w+Buffer$/.test(key)) delete group[key];
-          }
-        }
+        for (const group of geo.geometryGroups || []) releaseGroup(group);
         if (geo.__webglInit) {
           delete geo.__webglInit;
           const handler = geo.listeners?.dispose?.find(f => dispose && f.name==="bound "+dispose);
@@ -1033,7 +1395,163 @@
     }
   }
 
+  // Fit an orthographic light camera to the displayed model. Both axes
+  // and depth have the same world scale, making the filter independent of
+  // viewport, projection, temporary jitter and PNG tiling.
+  function lampBounds(atoms) {
+    if (!atoms?.length) return null;
+    let ax=Infinity,ay=Infinity,az=Infinity,bx=-Infinity,by=-Infinity,bz=-Infinity;
+    for (const {x,y,z} of atoms) {
+      ax=Math.min(ax,x); ay=Math.min(ay,y); az=Math.min(az,z);
+      bx=Math.max(bx,x); by=Math.max(by,y); bz=Math.max(bz,z);
+    }
+    const x=(ax+bx)/2,y=(ay+by)/2,z=(az+bz)/2;
+    let r2=0;
+    for (const a of atoms) r2=Math.max(r2,(a.x-x)**2+(a.y-y)**2+(a.z-z)**2);
+    if (!Number.isFinite(r2)) return null;
+    return {x,y,z,radius:Math.sqrt(r2)+3.5};
+  }
+
+  // The lamp moves over the front hemisphere. Use the shortest rotation
+  // from +Z instead of a fixed up vector, which flips at the poles.
+  function lampBasis([x,y,z]) {
+    const f=1/(1+z);
+    return [[1-f*x*x,-f*x*y,-x],[-f*x*y,1-f*y*y,-y],[x,y,z]];
+  }
+
+  class LampDepth {
+    constructor(owner) {
+      this.owner = owner;
+      this.renderer = owner.renderer;
+      this.gl = this.renderer.getContext();
+    }
+    get available() { return !this.failed; }
+    prepare(size) {
+      if (this.size===size) return;
+      this.release();
+      const gl=this.gl;
+      this.depth = gl.createTexture();
+      this.target = gl.createFramebuffer();
+      if (!this.depth || !this.target) throw Error("Light buffer allocation failed");
+      gl.activeTexture(gl.TEXTURE6);
+      gl.bindTexture(gl.TEXTURE_2D,this.depth);
+      gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,size,size);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      gl.bindTexture(gl.TEXTURE_2D,null);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,this.target);
+      gl.drawBuffers([gl.NONE]);
+      gl.readBuffer(gl.NONE);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,this.depth,0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)
+        throw Error("No compatible light depth format");
+      this.size=size;
+    }
+    camera(reference,source,bounds) {
+      const Matrix = source.projectionMatrix.constructor;
+      const {x,y,z,radius}=bounds;
+      const [u,v,w]=lampBasis(this.owner.key);
+      const world=this.owner.viewer.modelGroup?.matrixWorld || reference.matrixWorld;
+      const p=new Matrix().multiplyMatrices(source.matrixWorldInverse,world).elements;
+      const cx=p[0]*x+p[4]*y+p[8]*z+p[12];
+      const cy=p[1]*x+p[5]*y+p[9]*z+p[13];
+      const cz=p[2]*x+p[6]*y+p[10]*z+p[14];
+      const shift=([a,b,c])=>-a*cx-b*cy-c*cz;
+      const local=new Matrix();
+      local.elements.set([u[0],v[0],w[0],0,u[1],v[1],w[1],0,u[2],v[2],w[2],0,
+        shift(u),shift(v),shift(w)-radius-1,1]);
+      const matrixWorldInverse=new Matrix().multiplyMatrices(local,source.matrixWorldInverse);
+      const projectionMatrix=new Matrix().makeOrthographic(-radius,radius,radius,-radius,1,2*radius+1);
+      return {projectionMatrix,matrixWorldInverse};
+    }
+    draw(scene,source) {
+      const {renderer:r,gl,owner}=this;
+      if (!owner.cast || this.failed || !r._fb || !owner.bounds) return false;
+      // All passes of a still have the same geometry and light. Only the
+      // main camera projection varies for anti-aliasing.
+      if (this.ready && owner.samples?.pass>1) return true;
+      this.ready=false;
+      // Match the library's first opaque object. Its model space is used
+      // for position reconstruction by the visibility shader.
+      const reference=scene.__webglObjects.find(i=>i.render && i.opaque)?.object;
+      const casters=scene.__webglObjects.filter(i=>i.render && i.opaque?.visible &&
+        i.opaqueDepth && !i.opaque.wireframe);
+      if (!reference || !casters.length) return false;
+      const outline=r._outlineEnabled;
+      // The only additional target is a depth map, at most 16 MiB.
+      const width=r._viewportWidth, height=r._viewportHeight;
+      const size=Math.min(width,height)>=1200 ? 2048 : 1024;
+      try {
+        const camera=this.camera(reference,source,owner.bounds);
+        this.prepare(size);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,this.target);
+        // The lamp samples a square map even on a rectangular display.
+        r._viewportWidth=r._viewportHeight=size;
+        gl.viewport(0,0,size,size);
+        gl.scissor(0,0,size,size);
+        r.setDepthWrite(true);
+        gl.clearDepth(1);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        r._outlineEnabled=false;
+        for(const {object} of casters) r.setupMatrices(object,camera);
+        const Matrix = source.projectionMatrix.constructor;
+        const model=new Matrix().multiplyMatrices(camera.matrixWorldInverse,reference.matrixWorld);
+        this.clip=new Matrix().multiplyMatrices(camera.projectionMatrix,model);
+        r.renderObjects(casters,true,"opaqueDepth",camera,scene.__lights,scene.fog,false);
+        this.ready=true;
+        return true;
+      } catch {
+        this.failed=true;
+        this.release();
+        owner.onSamplingError?.();
+        return false;
+      } finally {
+        for (const {object} of casters) r.setupMatrices(object,source);
+        r._outlineEnabled=outline;
+        r._viewportWidth=width;
+        r._viewportHeight=height;
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,r._fb);
+        gl.viewport(0,0,r._viewportWidth,r._viewportHeight);
+        gl.scissor(0,0,r._viewportWidth,r._viewportHeight);
+      }
+    }
+    bind(pass,lit) {
+      const {gl,owner}=this;
+      if (pass!==this.program) {
+        this.program=pass;
+        this.options=gl.getUniformLocation(pass,"lampOptions");
+        this.matrix=gl.getUniformLocation(pass,"lampClip");
+        this.texture=gl.getUniformLocation(pass,"lampDepth");
+      }
+      if (lit || this.bound) {
+        gl.uniform1i(this.texture,lit ? 6 : 0);
+        gl.uniform3f(this.options,lit ? owner.cast : 0,1/(this.size||1),owner.spread);
+        if (lit) {
+          gl.uniformMatrix4fv(this.matrix,false,this.clip.elements);
+          gl.activeTexture(gl.TEXTURE6);
+          gl.bindTexture(gl.TEXTURE_2D,this.depth);
+          gl.activeTexture(gl.TEXTURE0);
+        }
+        this.bound=lit;
+      }
+    }
+    release() {
+      const gl=this.gl;
+      if (this.depth) gl.deleteTexture(this.depth);
+      if (this.target) gl.deleteFramebuffer(this.target);
+      this.target=this.depth=null;
+      this.ready=false;
+      this.size=0;
+    }
+  }
+
   class StructureLighting {
+    static lampBounds = lampBounds;
+    static lampBasis = lampBasis;
     static canDisplay(doc=document) {
       if (displays.has(doc)) return displays.get(doc);
       try { displayCanvas(doc,true); return true; }
@@ -1042,10 +1560,10 @@
     static createViewer(mol,target,options,dedicated=true) {
       const doc=target.ownerDocument;
       if (!dedicated && (!doc.defaultView || sharedPreview(doc)))
-        return initialize(()=>mol.createViewer(target,options),doc.defaultView || window);
+        return guardViewport(initialize(()=>mol.createViewer(target,options),doc.defaultView || window));
       const config={...options,precision:"highp",antialias:true,upscale:dedicated,cartoonQuality:16,
         canvas:displayCanvas(doc),row:0,col:0,rows:1,cols:1};
-      return initialize(()=>mol.createViewer(target,config),doc.defaultView || window);
+      return guardViewport(initialize(()=>mol.createViewer(target,config),doc.defaultView || window));
     }
     constructor(viewer,restore) {
       this.viewer = viewer;
@@ -1054,6 +1572,7 @@
       this.key = [0,0,1,1];
       this.finish = [1,0,0,0];
       this.layer = [0,0,0,0];
+      this.surface = [0,.4,0,1];
       this.contact = [0,0,0,0];
       this.revision = 0;
       this.install();
@@ -1080,13 +1599,20 @@
     install() {
       const renderer = this.viewer.getRenderer?.();
       if (this.renderer === renderer) return;
+      // A shared context reset replaces several cards at once. Recover
+      // the quality of the last completed image, including across a second
+      // interruption before the replacement can finish its idle pass.
+      const resumeRefinement = !!(this.samples?.refined || this.samples?.resumeRefinement);
       this.samples?.dispose();
       this.samples = null;
       this.layers?.dispose();
       this.layers = null;
+      this.lamp?.release();
+      this.lamp = null;
       this.renderer = renderer;
       this.device = null;
       this.available = this.contacts = false;
+      disposeRemovedBuffers(renderer);
       // The vendor draws front labels directly on the display after the
       // scene pass. Draw them only on complete frames, including on a
       // dedicated canvas where the intermediate images stay on screen.
@@ -1114,7 +1640,10 @@
         const present = renderer.renderFrameBuffertoScreen;
         if (present && renderer.setBlending && !renderer.isWebGL1()) {
           const samples = this.samples = StillSamples.create(this.viewer,renderer,()=>this.canRefine?.());
-          if (samples) samples.onError = () => this.onSamplingError?.();
+          if (samples) {
+            samples.resumeRefinement = resumeRefinement;
+            samples.onError = () => this.onSamplingError?.();
+          }
           renderer.renderFrameBuffertoScreen = function() {
             if (samples?.pass) return samples.resolve();
             this.setBlending(false);
@@ -1139,17 +1668,27 @@
       let pass, location, uploaded = -1;
       this.contacts = !!(shading && renderer.getContext && "_currentProgram" in renderer);
       if (this.contacts) renderer.setShading = function(...args) {
-        if (location!=null && uploaded!==lights.revision) {
+        const lamp=lights.lamp;
+        const active=!!(pass && lights.cast && lamp?.draw(args[0],args[1]));
+        if ((pass && lamp && (active || lamp.bound)) || (location!=null && uploaded!==lights.revision)) {
           const gl = this.getContext(), previous = this._currentProgram;
           gl.useProgram(pass);
           try {
             gl.uniform4fv(location,lights.contact);
             uploaded = lights.revision;
+            lamp?.bind(pass,active);
           } finally { gl.useProgram(previous); }
         }
-        return shading.apply(this,args);
+        if (!active) return shading.apply(this,args);
+        try { return shading.apply(this,args); }
+        finally {
+          const gl=lamp.gl;
+          gl.activeTexture(gl.TEXTURE6);
+          gl.bindTexture(gl.TEXTURE_2D,null);
+          gl.activeTexture(gl.TEXTURE0);
+        }
       };
-      const settings = {studioKey:this.key,studioFinish:this.finish,studioLayer:this.layer};
+      const settings = {studioKey:this.key,studioFinish:this.finish,studioLayer:this.layer,studioSurface:this.surface};
       // Use the renderer's normal program cache, attribute bindings, AO
       // pass and disposal path. Limit the adapter to this renderer instance.
       renderer.buildProgram = function(fragmentShader,vertexShader,values,flags) {
@@ -1164,6 +1703,23 @@
           return program;
         }
         let program;
+        if (flags.fragdepth && this.rows===1 && this.cols===1) {
+          let ray;
+          if (fragmentShader.includes("vec3 cameraPos") && vertexShader.includes("varying vec2 mapping;"))
+            ray=sphereProjection(fragmentShader,vertexShader,!!values.outlineWidth);
+          else if (fragmentShader.includes("vec3 qi") && vertexShader.includes("varying vec3 cposition;"))
+            ray=cylinderProjection(fragmentShader,vertexShader,!!values.outlineWidth);
+          if (ray) {
+            ({fragmentShader,vertexShader}=ray);
+            // setProgram uploads the real viewport on every pass. The
+            // library's makeShaded also adds 1 × 1 material defaults that
+            // would overwrite those uniforms after a material switch.
+            if (flags.shaded) {
+              delete values.vWidth;
+              delete values.vHeight;
+            }
+          }
+        }
         if (values.directionalLightDirection && !flags.wireframe) {
           if (flags.fragdepth) {
             program = analytical({fragmentShader,vertexShader},fragmentShader.includes("vec3 cameraPos"));
@@ -1176,21 +1732,34 @@
         return original.call(this,program.fragmentShader,program.vertexShader,values,flags);
       };
       if (this.viewer.getConfig?.().canvas) {
-        reuseFrameTargets(renderer);
+        reuseFrameTargets(renderer,this.contacts);
         this.layers = ShellLayers.attach(this);
+        if (this.contacts && renderer.setupMatrices && renderer.renderObjects && renderer.getContext()?.texStorage2D)
+          this.lamp = new LampDepth(this);
       }
       this.available = true;
     }
     update(state,pixelScale=1) {
       this.install();
-      if (this.samples) this.samples.bounce = (state.bounce || 0)*0.012;
+      const finish = state.material || "classic";
+      const unlit = finish==="unlit";
+      const model = unlit ? 2 : finish==="classic" || state.cel ? 0 : 1;
+      this.surface.splice(0,4,model,(state.roughness ?? 40)/100,finish==="metal" ? 0.85 : 0,
+        2**((state.exposure || 0)/10));
+      if (this.samples) this.samples.bounce = unlit ? 0 : (state.bounce || 0)*0.012;
+      const cast=state.style==="cut" || unlit || !this.lamp?.available ? 0 : state.cast || 0;
+      this.cast=cast/100*Math.min(1,state.key/94)*0.77;
+      this.spread=(state.softness || 0)*0.0017;
+      if (!this.cast && this.lamp?.size) this.lamp.release();
       if (this.layers) {
         this.layers.enabled = state.style==="glass" && state.layered;
         if (!this.layers.enabled) this.layers.release();
       }
       const angle = state.azimuth*Math.PI/180;
-      this.key.splice(0,4,Math.cos(angle)*.78,Math.sin(angle)*.78,Math.sqrt(1-.78**2),state.key/100);
-      const strength = 0.53*(state.contact || 0)/100*Math.min(1,state.key/100);
+      const tilt = (state.tilt ?? 51)*Math.PI/180;
+      const radius = Math.sin(tilt);
+      this.key.splice(0,4,Math.cos(angle)*radius,Math.sin(angle)*radius,Math.cos(tilt),state.key/100);
+      const strength = unlit ? 0 : 0.53*(state.contact || 0)/100*Math.min(1,state.key/100);
       const next = [this.key[0]*strength,this.key[1]*strength,this.key[2]*strength,state.occlusion ? 0 : 1];
       if (next.some((v,i)=>v!==this.contact[i])) {
         this.contact = next;

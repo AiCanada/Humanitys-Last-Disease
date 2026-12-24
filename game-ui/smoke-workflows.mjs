@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
 import {withTestPage} from './smoke-page.mjs';
 import {installAudit} from './smoke-axe.mjs';
+import {sessionAudit} from './smoke-session.mjs';
 
 const [binary, port, ...options] = process.argv.slice(2);
 assert.ok(binary && /^\d{1,5}$/.test(port), 'Pass the browser binary and smoke-workflows.py port');
@@ -331,6 +332,32 @@ async function testForms(page, audit) {
   await current('longevity', 1);
   assert.equal(await check(field + '.value'), '');
   await act('fill(' + field + ',"Orange notes");');
+  // Move between two unfinished, same-origin sample forms directly from a
+  // focused field, including Escape and an empty search result.
+  await act('inside("[name=memo]").focus(); window.savedDocument=doc()');
+  await page.key("Control+k");
+  await wait('el("switch-dialog").open && document.activeElement===el("switch-search")');
+  await act('fill(el("switch-search"),"absent-panel")');
+  await wait('el("switch-options").hidden && el("switch-status").textContent==="No matching panels"');
+  await page.key("Escape");
+  await wait('!el("switch-dialog").open && active()==="longevity"');
+  assert.ok(await check('doc()===savedDocument && doc().activeElement===inside("[name=memo]")'));
+  await page.key("Control+k");
+  await wait('el("switch-dialog").open');
+  await audit?.check('switcher');
+  await page.key("ArrowDown");
+  await page.key("ArrowUp");
+  await act('fill(el("switch-search"),"disease")');
+  await wait('el("switch-search").getAttribute("aria-activedescendant")==="switch-tab-disease"');
+  await page.key("Enter");
+  await current("disease",1);
+  assert.ok(await check(field+'.value==="Blue notes" && !el("switch-dialog").open'));
+  await page.key("Control+k");
+  await wait('el("switch-search").getAttribute("aria-activedescendant")==="switch-tab-longevity"');
+  await page.key("Enter");
+  await current("longevity",1);
+  assert.ok(await check('doc()===savedDocument && inside("[name=memo]").value==="Orange notes"'));
+  await act('delete window.savedDocument');
   // Both forms remain mounted while the other one borrows Structures.
   await select('disease');
   await current('disease', 1);
@@ -362,6 +389,10 @@ async function testForms(page, audit) {
   }
   await select('power');
   await wait('!el("disease-progress").hidden && !el("longevity-progress").hidden');
+  await page.key("Control+k");
+  await wait('el("switch-dialog").open && ["disease","longevity"].every(id=>el("switch-tab-"+id)?.querySelector("small")?.textContent==="In progress")');
+  await page.key("Escape");
+  await wait('!el("switch-dialog").open && active()==="power"');
   await audit?.check('both-in-progress');
   await click('el("longevity-progress-link")');
   await current('longevity', 2);
@@ -698,11 +729,14 @@ async function testStartup(page, audit) {
         const title=document.querySelector(".workspace-title").getBoundingClientRect();
         const controls=document.querySelector(".session-tools").getBoundingClientRect();
         const brand=document.querySelector(".wordmark").getBoundingClientRect();
+        const rail=document.querySelector(".rail");
         const meets=(a,b)=>Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top)+1 &&
           Math.min(a.right,b.right)>Math.max(a.left,b.left)+1;
-        return !meets(title,controls) && !meets(title,brand) && !meets(brand,controls) &&
-          controls.right<=innerWidth+1 && el("local-signal").getAttribute("role")==="status";`);
-      assert.ok(fits, 'Settings error collides with the header at ' + w);
+        return {clear: !meets(title,controls) && !meets(title,brand) && !meets(brand,controls) &&
+          controls.right<=innerWidth+1 && el("local-signal").getAttribute("role")==="status",
+          railOverflow: rail.scrollWidth - rail.clientWidth};`);
+      assert.ok(fits.clear, 'Settings error collides with the header at ' + w);
+      assert.ok(fits.railOverflow <= 1, 'Navigation overflows by ' + fits.railOverflow + 'px at ' + w);
     }
   }
   const refreshReady = '!el("refresh-results").disabled && !el("retry-controls").disabled && !el("retry-settings").disabled';
@@ -820,6 +854,7 @@ async function resetSamples() {
 
 const touch = options.includes('--touch');
 const axe = options.find(o => o.startsWith('--axe='))?.slice(6);
+assert.ok(axe || !options.includes('--readability'), 'Pass --axe=<file> for rendered accessibility checks');
 const classic = options.includes('--classic');
 const size = options.includes('--reflow') ? [320, 640] : options.includes('--phone') || touch ? [390, 844] : [1366, 820];
 await resetSamples();
@@ -838,8 +873,14 @@ try {
     const suites = {
       requests: testRequests, forms: testForms, recovery: testRecovery, peers: testPeers,
       closing: testPassiveClose, startup: testStartup,
+      session: (page,audit)=>sessionAudit({page,audit,origin,fixture,run}),
     };
-    const selected = options.filter(key => !['--phone', '--touch', '--reflow', '--classic', '--manual'].includes(key) && !key.startsWith('--axe='));
+    if (options.includes('--panels')) {
+      const {panelAudit} = await import('./smoke-panel-access.mjs');
+      suites.panels = (page,audit)=>panelAudit({page,audit,fixture,run});
+    }
+    assert.ok(!options.includes('--focus') || suites.panels, 'Use --focus with --panels');
+    const selected = options.filter(key => !['--phone', '--touch', '--reflow', '--classic', '--manual', '--readability', '--focus'].includes(key) && !key.startsWith('--axe='));
     for (const key of selected) assert.ok(Object.hasOwn(suites, key.slice(2)), 'Unknown suite ' + key);
     for (const [key, test] of Object.entries(suites)) {
       if (!selected.length || selected.includes('--' + key)) await test(page, audit);

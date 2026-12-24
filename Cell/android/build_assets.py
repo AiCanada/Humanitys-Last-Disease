@@ -74,12 +74,13 @@ def build(assets: Path) -> None:
     html = html.replace(
         tools,
         '<div class="session-tools"><a id="phone-connection" href="/cell-connection" '
-        'aria-label="Desktop connection" title="Desktop connection">API</a>',
+        'aria-label="Desktop connection" aria-describedby="session-label" title="Desktop connection">API</a>',
     )
     # Restore the phone's last tab before the normal Game UI reads its initial hash.
     html = html.replace(
         "<script ",
-        '<script src="phone-cpu.js" defer></script><script src="device-copies.js" defer></script><script ',
+        '<script src="phone-cpu.js" defer></script><script src="device-copies.js" defer></script>'
+        '<script src="device-backup.js" defer></script><script ',
         1,
     )
     html = html.replace("</head>", '<link rel="stylesheet" href="phone.css"></head>')
@@ -114,10 +115,12 @@ def build(assets: Path) -> None:
         ("/game.css", UI / "game.css", "text/css"),
         ("/structure-editor.css", UI / "structure-editor.css", "text/css"),
         ("/locale.js", UI / "locale.js", "application/javascript"),
+        ("/report-reader.js", UI / "report-reader.js", "application/javascript"),
         ("/workflow.css", UI / "workflow.css", "text/css"),
         ("/phone.css", HERE / "phone.css", "text/css"),
         ("/phone-cpu.js", HERE / "phone-cpu.js", "application/javascript"),
         ("/device-copies.js", HERE / "device-copies.js", "application/javascript"),
+        ("/device-backup.js", HERE / "device-backup.js", "application/javascript"),
         ("/assets/favicon.svg", ROOT / "website/assets/favicon.svg", "image/svg+xml"),
         ("/assets/cage.json", UI / "assets/cage.json", "application/json"),
         ("/assets/atomic-view.webp", UI / "assets/atomic-view.webp", "image/webp"),

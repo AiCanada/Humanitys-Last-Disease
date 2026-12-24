@@ -160,6 +160,7 @@
   const workspace = scene.parentElement;
   const panel = el("workspace-panel");
   const host = el("molecule"), axes = el("axes");
+  const axisButtons = [...axes.parentElement.querySelectorAll("[data-view-axis]")];
   const spin = el("spin"), autoSpin = el("auto-spin");
   const zoomIn = el("zoom-in"), zoomOut = el("zoom-out");
   const resetButtons = [el("reset"), el("reset-view"), el("dynamic-reset")];
@@ -220,15 +221,19 @@
   let initialSlab;
   let viewScale = 1;
   let fitDistance = 0;
+  let detailAxis = 0;
+  let magnification = 0;
   let lastViewZ;
   let fitPadding;
   let fitPoints;
   let updatingFit = false;
   let cage;
-  let spinning = !motion.matches && !canvasViewer;
+  let reduced = document.documentElement.classList.contains("display-still");
+  let spinning = !motion.matches && !reduced && !canvasViewer;
   let rotationFrame;
   let resumeRotation;
   let payload = null;
+  let modelRoles = null;
   let source = null;
   let ribbons;
   let frameIds = [];
@@ -254,7 +259,7 @@
   let enteringFullscreen = false;
   let fullscreenTrigger = sceneFullscreen;
   let draft = null, viewTools;
-  let startingCamera, startingSlab, startingStyle;
+  let startingCamera, startingSlab, startingStyle, startingOptics, startingAxis;
 
   function updateSnapshots() {
     for (const button of snapshotButtons) button.disabled = loading || !activeModel || movie.recording || savingImage;
@@ -319,12 +324,16 @@
   for (const button of snapshotButtons) button.addEventListener("click", downloadImage);
   updateSnapshots();
 
+  function cameraHint() {
+    if (magnification) return magnification+"× · Pan with two fingers";
+    return coarsePointer.matches ? "Drag to rotate · Pinch to zoom" : "Drag to rotate · Scroll to zoom · Arrow keys to rotate";
+  }
   function updateControls() {
     const live = Boolean(activeModel);
     const locked = !live || movie.recording;
     updateSnapshots();
     updateMarkControls();
-    for (const button of [spin, zoomIn, zoomOut, ...resetButtons, style, speed, autoSpin, picking,
+    for (const button of [spin, zoomIn, zoomOut, ...axisButtons, ...resetButtons, style, speed, autoSpin, picking,
       angle, el("dynamic-spin"), movieMode, el("mark-color"), layers, ribbonColors]) button.disabled = locked;
     if (draft) for (const control of [spin,autoSpin,speed,angle,el("dynamic-spin"),picking,el("mark-color"),layers,ribbonColors])
       control.disabled = true;
@@ -341,10 +350,9 @@
     window.previewArt.drawIcon(spin.querySelector("canvas"), spinning ? "pause" : "play");
     status.dataset.rotation = live && spinning && !draft ? "moving" : "paused";
     status.lastElementChild.textContent = live ? (spinning && !draft ? "Auto-rotating" : "Rotation paused") : "Static view";
-    hint.textContent = !live ? "Interactive viewer unavailable" : movie.recording ? "Recording MP4"
+    hint.textContent = !live ? "Interactive viewer unavailable" : movie.recording ? movie.phase
       : picking.checked && pickMode.value === "segment" ? "Click an atom to select its segment"
-      : picking.checked ? "Select an atom to toggle its highlight"
-        : coarsePointer.matches ? "Drag to rotate · Pinch to zoom" : "Drag to rotate · Scroll to zoom · Arrow keys to rotate";
+      : picking.checked ? "Select an atom to toggle its highlight" : cameraHint();
     displayStatus.textContent = live ? "" : "3D controls require WebGL. Showing the static cage.";
     if (draft) showActivity(draft);
     viewTools?.lock(locked);
@@ -360,6 +368,7 @@
 
   function syncRotation() {
     stopRotationFrame();
+    if (viewTools?.orbiting || viewTools?.previewWindow) return;
     if (!activeModel || !spinning || document.hidden || resumeRotation !== undefined || window.StructureEditor?.active) return;
     const axis = {x: 0.17, y: 1, z: 0.09};
     const degrees = Number(speed.value);
@@ -371,6 +380,7 @@
       if (steps < 1) return;
       last += steps * 25;
       viewer.rotate(degrees * steps, axis);
+      viewTools?.camera.keepVisible();
     }
     // Check the finished desktop or mobile layout once, outside the draw loop.
     rotationFrame = requestAnimationFrame(now => {
@@ -442,10 +452,9 @@
     const mode = style.value === "auto" ? (polymer && atoms.length > 900 ? "cartoon" : "ball") : style.value;
     const space = document.querySelector(".space");
     const canDrawRibbon = mode === "alternate" && payload && atoms.some(atom => secondary.get(atom));
-    el("ribbon-options").hidden = !canDrawRibbon;
     if (viewTools) {
       viewTools.state.style = style.value;
-      ribbons = viewTools.paint(model,atoms,{data:payload,marks,layers:layers.value,ribbonColors:ribbonColors.value});
+      ribbons = viewTools.paint(model,atoms,{data:payload,roles:modelRoles,marks,layers:layers.value,ribbonColors:ribbonColors.value});
     } else if (mode === "alternate") {
       secondary.atomicBackground(viewer, space, true);
       if (canDrawRibbon && layers.value !== "atoms") {
@@ -463,7 +472,10 @@
       viewer.setBackgroundColor(0x070e1b, 0);
       styleAtoms(model, mode);
     }
-    el("atomic-legend").hidden = !ribbons || mode !== "alternate" || !!viewTools && viewTools.state.color !== "default";
+    const nativePalette = !viewTools || viewTools.colorMode==="default";
+    el("ribbon-options").hidden = !canDrawRibbon && !(mode==="alternate" && !nativePalette && viewTools.polymer);
+    ribbonColors.hidden = document.querySelector('label[for="ribbon-colors"]').hidden = !nativePalette;
+    el("atomic-legend").hidden = !ribbons || mode !== "alternate" || !nativePalette;
     fitPadding = viewTools ? viewTools.displayRadius() : ribbons || mode === "cartoon" || mode === "space" ? 3.5 : 0.7;
     el("atomic-legend").dataset.palette = ribbonColors.value;
     model.setClickable({}, picking.checked, pickMark);
@@ -518,7 +530,7 @@
     const distance = cameraZ - initialView[3];
     // setZoomLimits redraws the entire scene. During rotation syncZoom
     // enforces the moving boundaries with a single camera update instead.
-    if (fitDistance) viewer.setZoomLimits(1, Number.MAX_VALUE);
+    if (fitDistance || detailAxis) viewer.setZoomLimits(1, Number.MAX_VALUE);
     else viewer.setZoomLimits(Math.max(5, distance * 0.4) / viewScale, distance * 3 / viewScale);
   }
 
@@ -585,8 +597,63 @@
     return !expandedView && !home.hidden && !homeMenu.hidden && Boolean(home.closest("#workspace-panel"));
   }
 
+  // The first step still expands the drawing at the outer ring. Once
+  // enlarged, a deliberate zoom or two-finger pan releases the fit lock.
+  function prepareZoom(factor,pinch) {
+    if (draft || wideView || expandedView) return factor;
+    // Recalled bookmarks and a returning editor can bring a magnified
+    // lens into the dock. Zoom out through the lens before fitting again.
+    if (detailAxis) {
+      if (factor>1) setWideView(true);
+      return factor;
+    }
+    const oldScale = host.clientHeight/viewer.getPerceivedDistance();
+    viewer.zoom(factor);
+    // The first button tap that opens page view is still a whole view.
+    // A pinch can continue across that transition without losing its span.
+    if (!wideView || !pinch) return 0;
+    const newScale = host.clientHeight/viewer.getPerceivedDistance();
+    return factor*oldScale/newScale;
+  }
+
+  function detailZoom(ratio,axis) {
+    if (draft) return;
+    const changeLimits = !fitDistance && !!axis!==!!detailAxis;
+    detailAxis = axis;
+    setDetailHint(ratio);
+    if (changeLimits && initialView) updateZoomLimits();
+  }
+
+  function setDetailHint(ratio) {
+    // The camera reports scale relative to fit, including the narrow lens.
+    // Limit text changes while the fingers are moving.
+    const next = ratio>1.32 ? Math.round(10*ratio)/10 : 0;
+    if (next===magnification) return;
+    magnification = next;
+    workspace.toggleAttribute("data-viewer-detail",!!next);
+    if (activeModel && !draft && !movie.recording && !picking.checked) hint.textContent = cameraHint();
+  }
+
+  function clearDetail() {
+    detailAxis = 0;
+    setDetailHint(1);
+  }
+
+  function changeZoom(factor) {
+    if (viewTools) viewTools.camera.zoom(factor);
+    else viewer.zoom(factor);
+  }
+
   function syncZoom(pose = viewer?.getView()) {
     if (!initialView || updatingFit || draft) return;
+    if (detailAxis) {
+      const axis = window.StructureView.shortAxis(host.clientWidth,host.clientHeight);
+      if (!axis || axis===detailAxis) return;
+      const view = viewTools.camera.reframe(pose,cameraZ-pose[3],detailAxis,axis);
+      detailAxis = axis;
+      viewer.setView(view);
+      return;
+    }
     const isHome = inHomeView();
     const desktopHome = isHome && desktopPointer.matches;
     const zoomLimit = wideView || expandedView || desktopHome ? viewportFitDistance(pose) : 0;
@@ -617,12 +684,14 @@
     }
   }
 
-  function showModel(model, name, data = null, file = null) {
+  function showModel(model, name, data = null, file = null, roles = null) {
     const atoms = validAtoms(model);
+    clearDetail();
     stopPlayback();
     movie.cancel();
     viewTools?.clear();
     payload = data;
+    modelRoles = roles;
     source = file;
     currentFrame = 0;
     angle.value = 0;
@@ -1131,6 +1200,7 @@
     // open model, its frame range, camera and annotations untouched.
     let studio, studioTools;
     movie.connect({
+      describe(text) { hint.textContent = text; },
       get canvas() { return host.querySelector("canvas"); },
       get canRecord() { return !draft && (movieMode.value !== "frames" || Boolean(playRange)); },
       get frameCount() { return movieMode.value === "frames" && playRange ? playRange.count : 0; },
@@ -1212,8 +1282,48 @@
     });
   }
 
+  let drawnRotation, drawnDensity;
+  function drawCompass(rotation,force=false) {
+    if (axes.parentElement.hidden) return;
+    if (!force && drawnRotation && drawnDensity===devicePixelRatio && rotation.every((n,i)=>n===drawnRotation[i])) return;
+    drawnRotation = rotation.slice();
+    drawnDensity = devicePixelRatio;
+    window.previewArt.drawAxes(axes,rotation,axisButtons);
+    for (const button of axisButtons) {
+      const axis = button.dataset.viewAxis;
+      const {current,reverse} = window.previewArt.axisView(axis,rotation);
+      const facing = current ? (reverse ? "+" : "−") : "";
+      if (button.dataset.facing===facing) continue;
+      button.dataset.facing = facing;
+      if (current) button.setAttribute("aria-current","true");
+      else button.removeAttribute("aria-current");
+      button.title = current ? "Switch from "+facing+axis+" to "+(reverse ? "−" : "+")+axis : "View from +"+axis;
+      button.setAttribute("aria-label",button.title);
+    }
+  }
+  function layoutCompass() {
+    drawCompass(viewer?.getView().slice(4) || pose,true);
+  }
+  const compassResize = new ResizeObserver(layoutCompass);
+  compassResize.observe(axes);
+  if (axisButtons.length) compassResize.observe(axisButtons[0]);
+  for (const button of axisButtons) {
+    button.addEventListener("pointerdown",()=>setRotation(false));
+    button.addEventListener("click",()=>{
+      if (!activeModel || movie.recording || draft?.canvas?.drag || viewTools?.exporting) return;
+      setRotation(false);
+      const view = viewer.getView();
+      const {pose} = window.previewArt.axisView(button.dataset.viewAxis,view.slice(4));
+      const base = viewTools?.framingBase();
+      view.splice(4,4,...pose);
+      viewTools?.camera.constrain(view);
+      viewer.setView(view);
+      if (base && !wideView && !expandedView) viewTools.keepFramed(base);
+    });
+  }
+
   async function initialize() {
-    window.previewArt.drawAxes(axes, pose);
+    drawCompass(pose);
     try {
       if (!window.$3Dmol) return false;
       // Let the rest of the UI start while the initial viewer asset loads.
@@ -1223,7 +1333,17 @@
       viewer = createMolViewer(window.$3Dmol, host, { backgroundAlpha: 0, antialias: true, disableFog: true }, true);
       if (!canvasViewer && window.StructureView) {
         viewTools = new window.StructureView(viewer,host,{redraw:repaint,select:style,background:document.querySelector(".space"),
-          picking:()=>picking.checked,pause:()=>setRotation(false),siteMetadata});
+          picking:()=>picking.checked,pause:()=>setRotation(false),siteMetadata,prepareZoom,detailZoom,
+          suspend:()=>{
+            const playing = !!playTimer, model = activeModel;
+            stopRotationFrame();
+            stopPlayback();
+            return ()=>{
+              syncRotation();
+              if (playing && model===activeModel && !playTimer && !document.hidden)
+                playTimer = setTimeout(()=>{ playTimer = null; framePlay.onclick(); },1000/fps());
+            };
+          }});
         viewTools.controls(el("view-controls"));
         // A fullscreen or page-wide canvas extends behind the header.
         // Keep the key beside the buttons where it fits, or below the row.
@@ -1306,28 +1426,29 @@
         else resizeFrame ??= requestAnimationFrame(resize);
       }).observe(host);
       viewer.setViewChangeCallback(view => {
+        if (viewTools?.orbiting) return;
         viewTools?.updateScale();
         const zoomingIn = view[3] > lastViewZ + 0.001;
         lastViewZ = view[3];
         if (draft) {
           draft.canvas?.overlay();
-          window.previewArt.drawAxes(axes, view.slice(4));
+          drawCompass(view.slice(4));
           return;
         }
         if (updatingFit) return;
         if (viewTools?.framing) {
-          window.previewArt.drawAxes(axes, view.slice(4));
+          drawCompass(view.slice(4));
           return;
         }
         // Only a zoom gesture can expand the page. Rotation, resize and
         // fitting a new structure must leave the workspace in place.
-        if (zoomingIn && initialView && !expandedView && !wideView && !movie.recording &&
+        if (zoomingIn && initialView && !detailAxis && !expandedView && !wideView && !movie.recording &&
             cameraZ - view[3] < Math.max(fitDistance, viewportFitDistance(view, true))) {
           setWideView(true);
-        } else if (expandedView || wideView || (inHomeView() && desktopPointer.matches)) {
+        } else if (expandedView || wideView || detailAxis || (inHomeView() && desktopPointer.matches)) {
           syncZoom(view);
         }
-        window.previewArt.drawAxes(axes, view.slice(4));
+        drawCompass(view.slice(4));
       });
       const model = viewer.addModel();
       model.addAtoms(cage);
@@ -1375,9 +1496,12 @@
       stopPlayback();
       stopRotationFrame();
       startingCamera = viewer.getView().slice();
+      startingOptics = viewTools?.camera.save();
+      startingAxis = window.StructureView.shortAxis(host.clientWidth,host.clientHeight);
       startingSlab = viewTools?.slab || viewer.getSlab();
       startingStyle = style.value;
       draft = editor;
+      clearDetail();
       inEditor = picking.checked = false;
       setPreview(false,false);
       activeModel.setClickable({},false);
@@ -1399,6 +1523,7 @@
       delete workspace.dataset.draft;
       delete stage.dataset.interaction;
       const pose = viewTools?.frameView() || viewer.getView().slice();
+      const optics = viewTools?.camera.save();
       structureButtons[0].querySelector("span").textContent = "Edit Structure";
       structureButtons[0].title = structureButtons[1].textContent = "Edit Structure";
       structureButtons[0].setAttribute("aria-label","Edit Structure");
@@ -1411,7 +1536,7 @@
           const data = saved ? saved.data : options.data;
           const file = saved ? {name:saved.name, document:saved.document, text:saved.content, format:saved.format} : null;
           const model = secondary.addModel(viewer,data,undefined,{});
-          showModel(model,saved?.name || options.name,data,file);
+          showModel(model,saved?.name || options.name,data,file,options.roles);
           if (options.frame && frameIds[options.frame] !== undefined) frameAt(options.frame);
           viewTools?.restoreSlab();
           // A partial Results preview can return to a larger source. Keep
@@ -1419,6 +1544,8 @@
           const range = fullView ? initialSlab : slab;
           viewer.setSlab(range.near,range.far);
           viewTools?.fitSlab();
+          viewTools?.camera.restore(optics,cameraZ-pose[3]);
+          if (optics?.lens>1) viewTools.camera.constrain(pose,cameraZ-pose[3]);
           lastViewZ = pose[3];
           viewer.setView(pose);
           if (fullView) viewTools?.keepFramed(viewer.getPerceivedDistance());
@@ -1427,7 +1554,13 @@
           viewTools?.restoreSlab();
           viewer.setSlab(startingSlab.near,startingSlab.far);
           viewTools?.fitSlab();
-          viewer.setView(startingCamera);
+          const returned = startingOptics?.base ? window.StructureView.matchFraming(startingCamera.slice(),
+            cameraZ-startingCamera[3],startingAxis,window.StructureView.shortAxis(host.clientWidth,host.clientHeight))
+            : startingCamera;
+          viewTools?.camera.restore(startingOptics,cameraZ-returned[3]);
+          if (startingOptics?.lens>1) viewTools.camera.constrain(returned,cameraZ-returned[3]);
+          lastViewZ = returned[3];
+          viewer.setView(returned);
           updateZoomLimits();
         }
       } finally {
@@ -1443,14 +1576,14 @@
       window.StructureEditor.open({
         name: file?.name || el("specimen-title").textContent, frame: Array.isArray(source) ? 0 : currentFrame,
         document:file ? file.document || window.StructureIO.read(file.text,file.format) : null,
-        main:true, data:payload, rendered:activeAtoms, marks, viewSize:[host.clientWidth,host.clientHeight],
+        main:true, data:payload, roles:modelRoles, rendered:activeAtoms, marks, viewSize:[host.clientWidth,host.clientHeight],
       });
     } catch (error) {
       displayStatus.textContent = error.message;
       hint.textContent = error.message;
     }
   });
-  async function load(text, format, name, current = () => true) {
+  async function load(text, format, name, current = () => true, roles = null) {
     if (!await ready) throw new Error("The interactive viewer is unavailable.");
     if (!current()) return;
     let model;
@@ -1469,7 +1602,7 @@
         }
       }
       model = data ? secondary.addModel(viewer, data, undefined, {}) : viewer.addModelsAsFrames(text, format);
-      showModel(model, name, data, file);
+      showModel(model, name, data, file, roles);
     } catch {
       if (model && model !== activeModel) viewer.removeModel(model);
       throw new Error("The file does not contain readable atomic coordinates.");
@@ -1513,6 +1646,8 @@
 
   function resetView() {
     if (draft) return draft.canvas?.fit(false,true);
+    detailZoom(1,0);
+    viewTools?.camera.restore();
     angle.value = 0;
     el("angle-label").value = "0°";
     reticleToggle.checked = reticleToggle.defaultChecked;
@@ -1529,8 +1664,8 @@
   }
 
   spin.addEventListener("click", () => setRotation(!spinning));
-  zoomIn.addEventListener("click", () => viewer.zoom(1.17));
-  zoomOut.addEventListener("click", () => viewer.zoom(1 / 1.17));
+  zoomIn.addEventListener("click", () => changeZoom(1.17));
+  zoomOut.addEventListener("click", () => changeZoom(1 / 1.17));
   for (const button of resetButtons) button.addEventListener("click", resetView);
   autoSpin.addEventListener("change", () => setRotation(autoSpin.checked));
   speed.addEventListener("change", updateControls);
@@ -1542,7 +1677,7 @@
   reticleToggle.addEventListener("change", updateReticle);
   el("axis-toggle").addEventListener("change", (event) => {
     axes.parentElement.hidden = !event.target.checked;
-    if (event.target.checked && activeModel) window.previewArt.drawAxes(axes, viewer.getView().slice(4));
+    if (event.target.checked && activeModel) drawCompass(viewer.getView().slice(4),true);
   });
 
   // Keep the full drawing buffer and its pixel density. Translate the
@@ -1636,6 +1771,15 @@
 
   function setWideView(value) {
     wideView = value && !draft;
+    if (!wideView && !expandedView && detailAxis) {
+      clearDetail();
+      viewTools?.camera.restore();
+      // Return to a centred whole view without losing the chosen angle.
+      const view = scaleView(initialView,viewScale);
+      view.splice(4,4,...viewer.getView().slice(4));
+      lastViewZ = view[3];
+      viewer.setView(view);
+    }
     workspace.toggleAttribute("data-viewer-wide", wideView && !expandedView);
     if (!wideView) widePin.setAttribute("aria-pressed", "false");
     waitForPinExit = false;
@@ -1674,6 +1818,10 @@
     sceneFullscreen.setAttribute("aria-label", label);
     window.previewArt.drawIcon(sceneFullscreen.querySelector("canvas"), expanded ? "close" : "viewer");
     (expanded ? sceneFullscreen : fullscreenTrigger).focus({ preventScroll: true });
+    // Moving the editor between docks can change the container query
+    // without a resize notification in WebKit. Reposition the hit areas
+    // even when the camera is stationary.
+    requestAnimationFrame(layoutCompass);
   }
 
   function leaveExpandedView() {
@@ -1739,9 +1887,13 @@
     const turn = { ArrowLeft: [-10, "y"], ArrowRight: [10, "y"], ArrowUp: [-10, "x"], ArrowDown: [10, "x"] }[event.key];
     if (Array.isArray(turn)) {
       setRotation(false);
-      viewer.rotate(...turn);
-    } else if (event.key === "+" || event.key === "=") viewer.zoom(1.17);
-    else if (event.key === "-" || event.key === "−") viewer.zoom(1 / 1.17);
+      if (event.shiftKey && viewTools) viewTools.camera.pan(event.key);
+      else {
+        viewer.rotate(...turn);
+        viewTools?.camera.keepVisible();
+      }
+    } else if (event.key === "+" || event.key === "=") changeZoom(1.17);
+    else if (event.key === "-" || event.key === "−") changeZoom(1 / 1.17);
     else if (event.key === "0") resetView();
     else return;
     event.preventDefault();
@@ -1753,11 +1905,16 @@
   });
   coarsePointer.addEventListener("change", updateControls);
   desktopPointer.addEventListener("change", () => setWideView(false));
-  motion.addEventListener("change", (event) => {
-    if (!event.matches) return;
+  function pauseMotion() {
     stopPlayback();
     if (capture) capture.spinning = false;
     setRotation(false);
+  }
+  motion.addEventListener("change", event => { if (event.matches) pauseMotion(); });
+  window.addEventListener("display-preferences", () => {
+    const next = document.documentElement.classList.contains("display-still");
+    if (next && !reduced) pauseMotion();
+    reduced = next;
   });
   // Results already open in a workflow can outlive its embedded scripts.
   // Supply the same editor to older pages without a running renderer.
@@ -1771,6 +1928,13 @@
     if (endpoint.origin !== location.origin) return;
     const representation = root.querySelector("#atom-representation");
     const colors = root.querySelector("#atom-color-mode");
+    if (!representation || !colors) return;
+    // Archived reports predate the selected options in live Results.
+    // Keep any explicit choice, including reports offering atoms alone.
+    for (const [field,value] of [[representation,"both"],[colors,"role"]]) {
+      if (![...field.options].some(option=>option.defaultSelected) &&
+        [...field.options].some(option=>option.value===value)) field.value = value;
+    }
     const scenes = [];
     const resize = new ResizeObserver(entries => {
       for (const { target } of entries) {
@@ -1810,12 +1974,10 @@
         status.textContent = "This view has no atoms to draw.";
         return;
       }
-      const roleColor = atom => {
-        const chain = atom.lchain || atom.chain;
-        const colorscheme = name === "disease" || item.target_chains.includes(chain) ? "grayCarbon" :
-          item.binder_chains.includes(chain) ? "darkgreenCarbon" : "orangeCarbon";
-        return mol.getColorFromStyle(atom, { colorscheme }).getHex();
-      };
+      const roles = name==="disease" ? {target:item.disease_chains} :
+        {target:item.target_chains,binder:item.binder_chains};
+      const roleColor = window.StructureView.roleColors(roles,atoms)?.get ||
+        (atom=>mol.getColorFromStyle(atom,{colorscheme:"orangeCarbon"}).getHex());
       let ribbon;
       scene.paint = () => {
         ribbon?.remove();
@@ -1839,7 +2001,9 @@
         try {
           window.StructureEditor.open({
             name: item.sample + " · " + name, data, rendered:model.selectedAtoms({}), annotations:display, chains, pin:pinned,
-            view:viewer.getView().slice(), slab:viewer.getSlab(), viewSize:[scene.stage.clientWidth,scene.stage.clientHeight],
+            roles:colors.value==="role" ? roles : null,
+            view:viewer.getView().slice(), slab:viewer.getSlab(), optics:scene.home?.optics?.(),
+            viewSize:[scene.stage.clientWidth,scene.stage.clientHeight],
             binderUrl:name === "binder" ? new URL("../copy/" + encodeURIComponent(item.complex_token) + "?scope=binder", endpoint) : null,
           });
         } catch (error) { status.textContent = error.message; }
@@ -1854,8 +2018,9 @@
         hover.textContent = pinned ? describe(pinned) : "";
         viewer.render();
       });
+      scene.home?.resetLens?.();
       viewer.zoomTo(selection);
-      scene.home = window.StructureView.previewFrame(viewer, stage);
+      scene.home = window.StructureView.previewFrame(viewer,stage,1,atoms);
       scene.paint();
       status.textContent = atoms.length + (atoms.length === 1 ? " atom. " : " atoms. ") +
         "Point at a residue or component to inspect it.";
@@ -1906,6 +2071,7 @@
     }
     colors.addEventListener("change", styleViews);
     representation.addEventListener("change", styleViews);
+    styleViews();
     picker?.addEventListener("change", show);
     page.defaultView.addEventListener("pagehide", () => {
       pending?.abort();

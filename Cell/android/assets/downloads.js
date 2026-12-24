@@ -64,7 +64,7 @@
         };
         return {
           encodeQueueSize: 0,
-          configure: () => send('begin'),
+          configure: config => send('begin', {fine:config?.latencyMode === 'quality'}),
           async encodeCanvas(canvas) {
             const image = await createImageBitmap(canvas);
             if (this.state === 'closed') return image.close();
@@ -81,7 +81,7 @@
             port.postMessage({id, action: 'cancel'});
           }
         };
-      });
+      },event.data.fine === true);
     };
   }
 

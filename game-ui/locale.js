@@ -46,7 +46,7 @@
   const ignore = [
     "[translate=no]", "[contenteditable]", "script", "style", "noscript", "pre:not([data-ui-notice])", "code", "kbd",
     "svg > *", "#ai-answer", "#record-grid table", "#record-file option", "#record-print-document",
-    "#output-entries .output-entry span", "#directory-reports", "#local-file option", "#machine-path", "#machine-files bdi",
+    "#output-entries .output-entry span", "#directory-reports", "#local-file option:not([hidden])", "#machine-path", "#machine-files bdi",
     "#scope-name", ".host-list li", ".structure-rows label", ".prior-reply", ".llm-results",
     ".llm-review", "#longevity-papers li", "#longevity-papers .comparison", ".attachment span", "#mark-list",
     "#model-fields option", ".provider option",
@@ -122,7 +122,8 @@
         if (phrase.startsWith("The run folder needs a file named ")) return value.replaceAll(" or ", " ou ");
         // Convert decimal points only in numeric values rendered by the UI.
         if (number.test(value) && (
-          (index === "0" && (/^\{0\} (?:B|KiB|MiB|GiB|TiB)$/.test(phrase) || phrase === "{0}% passed")) ||
+          (index === "0" && (/^\{0\} (?:B|KiB|MiB|GiB|TiB)$/.test(phrase) || phrase === "{0}% passed" ||
+            phrase === "{0}× · Pan with two fingers")) ||
           (index === "2" && phrase.startsWith("{0}/{1} passed (")) ||
           (phrase.startsWith("MP4 ready · ") && (index === "0" || index === "3"))
         )) return value.replace(".", ",");

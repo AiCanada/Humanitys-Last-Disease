@@ -37,7 +37,7 @@ _VIEWER_BYTES: bytes | None = None
 _EDITOR_DIR = _VIEWER_PATH.parents[2] / "game-ui"
 _EDITOR_MODULES = (
     "locale", "structure-model", "structure-templates", "structure-io", "structure-lighting",
-    "structure-view", "structure-canvas", "structure-editor",
+    "mp4", "structure-export", "structure-studio", "structure-view", "structure-canvas", "structure-recovery", "structure-editor",
 )
 
 
@@ -56,7 +56,7 @@ def editor_asset(path: str) -> tuple[bytes, str] | None:
             phrases = json.loads((locales / "structure-editor.fr-CA.json").read_text(encoding="utf-8"))
             editor = "\n".join(
                 (_EDITOR_DIR / name).read_text(encoding="utf-8")
-                for name in ("structure-editor.js", "structure-view.js")
+                for name in ("structure-editor.js", "structure-recovery.js", "structure-studio.js", "structure-view.js")
             )
             captions = {"Home", "Helix", "Coil", "Chain", "Chains", "Disease", "Binder", "This run", "Retrieved model"}
             for section in ("shell", "forms", "viewer", "workspace"):
@@ -184,18 +184,18 @@ def render_structure_views(catalog: Sequence[dict[str, object]], *, cellgemma_to
 <div class="atom-options">
 <label class="atom-sample">Display
 <select id="atom-representation"><option value="ribbons">Ribbons</option>
-<option value="both">Ribbons and atoms</option><option value="atoms">Atoms</option></select></label>
+<option value="both" selected>Ribbons and atoms</option><option value="atoms">Atoms</option></select></label>
 <label class="atom-sample">Color structures by
 <select id="atom-color-mode"><option value="secondary">Protein secondary structure</option>
-<option value="role">Structure role</option></select></label>
+<option value="role" selected>Structure role</option></select></label>
 {picker}
 </div>
-<p class="hint" data-role-colors hidden>Gray carbon is the disease structure. Dark green carbon is the binder.
+<p class="hint" data-role-colors>Gray carbon is the disease structure. Dark green carbon is the binder.
 Orange carbon marks other atoms.</p>
-<p class="atom-legend" data-role-colors hidden><span><i class="swatch disease"></i>Disease</span>
+<p class="atom-legend" data-role-colors><span><i class="swatch disease"></i>Disease</span>
 <span><i class="swatch binder"></i>Binder</span>
 <span><i class="swatch other"></i>Other</span></p>
-<div data-secondary-colors><p class="atom-legend">{SECONDARY_STRUCTURE_LEGEND}</p>
+<div data-secondary-colors hidden><p class="atom-legend">{SECONDARY_STRUCTURE_LEGEND}</p>
 <p class="hint">Ligands, ions, and water use element colors. Inspect an atom for its component
 or its protein secondary-structure code and assignment source.</p></div>
 <p class="atom-title"></p>
@@ -211,9 +211,9 @@ or its protein secondary-structure code and assignment source.</p></div>
 same frame. The line under each one says what was
 compared, over how many residues, and where the model came from. An overlay stays empty
 until a model has been retrieved for it.</p>
-<p class="atom-legend" data-role-colors hidden><span><i class="swatch retrieved"></i>Retrieved model</span>
+<p class="atom-legend" data-role-colors><span><i class="swatch retrieved"></i>Retrieved model</span>
 <span><i class="swatch binder"></i>This run</span></p>
-<p class="hint" data-secondary-colors>Retrieved models are translucent. This run's structure is opaque.</p>
+<p class="hint" data-secondary-colors hidden>Retrieved models are translucent. This run's structure is opaque.</p>
 <div class="atom-grid">
 {_figure("atom-af2", "AlphaFold 2 model with binder")}
 {_figure("atom-af3", "AlphaFold 3 model with binder")}
@@ -756,7 +756,7 @@ _VIEWER_SCRIPT = """
     if (!base) return null;
     return combined([
       base,
-      item.target_chains.length && paintAtoms(viewer, item.target_chains, "grayCarbon"),
+      item.target_chains.length && paintAtoms(viewer, item.target_chains, "darkgrayCarbon"),
       item.binder_chains.length && paintAtoms(viewer, item.binder_chains, "darkgreenCarbon")
     ]);
   }
@@ -809,9 +809,22 @@ _VIEWER_SCRIPT = """
         {clicksphere: {radius: 1.65}});
     } else {
       var opacity = retrieved ? 0.6 : 1;
+      // Preserve the same per-chain palette as the ribbon when thinning
+      // the atoms. Reading atom.style inside a later color callback would
+      // read the replacement style and lose the original role.
+      var palette = {colorscheme: "Jmol"};
+      if (colorMode.value === "role") {
+        var colors = new Map();
+        for (const atom of layer.atoms) {
+          if (covered.predicate(atom)) {
+            colors.set(atom, $3Dmol.getColorFromStyle(atom, atom.style.stick || atom.style.sphere).getHex());
+          }
+        }
+        palette = {colorfunc: atom => colors.get(atom)};
+      }
       viewer.setStyle(covered, {
-        stick: {radius: 0.075, colorscheme: "Jmol", opacity: opacity},
-        sphere: {scale: 0.14, colorscheme: "Jmol", opacity: opacity}
+        stick: {radius: 0.075, ...palette, opacity: opacity},
+        sphere: {scale: 0.14, ...palette, opacity: opacity}
       });
     }
     return ribbons;
@@ -926,10 +939,11 @@ _VIEWER_SCRIPT = """
     return cache[token];
   }
   function frame(viewer, painted, stage) {
+    viewer._atomView?.resetLens?.();
     viewer.zoomTo(painted.sel);
     var atomic = representation.value === "atoms";
     if (window.StructureView?.previewFrame) {
-      viewer._atomView = window.StructureView.previewFrame(viewer, stage, atomic ? 0.85 : 1.02);
+      viewer._atomView = window.StructureView.previewFrame(viewer, stage, atomic ? 0.85 : 1.02, painted.atoms);
     } else {
       // Standalone previews can run without the shared camera helper.
       // Apply the usual margin, then fit a narrow pane to its short edge.
@@ -1453,7 +1467,9 @@ _VIEWER_SCRIPT = """
                 var options = {
                   data: payloads[0], rendered: models[0].selectedAtoms({}), annotations: secondary,
                   chains: chains, pin: viewer._atomPin,
-                  view: viewer.getView().slice(), slab: viewer.getSlab(),
+                  roles: colorMode.value !== "role" ? null : name === "disease" ? {target: item.disease_chains} :
+                    {target: item.target_chains, binder: item.binder_chains},
+                  view: viewer.getView().slice(), slab: viewer.getSlab(), optics: viewer._atomView?.optics?.(),
                   viewSize: [stages[name].clientWidth, stages[name].clientHeight],
                   name: (item.sample || "Structure") + " · " + field(name, "figcaption").textContent,
                   frame: Math.max(0, choices[0].indexOf(selected[0])),
@@ -1520,7 +1536,7 @@ _VIEWER_SCRIPT = """
     show(name, [item.complex_token, token], function (viewer, models) {
       var own = combined([
         (name === "af2c" || name === "af3c") && item.target_chains.length &&
-          paintAtoms(viewer, item.target_chains, "grayCarbon", models[0]),
+          paintAtoms(viewer, item.target_chains, "darkgrayCarbon", models[0]),
         item.binder_chains.length && paintAtoms(viewer, item.binder_chains, "darkgreenCarbon", models[0])
       ]);
       return [own, paintAtoms(viewer, null, "blueCarbon", models[1], true)];
@@ -1551,7 +1567,7 @@ _VIEWER_SCRIPT = """
     field("binder", ".atom-detail").textContent = chainLine(item.binder_chains);
     if (!item.disease_chains.length) blank("disease", "This view has no atoms to draw.");
     else show("disease", [item.disease_token], function (viewer) {
-      return [paintAtoms(viewer, item.disease_chains, "grayCarbon")];
+      return [paintAtoms(viewer, item.disease_chains, "darkgrayCarbon")];
     }, mine);
     show("complex", [item.complex_token], function (viewer) {
       return [paintComplex(viewer, item)];

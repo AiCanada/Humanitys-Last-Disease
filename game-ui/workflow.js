@@ -114,11 +114,12 @@ window.createGameWorkflow = ({
   function syncTheme() {
     if (!form) return;
     const root = form.ownerDocument.documentElement;
-    const classic = document.documentElement.classList.contains("classic");
-    if (live.themeRoot === root && live.classic === classic) return;
+    const modes = ["classic","display-contrast","display-still"].filter(key=>document.documentElement.classList.contains(key));
+    const signature = modes.join(" ");
+    if (live.themeRoot === root && live.themeSignature === signature) return;
     live.themeRoot = root;
-    live.classic = classic;
-    root.classList.toggle("classic", classic);
+    live.themeSignature = signature;
+    for (const name of ["classic","display-contrast","display-still"]) root.classList.toggle(name,modes.includes(name));
     const theme = getComputedStyle(document.documentElement);
     for (const name of ["--ink", "--muted", "--line", "--mint", "--soft"]) {
       root.style.setProperty(name, theme.getPropertyValue(name));

@@ -38,11 +38,17 @@ async function scan(details) {
   };
 }
 
-export async function installAudit(page, path) {
+export async function installAudit(page, path, editorOrigin = null) {
   const {evaluate} = page;
+  const readable = process.argv.includes('--readability') && (await import('./smoke-readable.mjs')).readability;
   const source = await readFile(path, 'utf8');
   async function reload() {
-    assert.equal(await evaluate('document.title.startsWith("UI test")'), true);
+    if (editorOrigin) {
+      assert.match(editorOrigin, /^http:\/\/127\.0\.0\.1:\d+$/);
+      assert.equal(await evaluate("location.origin"), editorOrigin);
+      const fixture = await evaluate('fetch("/editor-test-fixture").then(response=>response.json())');
+      assert.ok(fixture?.temporary && fixture.source && Number.isInteger(fixture.results), 'Use smoke-editor.py');
+    } else assert.equal(await evaluate('document.title.startsWith("UI test")'), true);
     return evaluate('(() => {\n' + source +
       '\nwindow.smokeAxeSource = ' + JSON.stringify(source) + ';return window.axe.version;})()');
   }
@@ -56,6 +62,7 @@ export async function installAudit(page, path) {
       if (frame) assert.equal(report.frame, true, 'Expected an embedded form in ' + id);
       count += report.violations.reduce((n, violation) => n + violation.targets.length, 0);
       console.log(JSON.stringify({id, ...report}));
+      if (readable) count += await readable(page, id, editorOrigin);
     },
     finish() {
       console.log(JSON.stringify({count}));

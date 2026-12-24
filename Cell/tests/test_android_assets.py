@@ -30,6 +30,12 @@ class AndroidAssetsTest(unittest.TestCase):
             self.assertLess(html.index('src="device-copies.js"'), html.index('src="bundles/workspace.js"'))
             copies = folder / routes["/device-copies.js"][0]
             self.assertEqual(copies.read_bytes(), (ANDROID / "device-copies.js").read_bytes())
+            backup = folder / routes["/device-backup.js"][0]
+            self.assertEqual(backup.read_bytes(), (ANDROID / "device-backup.js").read_bytes())
+            self.assertIn('src="device-backup.js"', html)
+            self.assertLess(html.index('src="device-backup.js"'), html.index('src="bundles/workspace.js"'))
+            self.assertNotIn('id="mirror-label"', html)
+            self.assertEqual((folder / routes["/report-reader.js"][0]).read_bytes(), (assets.UI / "report-reader.js").read_bytes())
             self.assertNotIn("shared-navigation", html)
             self.assertIn('id="scene-edit-structure"', html)
             self.assertIn('href="structure-editor.css"', html)

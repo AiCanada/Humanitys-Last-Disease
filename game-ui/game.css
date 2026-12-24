@@ -92,19 +92,19 @@ button:disabled { cursor: default; opacity: 0.43; }
   gap: 13px;
 }
 
-.masthead { top: 0; height: calc(var(--header) - 10px); border-bottom: 1px solid #45627070; }
+.masthead { --label-scale: .9; top: 0; height: calc(var(--header) - 10px); border-bottom: 1px solid #45627070; }
 .workspace-title {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
   white-space: nowrap;
-  font-size: clamp(19px, 2.4vw, 41px);
+  font-size: calc(var(--label-scale) * clamp(19px, 2.4vw, 41px));
   font-weight: 400;
   letter-spacing: -0.045em;
   text-shadow: 0 1px 16px #74ebe035;
 }
 .workspace-title span { color: var(--mint); }
-.session-tools { display: flex; align-items: center; gap: 9px; }
+.session-tools { display: flex; align-items: center; gap: 9px; --caption-height: 27px; }
 .language-switch {
   display: inline-flex;
   flex: none;
@@ -114,13 +114,15 @@ button:disabled { cursor: default; opacity: 0.43; }
   border-radius: 6px;
   background: var(--soft);
 }
+.language-switch button, #phone-connection[data-cpu] {
+  font: 600 calc(var(--label-scale, 1) * 11px)/1.25 "IBM Plex Mono", monospace;
+}
 .language-switch button {
   min-width: 32px;
-  min-height: 27px;
+  min-height: var(--caption-height, 27px);
   padding: 3px 7px;
   border: 0;
   border-radius: 4px;
-  font: 600 11px/1.25 "IBM Plex Mono", monospace;
   color: var(--muted);
   background: transparent;
 }
@@ -150,7 +152,7 @@ html:lang(fr) .workspace[data-rail="compact"] .tabs button { min-height: 48px; }
 html:lang(fr) .panel-head h2 { font-size: 14px; line-height: 1.2; }
 html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: normal; line-height: 1.15; }
 @media (max-width: 975px) and (min-width: 801px), (max-width: 560px), (max-width: 800px) and (max-height: 540px) and (orientation: landscape) {
-  .masthead .local-signal span:last-child {
+  .masthead #session-label {
     position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
   }
 }
@@ -169,7 +171,7 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
   .masthead .local-signal { padding: 0; border: 0; }
   .masthead .brand { gap: 5px; }
 }
-#theme-switch { width: 32px; height: 32px; }
+#theme-switch { width: 32px; height: calc(var(--caption-height, 27px) + 6px); }
 #theme-switch::before {
   content: "";
   width: 14px;
@@ -194,9 +196,10 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 }
 
 .brand-mark .icon { width: 30px; height: 30px; }
-.wordmark { font-size: clamp(16px, 1.55vw, 23px); letter-spacing: 0.12em; white-space: nowrap; }
+.wordmark { font-size: calc(var(--label-scale) * clamp(16px, 1.55vw, 23px)); letter-spacing: 0.12em; white-space: nowrap; }
 .wordmark strong { color: var(--mint); font-weight: 400; }
-.brand p { margin-top: 4px; color: var(--muted); font-size: 9px; letter-spacing: 0.095em; text-transform: uppercase; }
+.brand p { margin-top: 4px; color: var(--muted); font-size: calc(var(--label-scale) * clamp(10px, .82vw, 12px));
+  letter-spacing: .045em; line-height: 1.15; text-transform: uppercase; }
 .quick-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
 .quick-actions .action { gap: 6px; font-size: 12px; }
 .quick-actions .icon { color: var(--mint); }
@@ -221,13 +224,68 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 
 .local-signal, .viewer-status, .overline, .rail-head > span, .axis span {
   color: var(--muted);
-  font-size: 10px;
+  font-size: calc(var(--label-scale, 1) * 10px);
   letter-spacing: 0.11em;
   text-transform: uppercase;
 }
 
 .local-signal, .viewer-status { display: inline-flex; flex: none; align-items: center; gap: 8px; }
-.local-signal { padding: 8px 11px; border: 1px solid #2d5058; border-radius: 4px; background: #0b1b21d4; }
+.local-signal { position: relative; padding: 8px 11px; min-width: 26px; min-height: 28px;
+  justify-content: center; border: 1px solid #2d5058; border-radius: 4px; background: #0b1b21d4; }
+#session-open { position: absolute; inset: -1px; padding: 0; border: 1px solid transparent;
+  border-radius: 4px; background: transparent; }
+#session-open:hover { border-color: var(--mint); }
+.home-navigation { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.home-navigation .action { flex: 1 1 max-content; min-height: 42px; }
+#switch-open { display: inline-flex; width: auto; min-width: 30px; padding: 4px 5px; gap: 5px; margin-left: auto; }
+#switch-open kbd { white-space: nowrap; padding-inline: 3px; font-size: 10px; }
+.workspace[data-rail=compact] #switch-open { margin-left: 0; }
+.workspace[data-rail=compact] #switch-open kbd { display: none; }
+#switch-dialog { width: min(548px, 95vw); }
+#switch-dialog .panel-content { padding: 12px; }
+#switch-search { width: 100%; font-size: 15px; min-height: 42px; }
+#switch-options { max-height: clamp(105px, 100dvh - 200px, 550px); overflow-y: auto; margin-top: 10px; overscroll-behavior: contain; }
+#switch-options > div { display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 9px;
+  border-radius: 5px; border: 1px solid transparent; font-size: 13px; line-height: 1.4; cursor: pointer; }
+#switch-options > div:hover { background: var(--soft); }
+#switch-options [aria-selected=true] { background: color-mix(in srgb, var(--mint) 12%, transparent);
+  border-color: var(--mint); box-shadow: inset 3px 0 var(--mint); }
+#switch-options .icon { flex: none; width: 18px; height: 18px; }
+#switch-options span { overflow-wrap: anywhere; }
+#switch-options small { margin-left: auto; max-width: 40%; text-align: right; color: var(--mint); font-size: 11px; }
+#switch-help, #switch-status { margin-top: 10px; }
+@media (max-width: 450px) {
+  #switch-options > div { font-size: 12px; padding-inline: 6px; }
+  #switch-options .icon { display: none; }
+}
+@media (pointer: coarse) {
+  #switch-options > div, #switch-search, #switch-home { min-height: 48px; }
+  #switch-dialog #switch-close { width: 44px; height: 44px; }
+  #switch-help, #switch-open kbd { display: none; }
+}
+#session-dialog { width: min(522px, 95vw); }
+#session-dialog .panel-content { padding-top: 16px; }
+#session-dialog .overline { margin-bottom: 6px; }
+#session-dialog .check-line { align-items: center; min-height: 38px; line-height: 1.45; margin: 2px 0; }
+#session-storage { margin-top: 6px; }
+#session-reads { margin: 14px 0 6px; padding: 0; list-style: none; }
+#session-reads li { display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: center;
+  padding-block: 10px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.4; }
+#session-reads li:last-child { border-bottom: 1px solid var(--line); }
+#session-reads li > div { flex: 1 1 150px; }
+#session-reads strong { display: block; color: var(--ink); font-size: 13px; font-weight: 500; }
+#session-reads time { display: block; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
+#session-reads li > span { display: inline-flex; gap: 7px; align-items: center; color: var(--muted); }
+#session-reads li > span::before { content: ""; width: 7px; height: 7px; border-radius: 50%; border: 1px solid currentColor; }
+#session-reads [data-state=ready] > span { color: var(--mint); }
+#session-reads [data-state=ready] > span::before { background: currentColor; }
+#session-reads :is([data-state=slow],[data-state=error],[data-state=warning]) > span { color: var(--amber); }
+#session-reads .action { margin-left: auto; min-height: 36px; }
+#session-feedback { margin: 4px 0 16px; }
+@media (pointer: coarse) {
+  #session-reads .action, #session-dialog .check-line, #session-home { min-height: 48px; }
+  #session-dialog #session-close { width: 44px; height: 44px; }
+}
 :is(.local-signal, .viewer-status) > span:first-child {
   width: 6px; height: 6px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 9px #82f5e06e;
 }
@@ -236,7 +294,8 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 }
 
 .rail, .panel { position: absolute; top: var(--header); max-height: calc(100% - var(--header) - var(--footer)); }
-.rail { z-index: 4; left: var(--edge); width: var(--rail); overflow: auto; scrollbar-width: thin; transition: width 180ms ease; }
+.rail { z-index: 4; left: var(--edge); width: var(--rail); overflow: auto; scrollbar-width: thin; transition: width 180ms ease;
+  container: rail / inline-size; }
 /* Expanded sheets and maximized windows take their full width immediately.
    Keep the tabs at their final width for hit testing on the first frame. */
 .workspace:is(.expanded, :has(> .panel[data-maximized])) > .rail { transition: none; }
@@ -246,7 +305,15 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
   box-shadow: 0 0 0 3px var(--raised, var(--panel)), 5px 7px 24px #0004;
 }
 .rail-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 39px; padding: 0 3px 6px 8px; }
-.rail-head > span { white-space: nowrap; }
+.rail-head > span { min-width: 0; text-wrap: balance; line-height: 1.35; overflow-wrap: anywhere; }
+.rail-head > button { flex: none; }
+/* Keep both buttons reachable while the rail animates between breakpoints. */
+@container rail (width < 186px) {
+  .rail-head > span, #switch-open kbd { display: none; }
+  .rail-head { padding-inline: 0; justify-content: center; }
+  .rail-head > button { flex: 1 1 0; min-width: 24px; max-width: 38px; }
+  #switch-open { margin-left: 0; }
+}
 .tabs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; counter-reset: tab; }
 
 .tabs button {
@@ -278,9 +345,11 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 .tabs button[aria-selected="true"] .icon { opacity: 1; }
 .workspace[data-rail="compact"] {
   .rail-head { justify-content: center; padding-inline: 0; }
+  .rail-head > button { flex: 1 1 0; min-width: 24px; max-width: 38px; padding-inline: 0; }
   .rail-head > span, .tabs button::after { display: none; }
-  :is(#tab-longevity, #tab-viewer, #tab-dynamics, #tab-edits, #tab-power) span {
-    padding-inline: 1px;
+  .tabs button span {
+    max-width: 100%;
+    overflow-wrap: anywhere;
     white-space: normal;
     text-align: center;
     line-height: 1.1;
@@ -289,12 +358,28 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
     flex-direction: column;
     justify-content: center;
     min-height: clamp(39px, calc((100dvh - 248px) / 12), 54px);
-    padding: 2px 0;
+    padding: 2px 1px;
     gap: 2px;
     font: 500 11px/1.18 system-ui,sans-serif;
     letter-spacing: -.01em;
   }
 }
+/* On compact rails even a three-pixel inset stripe can sit behind a
+   long translated word. Keep the marker beside the icon instead. */
+.workspace[data-rail="compact"] .tabs button[aria-selected="true"] {
+  position: relative;
+  box-shadow: none;
+  &::after {
+    content: "";
+    display: block;
+    position: absolute;
+    inset: 4px auto auto 0;
+    width: 3px; height: 13px;
+    border-radius: 0 2px 2px 0;
+    background: currentColor;
+  }
+}
+.workspace[data-rail="compact"] .tabs button:focus-visible { outline-offset: -2px; }
 
 .icon { display: block; flex: none; width: 18px; height: 18px; }
 .square-button, .circle-button {
@@ -408,7 +493,13 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 #workflow-connection .action { min-height: 32px; padding: 5px 9px; }
 #workflow-confirm { display: flex; gap: 6px; flex-wrap: wrap; }
 .page-nav { display: flex; gap: 2px; }
-.page-nav .square-button { width: 29px; height: 32px; font-size: 16px; }
+.page-nav .square-button { width: 29px; height: 32px; }
+.panel-glyph {
+  display: block; width: 16px; height: 16px; margin: auto; pointer-events: none;
+  fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+}
+#maximize-panel[aria-pressed="true"] path:first-child,
+#maximize-panel[aria-pressed="false"] path:last-child { display: none; }
 #expand-panel { display: none; }
 #panel-fullscreen { color: var(--mint); }
 #panel-fullscreen[aria-pressed="false"] path:last-child,
@@ -764,7 +855,8 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 }
 #option-list h3::after { content: ""; flex: 1; border-top: 1px solid #35515b; }
 .option-pair { display: grid; grid-template-columns: minmax(0, 1fr) 29px; gap: 3px; }
-.open-tab { font: 16px system-ui, sans-serif; color: #81a2aa; border: 1px solid transparent; border-radius: 4px; background: none; padding: 0; }
+.open-tab { color: #81a2aa; border: 1px solid transparent; border-radius: 4px; background: none; padding: 0; }
+.open-tab span { font: 600 18px/1 "Segoe UI Symbol", system-ui, sans-serif; }
 .open-tab:is(:hover, :focus-visible) { color: var(--mint); background: #12323e; border-color: #35606a; }
 .tool-switch { display: flex; align-items: center; gap: 7px; margin-bottom: 14px; }
 .tool-switch .action { flex: none; color: var(--mint); }
@@ -937,6 +1029,9 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 .legend[data-palette="atomic"] span:nth-child(3)::before { background: #2bbabe; }
 .browse-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; margin-block: 8px; }
 .browse-row .action { min-width: 36px; padding-inline: 6px; font-size: 16px; }
+#local-issue { margin-top: 8px; padding: 8px 10px; border-left: 2px solid var(--amber);
+  background: var(--soft); overflow-wrap: anywhere; }
+#local-issue bdi { color: var(--ink); }
 #dynamic-results { margin-bottom: 14px; }
 #dynamic-mode, #rbase-modes dt { color: var(--mint); font-size: 12px; }
 #rbase-modes { display: grid; grid-template-columns: auto 1fr; margin-block: 12px; gap: 10px 14px; }
@@ -966,6 +1061,10 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 #movie-explorer .input-help { font-size: 11px; }
 #movie-source-add { width: 100%; }
 #movie-preview { width: 100%; max-height: 280px; margin-top: 8px; background: #03070c; }
+#movie-meter { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; margin-top: 12px;
+  color: var(--mint); font-size: 12px; font-variant-numeric: tabular-nums; }
+#movie-progress { flex: 1 1 90px; width: 100%; height: 10px; min-width: 0; accent-color: var(--mint); }
+#movie-count { margin-left: auto; }
 .divider { border-top: 1px solid var(--line); margin: 10px 0 17px; }
 .check-line { display: flex; gap: 9px; align-items: center; font-size: 12px; margin: 6px 0; padding: 7px 2px; cursor: pointer; overflow-wrap: anywhere; }
 .check-line input { accent-color: var(--mint); margin: 0; width: 15px; height: 15px; flex: none; }
@@ -1251,14 +1350,46 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 /* Keep the native menu and its keyboard behaviour. The shared picker can
    move thousands of options into a panel scrolled well below the header. */
 .saved-run-picker { content-visibility: auto; contain-intrinsic-block-size: auto 18px; }
+/* In WebKit a select with its own content visibility can still take
+   keyboard focus through a closed details element. Hide its wrapper. */
+details:not([open]) > [data-records] { display: none; }
 .pdf-match-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 #results-to-pdf + .input-help { margin: 6px 0 12px; }
 #report-search { margin-top: 8px; }
 [data-records] .file-action { margin-top: 11px; }
 [data-records] .result-button { color: #b1efe5; text-decoration: none; font-size: 12px; }
 #record-dialog { width: min(760px, 95vw); }
+#record-dialog[open], #record-dialog .panel-content { display: flex; flex-direction: column; }
+#record-dialog .panel-content { min-height: 0; overflow: auto; }
+#record-dialog .panel-content > :not(#record-grid, #record-body) { flex-shrink: 0; }
+#record-dialog #record-grid { min-height: 126px; }
+#record-dialog #record-body { min-height: 56px; }
+#record-dialog:has(#record-grid:not([hidden])) { width: min(1080px, 95vw); }
 .record-toolbar { display: flex; gap: 8px; margin-block: 8px; }
+.record-toolbar input { min-width: 0; }
 .record-toolbar button { flex: none; }
+#record-navigation { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px;
+  margin-bottom: 8px; container-type: inline-size; }
+.record-range { display: grid; grid-template-columns: auto auto minmax(48px, 88px) auto auto; gap: 6px;
+  align-items: center; font-size: 12px; color: var(--muted); max-width: 100%; }
+.record-range input { min-width: 0; width: 100%; padding-inline: 5px; font-variant-numeric: tabular-nums; }
+.record-range .action { min-width: 38px; padding-inline: 4px; }
+#record-hit { font-size: 12px; margin-left: auto; }
+@container (max-width: 400px) {
+  .record-range { flex: 1 1 100%; grid-template-columns: auto auto minmax(48px, 1fr) auto auto; gap: 4px; }
+  .record-range input { appearance: textfield; }
+  .record-range input::-webkit-inner-spin-button { appearance: none; }
+  #record-hit { flex: 1 1 100%; }
+}
+#record-grid { position: relative; }
+#record-grid .record-match { background: color-mix(in srgb, var(--mint) 17%, transparent);
+  box-shadow: inset 0 -2px var(--mint); }
+#record-grid .record-focus { box-shadow: inset 0 -3px currentColor; }
+#record-body mark { color: var(--raised, var(--panel)); background: var(--mint); font-weight: 600; }
+#record-dialog[aria-busy=true] #record-navigation { opacity: .7; }
+@media (pointer: coarse) {
+  .record-range :is(input, .action), #record-large, #record-hit { min-height: 48px; min-width: 48px; }
+}
 #record-grid { max-height: 51dvh; overflow: auto; border: 1px solid var(--line); scrollbar-width: thin; }
 #record-grid table { width: 100%; border-spacing: 0; font: 12px/1.5 "IBM Plex Mono", monospace; }
 #record-grid :is(th, td) { text-align: left; vertical-align: top; padding: 8px 10px; min-width: 7em; max-width: 30em; white-space: pre-wrap; overflow-wrap: anywhere; border-bottom: 1px solid var(--soft); }
@@ -1321,8 +1452,28 @@ html:lang(fr) .scene.file-hover::after { content: "Déposez les fichiers de stru
 .stage[data-mode="live"] #molecule { visibility: inherit; }
 .stage[data-mode="live"] .poster { visibility: hidden; }
 .axis { position: absolute; right: 5px; bottom: 6px; display: grid; justify-items: center; padding: 0 5px 4px; border-bottom: 1px solid #395863; pointer-events: none; }
-.axis span { font-size: 9px; }
-#axes { display: block; width: 75px; height: 72px; }
+.axis span { font-size: 9px; grid-row: 2; }
+#axes { display: block; width: 96px; height: 82px; grid-area: 1 / 1; }
+/* The disc sits inside a square button so its corners accept taps.
+   The space between buttons still lets the user orbit the model. */
+.axis button {
+  grid-area: 1 / 1; place-self: center; z-index: 1; pointer-events: auto; touch-action: manipulation;
+  width: var(--axis-size,28px); height: var(--axis-size,28px); padding: 0; border: 0; border-radius: 0;
+  position: relative; background: none; color: var(--axis-color); font: bold 12px/1 "IBM Plex Mono", monospace;
+  &::after {
+    content: ""; position: absolute; inset: var(--axis-inset,3px); z-index: -1;
+    border-radius: 50%; background: #071522; box-shadow: inset 0 0 0 1.5px currentColor;
+  }
+  &[data-view-axis=X] { --axis-color: #ff867c; }
+  &[data-view-axis=Y] { --axis-color: #70ebaf; }
+  &[data-view-axis=Z] { --axis-color: #7dbbff; }
+  &:disabled { pointer-events: none; }
+  &[aria-current=true], &:active { color: #071522; &::after { background: var(--axis-color); } }
+  &[aria-current=true]::before { content: attr(data-facing); font-size: .92em; }
+  &:focus-visible { outline: 2px solid white; outline-offset: 1px; z-index: 2; }
+  @media (hover:hover) { &:enabled:hover::after { box-shadow: inset 0 0 0 2.5px currentColor; } }
+  @media (forced-colors: active) { &::after { border: 2px solid ButtonText; } &[aria-current=true]::after { border-color: Highlight; } }
+}
 .scene-foot { min-height: 19px; color: var(--muted); font-size: 11px; text-align: center; }
 
 .hud-footer { bottom: 0; z-index: 6; height: calc(var(--footer) - 9px); border-top: 1px solid #45627070; }
@@ -1402,7 +1553,8 @@ dialog::backdrop { background: #03070bc7; backdrop-filter: blur(4px); }
 dialog .input-help { margin-top: 5px; }
 .form-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px; }
 
-/* The original application's palette frames the same dark atomic stage. */
+/* Use the same viewport dimensions in both themes so a palette switch
+   cannot change the camera framing or a viewport-sized export. */
 :root.classic {
   color-scheme: light;
   --ink: #17202a;
@@ -1424,22 +1576,15 @@ dialog .input-help { margin-top: 5px; }
     --amber: #f4ba72;
     --mint: #82f5e0;
     color: #e9f6f4;
-    padding: clamp(8px, 1.1vw, 18px);
   }
   .masthead, .hud-footer, kbd { border-color: var(--field-border); }
   .workspace-title, .wordmark {
     font-family: "Russo One", "Arial Black", Impact, sans-serif;
     font-weight: 900;
-    color: #1565b8;
+    color: #183d60;
     letter-spacing: .005em;
-    -webkit-text-stroke: .06em #e03828;
-    paint-order: stroke fill;
-    text-shadow:
-      -.065em 0 #111, .065em 0 #111, 0 -.065em #111, 0 .065em #111,
-      -.05em -.05em #111, .05em -.05em #111, -.05em .05em #111, .05em .05em #111,
-      .085em .115em #e03828, .12em .155em #c03028;
   }
-  .workspace-title span, .wordmark strong { color: inherit; font-weight: inherit; }
+  .workspace-title span, .wordmark strong { color: #155fa7; font-weight: inherit; }
   .brand-mark { background: #1565b8; border-color: #164977; box-shadow: 0 2px 0 #b7c3ce; }
   .brand p { color: #3d4a57; }
   .local-signal { color: #13583e; background: #f2f8f6; border-color: #9dbeb6; }
@@ -1515,8 +1660,8 @@ dialog .input-help { margin-top: 5px; }
 }
 
 @media (max-width: 930px) {
-  .brand p { font-size: 7px; letter-spacing: 0.03em; }
-  .wordmark { font-size: 14px; letter-spacing: 0.08em; }
+  .brand p { font-size: calc(var(--label-scale) * 8.5px); letter-spacing: .01em; }
+  .wordmark { font-size: calc(var(--label-scale) * 14px); letter-spacing: 0.08em; }
 }
 
 @media (max-width: 810px) {
@@ -1525,18 +1670,29 @@ dialog .input-help { margin-top: 5px; }
   .brand-mark { width: 36px; }
   .brand-mark .icon { width: 24px; height: 24px; }
   .brand { gap: 9px; }
-  .brand p { font-size: 8px; letter-spacing: 0.045em; }
+  .brand p { font-size: calc(var(--label-scale) * 9.5px); letter-spacing: .02em; }
   .axis { right: 0; }
-  #axes { width: 60px; height: 57px; }
+  #axes { width: 90px; height: 66px; }
   .quick-actions { gap: 5px; }
   .quick-actions .action { padding-inline: 2px; }
   .option-pair { grid-template-columns: minmax(0, 1fr) 34px; }
 }
 
-@media (max-width: 800px) {
-  .workspace { --header: 98px; }
-  .masthead { padding-bottom: 34px; }
-  .workspace-title { bottom: 7px; font-size: clamp(18px, 5.45vw, 24px); }
+/* Remove excess leading above the single-line title. Its top edge stays
+   below both the camera inset and the controls, even on taller cutouts. */
+@media (max-width: 800px) and (min-height: 600px),
+       (max-width: 800px) and (height > 540px) and (orientation: landscape) {
+  .workspace {
+    --title-row: clamp(23px, 6.25vw, 27px);
+    --title-lift: 2.5px;
+    --header: calc(max(46px, var(--camera-safe, 0px) + 5px) + var(--title-row) - var(--title-lift));
+  }
+  .masthead { height: calc(var(--header) - 4px); padding-bottom: calc(var(--header) - 50px); }
+  .workspace-title {
+    bottom: calc(2px + var(--title-lift));
+    line-height: calc(var(--title-row) - 2px - 2 * var(--title-lift));
+    font-size: calc(var(--label-scale) * clamp(18px, 5.45vw, 24px));
+  }
 }
 
 @container (max-width: 470px) {
@@ -1583,17 +1739,15 @@ dialog .input-help { margin-top: 5px; }
   .circle-button { width: 35px; height: 35px; }
   .rail-head { min-height: 36px; }
   .tabs button { min-height: 43px; }
-  .workspace[data-rail="compact"] .tabs button { padding-block: 1px; }
+  .workspace[data-rail="compact"] .tabs button { padding-block: 2px; }
   .axis span { font-size: 8px; }
   .option-row { min-height: 40px; }
 }
 
 @media (max-width: 420px) {
   .masthead, .session-tools { gap: 5px; }
-  .wordmark { font-size: 15px; letter-spacing: 0.08em; }
-  .local-signal { gap: 5px; padding: 6px; font-size: 8px; }
-  #theme-switch { width: 26px; height: 26px; }
-  .brand p { font-size: 6px; }
+  .local-signal { gap: 5px; padding: 6px; font-size: calc(var(--label-scale) * 8px); }
+  #theme-switch { width: 26px; }
 }
 
 @media (max-width: 375px) {
@@ -1602,7 +1756,105 @@ dialog .input-help { margin-top: 5px; }
   .option-row { font-size: 11px; }
   .file-options .icon { display: none; }
   .file-options label { padding-inline: 5px; font-size: 11px; }
-  .wordmark { font-size: 14px; letter-spacing: 0.055em; }
+  html:lang(fr) .workspace[data-rail="compact"] #tab-edits span { letter-spacing: -.05em; }
+}
+
+@media (max-width: 500px) {
+  .brand { flex: 1; }
+  .brand > div:nth-child(2) { flex: 1; min-width: 0; container-type: inline-size; }
+  /* Keep two lines of the tagline above the title in both font families. */
+  .brand .wordmark { font-size: calc(var(--label-scale) * min(15px, 8.8cqi)); line-height: 1.05; letter-spacing: .035em; }
+  .classic .brand .wordmark { font-size: calc(var(--label-scale) * min(15px, 8.15cqi)); letter-spacing: 0; }
+  .brand p { margin-top: 2px; font-size: calc(var(--label-scale) * clamp(8px, 6.9cqi, 10px)); line-height: 1.1;
+    letter-spacing: 0; text-wrap: balance; }
+}
+
+/* Both phone modes share one slot. Keep each caption as one accessible
+   name with a line per word, at the height of the language control. */
+.masthead :is(#local-signal:has(#mirror-label), #phone-connection[data-cpu]) {
+  position: relative; display: inline-flex; gap: 4px; align-items: center;
+  justify-content: center; padding: 0 5px; height: calc(var(--caption-height) + 6px); min-width: 59px;
+  letter-spacing: 0; text-transform: none;
+}
+:is(#mirror-label, #phone-connection[data-cpu] > span) {
+  flex: none; width: min-content; white-space: normal; word-break: normal; text-align: center;
+  color: #afdcff;
+}
+#mirror-label { font: 600 calc(var(--label-scale) * 10px)/1.2 system-ui, sans-serif; }
+#phone-connection[data-cpu] > span { line-height: 1.1; }
+.classic :is(#mirror-label, #phone-connection[data-cpu] > span) { color: #154d7b; }
+.masthead #mirror-label + #session-label {
+  position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+}
+/* Only the dot changes. Green requires both a loaded interface and a
+   confirmed service response. A warning stays visible until recovery. */
+.masthead { --device-wait: #90a9af; --device-ready: #00ff48; --device-warning: #ffd34e; }
+.classic .masthead { --device-warning: #ffd02b; }
+#workspace :is(#local-signal:has(#mirror-label), #phone-connection[data-cpu]) {
+  background: #0b1b21d4; border: 1px solid #2d5058; border-radius: 6px;
+}
+.classic #workspace :is(#local-signal:has(#mirror-label), #phone-connection[data-cpu]) {
+  background: #f2f8f6; border-color: #9dbeb6;
+}
+#workspace #local-signal:has(#mirror-label) > span:first-child,
+#workspace #phone-connection[data-cpu]::before {
+  content: ""; display: block; width: 6px; height: 6px; flex: none; border-radius: 50%;
+  background: var(--device-wait); box-shadow: 0 0 0 1px #10262d66;
+}
+#workspace #local-signal:has(#mirror-label) > span:first-child::before { content: none; }
+#workspace:not([data-starting]) #local-signal:has(#mirror-label[data-link=ready]) > span:first-child,
+#workspace:not([data-starting]) #phone-connection[data-cpu=ready]::before { background: var(--device-ready); }
+#workspace:not([data-starting]) #local-signal[data-status=error]:has(#mirror-label) > span:first-child,
+#workspace:not([data-starting]) #local-signal:has(#mirror-label[data-link=lost]) > span:first-child,
+#workspace:not([data-starting]) #phone-connection[data-cpu=unavailable]::before,
+#workspace:not([data-starting]) #phone-connection[data-cpu]:has(+ #local-signal[data-status=error])::before {
+  background: var(--device-warning);
+}
+@media (max-width: 350px) {
+  .masthead:has(#phone-connection, #mirror-label) .brand-mark { width: 25px; }
+  .masthead:has(#phone-connection, #mirror-label) .brand-mark .icon { width: 18px; height: 18px; }
+}
+
+/* Reuse the two sides of the camera strip only on a measured Android
+   window. Keep the title and full-screen controls below the cutout. */
+:root[data-camera] {
+  .masthead .brand { max-width: calc(var(--camera-left) - var(--edge)); }
+  .masthead .session-tools { flex: none; }
+  dialog[open] {
+    inset-block-start: var(--camera-safe);
+    max-height: calc(100dvh - var(--camera-safe) - 16px);
+  }
+  #workspace-panel:is(:fullscreen, [data-fill-window], :has(#workflow-frame[data-fill-window])) {
+    padding-top: var(--camera-safe);
+  }
+  .workspace[data-viewer-expanded] .scene, .scene:fullscreen { padding-top: var(--camera-safe); }
+}
+@media (max-width: 500px) {
+  :root[data-camera] .masthead {
+    .brand { gap: 4px; }
+    .brand-mark { width: 28px; }
+    .brand-mark .icon { width: 19px; height: 19px; }
+    .session-tools { gap: 3px; }
+    .language-switch button { min-width: 26px; padding-inline: 3px; }
+    :is(#local-signal:has(#mirror-label), #phone-connection[data-cpu]) {
+      min-width: 56px; padding-inline: 3px; gap: 3px;
+    }
+  }
+}
+/* Fit the theme switch beside the two-line captions even on a 320px
+   cover. Each control retains a separate hit area of at least 24px. */
+@media (320px <= width <= 365px) {
+  :root[data-camera] .masthead {
+    .language-switch button { min-width: 24px; }
+    #theme-switch { width: 24px; }
+    :is(#local-signal:has(#mirror-label), #phone-connection[data-cpu]) {
+      min-width: 50px; padding-inline: 2px; gap: 2px;
+    }
+  }
+}
+@media (width < 320px) {
+  :root[data-camera] .workspace { --title-row: 35px; }
+  :root[data-camera] .masthead #theme-switch { position: absolute; right: 0; bottom: 1px; }
 }
 
 /* Fit the orbit controls to the drawing area left by the navigation rail.
@@ -1642,6 +1894,11 @@ dialog .input-help { margin-top: 5px; }
   .workspace { --sheet: max(var(--sheet-min, 0px), 37dvh); }
   .scene-title p { margin-top: 3px; }
   .axis { display: none; }
+  @media (pointer: coarse) {
+    .axis { display: grid; --axis-size: 24px; }
+    .axis span { display: none; }
+    #axes { width: 82px; height: 30px; }
+  }
   .workspace[data-rail="compact"] .tabs button { min-height: 42px; }
 }
 
@@ -1649,6 +1906,7 @@ dialog .input-help { margin-top: 5px; }
   .workspace { --header: 60px; --footer: 41px; }
   .tabs button { min-height: 33px; }
   .axis span, .workspace[data-rail="compact"] .tabs .icon, .scene-foot { display: none; }
+  .workspace[data-rail="compact"] .tabs button[aria-selected="true"]::after { display: none; }
   .workspace[data-rail="compact"] .tabs button { min-height: 30px; }
   .scene-title h2 { font-size: 16px; }
 }
@@ -1656,11 +1914,11 @@ dialog .input-help { margin-top: 5px; }
 @media (max-width: 800px) and (max-height: 540px) and (orientation: landscape) {
   .masthead { padding-bottom: 0; }
   .masthead .brand > div:nth-child(2) { display: none; }
-  .workspace-title { bottom: auto; font-size: clamp(15px, 4.2vw, 21px); }
+  .workspace-title { bottom: auto; font-size: calc(var(--label-scale) * clamp(15px, 4.2vw, 21px)); }
 }
 
 @media (500px <= width <= 640px) and (max-height: 540px) and (orientation: landscape) {
-  .masthead .workspace-title { position: static; transform: none; font-size: min(3.2vw, 18px); }
+  .masthead .workspace-title { position: static; transform: none; font-size: calc(var(--label-scale) * min(3.2vw, 18px)); }
 }
 
 @media (width < 500px) and (max-height: 540px) and (orientation: landscape) {
@@ -1675,7 +1933,7 @@ dialog .input-help { margin-top: 5px; }
   .circle-button { width: 32px; height: 32px; }
   .scene-title p { margin-top: 3px; }
   .scene-header .scene-title h2 { font-size: 15px; }
-  #axes { width: 44px; height: 42px; }
+  #axes { width: 90px; height: 42px; }
   .axis { padding: 0; }
 }
 
@@ -1709,7 +1967,7 @@ dialog .input-help { margin-top: 5px; }
 
 /* Reserve space for the axes on touch and in narrow desktop windows.
    The square viewer and the reticle keep the same center and radius. */
-@media (pointer: coarse) and (orientation: portrait) and (min-height: 641px),
+@media (pointer: coarse) and (orientation: portrait),
        (width < 791px) and (orientation: portrait) and (641px <= height < 850px),
        (pointer: coarse) and (orientation: landscape), (width < 671px) and (orientation: landscape) {
   .workspace[data-panel="open"]:not([data-draft], [data-viewer-expanded], [data-viewer-wide]) .scene:not(:fullscreen)
@@ -1721,11 +1979,18 @@ dialog .input-help { margin-top: 5px; }
       width: max(0px, min(100cqw, calc(100cqh - var(--axis-dock))));
     }
     > .axis { bottom: 0; right: 0; padding: 0 4px 2px; }
-    #axes { width: 44px; height: 41px; }
+    #axes { width: 96px; height: 41px; }
     .axis span { font-size: 8px; line-height: 10px; }
+    @media (height <= 640px) and (orientation: portrait) {
+      --axis-dock: 33px;
+      #axes { width: 82px; height: 30px; }
+    }
 
     /* A wide stage has more room beside the circle than beneath it. */
     @container (min-aspect-ratio: 6/5) {
+      > .axis { --axis-size: 24px; }
+      > .axis span { display: none; }
+      #axes { width: 56px; height: 54px; }
       > #reticle { right: 64px; bottom: 0; width: max(0px, calc(100% - 64px)); height: 100%; }
       > .render-square {
         top: 50%; left: calc((100% - 64px) / 2);
@@ -1788,6 +2053,19 @@ html:has(> body > .workspace[data-viewer-expanded]) { overflow: hidden; }
 .workspace[data-viewer-wide] {
   --chrome-bg: var(--raised, var(--panel));
   #molecule > canvas { translate: var(--page-center); }
+  /* Make the entire display available for touch close-ups. Restore
+     viewer size and Reset stay above the drawing. The rail returns as
+     soon as the user zooms out, restores the viewer or pins a panel. */
+  &[data-viewer-detail]:not(:has(#wide-pin[aria-pressed=true])) {
+    .rail { visibility: hidden; }
+    #molecule > canvas { translate: none; }
+    /* Use the vacated rail and panel for the caption only. Keep the
+       toolbar in place while the user is tapping the zoom button. */
+    &:not([data-viewer-expanded]) .scene:not(:fullscreen) {
+      --caption-left: var(--rail-slot);
+      --caption-right: var(--panel-slot);
+    }
+  }
   .stage { overflow: clip; background: var(--studio-bg, #09131c); }
   /* The full list overlays the sheet on narrow displays. */
   .rail { z-index: 11; }
@@ -1804,9 +2082,14 @@ html:has(> body > .workspace[data-viewer-expanded]) { overflow: hidden; }
   &[data-panel=open]:is(:not([data-windows]), :has(#wide-pin[aria-pressed=true])) {
     .axis { padding: 0 2px; }
     .axis span { display: none; }
-    #axes { width: 44px; height: 42px; }
-    @media (orientation: landscape), (height > 640px) {
-      .scene-foot { margin-right: 56px; min-height: 48px; align-content: center; }
+    #axes { width: 96px; height: 62px; }
+    @media (height < 540px) { #axes { height: 42px; } }
+    @media (height < 540px) and (orientation: landscape) {
+      .axis { --axis-size: 24px; }
+      #axes { width: 54px; height: 54px; }
+    }
+    @media (orientation: landscape), (height > 640px), (pointer: coarse) {
+      .scene-foot { margin-right: 108px; min-height: 48px; align-content: center; }
     }
   }
   #window-stack { z-index: 9; }
@@ -1902,8 +2185,8 @@ html:has(> body > .workspace[data-viewer-expanded]) { overflow: hidden; }
 .scene[data-paper] { --caption-bg: #f6f8faf0; }
 #viewer-hint { width: fit-content; margin-inline: auto; }
 .scene:is(:not([data-backdrop]), [data-backdrop=midnight]) #viewer-hint, :root:not(.classic) .rail-head > span {
-  background: #07142075;
-  box-shadow: 0 0 4px 2px #07142075;
+  background: #071420cc;
+  box-shadow: 0 0 5px 2px #071420a6;
 }
 .workspace[data-viewer-wide] .scene-foot { grid-row: 3; }
 .workspace:is([data-viewer-expanded],[data-viewer-wide]) .scene, .scene:fullscreen {
@@ -1916,6 +2199,31 @@ html:has(> body > .workspace[data-viewer-expanded]) { overflow: hidden; }
     box-shadow: 0 0 0 4px var(--caption-bg);
   }
   .axis { background: #0e1e32e0; border-radius: 7px; }
+}
+
+/* During a touch close-up the tabs no longer need this corner. Give
+   each letter a larger hit area without enlarging its visible disc as
+   much. Keep two rows or three columns available for any projection. */
+@media (pointer: coarse) {
+  .workspace:not([data-draft]):is([data-viewer-expanded], :has(> .scene:fullscreen),
+    [data-viewer-wide][data-viewer-detail]:not(:has(#wide-pin[aria-pressed=true]))) .scene {
+    --axis-hit: 44px;
+    @media (width < 360px), (height < 400px) { --axis-hit: 36px; }
+    --dial-width: calc(3 * var(--axis-hit) + 8px);
+    .axis { --axis-size: var(--axis-hit); padding: 0 2px; }
+    .axis span { display: none; }
+    #axes { width: var(--dial-width); height: calc(2 * var(--axis-hit) + 4px); }
+    .axis button { --axis-inset: calc(var(--axis-hit) * .16); font-size: 13px; }
+    /* The fitted landscape view hides its generic caption. Keep the
+       zoom number and panning hint available after turning the phone. */
+    .stage:has(> .axis:not([hidden])) + .scene-foot { --caption-dial: calc(var(--dial-width) + 12px); }
+    .scene-foot {
+      display: block;
+      align-content: center;
+      margin-left: calc(0px - var(--caption-left, 0px));
+      margin-right: calc(var(--caption-dial, 0px) - var(--caption-right, 0px));
+    }
+  }
 }
 
 .workspace:has(> #workspace-panel > #panel-scroll > #home:not([hidden]) > #home-menu:not([hidden])):not([data-viewer-expanded], :has(> .scene:fullscreen)) {
@@ -1975,9 +2283,8 @@ html:has(> body > .workspace[data-viewer-expanded]) { overflow: hidden; }
   .emblem { margin-right: 6px; }
   .panel-head .square-button { width: 29px; height: 31px; }
   .page-nav { gap: 0; padding-right: 3px; margin-right: 2px; border-right: 1px solid var(--line); }
-  :is(#minimize-panel, #maximize-panel) { display: grid; font-size: 19px; }
+  :is(#minimize-panel, #maximize-panel) { display: grid; }
   #maximize-panel { color: var(--mint); border-color: var(--line); }
-  #maximize-panel[aria-pressed="true"] { font-size: 15px; }
   &:has(> .rail > .tabs > :is(#tab-disease, #tab-longevity)[aria-selected="true"]) #maximize-panel {
     color: #08141d;
     background: #ffcb62;
@@ -2130,6 +2437,34 @@ html:has(> body > .workspace[data-viewer-expanded]) { overflow: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Apply presentation preferences to interface chrome only, keeping model
+   colors, swatches and the framebuffer used for captures intact. */
+.display-still *, .display-still *::before, .display-still *::after { animation: none !important; transition: none !important; }
+.display-clean #stars,
+.display-clean .space::before, .display-clean .space::after { visibility: hidden; }
+:root.display-contrast {
+  --line: #809da6; --soft: #263f49; --muted: #dbeaf0; --ink: #fff; --mint: #85ffe8; --amber: #ffe2a1;
+}
+:root.display-contrast.classic {
+  --line: #405468; --soft: #d0e1ed; --muted: #263343; --ink: #040e19; --mint: #005339;
+  --amber: #7c2f00; --field-border: #2a4154;
+}
+.display-contrast :is(.panel-content,dialog) :is(.action,select,textarea,input:not([type="range"]),summary) {
+  border-color: var(--line);
+}
+.display-contrast :is(.action,button):disabled { opacity: .68; }
+.display-contrast :is(.panel-content,dialog) a[href] { text-decoration: underline; text-underline-offset: .19em; }
+.display-contrast :focus-visible, .display-contrast .file-action:focus-within {
+  outline: 3px solid var(--mint); outline-offset: 1px;
+}
+@media (forced-colors: active) {
+  button:focus-visible, .file-action:focus-within { outline: 3px solid Highlight !important; }
+  .tabs [aria-selected=true], button[aria-pressed=true], #record-grid .record-match {
+    outline: 2px solid SelectedItem; outline-offset: -3px;
+  }
+  .space::before, .space::after, #stars { visibility: hidden; }
 }
 
 .machine-system { padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }

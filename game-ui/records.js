@@ -5,7 +5,7 @@
   const dialog = el("record-dialog"), filter = el("record-filter");
   const body = el("record-body"), grid = el("record-grid");
   const changeView = el("record-switch"), count = el("record-count");
-  const pageSize = 50, columnLimit = 1024;
+  const large = el("record-large");
   const chooser = el("record-file");
   const previousFile = el("record-prev"), nextFile = el("record-next");
   const form = el("pdf-form"), selection = el("pdf-runs");
@@ -32,8 +32,7 @@
   let previewBytes = 0;
   let lastLookup = 0;
   let currentTab;
-  let record = { text: "" };
-  let offset = 0;
+  let record;
   let previews = [], previewId = 0;
   let pdfURL;
   let pending = false;
@@ -112,141 +111,151 @@
     if (rowHeight) groupRows(list, rows, rowHeight);
   }
 
-  // Local delimited files can contain quoted separators, newlines and doubled
-  // quotes. Leave irregular input in text mode rather than dropping fields.
-  function delimited(text, separator) {
-    // With no quoting, split whole lines. Keep one extra field to detect overflow.
-    const plain = !text.includes('"');
-    const boundary = plain ? /[\r\n]/g : separator === "\t" ? /[\t\r\n]/g : /[,\r\n]/g;
-    const rows = [];
-    let row = [];
-    for (let i = 0; i < text.length || row.length;) {
-      const start = i;
-      if (text[i] === '"') {
-        do {
-          const end = text.indexOf('"', i + 1);
-          if (end < 0) return null;
-          i = end + 1;
-        } while (text[i] === '"');
-        row.push(text.slice(start + 1, i - 1).replaceAll('""', '"'));
-      } else {
-        boundary.lastIndex = i;
-        i = boundary.test(text) ? boundary.lastIndex - 1 : text.length;
-        const value = text.slice(start, i);
-        if (plain) row = value.split(separator, columnLimit + 1);
-        else if (value.includes('"')) return null;
-        else row.push(value);
-      }
-      if (row.length > columnLimit) return null;
-      const c = text[i++];
-      if (c === separator) continue;
-      if (c !== undefined && c !== "\n" && c !== "\r") return null;
-      if (c === "\r" && text[i] === "\n") i++;
-      if (rows.length && row.length !== rows[0].length) return null;
-      rows.push(row);
-      row = [];
-    }
-    return rows.length > 1 && rows[0].length > 1 ? { columns: rows.shift(), rows } : null;
-  }
-
-  function asTable(file, text) {
-    if (!file.link && /\.(csv|tsv)$/i.test(file.name)) {
-      return delimited(text, /\.tsv$/i.test(file.name) ? "\t" : ",");
-    }
-    // Archived CSV previews arrive in an envelope from the existing reader.
-    if (!text.trimStart().startsWith("{")) return null;
-    let data;
-    try { data = JSON.parse(text); } catch { return null; }
-    const { columns, rows } = data;
-    const simple = value => value === null || typeof value !== "object";
-    if (!Array.isArray(columns) || !columns.length || columns.length > columnLimit || !columns.every(simple) ||
-        !Array.isArray(rows) || !rows.every(row => Array.isArray(row) && row.length === columns.length && row.every(simple))) return null;
-    // A JSON object can be a report containing a table, with additional
-    // notes or context. Show the complete document first in that case.
-    const hasMetadata = Object.keys(data).some(key => !["columns", "rows", "moreRows"].includes(key));
-    return {columns, rows, moreRows: data.moreRows === true, hasMetadata};
-  }
-
-  function tableRow(values, tag) {
+  function rowCells(values, tag, page) {
     const row = node("tr");
-    for (const value of values) {
+    const query = fold(filter.value.trim());
+    values.forEach((value,i) => {
       const cell = node(tag, String(value));
       if (tag === "th") cell.scope = "col";
+      if (page.width > page.columns.length) cell.setAttribute("aria-colindex", page.column+i);
+      if (tag === "td" && query && fold(String(value)).includes(query)) cell.className = "record-match";
       row.append(cell);
-    }
+    });
     return row;
   }
 
-  function renderRecord() {
-    const { table, text, notice } = record;
-    const query = fold(filter.value.trim());
-    const useTable = table && !grid.hidden;
-    filter.placeholder = useTable ? "Filter rows" : "Filter lines";
-    filter.setAttribute("aria-label", filter.placeholder);
-    changeView.textContent = useTable ? "View text" : "View table";
-    body.hidden = Boolean(useTable);
-    el("record-pages").hidden = true;
-    if (!useTable) {
-      if (query && !record.lines) {
-        record.lines = text.split(/\r\n?|\n/);
-        if (record.lines.at(-1) === "") record.lines.pop();
-      }
-      const lines = query ? record.lines : [text];
-      if (query) record.searchableLines ??= lines.map(fold);
-      const shown = query ? lines.filter((_, i) => record.searchableLines[i].includes(query)) : lines;
-      body.toggleAttribute("data-ui-notice", notice || !shown.length);
-      body.textContent = shown.length ? shown.join("\n") : "No matches";
-      body.scrollTop = 0;
-      count.textContent = query ? shown.length + " of " + lines.length + " lines" : "";
-      return;
-    }
-    // Keep searches within individual cells. Paging reuses the last result.
-    if (query && query !== record.query) {
-      // One flat index avoids a second array per row in large, sparse files.
-      const width = table.columns.length;
-      const cells = record.cells ??= new Array(table.rows.length * width);
-      record.matches = table.rows.filter((row, i) =>
-        row.some((value, j) => (cells[i * width + j] ??= fold(String(value))).includes(query)));
-      record.query = query;
-    }
-    const rows = query ? record.matches : table.rows;
-    const end = Math.min(rows.length, offset + pageSize);
-    el("record-rows").replaceChildren(...rows.slice(offset, end).map(row => tableRow(row, "td")));
-    grid.scrollTop = 0;
-    const shown = rows.length ? "Rows " + (offset + 1) + "–" + end + " of " + rows.length : query ? "No matches" : "No rows";
-    count.textContent = shown + (table.moreRows ? " · Preview limited to the first " + table.rows.length + " rows" : "");
-    el("record-pages").hidden = rows.length <= pageSize;
-    el("record-page-prev").disabled = offset === 0;
-    el("record-page-next").disabled = end === rows.length;
+  function range(key, current, end, max) {
+    const input = el("record-"+key);
+    input.value = current;
+    input.max = max;
+    el("record-"+key+"-total").textContent = "/ "+max;
+    el("record-"+key+"-prev").disabled = current===1;
+    el("record-"+key+"-next").disabled = end>=max;
   }
 
-  function setBody(text, table = null, notice = false) {
-    record = { text, table, notice };
+  function paintPage(page, focus = 0) {
+    const {grid:table,number,pages,first,last,matches,total} = page;
+    record.page = page;
+    dialog.setAttribute("aria-busy","false");
     filter.disabled = false;
-    offset = 0;
-    changeView.hidden = !table;
-    grid.hidden = !table || table.hasMetadata;
-    el("record-head").replaceChildren();
-    el("record-rows").replaceChildren();
-    if (table) el("record-head").append(tableRow(table.columns, "th"));
-    grid.scrollLeft = 0;
-    renderRecord();
+    filter.placeholder = table ? "Filter rows" : "Filter lines";
+    filter.setAttribute("aria-label", filter.placeholder);
+    changeView.hidden = !page.canSwitch;
+    changeView.textContent = table ? "View text" : "View table";
+    body.hidden = table;
+    grid.hidden = !table;
+    el("record-pages").hidden = pages<=1;
+    if (pages>1) range("page",number,number,pages);
+    el("record-columns").hidden = !table || page.columns.length===page.width;
+    el("record-hit").hidden = !table || !page.hitColumns.length ||
+      (page.hitColumns.length===1 && page.width===page.columns.length);
+    const caption = [];
+    if (!matches) caption.push(page.filtered ? "No matches" : "No rows");
+    if (table) {
+      body.textContent = "";
+      if (matches) caption.push("Rows "+first+"–"+last+" of "+matches);
+      if (page.limited) caption.push("Preview limited to the first "+total+" rows");
+      grid.querySelector("table").setAttribute("aria-colcount",page.width);
+      el("record-head").replaceChildren(rowCells(page.columns,"th",page));
+      el("record-rows").replaceChildren(...page.rows.map(row=>rowCells(row,"td",page)));
+      grid.scrollTop = grid.scrollLeft = 0;
+      const column = focus || page.hitColumns.find(i=>i>=page.column && i<=page.through) || page.column;
+      record.focusColumn = column;
+      if (page.columns.length < page.width) {
+        range("column",page.column,page.through,page.width);
+        el("record-column").value = column;
+        caption.push("Columns "+page.column+"–"+page.through+" of "+page.width);
+      }
+      const header = el("record-head").rows[0].cells[column-page.column];
+      if (header && (focus || page.hitColumns.length)) {
+        header.classList.add("record-focus");
+        grid.scrollLeft = Math.max(0,header.offsetLeft-(grid.clientWidth-header.offsetWidth)/2);
+      }
+    } else {
+      body.toggleAttribute("data-ui-notice", !matches);
+      if (page.hit) {
+        const [start,end] = page.hit;
+        body.replaceChildren(page.text.slice(0,start),node("mark",page.text.slice(start,end)),page.text.slice(end));
+      } else body.textContent = matches ? page.text : "No matches";
+      body.scrollTop = body.scrollLeft = 0;
+      if (pages>1) caption.push("Lines "+first+"–"+last+" of "+matches);
+      if (page.filtered && matches) caption.push(matches+" of "+total+" lines");
+      if (page.part) caption.push(page.hit ? "Matching part of a long line" : "Long line split across pages");
+    }
+    count.textContent = caption.join(" · ");
+  }
+
+  function stopReading() {
+    clearTimeout(record?.timer);
+    record?.worker?.terminate();
+    record = null;
   }
 
   function showNotice(text) {
+    stopReading();
+    dialog.setAttribute("aria-busy","false");
     filter.value = "";
-    setBody(text, null, true);
     filter.disabled = true;
+    grid.hidden = changeView.hidden = large.hidden = true;
+    el("record-columns").hidden = el("record-pages").hidden = el("record-hit").hidden = true;
+    el("record-head").replaceChildren();
+    el("record-rows").replaceChildren();
+    count.textContent = "";
+    body.hidden = false;
+    body.setAttribute("data-ui-notice","");
+    body.textContent = text;
+    body.scrollTop = 0;
   }
-  function showRecord(title, text) {
-    el("record-title").translate = false;
-    el("record-title").textContent = title;
-    filter.value = "";
-    setBody(text, null, true);
-    if (!dialog.open) {
-      dialog.showModal();
-      filter.focus();
-    }
+
+  // Coalesce rapid searches into one pending request. The worker never
+  // receives a backlog of intermediate filters or paints an obsolete result.
+  function sendPage(session, request) {
+    session.busy = true;
+    session.request = request;
+    dialog.setAttribute("aria-busy","true");
+    session.worker.postMessage({request});
+  }
+  function updatePage({number=1, column=0, grid:table=!grid.hidden} = {}, debounce=false) {
+    if (!record?.page) return;
+    const request = {grid:table,search:filter.value,number,column};
+    if (!record.worker) return paintPage(record.reader.page(request),column);
+    const session = record;
+    clearTimeout(session.timer);
+    session.pending = request;
+    count.textContent = "Reading report…";
+    dialog.setAttribute("aria-busy","true");
+    const send = () => {
+      session.timer = null;
+      if (session.busy) return;
+      session.pending = null;
+      sendPage(session, request);
+    };
+    if (debounce) session.timer = setTimeout(send,130);
+    else send();
+  }
+
+  function startWorker(file, focusSearch) {
+    const session = record = {worker:new Worker("report-reader.js"),busy:true};
+    const failure = error => {
+      if (record === session) showNotice(error === "json" ? "This file contains invalid JSON." : "This report could not be read.");
+    };
+    session.worker.onmessageerror = session.worker.onerror = () => failure();
+    session.worker.onmessage = ({data}) => {
+      if (record !== session) return;
+      if (data.error) return failure(data.error);
+      session.busy = false;
+      if (session.timer) return;
+      if (session.pending) {
+        const request = session.pending;
+        session.pending = null;
+        return sendPage(session,request);
+      }
+      const first = !session.page;
+      paintPage(data.page,session.request?.column);
+      if (first && focusSearch && [document.body,el("record-close")].includes(document.activeElement)) filter.focus();
+    };
+    dialog.setAttribute("aria-busy","true");
+    session.worker.postMessage({file});
   }
 
   function openReports(files, position) {
@@ -265,35 +274,27 @@
     return response.text();
   }
   function parsePreview(file, text) {
-    // A name or URL is not a version. Re-read the content before reusing a parse.
+    // Names and URLs are not versions. Only reuse an unchanged document.
     const saved = parsed.get(file);
     if (saved) {
       parsed.delete(file);
       previewBytes -= saved.size;
     }
-    if (saved?.text === text) {
-      parsed.set(file, saved);
-      previewBytes += saved.size;
-      return saved;
-    }
-    const report = !file.link && /\.json$/i.test(file.name) ? JSON.stringify(JSON.parse(text), null, 2) : text;
-    const table = asTable(file, report);
-    // Include headroom for the arrays and strings of the parsed table.
-    const size = 128 + 2 * (text.length + report.length) +
-      (table ? 64 * (1 + table.rows.length) * (1 + table.columns.length) : 0);
-    const value = { text, report, table, size };
+    const reader = saved?.text === text ? saved.reader : new window.ReportReader(text,file.name,!file.link);
+    const size = 256 + 8*(text.length + reader.text.length);
     if (size <= previewBudget) {
       while (previewBytes + size > previewBudget) {
         const oldest = parsed.keys().next().value;
         previewBytes -= parsed.get(oldest).size;
         parsed.delete(oldest);
       }
-      parsed.set(file, value);
+      parsed.set(file,{text,reader,size});
       previewBytes += size;
     }
-    return value;
+    return reader;
   }
-  async function browseReport(position) {
+
+  async function browseReport(position, explicit=false) {
     const file = previews[position];
     if (!file) return;
     const request = ++previewId;
@@ -304,21 +305,38 @@
     chooser.selectedIndex = position;
     previousFile.disabled = position === 0;
     nextFile.disabled = position === previews.length - 1;
-    showRecord(file.name, "Opening report…");
-    if (!file.link && file.size > 2 * 1024 * 1024) {
-      showNotice("Local preview supports files up to 2 MiB each.");
-      return;
+    el("record-title").translate = false;
+    el("record-title").textContent = file.name;
+    const focusSearch = !dialog.open || document.activeElement===large;
+    showNotice("Opening report…");
+    if (!dialog.open) dialog.showModal();
+    if (!file.link && file.size > window.ReportReader.autoLimit) {
+      if (file.size > window.ReportReader.fileLimit) {
+        showNotice("Automatic preview stops at 2 MiB. The local reader supports files up to 64 MiB.");
+        return;
+      }
+      if (!explicit) {
+        showNotice("Automatic preview stops at 2 MiB. Read up to 64 MiB locally as text or a table. Large JSON opens as text.");
+        large.hidden = false;
+        if (focusSearch) large.focus();
+        return;
+      }
     }
     try {
+      if (!file.link && file.size >= 128*1024) {
+        startWorker(file,focusSearch);
+        return;
+      }
       if (!previewRead) {
         const controller = new AbortController();
-        previewRead = { file, controller, promise: readReport(file, controller.signal) };
+        previewRead = {file,controller,promise:readReport(file,controller.signal)};
       }
       const text = await previewRead.promise;
       if (!dialog.open || request !== previewId) return;
-      const saved = parsePreview(file, text);
-      if (saved.report) setBody(saved.report, saved.table);
-      else showNotice("This report is empty.");
+      if (!text) return showNotice("This report is empty.");
+      record = {reader:parsePreview(file,text)};
+      paintPage(record.reader.page());
+      if (focusSearch && document.activeElement===el("record-close")) filter.focus();
     } catch (error) {
       if (!dialog.open || request !== previewId) return;
       showNotice(error instanceof SyntaxError ? "This file contains invalid JSON." : "This report could not be read.");
@@ -329,11 +347,35 @@
   chooser.onchange = () => browseReport(chooser.selectedIndex);
   previousFile.onclick = () => browseReport(chooser.selectedIndex - 1);
   nextFile.onclick = () => browseReport(chooser.selectedIndex + 1);
-
-  filter.oninput = () => { offset = 0; renderRecord(); };
-  changeView.onclick = () => { grid.hidden = !grid.hidden; offset = 0; renderRecord(); };
-  el("record-page-prev").onclick = () => { offset -= pageSize; renderRecord(); };
-  el("record-page-next").onclick = () => { offset += pageSize; renderRecord(); };
+  large.onclick = () => browseReport(chooser.selectedIndex,true);
+  filter.oninput = () => updatePage({},true);
+  changeView.onclick = () => updatePage({grid:grid.hidden});
+  const goPage = number => updatePage({number,column:record.page.filtered ? 0 : record.focusColumn});
+  el("record-page-prev").onclick = () => goPage(record.page.number-1);
+  el("record-page-next").onclick = () => goPage(record.page.number+1);
+  const goColumn = column => updatePage({number:record.page.number,column});
+  el("record-column-prev").onclick = () => goColumn(record.page.column-1);
+  el("record-column-next").onclick = () => goColumn(record.page.through+1);
+  el("record-hit").onclick = () => {
+    const hits = record.page.hitColumns;
+    goColumn(hits.find(n=>n>record.focusColumn) ?? hits[0]);
+  };
+  for (const name of ["page","column"]) {
+    const input = el("record-"+name);
+    const jump = () => {
+      if (!record?.page) return;
+      const value = Math.min(Number(input.max),Math.max(1,Math.round(input.valueAsNumber)||1));
+      if (name==="column") goColumn(value);
+      else goPage(value);
+    };
+    input.onchange = jump;
+    input.onkeydown = event => {
+      if (!["Enter","Home","End"].includes(event.key)) return;
+      event.preventDefault();
+      if (event.key!=="Enter") input.value = event.key==="Home" ? "1" : input.max;
+      jump();
+    };
+  }
   el("record-close").onclick = () => dialog.close();
   dialog.addEventListener("keydown", event => {
     if (event.key === "Escape" && (event.target !== filter || !filter.value)) {
@@ -350,8 +392,7 @@
     previewBytes = 0;
     previews = [];
     chooser.replaceChildren();
-    filter.value = "";
-    setBody("");
+    showNotice("");
   };
 
   function syncPrint(message = "") {

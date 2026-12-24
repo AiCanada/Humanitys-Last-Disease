@@ -392,7 +392,15 @@ async function smoke(binary, url, mode, archive) {
     };
     const initialReport = {enabled: false, rows: [benchmarks.initial]};
     let settings;
-    events.on('Runtime.exceptionThrown', () => errors++);
+    events.on('Runtime.exceptionThrown', ({params:{exceptionDetails}}) => {
+      errors++;
+      const {exception,text,lineNumber,columnNumber,stackTrace}=exceptionDetails;
+      const frames=(stackTrace?.callFrames || []).slice(0,4).map(frame=>{
+        const source=frame.url.split(/[?#]/)[0].split('/').at(-1) || 'page';
+        return source+':'+(frame.lineNumber+1)+':'+(frame.columnNumber+1);
+      });
+      console.error('Page exception',exception?.className || text,frames.join(' ← ') || [lineNumber,columnNumber]);
+    });
     events.on('Fetch.requestPaused', ({params: {request, requestId}}) => {
       const target = new URL(request.url);
       // Keep the origin check outside the fixture routes. A new mock cannot
@@ -1373,6 +1381,7 @@ async function checkLanguage(selectWindow, reload) {
   if (translate('25 750 atoms · Ball & stick') !== '25 750 atomes · Boules et bâtonnets' ||
       translate('25 750 atoms') !== '25 750 atomes' || translate(' · 2 active') !== ' · Options actives : 2' ||
       translate('12.5% passed') !== 'Taux de réussite : 12,5 %' ||
+      translate('3.5× · Pan with two fingers') !== '3,5× · Glissez à deux doigts' ||
       !translate('MP4 ready · 10s · 600 × 600 · 2.54 MB').endsWith('2,54 Mo')) return 'French numeric labels';
   if (!translate('2 of 3 selected · 1 match · 2 selected outside the filter').includes('1 résultat') ||
       translate('Local limit 2 · Remote limit 3') !== 'Limite locale : 2 · Limite pour les machines distantes : 3' ||
@@ -3694,6 +3703,17 @@ async function checkOriginalLauncher(checkArtwork) {
   raise('home');
   open('viewer');
   if (el('tab-viewer').ariaSelected !== 'true') return 'right-hand tab shortcut';
+  for (let i=0; i<100 && el('zoom-in').disabled; i++)
+    await new Promise(done=>setTimeout(done,25));
+  for (const key of ['X','Y','Z']) {
+    const axis=document.querySelector('.axis [data-view-axis='+key+']');
+    if (!axis || axis.disabled || !axis.checkVisibility()) return 'missing compass button '+key;
+    for (const side of ['+','−']) {
+      axis.click();
+      if (axis.dataset.facing!==side || axis.getAttribute('aria-current')!=='true')
+        return 'compass without optional viewer controls '+side+key;
+    }
+  }
   raise('disease');
   if (!frame.checkVisibility() || frame.contentDocument !== field.ownerDocument || field.value !== 'Saved draft')
     return 'existing draft lost';

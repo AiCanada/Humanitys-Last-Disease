@@ -160,7 +160,23 @@ async function run(page, embedded) {
           detail:r._AOEnabled, labels:v.labels.length, pinned:v._atomPin?.index??null,
           upgraded:r._programs.some(({program})=>gl.getUniformLocation(program,"studioKey")!==null)};
       });`);
-    const before=await sample();
+    // Compare idle with idle. A replacement renderer immediately draws a
+    // single pass, then resolves four samples on the next idle frames.
+    // Also verify the first image so a delayed redraw cannot mask a blank.
+    const stable = async () => {
+      const first=await sample();
+      assert.ok(first.every(x=>x?.ink>100 && x.upgraded && !x.error),JSON.stringify(first));
+      await delay(350);
+      let previous=await sample();
+      for (let attempt=0;attempt<20;attempt++) {
+        await delay(100);
+        const current=await sample();
+        if (current.every((x,i)=>x && x.ink===previous[i]?.ink)) return current;
+        previous=current;
+      }
+      assert.fail(where+' preview did not settle');
+    };
+    const before=await stable();
     assert.equal(before.length,3);
     assert.ok(before.every(x=>x?.ink>100 && x.upgraded && !x.error), JSON.stringify(before));
     const interrupted=await inner(`
@@ -183,7 +199,7 @@ async function run(page, embedded) {
     assert.ok(recovered, where + ' preview did not recover automatically');
     await inner('delete d.defaultView.lostPreview');
     await settle();
-    const after=await sample();
+    const after=await stable();
     for (const [i,{pose,ink,...expected}] of before.entries()) {
       const {pose:newPose,ink:painted,...actual}=after[i];
       assert.deepEqual(actual,expected,where + ' ' + expected.id + ' render state');
@@ -254,6 +270,36 @@ async function run(page, embedded) {
   assert.equal(ready, true, where + ' did not load');
   if (embedded) await evaluate('window.gameLocale.select("en")');
   await settle();
+  const palette = `
+    const carbon={};
+    for (const atom of v.selectedAtoms({})) {
+      if (atom.elem!=="C" || (editing && atom.editId==null)) continue;
+      const style=atom.style.stick || atom.style.sphere;
+      if (!style) continue;
+      const chain=atom.lchain || atom.chain;
+      (carbon[chain]??=new Set()).add(mol.getColorFromStyle(atom,style).getHex());
+    }
+    const labels=Object.fromEntries(Object.entries(carbon).map(([name,colors])=>[name,[...colors]]));
+    const ribbons=[...new Set(v.shapes.filter(Boolean).map(s=>s.color.getHex()))].sort((a,b)=>a-b);`;
+  const defaults = () => inner(`
+    const v=d.querySelector('#atom-complex canvas')._3dmol_viewer, mol=d.defaultView.$3Dmol, editing=false;
+    ${palette}
+    return {representation:d.querySelector("#atom-representation").value, color:d.querySelector("#atom-color-mode").value,
+      roles:!d.querySelector("[data-role-colors]").hidden,secondary:!d.querySelector("[data-secondary-colors]").hidden,
+      ribbons,carbon:labels};
+  `);
+  const both = {representation:'both',color:'role',roles:true,secondary:false,
+    ribbons:[0x006400,0xa9a9a9],carbon:{A:[0xa9a9a9],B:[0x006400]}};
+  assert.deepEqual(await defaults(),both,where+' default carbon and ribbon colors');
+  const switchView=(id,value)=>inner(`const n=d.getElementById("atom-${id}");
+    n.value="${value}";n.dispatchEvent(new d.defaultView.Event('change',{bubbles:true}));`);
+  await switchView("color-mode","secondary");
+  assert.equal((await defaults()).secondary,true);
+  await switchView("representation","atoms");
+  assert.deepEqual((await defaults()).ribbons,[]);
+  await switchView("color-mode","role");
+  await switchView("representation","both");
+  assert.deepEqual(await defaults(),both,where+' role colors after switching layers');
   async function screenCycle() {
     const state = () => inner(`
       const camera=stage.querySelector("canvas")._3dmol_viewer, pose=camera.getView();
@@ -400,9 +446,25 @@ async function run(page, embedded) {
     same(await pose(), rotated);
     await key('0');
     same(await pose(), before);
+    await key('ArrowLeft',true);
+    const panned=await pose();
+    assert.notDeepEqual(panned.slice(0,3),before.slice(0,3));
+    same(panned.slice(3),before.slice(3));
+    await key('ArrowRight',true);
+    same(await pose(),before);
   }
   await activate('.sv-orbit');
   assert.ok(await expanded());
+  const pan = direction=>activate('.sv-pan [data-pan=Arrow'+direction+']');
+  for (const [first,second] of [['Left','Right'],['Up','Down']]) {
+    await pan(first);
+    const moved=await pose();
+    assert.notDeepEqual(moved.slice(0,3),before.slice(0,3));
+    same(moved.slice(3),before.slice(3));
+    same(await inner('return view("complex")'),other);
+    await pan(second);
+    same(await pose(),before);
+  }
   for (let i=1; i<=6; i+=2) {
     const axis = i===1 ? 5 : i===3 ? 4 : 3;
     await activate(button(i));
@@ -468,6 +530,7 @@ async function run(page, embedded) {
       await settle();
       assert.equal(await use('.sv-orbit', 'return control.title'), 'Commandes de la caméra');
       assert.equal(await use(button(1), 'return control.getAttribute("aria-label")'), 'Pivoter vers la gauche');
+        assert.equal(await use('[data-pan=ArrowLeft]','return control.title'),'Décaler la vue vers la gauche');
       assert.ok(await inner('return stage.getAttribute("aria-description").includes("flèches")'));
       assert.ok(await use('[data-secondary-navigator]', 'return control.textContent.includes("Examiner un résidu")'));
     }
@@ -491,6 +554,20 @@ async function run(page, embedded) {
       return d.activeElement===selected && parseFloat(d.defaultView.getComputedStyle(selected.nextElementSibling).outlineWidth)>=2;`),
       'selected Results tab needs a visible focus ring');
   }
+  await activate('#atom-complex ~ .atom-tools .atom-edit-structure','d');
+  let editor;
+  for (let i=0;i<80 && !editor;i++) {
+    await delay(75);
+    editor=await evaluate(`(()=>{
+      const canvas=document.querySelector('#molecule canvas,#structure-editor .se-gl canvas');
+      const v=canvas?._3dmol_viewer,mol=window.$3Dmol,editing=true;
+      if (!v?.selectedAtoms({}).some(a=>a.editId!=null)) return null;
+      ${palette}
+      return {ribbons,carbon:labels,docked:!!document.querySelector('#structure-editor.se-docked')};
+    })()`);
+  }
+  assert.deepEqual(editor,{carbon:both.carbon,ribbons:both.ribbons,docked:embedded},
+    where+' role colors in Edit Structure');
   console.log(page.version, where, touch ? 'touch' : 'keyboard and mouse', checks, 'layouts,',
     checks*3, 'image checks, camera isolation, theme and reset passed');
 }

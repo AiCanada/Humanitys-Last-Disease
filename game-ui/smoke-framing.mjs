@@ -127,6 +127,25 @@ async function inspectDock() {
   separate('.se-readout', '.scene-title');
   separate('.se-readout', '.orbit-controls');
   separate('.se-readout', '.axis');
+  // The compass can keep its old backing size when a dock changes
+  // around a stationary camera. Check the drawing as well as the buttons.
+  const compass = q('#axes'), density = Math.min(2, devicePixelRatio);
+  check(compass.width === Math.round(compass.clientWidth * density) &&
+    compass.height === Math.round(compass.clientHeight * density),
+    'Stale compass ' + compass.width + 'x' + compass.height, box('#axes'));
+  // A visible letter is insufficient when an overlay or an adjacent
+  // button can intercept a tap near the edge of its square hit area.
+  for (const letter of ['X', 'Y', 'Z']) {
+    const button = q('.axis [data-view-axis=' + letter + ']');
+    const rect = button.getBoundingClientRect();
+    check(!button.disabled && rect.width >= 24 && rect.height >= 24, 'Small or disabled ' + letter, rect);
+    for (const x of [rect.left + 1, rect.left + rect.width / 2, rect.right - 1]) {
+      for (const y of [rect.top + 1, rect.top + rect.height / 2, rect.bottom - 1]) {
+        const hit = document.elementFromPoint(x, y);
+        check(button.contains(hit), 'Unreachable ' + letter + ' over ' + (hit?.id || hit?.tagName), rect);
+      }
+    }
+  }
   separate('.sv-keybox', '.orbit-controls');
   separate('.sv-keybox', '.se-readout');
   separate('.sv-keybox', '.scene-title');

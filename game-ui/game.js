@@ -19,6 +19,7 @@
   const homeControls = element("home-controls");
   const homeTool = element("home-tool");
   const scrollPositions = new Map();
+  const recentTabs = [];
   let activeTab = tabs[0];
   let inlineSection = null;
   let workflow;
@@ -120,6 +121,10 @@
 
   function openPanel(tab, { focus = false, jump = "", push = true, top = false, revealTab = true } = {}) {
     const id = tab.getAttribute("aria-controls");
+    const previous = recentTabs.indexOf(tab);
+    if (previous>=0) recentTabs.splice(previous,1);
+    recentTabs.unshift(tab);
+    if (recentTabs.length>5) recentTabs.pop();
     restoreSection();
     // Dedicated tabs can reveal or hide actions while Home is out of view.
     if (tab === tabs[0] && activeTab !== tab && (optionPage.value || optionSearch.value)) renderOptions();
@@ -427,7 +432,6 @@
       const large = Boolean(current?.large);
       if (panel.hasAttribute("data-maximized") !== large) {
         panel.toggleAttribute("data-maximized", large);
-        maximize.textContent = large ? "❐" : "+";
         maximize.title = large ? "Restore window size" : "Maximize window";
         maximize.setAttribute("aria-label", maximize.title);
         maximize.setAttribute("aria-pressed", String(large));
@@ -679,17 +683,23 @@
   // Read-only startup inventories can overlap with a refresh or a saved
   // copy arriving. A slow read remains valid until explicitly superseded.
   const pendingReads = new Map();
-  function readInventory(url, onSlow) {
-    pendingReads.get(url)?.abort();
+  function readInventory(url, reload, onSlow) {
+    const key = url.split("?")[0].slice("/api/".length);
+    pendingReads.get(key)?.abort();
     const controller = new AbortController();
     const { signal } = controller;
-    pendingReads.set(url, controller);
-    const timer = setTimeout(() => { if (!signal.aborted) onSlow(); }, 10000);
+    const report = window.gameSession?.start(key,reload) || (()=>{});
+    pendingReads.set(key,controller);
+    const timer = setTimeout(() => {
+      if (signal.aborted) return;
+      report("slow");
+      onSlow();
+    }, 10000);
     const reply = request(url, { signal }).finally(() => {
       clearTimeout(timer);
-      if (pendingReads.get(url) === controller) pendingReads.delete(url);
+      if (pendingReads.get(key) === controller) pendingReads.delete(key);
     });
-    return { reply, signal };
+    return { reply, signal, report };
   }
 
   function feedback(id, text, error = false) {
@@ -917,6 +927,8 @@
     ["Viewer", "Playback speed", "dynamics", "frame-rate", "fps frames"],
     ["Viewer", "MP4 motion", "dynamics", "movie-mode", "turn frame playback movie"],
     ["Viewer", "Record MP4", "dynamics", "movie-start", "render video export"],
+    ["Viewer", "MP4 encoder", "dynamics", "movie-encoder", "H.264 hardware software video export"],
+    ["Viewer", "Pause recording", "dynamics", "movie-pause", "hold resume MP4"],
     ["Viewer", "Cancel recording", "dynamics", "movie-cancel", "stop MP4"],
     ["Viewer", "Download MP4", "dynamics", "movie-download", "video clip"],
     ["Viewer", "Pick atoms", "edits", "pick-enable", "mark visual highlights"],
@@ -1098,6 +1110,130 @@
     const next = actions.indexOf(event.target) + (event.key === "ArrowUp" ? -1 : 1);
     (actions[next] || optionSearch).focus();
   });
+
+  function setupSwitcher() {
+    const dialog = element("switch-dialog"), input = element("switch-search");
+    const list = element("switch-options"), status = element("switch-status");
+    const open = element("switch-open");
+    if (/Mac|iPhone|iPad/.test(navigator.platform)) open.querySelector("kbd").textContent = "⌘ K";
+    let results = [], active = 0, origin;
+
+    function mark(index) {
+      input.removeAttribute("aria-activedescendant");
+      if (!results.length) return;
+      active = (index + results.length) % results.length;
+      Array.from(list.children).forEach((row,i)=>row.setAttribute("aria-selected",String(active===i)));
+      const target = list.children[active];
+      input.setAttribute("aria-activedescendant",target.id);
+      target.scrollIntoView({block:"nearest",inline:"nearest"});
+    }
+
+    function describe(tab) {
+      const id = tab.getAttribute("aria-controls");
+      if (id==="edits" && workspace.dataset.draft) return workspace.dataset.draft==="paused" ? "Edit paused" : "Editing";
+      if (id==="dynamics" && window.gameMovie.recording) return window.gameMovie.phase;
+      if (["disease","longevity"].includes(id) && !element(id+"-progress").hidden) return "In progress";
+      if (tab===activeTab && !panel.inert) return "Current panel";
+      if (windows.isOpen(tab)) return "Open panel";
+      if (recentTabs.includes(tab)) return "Recent panel";
+      return "";
+    }
+
+    function render(keep = false) {
+      const selected = keep && results[active];
+      const query = fold(input.value.trim()).split(/\s+/);
+      const recent = recentTabs.filter(item=>item!==activeTab);
+      const entries = [...new Set([...recent,activeTab,...tabs])];
+      results = entries.filter(tab=>{
+        const label = tabLabel(tab);
+        const words = [label,locale?.translate(label),tab.dataset.title,tab.getAttribute("aria-controls")];
+        const text = fold(words.join(" "));
+        return query.every(word=>text.includes(word));
+      });
+      list.replaceChildren(...results.map((tab,i)=>{
+        const row = node("div");
+        row.id = "switch-"+tab.id;
+        row.setAttribute("role","option");
+        const icon = node("canvas","","icon");
+        icon.setAttribute("aria-hidden","true");
+        window.previewArt.drawIcon(icon,tab.dataset.iconName);
+        row.append(icon,node("span",tabLabel(tab)));
+        const badge = describe(tab);
+        if (badge) row.append(node("small",badge));
+        row.onclick = () => select(i);
+        return row;
+      }));
+      status.textContent = results.length ? "" : "No matching panels";
+      list.hidden = !results.length;
+      input.setAttribute("aria-expanded",String(!!results.length));
+      mark(Math.max(0,results.indexOf(selected)));
+    }
+
+    function select(index) {
+      const tab = results[index];
+      if (!tab) return;
+      origin = null;
+      dialog.close();
+      // Always bring a window forward. Clicking an open rail tab would
+      // instead toggle its visibility and could hide the selected window.
+      openPanel(tab,{focus:true});
+      if (compact.matches && !desktop.matches) setRail(false);
+    }
+
+    function start(from) {
+      if (document.querySelector("dialog[open]")) return;
+      origin = from;
+      input.value = "";
+      dialog.showModal();
+      render();
+      input.focus({preventScroll:true});
+      list.scrollTop = 0;
+    }
+    function cancel() {
+      const target = origin;
+      origin = null;
+      dialog.close();
+      // Native dialog focus restoration stops at the iframe boundary.
+      // Return to the same field only if the original page still exists.
+      if (target?.isConnected && target.ownerDocument.defaultView && target.getClientRects().length) {
+        target.focus({preventScroll:true});
+      }
+    }
+    function shortcut(event) {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey ||
+          !(event.ctrlKey || event.metaKey) || event.key.toLowerCase()!=="k" ||
+          event.target.type==="password" || event.target.ownerDocument.querySelector("dialog[open]") ||
+          document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      start(event.target);
+    }
+    input.oninput = () => render();
+    input.onkeydown = event => {
+      if (event.isComposing) return;
+      switch (event.key) {
+        case "ArrowDown": mark(active+1); break;
+        case "ArrowUp": mark(active-1); break;
+        case "Enter": select(active); break;
+        case "Escape": cancel(); break;
+        default: return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    open.onclick = element("switch-home").onclick = event => start(event.currentTarget);
+    element("switch-close").onclick = cancel;
+    dialog.oncancel = event => { event.preventDefault(); cancel(); };
+    document.addEventListener("keydown",shortcut);
+    // Each embedded page has its own keyboard event tree. Register once
+    // per same-origin document, without touching field values or focus.
+    document.addEventListener("load", event => {
+      if (event.target.tagName==="IFRAME" && workspace.contains(event.target)) {
+        event.target.contentDocument?.addEventListener("keydown",shortcut);
+      }
+    }, true);
+    window.addEventListener("game-language-change", () => { if (dialog.open) render(true); });
+  }
+  setupSwitcher();
 
   let providers = [];
   let providerOptions = [];
@@ -1456,7 +1592,7 @@
     retrySettings.disabled = true;
     modelFeedback("Loading model settings…");
     feedback("keys-status", "Loading provider settings…");
-    const { reply, signal } = readInventory("/api/settings", () => {
+    const { reply, signal, report } = readInventory("/api/settings", loadSettings, () => {
       const message = "Settings are still loading. You can wait or retry.";
       modelFeedback(message);
       feedback("keys-status", message);
@@ -1484,15 +1620,13 @@
       if ((optionSearch.value || optionPage.value) && !optionList.contains(document.activeElement)) renderOptions();
       modelFeedback("");
       feedback("keys-status", settings.keyError, Boolean(settings.keyError));
-      element("local-signal").dataset.status = "ready";
-      element("local-signal").lastElementChild.textContent = "Local session";
+      report(settings.keyError ? "warning" : "ready");
       retrySettings.hidden = true;
     } catch (error) {
       if (signal.aborted) return;
       modelFeedback(error.message, true);
       feedback("keys-status", error.message, true);
-      element("local-signal").dataset.status = "error";
-      element("local-signal").lastElementChild.textContent = "Settings unavailable";
+      report("error");
       retrySettings.hidden = false;
     } finally {
       if (!signal.aborted) retrySettings.disabled = false;
@@ -1544,6 +1678,7 @@
   let deviceRefresh = 0;
   let localIndex = -1;
   let pendingLocalRead;
+  let failedLocal;
   const retryArchive = element("retry-archive");
   const refreshButtons = document.querySelectorAll("[data-refresh], #retry-archive");
 
@@ -1849,13 +1984,15 @@
     }
   }
 
+  if (deviceCopies) window.mountDeviceBackup?.(refreshDeviceFiles);
+
   function canSwitchFile(status = "structure-status") {
     if (!window.gameMovie.recording) return true;
     feedback(status, "Finish or cancel the recording before switching files.", true);
     return false;
   }
 
-  async function showStructure(entry, {background = false} = {}) {
+  async function showStructure(entry, {background = false, localSlot = -1} = {}) {
     if (!canSwitchFile()) return;
     if (window.StructureEditor?.active && (background || !await window.StructureEditor.beforeSwitch())) return;
     // Only an explicit choice in an already expanded panel can reveal the
@@ -1866,50 +2003,85 @@
     const format = local ? localFormat(entry) : entry.format;
     const onDevice = typeof entry.read === "function";
     const current = nextView(local || onDevice ? undefined : entry.id);
-    if (local) pendingLocalRead = current;
+    if (local) {
+      clearLocalIssue();
+      pendingLocalRead = {token:current,slot:localSlot};
+    }
     window.gameViewer.setLoading(true);
     feedback("structure-status", "Loading coordinates…");
     try {
       const coordinates = local ? await entry.text() : onDevice ? await entry.read() : await readView(entry.id);
       if (current !== selection) return;
-      await window.gameViewer.load(coordinates, format, name, () => current === selection);
+      // Archived run files carry a run ID but may have no role labels.
+      // Separate their chains visually without assigning binder identities.
+      const colors = entry.runId ? {byChain:true} : null;
+      await window.gameViewer.load(coordinates, format, name, () => current === selection, colors);
       if (current !== selection) return;
+      if (local && localFiles[localSlot]===entry) commitLocal(localSlot);
+      if (entry.runId) window.gameRecords.selectRun(entry.runId);
       cageButton.hidden = false;
       if (revealFrom === activeTab) setExpanded(false);
       feedback("structure-status", `Viewing ${name}`);
     } catch (error) {
-      if (current === selection) feedback("structure-status", error.message, true);
+      if (current !== selection) return;
+      feedback("structure-status", error.message, true);
+      if (local && localFiles[localSlot]===entry) {
+        failedLocal = localSlot;
+        element("local-issue-name").textContent = entry.webkitRelativePath || entry.name;
+        element("local-issue").hidden = false;
+      }
     } finally {
-      if (pendingLocalRead === current) pendingLocalRead = undefined;
+      if (pendingLocalRead?.token === current) pendingLocalRead = undefined;
       if (current === selection) window.gameViewer.setLoading(false);
     }
   }
 
   function showSaved(structure) {
-    if (structure.runId) window.gameRecords.selectRun(structure.runId);
     return showStructure(structure);
   }
 
+  function clearLocalIssue() {
+    failedLocal = undefined;
+    element("local-issue-name").textContent = "";
+    element("local-issue").hidden = true;
+  }
+
+  function commitLocal(index) {
+    localIndex = index;
+    // A failed initial read has no confirmed file. A native select with
+    // selectedIndex -1 looks empty and offers no cue for a keyboard user.
+    if (index < 0 && localFiles.length) {
+      const prompt = option("", "Choose a file");
+      prompt.hidden = prompt.disabled = true;
+      localPicker.append(prompt);
+    } else localPicker.querySelector("option[hidden]")?.remove();
+    localPicker.selectedIndex = index < 0 ? localPicker.length - 1 : index;
+    element("local-remove").disabled = index<0;
+    element("local-prev").disabled = element("local-next").disabled = localFiles.length<2 && index>=0;
+  }
+
   function refreshLocal(index) {
+    clearLocalIssue();
     const choices = document.createDocumentFragment();
     localFiles.forEach((file, i) => choices.append(option(i, (i + 1) + " · " + (file.webkitRelativePath || file.name))));
     localPicker.replaceChildren(choices);
-    localPicker.selectedIndex = localIndex = index;
+    commitLocal(index);
     element("local-collection").hidden = !localFiles.length;
-    element("local-prev").disabled = element("local-next").disabled = localFiles.length < 2;
     refreshFiles();
   }
 
   function visitLocal(index) {
     if (!localFiles.length) return;
-    if (!canSwitchFile()) {
-      // A native select changes its value before firing the change event.
-      localPicker.selectedIndex = localIndex;
-      return;
-    }
-    localIndex = (index + localFiles.length) % localFiles.length;
-    localPicker.selectedIndex = localIndex;
-    void showStructure(localFiles[localIndex]);
+    // The native select already changed. Keep the confirmed choice while
+    // a prompt, a file read or a render can still fail or be superseded.
+    localPicker.selectedIndex = localIndex < 0 ? localPicker.length - 1 : localIndex;
+    const slot = (index + localFiles.length) % localFiles.length;
+    void showStructure(localFiles[slot],{localSlot:slot});
+  }
+
+  function stepLocal(delta) {
+    const cursor = pendingLocalRead?.token===selection ? pendingLocalRead.slot : failedLocal ?? localIndex;
+    visitLocal(cursor<0 ? (delta<0 ? -1 : 0) : cursor+delta);
   }
 
   const localFormat = file => /\.pdb$/i.test(file.name) ? "pdb" : "cif";
@@ -2006,7 +2178,7 @@
     archiveScope = null;
     structureSearch.value = "";
     sourceFilter.value = "local";
-    refreshLocal(index);
+    refreshLocal(localIndex);
     visitLocal(index);
   }
 
@@ -2035,21 +2207,28 @@
     addLocal(Array.from(event.dataTransfer.files));
   });
   localPicker.onchange = () => visitLocal(localPicker.selectedIndex);
-  element("local-prev").onclick = () => visitLocal(localPicker.selectedIndex - 1);
-  element("local-next").onclick = () => visitLocal(localPicker.selectedIndex + 1);
-  element("local-remove").onclick = () => {
-    if (!canSwitchFile()) return;
-    const index = localPicker.selectedIndex;
-    localFiles.splice(index, 1);
-    if (!localFiles.length) return element("forget-folder").click();
-    const next = Math.min(index, localFiles.length - 1);
-    refreshLocal(next);
-    visitLocal(next);
-  };
+  element("local-prev").onclick = () => stepLocal(-1);
+  element("local-next").onclick = () => stepLocal(1);
+  async function removeLocal(index, replace) {
+    const entry = localFiles[index];
+    if (!entry || !canSwitchFile()) return;
+    if (localFiles.length===1) return element("forget-folder").click();
+    if (replace && window.StructureEditor?.active && !await window.StructureEditor.beforeSwitch()) return;
+    if (localFiles[index]!==entry) return;
+    if (pendingLocalRead?.token===selection) {
+      ++selection;
+      window.gameViewer.setLoading(false);
+    }
+    localFiles.splice(index,1);
+    refreshLocal(localIndex===index ? -1 : localIndex-Number(localIndex>index));
+    if (replace) visitLocal(Math.min(index,localFiles.length-1));
+  }
+  element("local-remove").onclick = () => removeLocal(localIndex,true);
+  element("local-forget-failed").onclick = () => removeLocal(failedLocal,false);
   sourceFilter.onchange = renderStructures;
   element("forget-folder").addEventListener("click", () => {
     if (!canSwitchFile()) return;
-    if (pendingLocalRead === selection) {
+    if (pendingLocalRead?.token === selection) {
       ++selection;
       window.gameViewer.setLoading(false);
     }
@@ -2108,7 +2287,7 @@
     if (deviceCopies) void refreshDeviceFiles();
     const refocus = document.activeElement === retryArchive;
     for (const control of refreshButtons) control.disabled = true;
-    const { reply, signal } = readInventory("/api/library", () => {
+    const { reply, signal, report } = readInventory("/api/library", loadLibrary, () => {
       archiveNotice(library ? "Refresh is taking longer than usual. The previous list is still displayed." :
         "The archive is still loading. You can wait or refresh.");
       for (const control of refreshButtons) control.disabled = false;
@@ -2125,6 +2304,7 @@
         // The saved-run report index and handoff review still need refreshing
         // when report contents change without changing any library entries.
         window.gameRecords.setLibrary(library.runs);
+        report("ready");
         return;
       }
       library = next;
@@ -2146,8 +2326,10 @@
       if (!selection && example && typeof window.humanCanvasViewer !== "function") {
         void showStructure(example, {background: true});
       }
+      report("ready");
     } catch {
       if (signal.aborted) return;
+      report("error");
       const notice = library ? "The archive could not refresh. The previous list is still displayed." :
         "The archive could not load. Refresh to try again.";
       archiveNotice(notice);
@@ -2314,9 +2496,16 @@
     const current = ++machineRequest;
     const control = element("refresh-machines");
     control.disabled = true;
+    const {reply, signal, report} = readInventory("/api/machines" + (query ? "?q=" + encodeURIComponent(query) : ""),
+      () => loadMachines(true), () => {
+        control.disabled = false;
+        feedback("machines-status", "The machine list is still loading. You can wait or retry.");
+      });
     try {
-      const machines = await request("/api/machines" + (query ? "?q=" + encodeURIComponent(query) : ""));
-      if (current !== machineRequest || query !== machineSearch.value.trim()) return;
+      const machines = await reply;
+      if (signal.aborted || current !== machineRequest || query !== machineSearch.value.trim()) return;
+      if (typeof machines?.system!=="string" || !Array.isArray(machines.hosts) ||
+          !machines.hosts.every(name=>typeof name==="string")) throw Error("The machine list could not be read.");
       // The original launcher returns every host even when given a query.
       if (query && !window.createGameWorkflow) {
         machines.hosts = machines.hosts.filter(host => fold(host).includes(fold(query)));
@@ -2336,12 +2525,14 @@
         return item;
       }));
       syncHostChecks();
+      report("ready");
       feedback("machines-status", machines.hosts.length
         ? `${machines.hosts.length} SSH host${machines.hosts.length === 1 ? "" : "s"} · Check a name to add it above.`
         : query ? "No known machine matches. Clear the search to see all machines."
           : "No machines found in your ssh config or known_hosts. Type names in the box above.");
     } catch (error) {
-      if (current !== machineRequest) return;
+      if (signal.aborted || current !== machineRequest || query !== machineSearch.value.trim()) return;
+      report("error");
       if (machineQuery === null) element("local-machine").textContent = "System information unavailable";
       feedback("machines-status", error.message, true);
     } finally {
@@ -2643,7 +2834,7 @@
     const refocus = document.activeElement === retryControls;
     retryControls.disabled = true;
     feedback("run-availability-message", "Checking available controls…");
-    const { reply, signal } = readInventory("/api/starts", () => {
+    const { reply, signal, report } = readInventory("/api/starts", loadStarts, () => {
       feedback("run-availability-message", "Controls are still loading. You can wait or retry.");
       retryControls.hidden = retryControls.disabled = false;
     });
@@ -2666,11 +2857,13 @@
       element("run-availability").hidden = true;
       element("home-start").hidden = false;
       retryControls.hidden = true;
+      report("ready");
       if (refocus && (document.activeElement === document.body || document.activeElement === retryControls))
         element("home-start-title").focus({preventScroll: true});
     } catch (error) {
       if (signal.aborted) return;
       const unsupported = [404, 405, 501].includes(error.status);
+      report(unsupported ? "unsupported" : "error");
       retryControls.hidden = unsupported;
       retryControls.disabled = false;
       feedback("run-availability-message", unsupported

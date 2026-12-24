@@ -1,14 +1,13 @@
 // Encode a single 720p-square stream at a time. No file paths, addresses or
 // scripts are accepted over this channel.
 (() => {
-  const config = {
-    codec: 'avc1.42001f', width: 720, height: 720, framerate: 24, bitrate: 4_000_000,
-    avc: {format: 'avc'}, latencyMode: 'realtime'
-  };
+  const config = window.packMP4.configuration(720,24);
+  const detail = window.packMP4.configuration(720,24,'no-preference',true);
   window.addEventListener('message', async event => {
     const port = event.ports[0];
     if (!port || event.source || event.data !== 'encode') return;
-    if (!window.VideoFrame || !(await window.VideoEncoder?.isConfigSupported(config))?.supported) return;
+    if (!(await window.packMP4.supports(config))) return;
+    const fine = await window.packMP4.supports(detail);
     let active;
     function end(job) {
       if (job !== active || !job) return;
@@ -35,7 +34,7 @@
             error: () => fail(job)
           });
           active = job;
-          job.encoder.configure(config);
+          job.encoder.configure(fine && data.fine === true ? detail : config);
         }
         const job = active;
         if (!job || job.id !== id) return;
@@ -64,6 +63,6 @@
         image?.close();
       }
     };
-    port.postMessage({ready: true});
+    port.postMessage({ready: true, fine});
   });
 })();

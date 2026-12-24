@@ -55,6 +55,9 @@ final class PhoneWorkspace {
         headers.put("Cache-Control", "no-store");
         headers.put("X-Content-Type-Options", "nosniff");
         headers.put("Referrer-Policy", "no-referrer");
+        headers.put("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+        headers.put("Cross-Origin-Resource-Policy", "same-origin");
+        headers.put("X-Frame-Options", "DENY");
         // 3Dmol creates its surface worker from a local Blob. Keep the main
         // document's scripts restricted to the packaged origin.
         headers.put("Content-Security-Policy", "default-src 'none'; script-src 'self'; worker-src 'self' blob:; "

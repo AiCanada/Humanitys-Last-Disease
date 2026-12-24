@@ -93,13 +93,20 @@ def check_layout(apk: Path | None, browser: Path, *, pair: bool = False, standal
         def log_message(self, _format: str, *_args) -> None:
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Resources) as server:
+    class FixtureServer(ThreadingHTTPServer):
+        # Each of the two isolated browsers requests a complete set of
+        # assets on first paint. Keep both bursts in the loopback queue.
+        request_queue_size = max(32, 2 * len(pages))
+
+    with FixtureServer(("127.0.0.1", 0), Resources) as server:
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
             if pair or standalone:
                 script = "Cell/android/check_pair.mjs" if pair else "Cell/android/check_standalone.mjs"
                 flags = ["--legacy-viewer"] if legacy else []
+                if standalone and apk is None:
+                    flags.append("--current")
             else:
                 script = "game-ui/smoke.mjs"
                 flags = ["--layout", "--isolated=17a7936a"]

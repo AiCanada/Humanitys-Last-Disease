@@ -177,7 +177,94 @@
       context.stroke();
     }
   }
-  function drawAxes(canvas, [x, y, z, w]) {
+  // The three buttons share a grid cell with the compass. Keep their
+  // centres at the projected tips whenever possible. In a shallow dock
+  // there is only one row of room, even when two axes point straight up.
+  function placeAxes(context, vectors, buttons, width, height) {
+    const diameter = buttons[0].offsetWidth;
+    const gap = diameter + 2;
+    const rx = (width-diameter)/2-1, ry = (height-diameter)/2-1;
+    // Stop the shaft inside the visible disc, including when a generous
+    // transparent touch border separates the letter from the dial edge.
+    const arm = Math.min(rx,height/2-diameter/4);
+    for (const [index,v] of vectors.entries()) {
+      v.button = buttons[index];
+      v.tipX = arm*v.point[0];
+      v.tipY = -arm*v.point[1];
+      v.x = rx*v.point[0];
+      v.y = -ry*v.point[1];
+    }
+    const pairs = [[0,1],[1,2],[2,0]];
+    // The visible discs sit inside square hit areas. Separate along the
+    // nearer free direction so diagonal neighbors do not steal corner taps.
+    for (let pass=0;pass<8 && 2*ry>=gap;pass++) {
+      let clear = true;
+      for (const [i,j] of pairs) {
+        const a = vectors[i], b = vectors[j];
+        const dx = a.x-b.x, dy = a.y-b.y;
+        if (Math.max(Math.abs(dx),Math.abs(dy))>=gap-.01) continue;
+        clear = false;
+        const alongX = 2*rx>=gap && Math.abs(dx)>=Math.abs(dy);
+        const key = alongX ? "x" : "y", limit = (alongX ? rx : ry)-gap/2;
+        const middle = Math.max(-limit,Math.min(limit,(a[key]+b[key])/2));
+        const half = a[key]<b[key] ? -gap/2 : gap/2;
+        a[key] = middle+half;
+        b[key] = middle-half;
+      }
+      if (clear) break;
+    }
+    if (pairs.some(([i,j])=>Math.max(Math.abs(vectors[i].x-vectors[j].x),Math.abs(vectors[i].y-vectors[j].y))<diameter+1)) {
+      if (rx>=gap) {
+        vectors.sort((a,b)=>a.point[0]-b.point[0]);
+        vectors.forEach((v,i)=>{ v.x = (i-1)*rx; });
+      } else {
+        // A pinned landscape panel leaves a square slot. Choose the
+        // nearest three distinct corners without shrinking the targets.
+        const corners = [[-rx,-ry],[rx,-ry],[-rx,ry],[rx,ry]];
+        const cost = vectors.map(v=>corners.map(([x,y])=>(x-rx*v.point[0])**2+(y+ry*v.point[1])**2));
+        let best = Infinity, layout;
+        for (let i=0;i<4;i++) for (let j=0;j<4;j++) for (let k=0;k<4;k++) {
+          if (i===j || j===k || i===k) continue;
+          const score = cost[0][i]+cost[1][j]+cost[2][k];
+          if (score<best) { best=score; layout=[i,j,k]; }
+        }
+        vectors.forEach((v,i)=>{ [v.x,v.y] = corners[layout[i]]; });
+      }
+    }
+    context.translate(width/2,height/2);
+    context.lineCap = "round";
+    for (const v of vectors) {
+      v.button.style.translate = v.x.toFixed(2)+"px "+v.y.toFixed(2)+"px";
+      context.strokeStyle = v.color;
+      context.lineWidth = 2+v.point[2]*.55;
+      context.beginPath();
+      context.moveTo(0,0);
+      context.lineTo(v.tipX,v.tipY);
+      context.lineTo(v.x,v.y);
+      context.stroke();
+    }
+    context.fillStyle = "#e4f9ff";
+    context.beginPath();
+    context.arc(0,0,2.5,0,Math.PI*2);
+    context.fill();
+  }
+  // The original launcher loads this compass even when the optional
+  // structure tools are unavailable. Face each axis without changing roll
+  // between taps. Both signs of a quaternion describe the same pose.
+  const half = Math.SQRT1_2;
+  const axisPoses = {
+    X:[[0,-half,0,half],[0,half,0,half]],
+    Y:[[half,0,0,half],[-half,0,0,half]],
+    Z:[[0,0,0,1],[0,1,0,0]],
+  };
+  function axisView(axis,rotation) {
+    const [front,back] = axisPoses[axis];
+    const aligned = pose=>Math.abs(pose.reduce((n,c,i)=>n+c*rotation[i],0))>1-1e-8;
+    const reverse = aligned(front);
+    return {pose:reverse ? back : front, reverse, current:reverse || aligned(back)};
+  }
+
+  function drawAxes(canvas, [x, y, z, w], buttons) {
     const { context, width, height } = prepareCanvas(canvas);
     const size = Math.min(width, height);
     if (size < 24) return;
@@ -188,6 +275,7 @@
       { label: "Y", color: "#70ebaf", point: [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)] },
       { label: "Z", color: "#7dbbff", point: [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)] },
     ];
+    if (buttons?.length===3) return placeAxes(context,vectors,buttons,width,height);
     // Keep the actual projected directions. If two tips overlap, move
     // only their letter badges, never the underlying axes.
     for (const v of vectors) {
@@ -257,5 +345,5 @@
   });
   artSize.observe(stars);
   artSize.observe(reticle);
-  window.previewArt = { drawIcon, drawAxes, reticleRadius };
+  window.previewArt = { drawIcon, drawAxes, axisView, reticleRadius };
 })();

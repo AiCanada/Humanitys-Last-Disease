@@ -104,6 +104,24 @@ export async function checkEditTouch(call, evaluate) {
   const zoomed = await snapshot();
   assert.notEqual(zoomed.camera[3],turned.camera[3]);
   assert.deepEqual(zoomed,{...orbit,camera:zoomed.camera},'Camera gestures changed the page or working copy');
+  if (await read('return !!q(".axis [data-view-axis]")')) {
+    const projection = () => read(`const v=canvas._3dmol_viewer;
+      return v.camera.projectionMatrix.elements[5]/(v.camera.ortho?1:v.getPerceivedDistance())`);
+    const scale=await projection();
+    for (const label of ['X','Y','Z']) {
+      const hit=await read(`const b=q('.axis [data-view-axis=${label}]'),r=b.getBoundingClientRect();
+        const x=r.x+r.width/2, y=r.y+r.height/2;
+        return b.contains(document.elementFromPoint(x,y)) && {x,y};`);
+      assert.ok(hit,'Unreachable camera axis in editor '+label);
+      await dispatch('touchStart',hit);
+      await dispatch('touchEnd');
+      await delay(85);
+      const changed=await snapshot();
+      assert.equal(await read('return q(".axis [aria-current=true]")?.dataset.viewAxis'),label);
+      assert.deepEqual(changed,{...zoomed,camera:changed.camera},'Compass changed the draft or history');
+      assert.ok(Math.abs((await projection())/scale-1)<.001,'Compass refitted a close-up');
+    }
+  }
   await read('button("fit").click()');
   await mode('select');
   console.log('Touch editing, camera isolation, pinch, canceled moves, group rotation and undo passed.');

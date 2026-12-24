@@ -7,12 +7,16 @@ import {withBrowser} from '../../game-ui/smoke-browser.mjs';
 import {checkEditTouch} from '../../game-ui/smoke-edit-touch.mjs';
 import {checkMovieTransfer, listenForPng} from './check_downloads.mjs';
 import {checkDeviceCopies, checkRestartedCopies} from './check_copies.mjs';
+import {checkBackup, checkRestore} from './check_backup.mjs';
+import {inventories} from './check_header.mjs';
+import {touchCamera} from './check_camera.mjs';
 
 const [, , browser, port] = process.argv;
 assert.ok(browser && /^\d+$/.test(port) && +port > 1024 && +port < 65536);
 const resources = 'http://127.0.0.1:' + port;
 const origin = 'http://127.0.0.1:4184';
 const legacy = process.argv.includes('--legacy-viewer');
+const current = process.argv.includes('--current');
 const cover = [369, 869]; // 968 × 2376 with a 95 px top inset at 420 dpi
 const inner = [707, 823];
 const sizes = [cover, inner, [823, 707], [869, 369]];
@@ -36,7 +40,7 @@ async function intercept({params: {requestId, request}}, send, offline) {
     if (path === '/api/phone-engine') return reply({mode: 'phone-cpu', threads: 4, test: {state: 'idle'}});
     if (path === '/api/machines') return reply({system: 'Sample', processors: 4, hosts: []});
     if (path === '/api/library' && offline) return reply({error: 'Offline'}, [], 503);
-    if (path === '/api/library') return reply({diseases: [], structures: [], runs: [], revision: 'test'});
+    if (Object.hasOwn(inventories,path)) return reply(inventories[path]);
     if (path.startsWith('/api/') && !['/api/locale/fr-CA', '/api/ai/presets'].includes(path)) return reply({});
     const asset = await fetch(resources + path, {redirect: 'error'});
     assert.ok(asset.ok, 'Missing asset ' + path);
@@ -72,8 +76,8 @@ function snapshot() {
     width: canvas.width, height: canvas.height};
 }
 
-let savedCoordinates;
-async function exercise({call, send, events, waitFor}, restart = false) {
+let savedCoordinates, savedArchive;
+async function exercise({call, send, events, waitFor}, restart = false, restore = false) {
   events.on('Runtime.exceptionThrown', ({params}) => faults.push(params.exceptionDetails.text));
   events.on('Runtime.consoleAPICalled', ({params}) => {
     if (params.type === 'error') faults.push(params.args.map(item => item.value || item.description).join(' '));
@@ -118,12 +122,43 @@ async function exercise({call, send, events, waitFor}, restart = false) {
     const loaded = waitFor('Page.loadEventFired');
     await call('Page.navigate', {url: origin + path});
     await loaded;
-    await until('canvas?._3dmol_viewer && el("phone-connection").textContent.trim()==="CPU" && ' +
+    await until('canvas?._3dmol_viewer && el("phone-connection").textContent.trim()===' +
+      '(el("device-backup") ? "Cell CPU" : "CPU") && ' +
       (legacy ? '!el("scene-edit-structure") && !el("viewer-png").disabled' :
         'el("scene-edit-structure")?.disabled===false'), 'Android workspace did not load');
     await read('if (el("auto-spin").checked) el("auto-spin").click()');
     await evaluate('document.fonts.ready.then(() => true)');
+    if (await read('return !!el("device-backup")')) {
+      assert.ok(await read(`const b=el("phone-connection"), label=b.querySelector("span"), box=b.getBoundingClientRect();
+        // A flex item's line box and an inline span have different leading.
+        // Compare the actual text rectangles as well as both outer controls.
+        const letters=node=>{
+          const range=document.createRange(); range.selectNodeContents(node); return range;
+        };
+        const words=letters(label), text=words.getBoundingClientRect();
+        const lines=[...words.getClientRects()].filter(rect=>rect.width);
+        const type=getComputedStyle(label), language=getComputedStyle(el("en-short"));
+        const languages=el("language-switch").getBoundingClientRect(), theme=el("theme-switch").getBoundingClientRect();
+        const en=letters(el("en-short")).getBoundingClientRect(), fr=letters(el("fr-short")).getBoundingClientRect();
+        const hit=getComputedStyle(b,"::after");
+        return box.width>=40 && box.height-parseFloat(hit.top)-parseFloat(hit.bottom)>=44 &&
+          box.top===languages.top && box.bottom===languages.bottom &&
+          box.top===theme.top && box.bottom===theme.bottom &&
+          lines.length===2 && lines[0].top<lines[1].top &&
+          lines.every(line=>line.height===en.height && line.height===fr.height) &&
+          Math.abs(text.top+text.bottom-en.top-en.bottom)<=2 && en.top===fr.top && en.bottom===fr.bottom &&
+          text.left>=box.left && text.right<=box.right &&
+          text.top>=box.top && text.bottom<=box.bottom && label.scrollWidth<=label.clientWidth+1 &&
+          ["fontSize","fontWeight","fontFamily"].every(key=>type[key]===language[key]) &&
+          (document.body.innerText.match(/Cell CPU/g) || []).length===1 && !el("mirror-label");`),
+        "Expected a single two-line Cell CPU label matching EN/FR and all three controls aligned");
+    }
     await delay(380);
+    if (await read('return !!el("device-backup")')) {
+      const color = restart ? 'rgb(255, 208, 43)' : 'rgb(0, 255, 72)';
+      await until('getComputedStyle(el("phone-connection"),"::before").backgroundColor===' + JSON.stringify(
+        restore ? 'rgb(255, 211, 78)' : color), 'Launch state and archive availability');
+    }
     await verifyDrawing(path);
   }
   async function tap(selector) {
@@ -175,8 +210,14 @@ async function exercise({call, send, events, waitFor}, restart = false) {
     assert.equal(await read('return q(' + JSON.stringify(selector) + ').value'), value);
   }
   const controls = {read, evaluate, until, tap, tab, change, navigate, verifyDrawing, viewport, cover};
+  if (restore) {
+    await checkRestore(controls, savedArchive);
+    assertClean();
+    return;
+  }
   if (restart) {
     await checkRestartedCopies(controls, savedCoordinates);
+    if (await read('return !!el("device-backup")')) savedArchive = await checkBackup(controls);
     await checkMovieTransfer(resources, controls, true);
     assertClean();
     return;
@@ -227,6 +268,9 @@ async function exercise({call, send, events, waitFor}, restart = false) {
     assert.equal(await read('return window.firstCanvas===canvas'), true);
   }
   console.log('All eleven tabs accept touch after page zoom at four Fold6 viewport sizes.');
+  if (current || await read('return !!q(".axis [data-view-axis]")')) {
+    await touchCamera(call,evaluate,{name:'Cell CPU',density:420/160,extended:true});
+  }
   await viewport(inner);
   await tap('#scene-fullscreen');
   await until('!!document.fullscreenElement', 'Enter fullscreen');
@@ -243,6 +287,8 @@ async function exercise({call, send, events, waitFor}, restart = false) {
   await until('!document.fullscreenElement', 'Exit fullscreen');
   assert.deepEqual(await angles(), moved);
   await tap('#reset');
+  const shadows = await read('return !!q("#view-controls [data-view=lighting] option[value=softbox]")');
+  if (current) assert.ok(shadows,'The current package must offer Softbox');
   async function checkLight(size, language) {
     await viewport(size);
     await evaluate('window.gameLocale.select(' + JSON.stringify(language) + ',false)');
@@ -250,15 +296,52 @@ async function exercise({call, send, events, waitFor}, restart = false) {
     const range = '#view-controls [data-view=azimuth]';
     const [start, camera] = await read(`return [q("${range}").value,canvas._3dmol_viewer.getView()]`);
     await tap('#view-controls .sv-lighting > summary');
+    const finishes = await read('return !!q("#view-controls [data-view=material]")');
+    if (shadows) assert.ok(finishes,'Softbox requires the finish controls');
     const bounds = () => read(`const slider=q("${range}");
       slider.scrollIntoView({behavior:"instant",block:"center",inline:"nearest"});
       const b=slider.getBoundingClientRect();
       const names=[...q('#view-controls .sv-lighting').querySelectorAll('input[type=range]')];
-      const sizeOK=names.length===10 && names.every(s=>s.offsetHeight>=44 && s.offsetWidth>=190) &&
-        names.some(s=>s.dataset.view==="bounce");
+      const base=["azimuth","key","fill","rim","gloss","contact","bounce","occlusion","outline","depth"];
+      const original=names.filter(s=>base.includes(s.dataset.view));
+      const large=s=>s.offsetHeight>=44 && s.offsetWidth>=190;
+      const sizeOK=original.length===10 && new Set(original.map(s=>s.dataset.view)).size===10 &&
+        original.every(large) && names.length===${shadows?15:finishes?13:10};
+      const extra=Object.fromEntries(names.filter(s=>!base.includes(s.dataset.view))
+        .map(s=>[s.dataset.view,{large:large(s),visible:!!s.getClientRects().length}]));
       const y=Math.round(b.top+b.height/2), x=Math.round(b.left+b.width*.25), end=Math.round(b.left+b.width*.75);
-      return {x,y,end,sizeOK,active:[x,end].every(a=>document.elementFromPoint(a,y)===slider)};`);
+      return {x,y,end,sizeOK,extra,active:[x,end].every(a=>document.elementFromPoint(a,y)===slider)};`);
     const initial=await bounds();
+    if (finishes) {
+      const full = {large:true,visible:true};
+      const hidden = {large:false,visible:false};
+      const projected = shadows ? {cast:full,softness:hidden} : {};
+      assert.ok(initial.sizeOK, 'Studio slider sizes');
+      assert.deepEqual(initial.extra,{tilt:full,exposure:full,roughness:hidden,...projected});
+      await change('#view-controls [data-view=lighting]','gallery');
+      await until('q("#view-controls [data-view=roughness]").offsetHeight>0','Showing Gallery controls');
+      const gallery=await bounds();
+      assert.ok(gallery.sizeOK, 'Gallery slider sizes');
+      assert.deepEqual(gallery.extra,{tilt:full,exposure:full,roughness:full,...projected});
+      if (shadows) {
+        await change('#view-controls [data-view=lighting]','softbox');
+        await until('q("#view-controls [data-view=softness]").offsetHeight>0','Showing shadow controls');
+        const softbox=await bounds();
+        assert.ok(softbox.sizeOK,'Softbox slider sizes');
+        assert.deepEqual(softbox.extra,{tilt:full,exposure:full,roughness:full,cast:full,softness:full});
+        const {nodes}=await call('Accessibility.getFullAXTree');
+        for (const [name,value] of language==='fr-CA' ?
+          [['Ombres portées',78],['Douceur des ombres',56]] : [['Cast shadows',78],['Shadow softness',56]]) {
+          const slider=nodes.filter(n=>n.role?.value==='slider' && n.name?.value===name);
+          assert.equal(slider.length,1,name);
+          assert.equal(slider[0].value.value,value,name);
+          assert.equal(slider[0].description?.value,language==='fr-CA'?'En pourcentage':'In percent',name);
+        }
+      }
+      await change('#view-controls [data-view=lighting]','studio');
+      await until('q("#view-controls [data-view=roughness]").offsetHeight===0','Resetting Gallery controls');
+      await bounds();
+    }
     const scroll=()=>read('return el("panel-scroll").scrollTop');
     const top=await scroll();
     for (let i=0; i<=6; i++) {
@@ -345,6 +428,15 @@ async function exercise({call, send, events, waitFor}, restart = false) {
     lights.add((await verifyDrawing(preset)).hash);
   }
   assert.equal(lights.size, 6, 'Lighting presets should change the image');
+  if (shadows) {
+    for (const preset of ['gallery','softbox']) {
+      await change('#view-controls [data-view=lighting]',preset);
+      lights.add((await verifyDrawing(preset)).hash);
+    }
+    assert.equal(lights.size,8,'All eight lighting presets must look distinct');
+    await change('#view-controls [data-view=lighting]','studio');
+    console.log('Eight distinct presets and bilingual shadow controls passed.');
+  }
   const beforePng = await read('return canvas._3dmol_viewer.getView()');
   const exportMenu = '#view-controls .sv-stack > details:has(.sv-save) > summary';
   await tap(exportMenu);
@@ -479,3 +571,5 @@ await withBrowser(browser, exercise, {
   highPerformance: true,
   afterRestart: legacy ? undefined : instance => exercise(instance, true),
 });
+// Restore into a fresh profile. No test ever clears a database.
+if (savedArchive) await withBrowser(browser, instance => exercise(instance, true, true), {highPerformance: true});

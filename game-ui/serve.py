@@ -189,10 +189,11 @@ PHONE_PAGE = {
 }
 _SCRIPTS = (
     "locale", "directories", "generation-report", "binder-settings", "manual-edits", "dynamic-viewer",
-    "workflow", "workflow-pages", "game", "viewer", "movie", "mp4", "records", "wet-lab-handoff",
+    "workflow", "workflow-pages", "game", "viewer", "movie", "mp4", "session-panel", "report-reader", "records",
+    "wet-lab-handoff",
     "longevity-references", "assets/instruments",
     "structure-model", "structure-templates", "structure-io", "structure-lighting",
-    "structure-view", "structure-canvas", "structure-editor",
+    "structure-export", "structure-studio", "structure-view", "structure-canvas", "structure-recovery", "structure-editor",
 )
 STATIC = {
     "/": (UI / "index.html", "text/html; charset=utf-8"),
@@ -210,17 +211,18 @@ STATIC = {
 # from the last bundle on the first visit to their respective tools.
 BUNDLES = {
     "/bundles/engine.js": (
-        "/assets/3dmol.js", "/assets/secondary.js", "/assets/instruments.js", "/mp4.js", "/movie.js",
+        "/assets/3dmol.js", "/assets/secondary.js", "/assets/instruments.js", "/mp4.js", "/structure-export.js", "/movie.js",
     ),
     "/bundles/workspace.js": (
-        "/records.js", "/directories.js", "/generation-report.js", "/binder-settings.js",
+        "/session-panel.js", "/report-reader.js", "/records.js", "/directories.js", "/generation-report.js", "/binder-settings.js",
         "/manual-edits.js", "/dynamic-viewer.js", "/workflow-pages.js", "/workflow.js",
         "/structure-model.js", "/structure-templates.js", "/structure-io.js", "/structure-lighting.js",
-        "/structure-view.js", "/structure-canvas.js",
+        "/structure-studio.js", "/structure-view.js", "/structure-canvas.js", "/structure-recovery.js",
         "/structure-editor.js", "/viewer.js", "/game.js",
     ),
     "/bundles/optional.js": ("/wet-lab-handoff.js", "/longevity-references.js"),
 }
+PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), payment=()"
 CSP = (
     "default-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; media-src blob:; "
@@ -1205,6 +1207,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(payload)))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "same-origin")
+            self.send_header("Permissions-Policy", PERMISSIONS_POLICY)
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
             self.end_headers()
             if payload:
                 self.wfile.write(payload)
@@ -1285,6 +1290,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Permissions-Policy", PERMISSIONS_POLICY)
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")

@@ -34,11 +34,21 @@
   const presets = {
     scientific:{azimuth:120,key:82,fill:118,rim:6,gloss:5,cel:false,bounce:0,contact:0,occlusion:0,outline:0,depth:0,background:"midnight"},
     studio:{azimuth:127,key:105,fill:46,rim:32,gloss:21,cel:false,bounce:0,contact:44,occlusion:104,outline:0,depth:34,background:"midnight"},
+    gallery:{azimuth:134,key:117,fill:58,rim:66,gloss:36,cel:false,bounce:0,contact:78,occlusion:116,outline:0,depth:11,background:"midnight"},
+    softbox:{azimuth:122,key:116,fill:52,rim:64,gloss:33,cel:false,bounce:0,contact:52,occlusion:91,outline:0,depth:18,background:"midnight"},
     soft:{azimuth:132,key:125,fill:24,rim:30,gloss:32,cel:false,bounce:84,contact:62,occlusion:136,outline:0,depth:15,background:"midnight"},
     daylight:{azimuth:59,key:97,fill:130,rim:17,gloss:18,cel:false,bounce:0,contact:29,occlusion:68,outline:0,depth:32,background:"paper"},
     dramatic:{azimuth:155,key:148,fill:23,rim:81,gloss:47,cel:false,bounce:0,contact:62,occlusion:120,outline:0,depth:43,background:"ink"},
     illustration:{azimuth:118,key:100,fill:80,rim:0,gloss:8,cel:true,bounce:0,contact:0,occlusion:18,outline:85,depth:6,background:"paper"},
   };
+  const finishes = {classic:"Classic",satin:"Satin",ceramic:"Porcelain",metal:"Metallic",unlit:"Unlit"};
+  const roughness = {satin:68,ceramic:28,metal:34};
+  for (const preset of Object.values(presets)) {
+    const gallery = preset===presets.gallery, softbox = preset===presets.softbox;
+    const material = gallery ? "ceramic" : softbox ? "satin" : "classic";
+    Object.assign(preset,{tilt:gallery || softbox ? 59 : 51,exposure:0,
+      material,roughness:roughness[material] ?? 40,cast:softbox ? 78 : 0,softness:softbox ? 56 : 40});
+  }
   const previewMaterials = new WeakMap();
   const previewCaptions = new WeakMap();
   const backgrounds = {midnight:0x0c1827,ink:0x040810,paper:0xf6f8fa,slate:0x223349};
@@ -112,9 +122,53 @@
   const selected = a => a.editId ?? a.index;
   const q = (root,selector) => root.querySelector(selector);
   function sliderValue(field,value) {
-    const label = value+(field.dataset.view==="azimuth"?"°":"%");
+    const key = field.dataset.view;
+    const label = key==="exposure" ? (value>0?"+":"")+(value/10).toFixed(1)+" EV" :
+      value+(key==="azimuth" || key==="tilt" ? "°" : "%");
     if (field.nextElementSibling.value!==label) field.nextElementSibling.value = label;
     if (field.getAttribute("aria-valuetext")!==label) field.setAttribute("aria-valuetext",label);
+  }
+  // The draggable disc is a shortcut to the two labelled, keyboard-accessible
+  // sliders beside it. Its radius represents tilt away from the camera.
+  function lampAngles(x,y,current) {
+    const distance = Math.min(1,Math.hypot(x,y));
+    return {tilt:Math.round(90*distance),
+      azimuth:distance<.025 ? current : Math.round(Math.atan2(-y,x)*180/Math.PI+360)%360};
+  }
+  function syncLamp(root,{azimuth,tilt}) {
+    const disc = q(root,".sv-lamp");
+    const angle = azimuth*Math.PI/180;
+    disc.style.setProperty("--lx",(50+44*tilt/90*Math.cos(angle)).toFixed(2)+"%");
+    disc.style.setProperty("--ly",(50-44*tilt/90*Math.sin(angle)).toFixed(2)+"%");
+  }
+  function bindLamp(root) {
+    const disc = q(root,".sv-lamp");
+    const horizontal = q(root,'[data-view="azimuth"]'), vertical = q(root,'[data-view="tilt"]');
+    let drag;
+    const move = event=>{
+      if (event.pointerId!==drag?.id) return;
+      // Compact panels can reflow or finish scrolling between down and
+      // move. Keep the finger's coordinate system fixed for this gesture.
+      const {left,top,width,height} = drag.bounds;
+      if (!width || !height) return;
+      const next = lampAngles(((event.clientX-left)/width-.5)/.44,((event.clientY-top)/height-.5)/.44,
+        horizontal.valueAsNumber);
+      for (const field of [horizontal,vertical]) {
+        const n = next[field.dataset.view];
+        if (n===field.valueAsNumber) continue;
+        field.value = n;
+        field.dispatchEvent(new Event("input",{bubbles:true}));
+      }
+    };
+    disc.addEventListener("pointerdown",event=>{
+      if (!event.isPrimary || event.button!==0) return;
+      drag = {id:event.pointerId,bounds:disc.getBoundingClientRect()};
+      disc.setPointerCapture(drag.id);
+      move(event);
+    });
+    disc.addEventListener("pointermove",move);
+    disc.addEventListener("pointerup",move);
+    disc.addEventListener("lostpointercapture",event=>{ if (drag?.id===event.pointerId) drag = null; });
   }
   // Native range controls can fire input on contact, before the browser
   // recognizes a scroll. Do not change the picture or a named preset
@@ -181,7 +235,8 @@
     // Some browsers expose only the numeric value for a native range in
     // the accessibility tree. Keep the units available in its description.
     const id = "sv-range-"+(++sliderId);
-    const units = key==="azimuth" ? "In degrees" : "In percent";
+    const units = key==="exposure" ? "In tenths of a stop" :
+      key==="azimuth" || key==="tilt" ? "In degrees" : "In percent";
     return '<div class="sv-slider"><label for="'+id+'">'+title+'</label>'+
       '<input id="'+id+'" data-view="'+key+'" type="range" min="'+min+'" max="'+max+'" aria-description="'+units+'">'+
       '<output for="'+id+'" aria-hidden="true"></output></div>';
@@ -191,7 +246,18 @@
     bottom:[-Math.SQRT1_2,0,0,Math.SQRT1_2],left:[0,Math.SQRT1_2,0,Math.SQRT1_2],
     right:[0,-Math.SQRT1_2,0,Math.SQRT1_2],iso:[.279848,.364705,.115917,.880476]};
   const cameraNames = {front:"Front",rear:"Rear",top:"Top",bottom:"Bottom",left:"Left",right:"Right",iso:"Isometric"};
-
+  const panSteps = {
+    ArrowLeft:[-1,0,"Pan left",180], ArrowUp:[0,-1,"Pan up",-90],
+    ArrowDown:[0,1,"Pan down",90], ArrowRight:[1,0,"Pan right",0],
+  };
+  function panControls() {
+    const arrows = Object.entries(panSteps).map(([key,[,,label,angle]])=>
+      '<button type="button" data-pan="'+key+'" aria-label="'+label+'" title="'+label+'" aria-keyshortcuts="Shift+'+key+'">'+
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" '+
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+
+      '<path transform="rotate('+angle+' 12 12)" d="M4 12h16m-7-7 7 7-7 7"/></svg></button>');
+    return '<div class="sv-pan" role="group" aria-label="Pan"><span aria-hidden="true">Pan</span>'+arrows.join("")+'</div>';
+  }
   // Each inline gradient needs its own ID. The main gallery, editor and
   // Results can share a document and can close in any order.
   let thumbnailId = 0;
@@ -302,14 +368,77 @@
     }
     return previous;
   }
+  // Only presentation settings can cross files. Camera bookmarks, selection,
+  // model data, screenshots and export choices never enter local storage.
+  const lightNames = {scientific:"Scientific",studio:"Studio",gallery:"Gallery",softbox:"Softbox",soft:"Bounce",daylight:"Daylight",
+    dramatic:"Dramatic",illustration:"Illustration",custom:"Custom"};
+  const optionsForStyle = {style:styles,color:colorModes,lighting:lightNames,material:finishes,
+    background:backgrounds,colorScale:scaleNames};
+  const styleRanges = {azimuth:[0,359],tilt:[0,90],key:[0,180],fill:[0,160],rim:[0,100],
+    gloss:[0,100],bounce:[0,100],contact:[0,100],cast:[0,100],softness:[0,100],occlusion:[0,160],outline:[0,100],depth:[0,100],
+    exposure:[-20,20],roughness:[12,100],cut:[1,99],opacity:[5,95],original:[0,100]};
+  const styleFlags = ["cel","reverseScale","showKey","guides","simplify","layered"];
+  const styleKeys = [...Object.keys(optionsForStyle),...Object.keys(styleRanges),...styleFlags,"tint"];
+  function captureStyle(state) {
+    return Object.fromEntries(styleKeys.map(key=>[key,state[key]]));
+  }
+  function readStyle(raw) {
+    if (typeof raw!=="string" || !raw || raw.length>2048) return null;
+    try {
+      const value=JSON.parse(raw);
+      if (value && typeof value==="object" && !Object.hasOwn(value,"cast") && !Object.hasOwn(value,"softness"))
+        Object.assign(value,{cast:0,softness:40});
+      if (!value || Object.keys(value).length!==styleKeys.length) return null;
+      for (const [key,items] of Object.entries(optionsForStyle))
+        if (typeof value[key]!=="string" || !Object.hasOwn(items,value[key])) return null;
+      for (const [key,[min,max]] of Object.entries(styleRanges))
+        if (!Number.isInteger(value[key]) || value[key]<min || value[key]>max) return null;
+      if (styleFlags.some(key=>typeof value[key]!=="boolean") ||
+          typeof value.tint!=="string" || !/^#[0-9a-f]{6}$/i.test(value.tint)) return null;
+      return captureStyle(value);
+    } catch { return null; }
+  }
+  const styleSlots = ["1","2","3","4"];
+  const styleKey = slot=>"human-view-style-v1-"+slot;
+  const styleCache = new Map();
+  const shownStyles = new WeakMap();
+  function loadSlot(slot) {
+    try { return localStorage.getItem(styleKey(slot)); }
+    catch { return styleCache.get(slot) ?? null; }
+  }
+  function saveSlot(slot,value) {
+    const key=styleKey(slot);
+    try {
+      if (value===null) localStorage.removeItem(key);
+      else localStorage.setItem(key,value);
+      styleCache.delete(slot);
+      return true;
+    } catch {
+      // A quota failure must not appear to remove an existing stored slot.
+      try { localStorage.getItem(key); return false; }
+      catch {
+        if (value===null) styleCache.delete(slot);
+        else styleCache.set(slot,value);
+        return "temporary";
+      }
+    }
+  }
+  function savedMarkup() {
+    return '<details class="sv-saved"><summary>Saved styles</summary><div class="sv-stack">'+
+      '<small>Save views, colors and lighting in this browser. Your camera and edits stay unchanged.</small>'+
+      styleSlots.map(slot=>'<div class="sv-slot"><button type="button" data-look="'+slot+'"><span class="sv-sample" aria-hidden="true"></span>'+
+        '<span><span class="sv-use"></span> <b translate="no">'+slot+'</b><small></small></span></button>'+
+        '<button type="button" data-clear-look="'+slot+'" hidden><span>Clear</span> <b translate="no">'+slot+'</b></button></div>').join("")+
+      '<button type="button" class="sv-previous" hidden>Previous style</button>'+
+      '<p class="sv-notice" role="status"></p></div></details>';
+  }
+
   function controlsMarkup(edit) {
     return '<details class="sv-views"'+(edit?"":" open")+'><summary><span>Views</span><span class="sv-current"></span></summary>'+
       '<div class="sv-stack"><div class="sv-gallery" role="group" aria-label="Representation">'+
       Object.entries(styles).map(([key,label])=>'<button type="button" title="'+label+'" data-style="'+key+'">'+
         thumbnail(key)+'<span>'+label+'</span></button>').join("")+'</div>'+
-      '<div class="sv-row">'+dropdown("color","Color by",colorModes)+dropdown("lighting","Lighting",
-        {scientific:"Scientific",studio:"Studio",soft:"Bounce",daylight:"Daylight",dramatic:"Dramatic",
-          illustration:"Illustration",custom:"Custom"})+'</div>'+
+      '<div class="sv-row">'+dropdown("color","Color by",colorModes)+dropdown("lighting","Lighting",lightNames)+'</div>'+
       '<div class="sv-tints" hidden>'+swatches.map(color=>'<button type="button" data-tint="'+color+'" title="'+color+
         '" aria-label="'+color+'" style="--swatch:'+color+'"></button>').join("")+
         '<label><span>Custom</span><input type="color" data-view="tint"></label></div>'+
@@ -317,7 +446,7 @@
         toggle("reverseScale","Reverse colors")+'</div>'+
       '<p class="sv-order" hidden>From first to last in file order, for each chain.</p>'+
       '<div class="sv-legend"></div><p class="sv-repeated" hidden>Colors repeat after 128 chains. Check chain IDs.</p>'+
-      toggle("showKey","Show color key")+
+      toggle("showKey","Show color key")+savedMarkup()+
       '<div class="sv-compare" hidden>'+range("original","Original opacity")+
       toggle("guides","Show displacement arrows")+toggle("simplify","Simplify unchanged atoms")+
       '<div class="sv-change-summary"><p class="sv-delta"></p>'+
@@ -328,9 +457,15 @@
       '<small role="status" hidden>Layered transparency unavailable. Showing the front surface.</small></div>'+
       '<details class="sv-lighting"><summary>Lighting &amp; background<span class="sv-api" translate="no"></span></summary>'+
       '<div class="sv-stack"><div class="sv-renderer"><span></span><b translate="no"></b></div>'+
-      '<div class="sv-stack sv-material">'+range("azimuth","Light direction",0,359)+range("key","Key light",0,180)+
-      range("fill","Fill light",0,160)+range("rim","Rim light")+range("gloss","Gloss")+
-      range("contact","Contact shadows")+toggle("smooth","4× smoothing for still views and PNGs")+
+      '<div class="sv-stack sv-material">'+dropdown("material","Surface finish",finishes)+
+      '<div class="sv-stack sv-direct"><div class="sv-angle"><div class="sv-lamp" aria-hidden="true"></div><div>'+
+      range("azimuth","Light direction",0,359)+range("tilt","Tilt from camera",0,90)+'</div></div>'+
+      range("roughness","Roughness",12,100)+range("exposure","Exposure",-20,20)+
+      range("key","Key light",0,180)+range("fill","Fill light",0,160)+range("rim","Rim light")+range("gloss","Gloss")+
+      range("contact","Contact shadows")+range("cast","Cast shadows")+range("softness","Shadow softness")+
+      '<small class="sv-lamp-note" hidden>Opaque objects cast shadows at rest and in PNGs. Cutaway skips these shadows.</small>'+
+      '<small class="sv-lamp-error" role="status" hidden>Shadow map unavailable. Direct lighting is still active.</small>'+
+      '</div>'+toggle("smooth","4× smoothing for still views and PNGs")+
       range("bounce","Indirect light")+
       '<small class="sv-bounce-note">Indirect light appears at rest and in PNGs with 4× smoothing.</small>'+
       '<small class="sv-bounce-error" role="status" hidden>Indirect light unavailable. Direct lighting is still active.</small>'+
@@ -341,7 +476,7 @@
       '<details><summary>Camera</summary><div class="sv-stack">'+dropdown("projection","Projection",
         {perspective:"Perspective",orthographic:"Orthographic"})+toggle("showScale","Show scale bar")+
       '<div class="sv-cameras">'+Object.entries(cameraNames).map(([key,name]) =>
-        '<button type="button" data-camera="'+key+'">'+name+'</button>').join("")+'</div>'+
+        '<button type="button" data-camera="'+key+'">'+name+'</button>').join("")+'</div>'+panControls()+
       '<strong class="sv-book-title">Camera bookmarks</strong>'+
       '<div class="sv-bookmarks" role="group" aria-label="Camera bookmarks">'+["A","B","C"].map(slot=>
         '<div><button type="button" data-bookmark="'+slot+'"><span class="sv-shot" aria-hidden="true"></span>'+
@@ -351,11 +486,21 @@
       '</div></details>'+
       '<details><summary>PNG export</summary><div class="sv-stack">'+
       dropdown("resolution","Longest edge",{screen:"Viewport",2048:"2K · 2048 px",4096:"4K · 4096 px"})+
+      (window.StructureStudio ? dropdown("shape","Framing",{screen:"Current view",tight:"Fit structure",
+        square:"Square · 1∶1",wide:"Landscape · 16∶9",portrait:"Portrait · 4∶5",story:"Vertical · 9∶16"})+
+        '<small class="sv-reframe" hidden>Fits the structure at the current angle. Your live camera stays in place.</small>'+
+        dropdown("density","Print density",{auto:"Browser default",300:"300 ppi",600:"600 ppi"})+
+        '<small class="sv-print-size" translate="no" hidden></small>' : "")+
       '<div class="sv-fine" hidden>'+toggle("fine","16× smoothing for PNGs")+
       '<small>Sharper edges on fine lines. Uses more graphics memory during export.</small></div>'+
       '<small class="sv-fine-error" role="status" hidden>16× smoothing unavailable. Using standard PNG settings.</small>'+
       toggle("transparent","Transparent background")+toggle("annotations","Include annotations")+
-      '<button type="button" class="sv-save">Save PNG</button></div></details>'+
+      '<div class="sv-file-actions">'+(window.StructureStudio ? '<button type="button" class="sv-inspect">Preview PNG</button>' : "")+
+      '<button type="button" class="sv-save">Save PNG</button></div>'+
+      '<div class="sv-reference" hidden><small>Image A is pinned. Preview another PNG to compare.</small>'+
+      '<div class="sv-file-actions"><button type="button" class="sv-match">Match camera</button>'+
+      '<button type="button" class="sv-unpin">Remove pin</button></div></div></div></details>'+
+      (window.StructureStudio?.turnControls() || "")+
       '</div></details><p class="sv-status" role="status"></p>';
   }
 
@@ -364,7 +509,7 @@
       Object.assign(this,{style:"alternate",color:"default",tint:swatches[0],lighting:"studio",...presets.studio,
         colorScale:"classic",reverseScale:false,projection:"perspective",showScale:true,showKey:true,
         cut:44,opacity:42,layered:true,original:44,guides:true,simplify:true,
-        resolution:"screen",transparent:false,annotations:false,smooth:true,fine:false});
+        resolution:"screen",shape:"screen",density:"auto",transparent:false,annotations:false,smooth:true,fine:false});
     }
     update(key,value) {
       if (key === "lighting" && presets[value]) {
@@ -373,7 +518,8 @@
       }
       if (Object.hasOwn(presets.studio,key)) {
         this.lighting = "custom";
-        if (["key","fill","rim"].includes(key)) this.cel = false;
+        if (["key","fill","rim","material"].includes(key)) this.cel = false;
+        if (key==="material" && roughness[value]) this.roughness = roughness[value];
       }
       if (key==="fine" && value) this.smooth = true;
       if (key==="smooth" && !value) this.fine = false;
@@ -446,6 +592,16 @@
   function shortAxis(width,height) {
     return width>0 && height>0 ? Math.min(1,width/height) : 0;
   }
+  function validCamera(saved) {
+    if (!saved || !["perspective","orthographic"].includes(saved.projection)) return false;
+    const {pose,axis,distance,near,far,optics} = saved;
+    const finite = n=>Number.isFinite(n) && Math.abs(n)<1e12;
+    return Array.isArray(pose) && pose.length===8 && pose.every(finite) &&
+      Math.abs(Math.hypot(...pose.slice(4))-1)<.001 &&
+      finite(axis) && axis>0 && axis<=1 && finite(distance) && distance>0 &&
+      finite(near) && finite(far) && near<far && finite(optics?.base) && optics.base>=0 &&
+      finite(optics.lens) && optics.lens>=1 && optics.lens<=32;
+  }
   function matchFraming(view,distance,from,to) {
     if (!from || !to || from===to || !(distance>0) || !Number.isFinite(distance)) return view;
     const pose = view.slice();
@@ -506,6 +662,36 @@
     if (mode==="chain" && label==="") return {name:"No chain ID",literal:false};
     return {name:label,literal:mode==="chain" || mode==="element"};
   }
+  const colorCaption = mode=>mode==="role" ? "Structure role" : colorModes[mode];
+  const chainId = atom => {
+    const id = atom.lchain || atom.chain;
+    return id==null || !String(id).trim() ? "" : String(id);
+  };
+  function resultColorMode(roles,atoms) {
+    if (roles?.binder?.length || roles?.target?.length) return "role";
+    if (roles?.byChain && atoms.length) {
+      const first = chainId(atoms[0]);
+      if (atoms.some(a=>chainId(a)!==first)) return "chain";
+    }
+    return "default";
+  }
+  // Roles come from the open Results record. Never infer them from the
+  // order, size or name of a chain, or save them in a reusable style.
+  function roleColors(roles,atoms) {
+    const target = new Set(roles?.target), binder = new Set(roles?.binder);
+    if (!target.size && !binder.size) return null;
+    const palette = {Disease:0xa9a9a9,Binder:0x006400,Other:0xffa500};
+    const role = atom=>{
+      const id = atom.lchain || atom.chain;
+      return binder.has(id) ? "Binder" : target.has(id) ? "Disease" : "Other";
+    };
+    const visible = new Set(atoms.map(role));
+    return {
+      legend:Object.entries(palette).filter(([name])=>visible.has(name)),
+      get:atom=>atom.elem==="C" ? palette[role(atom)] :
+        window.$3Dmol.getColorFromStyle(atom,{colorscheme:"default"}).getHex(),
+    };
+  }
   function coloring(mode,atoms,changes,metadata,tint=swatches[0],{colorScale="classic",reverseScale=false}={}) {
     const element = a => palette[a.elem] ?? window.$3Dmol.getColorFromStyle(a,{colorscheme:"Jmol"}).getHex();
     const scale = () => reverseScale ? [...scales[colorScale]].reverse() : scales[colorScale];
@@ -515,10 +701,9 @@
       return {get:()=>color,legend:[[tint.toUpperCase(),color]]};
     }
     if (mode === "chain") {
-      const identifier = a => a.chain==null || !String(a.chain).trim() ? "" : String(a.chain);
-      const keys = Array.from(new Set(atoms.map(identifier))).sort();
+      const keys = Array.from(new Set(atoms.map(chainId))).sort();
       const colors = new Map(keys.map((key,i)=>[key,chains[i%chains.length]]));
-      return {get:a=>colors.get(identifier(a)),legend:[...colors]};
+      return {get:a=>colors.get(chainId(a)),legend:[...colors]};
     }
     if (mode === "secondary") return {get:a=>a.hetflag?element(a):secondaryColors[sec(a)] ?? neutral,
       legend:[["Helix",secondaryColors.H],["Sheet",secondaryColors.E],["Coil",secondaryColors.C]]};
@@ -775,6 +960,243 @@
     return {rows,omitted};
   }
 
+  // A pinch is a ratio of finger separations. The stock drag zoom uses a
+  // fixed minimum travel in world units, which can cross small models in
+  // one gesture. Approach the model for the first part of the motion, then
+  // narrow the lens. Neither the clipping planes nor geometry are scaled.
+  function zoomFrame(base,distance,lens,factor,axis) {
+    if (![base,distance,lens,factor,axis].every(n=>Number.isFinite(n) && n>0)) return null;
+    const home = base/axis;
+    const ratio = Math.max(1/3,Math.min(32,home*factor*lens/distance));
+    const extent = home/ratio;
+    const eye = Math.max(1,.6*base/axis,extent);
+    return {distance:eye,lens:eye/extent,ratio};
+  }
+  function zoomFov(fov,lens) {
+    return lens===1 ? fov : Math.atan(Math.tan(fov*Math.PI/360)/lens)*360/Math.PI;
+  }
+  // Shift the pivot in its screen plane, in the inverse camera basis.
+  // This preserves a detail under the midpoint as the fingers spread,
+  // and two fingers moving together pan without changing orientation.
+  function cameraBasis(view) {
+    const {Matrix4,Quaternion} = window.$3Dmol;
+    return new Matrix4().setRotationFromQuaternion(new Quaternion(...view.slice(4))).elements;
+  }
+  function panView(view,x,y,r=cameraBasis(view)) {
+    for (let i=0;i<3;i++) view[i] += x*r[4*i]-y*r[4*i+1];
+  }
+  // A Results card may show only one part of the model. Bond endpoints
+  // use model indices, so never index a filtered list by position alone.
+  const cameraIndices = new WeakMap();
+  function cameraNeighbor(points,index) {
+    if (points[index]?.index===index) return points[index];
+    let byIndex = cameraIndices.get(points);
+    if (!byIndex) {
+      byIndex = new Map();
+      for (const atom of points) byIndex.set(atom.index,atom);
+      cameraIndices.set(points,byIndex);
+    }
+    return byIndex.get(index);
+  }
+  // Keep some geometry inside the frame without pinning its centre there.
+  // At high magnification a sphere can be wider than the entire screen,
+  // or a visible stick can have both of its endpoints outside the frame.
+  function retainDetail(points,index,view,r,eye,angle,aspect,ortho,slab,model) {
+    if (!points?.length || !(aspect>0)) return -1;
+    const tangent = Math.tan(angle*Math.PI/360);
+    let best = Infinity, sx = 0, sy = 0, chosen = -1;
+    const consider = (right,down,depth,j,style,atom)=>{
+      if (depth < -slab.far || depth > -slab.near || (!ortho && depth>=eye-1)) return false;
+      const halfHeight = tangent*(ortho ? eye : eye-depth);
+      const limitX = .74*halfHeight*aspect, limitY = .6*halfHeight;
+      const dx = Math.max(-limitX,Math.min(limitX,right))-right;
+      const dy = Math.max(-limitY,Math.min(limitY,down))-down;
+      if (!dx && !dy) return true;
+      let cost = dx*dx+dy*dy, fraction = 1;
+      if (style && !style.hidden && style.opacity!==0) {
+        // Leave part of the disc inside the safe rectangle. Use the
+        // renderer's radius and scale, excluding invisible pick handles.
+        const radius = atom ? model?.getRadiusFromStyle?.(atom,style) : style.radius;
+        if (radius>0 && Number.isFinite(radius)) {
+          const margin = .8*radius;
+          if (cost<=margin*margin) return true;
+          fraction -= margin/Math.sqrt(cost);
+          cost *= fraction*fraction;
+        }
+      }
+      if (cost<best) { best=cost; sx=dx*fraction; sy=dy*fraction; chosen=j; }
+      return false;
+    };
+    // Try the previous anchor first. A normal pan over the same object
+    // takes constant time, even on a large model.
+    for (let i=0;i<points.length;i++) {
+      const j = (i+index)%points.length, atom = points[j];
+      const x = atom.x+view[0], y = atom.y+view[1], z = atom.z+view[2];
+      const depth = x*r[2]+y*r[6]+z*r[10];
+      const right = x*r[0]+y*r[4]+z*r[8], down = -(x*r[1]+y*r[5]+z*r[9]);
+      if (consider(right,down,depth,j,atom.style?.sphere,atom)) return j;
+      const stick = atom.style?.stick;
+      if (!stick || stick.hidden || stick.opacity===0 || !atom.bonds?.length) continue;
+      for (const id of atom.bonds) {
+        if (id<atom.index) continue;
+        const b = cameraNeighbor(points,id);
+        const end = b?.style?.stick;
+        if (!end || end.hidden || end.opacity===0) continue;
+        // Closest point on this segment to the view axis. Rotate the
+        // displacement only, then evaluate the frustum at that depth.
+        const u=b.x-atom.x, v=b.y-atom.y, w=b.z-atom.z;
+        const dx=u*r[0]+v*r[4]+w*r[8], dy=-(u*r[1]+v*r[5]+w*r[9]);
+        const length2 = dx*dx+dy*dy;
+        const along = -(right*dx+down*dy);
+        if (along<=0 || along>=length2) continue;
+        const t=along/length2, dz=u*r[2]+v*r[6]+w*r[10];
+        if (consider(right+t*dx,down+t*dy,depth+t*dz,j,t<=.5?stick:end)) return j;
+      }
+    }
+    if (best<Infinity) panView(view,sx,sy,r);
+    return chosen;
+  }
+  const previewCameras = new WeakMap();
+  class TouchCamera {
+    constructor(viewer,host,hooks={}) {
+      this.viewer = viewer;
+      this.host = host;
+      this.hooks = hooks;
+      this.fov = viewer.fov || 20;
+      this.base = 0;
+      this.lens = 1;
+      this.anchor = 0;
+      let pinch;
+      const touch = event=>{
+        const fingers = event.targetTouches;
+        // Android can dismiss a window or move it between displays before
+        // delivering touchend. A fresh first finger starts a fresh gesture.
+        if (event.type==="touchstart" && fingers.length===1) pinch = null;
+        if (event.type==="touchcancel") {
+          viewer.isDragging = viewer.touchHold = false;
+          clearTimeout(viewer.longTouchTimeout);
+        }
+        if (!pinch && (event.type!=="touchstart" || fingers.length!==2 ||
+            event.target!==viewer.getCanvas() || hooks.blocked?.())) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type==="touchcancel" || !fingers.length) { pinch = null; return; }
+        // Lifting one finger must not start an orbit or select an atom.
+        if (fingers.length!==2) { pinch = {}; return; }
+        const [a,b] = fingers;
+        const point = {x:(a.clientX+b.clientX)/2, y:(a.clientY+b.clientY)/2,
+          span:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)};
+        if (!pinch) {
+          // The first finger may already have started a one-finger drag.
+          viewer.isDragging = viewer.touchHold = false;
+          clearTimeout(viewer.longTouchTimeout);
+        } else if (pinch.span>=4 && point.span>=4 && !hooks.blocked?.()) {
+          this.zoom(point.span/pinch.span,pinch,point);
+        }
+        pinch = point;
+      };
+      if (viewer.getCanvas) for (const name of ["touchstart","touchmove","touchend","touchcancel"]) {
+        host.addEventListener(name,touch,{capture:true,passive:false});
+      }
+      // The canvas handles one-finger rotation. At high magnification a
+      // hollow object can rotate out of the frame between two moves.
+      const orbit = () => { if (viewer.isDragging) this.keepVisible(); };
+      if (viewer.getCanvas) for (const name of ["touchmove","mousemove"]) {
+        host.addEventListener(name,orbit,{passive:true});
+      }
+    }
+    save() { return {base:this.base,lens:this.lens}; }
+    restore({base=0,lens=1}={},distance) {
+      this.base = base;
+      if (!base) this.anchor = 0;
+      if (this.lens!==lens) {
+        this.lens = lens;
+        if (this.hooks.projection) this.hooks.projection();
+        else this.viewer.setCameraParameters({fov:zoomFov(this.fov,lens)});
+      }
+      if (distance>0 && this.hooks.detail) {
+        const axis = base && shortAxis(this.host.clientWidth,this.host.clientHeight);
+        this.hooks.detail(axis ? base*lens/(distance*axis) : 1,axis);
+      }
+    }
+    keepVisible() {
+      if (this.lens<=1 || this.hooks.blocked?.()) return false;
+      const view = this.viewer.getView(), [x,y,z] = view;
+      if (!this.constrain(view)) return false;
+      if (Math.hypot(view[0]-x,view[1]-y,view[2]-z)>1e-6) this.viewer.setView(view);
+      return true;
+    }
+    // A tall screen can show a detail beyond either edge of a square
+    // dock at the same scale. Check the destination viewport at its new
+    // eye distance, preserving the original bookmark or editor snapshot.
+    reframe(view,distance,from,to) {
+      const pose = matchFraming(view.slice(),distance,from,to);
+      if (this.lens>1 && to) this.constrain(pose,distance+(view[3]-pose[3]));
+      return pose;
+    }
+    constrain(view,distance=this.viewer.getPerceivedDistance(),manual=false) {
+      if (!this.base && !manual) return;
+      const {clientWidth:w,clientHeight:h} = this.host;
+      const points = this.hooks.points?.() || this.points;
+      if (!points?.length || !w || !h) return;
+      const next = retainDetail(points,this.anchor,view,cameraBasis(view),distance,
+        zoomFov(this.fov,this.lens),w/h,this.viewer.camera.ortho,this.viewer.getSlab(),this.viewer.getModel?.());
+      if (next<0) return false;
+      this.anchor = next;
+      return true;
+    }
+    // A single tap or Shift+arrow moves one eighth of the shorter edge.
+    // Work in the current projection so the step stays useful at 32×.
+    pan(key) {
+      if (!Object.hasOwn(panSteps,key) || this.hooks.blocked?.()) return;
+      const {viewer,host} = this;
+      const size = Math.min(host.clientWidth,host.clientHeight);
+      if (!size) return;
+      const [x,y] = panSteps[key], view = viewer.getView();
+      const step = this.plane().unit*size/8;
+      panView(view,x*step,y*step);
+      this.constrain(view,viewer.getPerceivedDistance(),true);
+      viewer.setView(view);
+    }
+    plane() {
+      const {host,viewer} = this;
+      const rect = viewer.getCanvas().getBoundingClientRect();
+      const unit = 2*Math.tan(this.fov*Math.PI/360)/host.clientHeight;
+      return {x:rect.x+host.clientWidth/2,y:rect.y+host.clientHeight/2,unit:unit*viewer.getPerceivedDistance()/this.lens};
+    }
+    zoom(factor,before,after) {
+      const {viewer,host,hooks} = this;
+      if (hooks.blocked?.()) return;
+      if (!before && !this.base && !host.ownerDocument.defaultView.matchMedia("(any-pointer: coarse)").matches &&
+          !host.ownerDocument.getElementById("phone-connection")) return viewer.zoom(factor);
+      const previous = before && this.plane();
+      // Let the dock expand once. Remaining motion belongs to the new
+      // canvas, whose size and centre may both have changed.
+      if (hooks.prepare) {
+        factor = hooks.prepare(factor,!!before);
+        if (!factor) return;
+      }
+      const axis = shortAxis(host.clientWidth,host.clientHeight);
+      if (!axis) return;
+      const distance = viewer.getPerceivedDistance();
+      const base = this.base || distance*axis/this.lens;
+      const next = zoomFrame(base,distance,this.lens,factor,axis);
+      if (!next) return;
+      const view = viewer.getView().slice();
+      view[3] += distance-next.distance;
+      this.restore({base,lens:next.lens},next.distance);
+      if (before) {
+        const current = this.plane();
+        const now = current.unit*next.distance/distance;
+        const dx = (after.x-current.x)*now-(before.x-previous.x)*previous.unit;
+        const dy = (after.y-current.y)*now-(before.y-previous.y)*previous.unit;
+        if (dx || dy) panView(view,dx,dy);
+      }
+      this.constrain(view,next.distance);
+      viewer.setView(view);
+    }
+  }
+
   // The Results panes are separate viewers. Provide the same camera keys
   // as the main scene, and a compact set of single-click alternatives to drag.
   function previewControls(viewer,stage) {
@@ -787,8 +1209,8 @@
       ["ArrowRight","Rotate right","M4 12h16m-7-7 7 7-7 7",()=>viewer.rotate(10,"y")],
       ["ArrowUp","Rotate up","M12 20V4m-7 7 7-7 7 7",()=>viewer.rotate(-10,"x")],
       ["ArrowDown","Rotate down","M12 4v16m-7-7 7 7 7-7",()=>viewer.rotate(10,"x")],
-      ["-","Zoom out","M5 12H19",()=>viewer.zoom(1/1.17)],
-      ["+","Zoom in","M5 12H19M12 5v14",()=>viewer.zoom(1.17)],
+      ["-","Zoom out","M5 12H19",()=>previewCameras.get(viewer).zoom(1/1.17)],
+      ["+","Zoom in","M5 12H19M12 5v14",()=>previewCameras.get(viewer).zoom(1.17)],
     ];
     function button(name,path) {
       const node = doc.createElement("button");
@@ -825,21 +1247,31 @@
     const keys = new Map();
     for (const [key,name,path,move] of actions) {
       const control = button(name,path);
-      control.addEventListener("click",move);
+      const apply = () => {
+        move();
+        if (key.startsWith("Arrow")) previewCameras.get(viewer).keepVisible();
+      };
+      control.addEventListener("click",apply);
       controls.append(control);
-      keys.set(key,move);
+      keys.set(key,apply);
     }
+    controls.insertAdjacentHTML("beforeend",panControls());
+    controls.querySelector(".sv-pan").addEventListener("click",event=>{
+      const button = event.target.closest("[data-pan]");
+      if (button) previewCameras.get(viewer).pan(button.dataset.pan);
+    });
     keys.set("0",()=>q(panel,".atom-reset").click());
     summary.append(open,controls);
     stage.tabIndex = 0;
-    stage.setAttribute("aria-description","Use the arrow keys to rotate, + or − to zoom, and 0 to reset.");
+    stage.setAttribute("aria-description","Use the arrow keys to rotate, Shift and arrows to pan, + or − to zoom, and 0 to reset.");
     stage.addEventListener("keydown",event=>{
       if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
       const move = keys.get(event.key==="=" ? "+" : event.key==="−" ? "-" : event.key);
       if (!move) return;
       event.preventDefault();
       event.stopPropagation();
-      move();
+      if (event.shiftKey && Object.hasOwn(panSteps,event.key)) previewCameras.get(viewer).pan(event.key);
+      else move();
     });
   }
 
@@ -849,14 +1281,20 @@
   const repaint = new WeakMap(), observed = new WeakMap(), watched = new WeakSet();
   function observeDocument(doc,win) {
     if (observed.has(doc)) return observed.get(doc);
-    let frame;
-    const wake = () => {
+    let frame, refreshAll = false;
+    const wake = event => {
       win.cancelAnimationFrame(frame);
       if (doc.hidden) return;
+      // A visibility change can blank every canvas. A context loss only
+      // affects viewers using that context. Keep a pending page refresh
+      // when both events arrive in the same animation frame.
+      if (event?.type!=="webglcontextlost") refreshAll = true;
       frame = win.requestAnimationFrame(() => {
+        const resume = refreshAll;
+        refreshAll = false;
         if (doc.hidden) return;
         for (const node of doc.querySelectorAll("[data-structure-viewport]")) {
-          if (node.clientWidth && node.clientHeight && node.checkVisibility?.() !== false) repaint.get(node)?.();
+          if (node.clientWidth && node.clientHeight && node.checkVisibility?.() !== false) repaint.get(node)?.(resume);
         }
       });
     };
@@ -869,10 +1307,10 @@
     const doc = stage?.ownerDocument, win = doc?.defaultView;
     if (!win?.requestAnimationFrame || !stage.setAttribute) return;
     stage.setAttribute("data-structure-viewport", "");
-    repaint.set(stage, () => {
+    repaint.set(stage, resume => {
       if (ready && !ready()) return;
       if (viewer.getRenderer().isLost()) viewer.resize();
-      else viewer.show();
+      else if (resume) viewer.show();
     });
     // A shared OffscreenCanvas fires the event on the drawing surface,
     // never on the individual bitmap presenters watched by GLViewer.
@@ -894,10 +1332,11 @@
     const doc = stage?.ownerDocument, win = doc?.defaultView;
     if (!material || !win) return;
     material.canRefine = () => {
-      if (win.IntersectionObserver && !visibleCards.has(stage)) return false;
+      if (win.IntersectionObserver && !visibleCards.has(stage) && !material.samples?.resumeRefinement) return false;
       const active = doc.fullscreenElement || doc.querySelector("dialog.sv-window[open]");
       return !active || active.contains(stage);
     };
+    previewLights.set(stage,material);
     if (!win.IntersectionObserver) return;
     if (!previewObservers.has(doc)) {
       previewObservers.set(doc,new win.IntersectionObserver(entries=>{
@@ -908,12 +1347,11 @@
             if (samples && !samples.refined) samples.queue();
           } else {
             visibleCards.delete(target);
-            samples?.cancel();
+            if (!samples?.resumeRefinement) samples?.cancel();
           }
         }
       }));
     }
-    previewLights.set(stage,material);
     previewObservers.get(doc).observe(stage);
   }
 
@@ -928,6 +1366,13 @@
         if (!button.getClientRects().length) return;
         button.focus({preventScroll:true});
         if (scroll) scroll.scrollTop = top;
+        // An adjacent card can remain partly in the viewport while the
+        // dialog covers it. Its idle pass was skipped, and closing the
+        // dialog need not cross an IntersectionObserver threshold.
+        for (const stage of doc.querySelectorAll("[data-structure-viewport]")) {
+          const light = previewLights.get(stage);
+          if (light?.samples && !light.samples.refined && light.canRefine()) light.samples.queue();
+        }
       };
     }
     // An embedded Results page can be many screens tall. When native
@@ -968,7 +1413,14 @@
     // 3Dmol already observes the canvas size. Keep its camera zoom relative
     // to the short edge and leave geometry alone. Reset uses the original
     // fit, even after the user zoomed or the panel started out hidden.
-    static previewFrame(viewer,stage,scale=1) {
+    static previewFrame(viewer,stage,scale=1,points) {
+      let camera = previewCameras.get(viewer);
+      if (!camera) {
+        camera = new TouchCamera(viewer,stage);
+        previewCameras.set(viewer,camera);
+      }
+      camera.restore();
+      camera.points = points;
       previewControls(viewer,stage);
       const axis = ()=>shortAxis(stage.clientWidth,stage.clientHeight);
       const initial = axis() || 1;
@@ -976,14 +1428,17 @@
       const home = viewer.getView(), distance = viewer.getPerceivedDistance();
       let current = initial;
       return {
+        optics:()=>camera.save(),
+        resetLens:()=>camera.restore(),
         restore() {
+          camera.restore();
           current = axis() || current;
           viewer.setView(matchFraming(home,distance,initial,current));
         },
         resize() {
           const next = axis();
           if (!next || current===next) return;
-          const pose = matchFraming(viewer.getView(),viewer.getPerceivedDistance(),current,next);
+          const pose = camera.reframe(viewer.getView(),viewer.getPerceivedDistance(),current,next);
           current = next;
           viewer.setView(pose);
         },
@@ -1052,7 +1507,13 @@
       this.gl = gl;
       this.host = options;
       this.state = new ViewState();
+      this.defaultColor = "default";
       this.perspectiveFov = viewer.fov || 20;
+      this.camera = new TouchCamera(viewer,gl,{
+        points:()=>this.atoms,
+        projection:()=>this.projection(),prepare:options.prepareZoom,detail:options.detailZoom,
+        blocked:()=>this.locked || this.exporting || this.editor?.drag,
+      });
       const watch = redrawOnReturn(gl, viewer, () => this.model && !this.locked && !this.exporting);
       this.material = new window.StructureLighting(viewer,()=>{
         watch?.();
@@ -1092,19 +1553,49 @@
         this.rest = setTimeout(()=>this.interaction(false),165);
       };
       gl.addEventListener("wheel",activity,{passive:true});
-      gl.addEventListener("pointermove",e=>{if (e.buttons) activity();},{passive:true});
+      gl.addEventListener("pointermove",e=>{
+        if (!e.buttons) return;
+        // The editor manages quality for its own primary gestures. A lost
+        // capture can redirect their final move here with the button down.
+        const editor=this.editor?.editor;
+        if (editor?.editing && editor.mode!=="camera" && e.buttons===1) return;
+        activity();
+      },{passive:true});
     }
     controls(root,edit=false) {
       root.classList.add("structure-views");
       root.innerHTML = controlsMarkup(edit);
       this.panels.push(root);
+      window.StructureStudio?.bindTurn(root,this);
+      q(root,".sv-reference").hidden = !this.pin;
+      bindLamp(root);
       this.syncBookmarks();
+      this.syncStyles(root);
+      const stylesPanel = q(root,".sv-saved");
+      stylesPanel.addEventListener("toggle",()=>{ if (stylesPanel.open) this.syncStyles(root); });
       q(root,".sv-lighting").addEventListener("toggle",()=>this.rendererInfo(root));
       root.addEventListener("click",event=>{
         const button = event.target.closest("button");
         if (!button || this.locked) return;
         this.flushSlides();
-        if (button.classList.contains("sv-save")) { this.download(); return; }
+        if (button.closest(".sv-saved")) return this.styleAction(root,button);
+        if (button.classList.contains("sv-unpin")) { this.setPin(null); return; }
+        if (button.classList.contains("sv-match")) {
+          const axis = shortAxis(this.gl.clientWidth,this.gl.clientHeight);
+          if (axis && this.pin?.camera && !this.exporting && !this.editor?.drag) {
+            this.host.pause?.();
+            this.state.shape = this.pin.shape;
+            this.state.resolution = this.pin.resolution;
+            this.recallCamera(this.pin.camera,axis);
+            this.pin.matched = !!this.pin.frame;
+            this.printSize();
+          }
+          return;
+        }
+        if (button.classList.contains("sv-save") || button.classList.contains("sv-inspect")) {
+          this.download(button.classList.contains("sv-inspect"));
+          return;
+        }
         if (button.classList.contains("sv-frame-edits")) { this.editor?.fitChanges(); return; }
         if (button.dataset.bookmark) return this.bookmark(button);
         if (button.dataset.forget) {
@@ -1115,10 +1606,16 @@
         }
         if (button.dataset.style) this.change("style",button.dataset.style);
         if (button.dataset.tint) this.change("tint",button.dataset.tint);
+        if (button.dataset.pan) {
+          this.host.pause?.();
+          this.camera.pan(button.dataset.pan);
+        }
         if (button.dataset.camera) {
           this.host.pause?.();
           const base = this.framingBase();
-          this.viewer.setView([...this.viewer.getView().slice(0,4),...orientations[button.dataset.camera]]);
+          const view = [...this.viewer.getView().slice(0,4),...orientations[button.dataset.camera]];
+          this.camera.constrain(view);
+          this.viewer.setView(view);
           this.keepFramed(base);
           this.viewer.render();
         }
@@ -1143,6 +1640,85 @@
       },field=>syncField(field,this.state));
       this.sync();
     }
+    syncStyles(root) {
+      for (const button of root.querySelectorAll("[data-look]")) {
+        const raw = loadSlot(button.dataset.look);
+        if (shownStyles.get(button)===raw) continue;
+        shownStyles.set(button,raw);
+        const saved = readStyle(raw);
+        button.nextElementSibling.hidden = raw===null;
+        button.disabled = raw!==null && !saved;
+        q(button,".sv-use").textContent = saved ? "Apply style" : raw===null ? "Save style" : "Unavailable";
+        q(button,".sv-sample").innerHTML = saved ? thumbnail(saved.style) : "";
+        const description = q(button,"small");
+        description.replaceChildren();
+        if (!saved) continue;
+        const labels = [styles[saved.style],colorModes[saved.style==="difference" ? "edits" : saved.color],
+          lightNames[saved.lighting],finishes[saved.material]];
+        for (const label of labels) {
+          const part = document.createElement("span");
+          part.textContent = label;
+          if (description.childElementCount) description.append(" · ");
+          description.append(part);
+        }
+      }
+      q(root,".sv-previous").hidden = !this.previousStyle;
+      q(root,".sv-notice").textContent = "";
+    }
+    styleAction(root,button) {
+      if (!this.model || this.exporting || this.editor?.drag) return;
+      const notice = message=>{
+        for (const panel of this.panels) this.syncStyles(panel);
+        q(root,".sv-notice").textContent = message;
+      };
+      if (button.classList.contains("sv-previous")) return this.applyStyle(this.previousStyle,notice);
+      const clearing = !!button.dataset.clearLook;
+      const slot = button.dataset.look || button.dataset.clearLook;
+      if (!styleSlots.includes(slot)) return;
+      const use = clearing ? button.previousElementSibling : button;
+      const raw = shownStyles.get(use);
+      if (clearing && !confirm(text("Clear this saved style?"))) return;
+      // Compare after confirmation. Another tab may have replaced the style.
+      if (loadSlot(slot)!==raw) {
+        notice("This slot changed in another window. Check it and try again.");
+        if (button.hidden || button.disabled) (use.disabled ? use.nextElementSibling : use).focus();
+        return;
+      }
+      if (raw!==null && !clearing) return this.applyStyle(readStyle(raw),notice);
+      const value = clearing ? null : JSON.stringify(captureStyle(this.state));
+      if (!clearing && !readStyle(value)) return notice("Could not save this style.");
+      const result = saveSlot(slot,value);
+      if (!result) return notice("Browser storage is full or unavailable. Your saved styles are unchanged.");
+      if (clearing) {
+        notice("Style cleared.");
+        use.focus();
+      } else notice(result==="temporary" ? "Style saved for this tab only." : "Style saved in this browser.");
+    }
+    applyStyle(next,notice) {
+      if (!next) return;
+      if ((next.style==="difference" || next.color==="edits") && !this.editor)
+        return notice("Start editing to use this style.");
+      if (this.disabled(next.style)) return notice("This view is unavailable for the open file.");
+      if ((next.material!=="classic" && !this.material.available) ||
+          (next.cast && next.material!=="unlit" && !this.material.lamp?.available) ||
+          (next.bounce && next.material!=="unlit" && !this.material.samples?.indirectAvailable))
+        return notice("This style needs advanced lighting on this device.");
+      const previous = captureStyle(this.state);
+      const paint = value=>{
+        Object.assign(this.state,value);
+        if (this.normalStyle) this.normalStyle.value = value.style;
+        this.host.redraw();
+      };
+      try { paint(next); }
+      catch (error) {
+        console.error(error);
+        paint(previous);
+        return notice("Could not apply this style.");
+      }
+      this.previousStyle = previous;
+      notice(next.bounce && next.material!=="unlit" && !this.state.smooth ?
+        "Style applied. Enable 4× smoothing to see indirect light." : "Style applied.");
+    }
     // Keep only the view transform, unclipped slab and a small preview.
     // Recalling an angle never touches the model, selection or edit history.
     syncBookmarks() {
@@ -1165,6 +1741,65 @@
         }
       }
     }
+    cameraSnapshot() {
+      if (this.orbiting) return this.orbiting.camera;
+      const {viewer,gl} = this;
+      const axis = shortAxis(gl.clientWidth, gl.clientHeight);
+      if (!axis) return null;
+      const {near,far} = this.slab || viewer.getSlab();
+      return {pose:viewer.getView().slice(),distance:viewer.getPerceivedDistance(),optics:this.camera.save(),
+        near,far,axis,projection:this.state.projection};
+    }
+    recallCamera(saved,axis) {
+      const {viewer,state} = this;
+      this.adjusted = null;
+      state.projection = saved.projection;
+      this.camera.restore(saved.optics,saved.distance*saved.axis/axis);
+      this.projection();
+      this.slab = null;
+      viewer.setSlab(saved.near,saved.far);
+      this.fitSlab();
+      // Adjust only for the new aspect ratio. A recalled close-up must
+      // never trigger the desktop's zoom-to-expand gesture.
+      this.framing = true;
+      try {
+        viewer.setView(this.camera.reframe(saved.pose,saved.distance,saved.axis,axis));
+        viewer.show();
+      } finally { this.framing = false; }
+      this.sync();
+      this.editor?.overlay();
+    }
+    // Recovery uses the same geometry as a bookmark. Store only numbers
+    // and the validated presentation settings, never a screenshot.
+    draftView() {
+      const camera = this.cameraSnapshot();
+      if (!camera) return null;
+      const {smooth,showScale} = this.state;
+      return {camera,style:captureStyle(this.state),smooth,showScale};
+    }
+    restoreDraftView(record) {
+      const axis = shortAxis(this.gl.clientWidth,this.gl.clientHeight);
+      const saved = record?.camera;
+      if (!axis || !validCamera(saved)) return false;
+      const style = readStyle(JSON.stringify(record.style));
+      if (!style || this.disabled(style.style)) return false;
+      const prior = captureStyle(this.state);
+      const previous = {smooth:this.state.smooth,showScale:this.state.showScale};
+      const commit = (look,extra)=>{
+        Object.assign(this.state,look,extra);
+        if (this.normalStyle) this.normalStyle.value = look.style;
+        this.host.redraw();
+      };
+      this.interaction(false);
+      try {
+        commit(style,{smooth:this.state.fine || record.smooth!==false,showScale:record.showScale!==false});
+        this.recallCamera(saved,axis);
+        return true;
+      } catch {
+        commit(prior,previous);
+        return false;
+      }
+    }
     bookmark(button) {
       if (!this.model || this.exporting || this.editor?.drag) return;
       const slot = button.dataset.bookmark;
@@ -1175,27 +1810,8 @@
       if (!saved && this.surface.job) return this.status("Wait for the surface to finish.");
       this.host.pause?.();
       this.interaction(false);
-      if (saved) {
-        this.adjusted = null;
-        state.projection = saved.projection;
-        this.projection();
-        this.slab = null;
-        viewer.setSlab(saved.near,saved.far);
-        this.fitSlab();
-        // Adjust only for the new aspect ratio. In particular, a recalled
-        // close-up must not trigger the desktop's zoom-to-expand gesture.
-        this.framing = true;
-        try {
-          viewer.setView(matchFraming(saved.pose.slice(),saved.distance,saved.axis,axis));
-          viewer.show();
-        } finally { this.framing = false; }
-        this.sync();
-        this.editor?.overlay();
-        return;
-      }
-      const {near,far} = this.slab || viewer.getSlab();
-      const shot = {pose:viewer.getView().slice(),distance:viewer.getPerceivedDistance(),
-        near,far,axis,projection:state.projection};
+      if (saved) return this.recallCamera(saved,axis);
+      const shot = this.cameraSnapshot();
       // A blocked canvas copy should not prevent saving the camera.
       const source = gl.querySelector("canvas");
       if (source?.width && source.height) {
@@ -1224,9 +1840,11 @@
         if (changes.has("key") && !changes.has("contact")) lights.push("contact");
         for (const root of this.panels) {
           for (const key of [...lights,"lighting"]) syncField(q(root,'[data-view="'+key+'"]'),this.state);
+          if (changes.has("azimuth") || changes.has("tilt")) syncLamp(root,this.state);
+          if (changes.has("cast") || changes.has("key")) this.shadowControls(root);
         }
         if (changes.has("depth")) this.fog();
-        if (["outline","occlusion","contact","key"].some(key=>changes.has(key))) this.effects();
+        if (["outline","occlusion","contact","cast","key"].some(key=>changes.has(key))) this.effects();
         else this.material.update(this.state);
         this.viewer.show();
       }
@@ -1245,6 +1863,7 @@
     }
     updateScale() {
       const show = this.model && !this.preview && this.state.showScale && this.state.projection==="orthographic";
+      this.editor?.editor?.recovery?.viewChanged();
       const measure = show && scaleBar(this.viewer,this.gl.clientWidth);
       if (this.scale.hidden!==!measure) this.scale.hidden = !measure;
       if (!measure) return;
@@ -1262,7 +1881,7 @@
       if (this.key.hidden) return;
       const caption = document.createElement("strong");
       // Keep each message as its own source node for live locale changes.
-      caption.textContent = colorModes[this.colorMode];
+      caption.textContent = colorCaption(this.colorMode);
       if (this.stops) caption.append(" · ",scaleNames[this.state.colorScale]);
       this.syncGradient(this.key);
       const entries = [...q(this.panels[0],".sv-legend").children];
@@ -1309,21 +1928,36 @@
       more.hidden = this.keyCount===count;
       more.textContent = more.hidden ? "" : "+"+(this.keyCount-count);
     }
+    shadowControls(root) {
+      const lamp=this.material.lamp;
+      const cast=q(root,'[data-view="cast"]'), softness=q(root,'[data-view="softness"]');
+      q(root,'[data-view="lighting"] option[value="softbox"]').disabled = !lamp?.available;
+      cast.parentElement.hidden=!lamp?.available;
+      softness.parentElement.hidden=q(root,".sv-lamp-note").hidden=!lamp?.available || !this.state.cast;
+      cast.disabled=softness.disabled=this.state.style==="cut" || !this.state.key;
+      q(root,".sv-lamp-error").hidden=!lamp?.failed || !this.state.cast;
+    }
     rendererInfo(root) {
       const legacy=this.viewer.getRenderer().isWebGL1();
+      const unlit = this.state.material==="unlit" && this.material.available;
+      q(root,".sv-direct").hidden = unlit;
+      q(root,'[data-view="roughness"]').parentElement.hidden = !Object.hasOwn(roughness,this.state.material);
+      q(root,'[data-view="lighting"] option[value="gallery"]').disabled = !this.material.available;
       q(root,".sv-api").textContent=legacy ? "WebGL 1" : "WebGL 2";
       q(root,".sv-renderer span").textContent=text(this.material.available ? "Advanced lighting" : "Standard lighting");
       if (q(root,".sv-lighting").open) q(root,".sv-renderer b").textContent=this.material.adapter;
-      q(root,'[data-view="occlusion"]').parentElement.hidden=legacy;
+      q(root,'[data-view="occlusion"]').parentElement.hidden=legacy || unlit;
+      q(root,'[data-view="depth"]').parentElement.hidden=unlit;
       q(root,'[data-view="contact"]').parentElement.hidden=!this.material.contacts;
+      this.shadowControls(root);
       const samples = this.material.samples;
       q(root,".sv-fine").hidden = !samples?.fineAvailable;
       q(root,".sv-fine-error").hidden = !samples?.fineFailed;
       q(root,'[data-view="smooth"]').parentElement.hidden = !samples || !!samples.failed;
       q(root,".sv-smoothing-note").hidden = !samples?.failed;
       const bounce = q(root,'[data-view="bounce"]');
-      bounce.parentElement.hidden = q(root,".sv-bounce-note").hidden = !samples?.indirectAvailable;
-      bounce.disabled = !samples?.indirectAvailable || !this.state.smooth;
+      bounce.parentElement.hidden = q(root,".sv-bounce-note").hidden = unlit || !samples?.indirectAvailable;
+      bounce.disabled = unlit || !samples?.indirectAvailable || !this.state.smooth;
       q(root,'[data-view="lighting"] option[value="soft"]').disabled = !samples?.indirectAvailable;
       q(root,".sv-bounce-error").hidden = !samples?.indirectFailed;
       if (this.state.style==="glass") {
@@ -1365,6 +1999,7 @@
         }
         q(root,".sv-material").hidden = !this.material.available;
         this.rendererInfo(root);
+        syncLamp(root,state);
         root.dataset.renderer = this.material.available ? "studio" : "standard";
         for (const choice of root.querySelectorAll("[data-style]")) {
           choice.setAttribute("aria-pressed",String(choice.dataset.style===state.style));
@@ -1372,6 +2007,11 @@
         }
         for (const field of root.querySelectorAll("[data-view]")) syncField(field,state);
         q(root,'[data-view="color"] [value="edits"]').disabled = !editor;
+        const original = q(root,'[data-view="color"] [value="default"]');
+        if (this.defaultColor!==original.dataset.palette) {
+          original.dataset.palette = this.defaultColor;
+          original.textContent = this.defaultColor==="chain" ? "Chain colors (default)" : colorCaption(this.defaultColor);
+        }
         q(root,'[data-view="color"]').disabled = state.style === "difference";
         const legend = q(root,".sv-legend");
         this.syncGradient(legend);
@@ -1399,6 +2039,8 @@
     change(key,value) {
       this.flushSlides();
       if (this.disabled(value) && key==="style") return;
+      if (this.pin && ["shape","resolution","projection"].includes(key) && this.state[key]!==value)
+        this.pin.matched = false;
       const base = key==="style" || key==="projection" ? this.framingBase() : 0;
       this.state.update(key,value);
       if (key==="style" && this.normalStyle) this.normalStyle.value = value;
@@ -1409,7 +2051,10 @@
         return;
       }
       this.sync();
-      if (["resolution","transparent","annotations","showScale","showKey"].includes(key)) return;
+      if (["resolution","shape","density","transparent","annotations","showScale","showKey"].includes(key)) {
+        this.printSize();
+        return;
+      }
       if (key==="fine") {
         if (value) this.material.samples?.queue();
         return;
@@ -1439,6 +2084,7 @@
     begin(editor,options) {
       this.adjusted = null;
       this.editor = editor;
+      if (!options.main) this.camera.restore(options.optics);
       this.frameAxis = options.viewSize ? shortAxis(...options.viewSize) : 0;
       this.state.style = this.normalStyle?.value || "alternate";
       this.status("");
@@ -1451,6 +2097,15 @@
       this.sync();
     }
     clear({keepBookmarks=false}={}) {
+      this.previewWindow?.close();
+      this.previewWindow = null;
+      if (this.pngRequest) this.exporting = false;
+      this.pngRequest = null;
+      if (!keepBookmarks) {
+        if (this.pin) this.setPin(null);
+        this.previousStyle = null;
+        for (const panel of this.panels) this.syncStyles(panel);
+      }
       if (!keepBookmarks && this.bookmarks.size) {
         this.bookmarks.clear();
         this.syncBookmarks();
@@ -1463,6 +2118,8 @@
       this.surface.clear();
       this.material.samples?.cancel();
       this.material.layers?.release();
+      this.material.lamp?.release();
+      this.material.bounds=null;
       this.clearShapes();
       this.restoreSlab();
       this.model = this.atoms = this.graph = this.changes = null;
@@ -1509,27 +2166,33 @@
     effects(pixelScale=this.movieScale || 1) {
       const {occlusion,outline} = this.state;
       this.material.update(this.state,pixelScale);
+      if (this.material.cast) this.material.bounds ??= window.StructureLighting.lampBounds(this.atoms);
       const contact = this.material.contacts && this.state.contact && this.state.key;
+      const shadows = contact || this.material.cast;
       const style = [];
       if (!this.moving) {
-        if ((occlusion || contact) && !this.viewer.getRenderer().isWebGL1()) style.push("ambientOcclusion");
+        if ((occlusion || shadows) && this.state.material!=="unlit" && !this.viewer.getRenderer().isWebGL1())
+          style.push("ambientOcclusion");
         if (outline) style.push("outline");
       }
       // 3Dmol needs a positive strength to schedule the depth pass. With
-      // contact shadows alone the shader skips all ambient sampling.
-      this.viewer.setViewStyle({style:style.join(" "), strength:occlusion/100 || (contact ? 1 : 0),
+      // shadows alone the shader skips all ambient sampling.
+      this.viewer.setViewStyle({style:style.join(" "), strength:occlusion/100 || (shadows ? 1 : 0),
         color:0x112139,width:.02+outline*.0012,maxpixels:3*pixelScale,pushback:.4});
     }
     projection() {
       const orthographic = this.state.projection==="orthographic";
       const aspect = this.gl.clientWidth/this.gl.clientHeight;
+      const perspective = zoomFov(this.perspectiveFov,this.camera.lens);
       const fov = orthographic && Number.isFinite(aspect) && aspect>0 ?
-        orthographicFov(this.perspectiveFov,aspect) : this.perspectiveFov;
+        orthographicFov(perspective,aspect) : perspective;
       this.viewer.setCameraParameters({orthographic,fov});
     }
     resize() {
+      if (this.orbiting) return;
       this.projection();
       this.viewer.resize();
+      this.printSize();
       if (this.editor) this.resizeFrame();
       this.updateScale();
     }
@@ -1558,7 +2221,7 @@
       if (!w || !h) return 0;
       const view = this.viewer.getView(), {Matrix4,Quaternion} = window.$3Dmol;
       const rotation = new Matrix4().setRotationFromQuaternion(new Quaternion(...view.slice(4))).elements;
-      return framedDistance(atoms,view,rotation,{aspect:w/h,fov:this.perspectiveFov,fillX,fillY,
+      return framedDistance(atoms,view,rotation,{aspect:w/h,fov:zoomFov(this.perspectiveFov,this.camera.lens),fillX,fillY,
         orthographic:this.state.projection==="orthographic",radius:this.displayRadius()});
     }
     // Only keep a whole-model view framed. A user who has zoomed in on a
@@ -1584,7 +2247,7 @@
       finally { this.framing = false; }
     }
     frameView(axis = shortAxis(this.gl.clientWidth,this.gl.clientHeight)) {
-      return matchFraming(this.viewer.getView(),this.viewer.getPerceivedDistance(),this.frameAxis,axis);
+      return this.camera.reframe(this.viewer.getView(),this.viewer.getPerceivedDistance(),this.frameAxis,axis);
     }
     resizeFrame() {
       const axis = shortAxis(this.gl.clientWidth,this.gl.clientHeight);
@@ -1594,6 +2257,7 @@
       if (pose) this.viewer.setView(pose);
     }
     zoomTo(selection) {
+      this.camera.restore();
       if (this.state.projection!=="orthographic") return this.viewer.zoomTo(selection);
       // The library fits a sphere with the perspective field of view in
       // both modes. Let it find that distance before restoring projection.
@@ -1622,7 +2286,8 @@
     }
     fog() {
       const {depth} = this.state;
-      this.viewer.enableFog(depth ? {fogStart:.55-depth*.0055,fogEnd:1.7-depth*.007} : false);
+      this.viewer.enableFog(depth && this.state.material!=="unlit" ?
+        {fogStart:.55-depth*.0055,fogEnd:1.7-depth*.007} : false);
     }
     restoreSlab() {
       if (!this.slab) return;
@@ -1671,11 +2336,12 @@
       }
       this.arrows?.finalize();
     }
-    paint(model,atoms,{graph=null,preview=null,marks=[],data=null,layers="both",ribbonColors="secondary"}={}) {
+    paint(model,atoms,{graph=null,preview=null,marks=[],data=null,layers="both",ribbonColors="secondary",roles=null}={}) {
       const {viewer,state} = this;
       this.clearShapes();
       this.model = model;
       this.atoms = atoms;
+      this.material.bounds=null;
       this.graph = graph;
       this.preview = preview;
       this.sourceLegend = null;
@@ -1688,12 +2354,15 @@
       if (mode !== "cut") this.restoreSlab();
       this.lighting();
       this.fitSlab();
+      this.defaultColor = resultColorMode(roles,atoms);
       const automatic = state.style==="auto" && mode==="cartoon" && state.color==="default";
-      const colorMode = mode==="difference" ? "edits" : automatic ? "chain" : state.color;
+      const colorMode = mode==="difference" ? "edits" : state.color!=="default" ? state.color :
+        automatic && this.defaultColor==="default" ? "chain" : this.defaultColor;
       this.colorMode = colorMode;
       this.changes = colorMode==="edits" ? editMap(graph) : null;
       const metadata = !graph && (colorMode==="b" || colorMode==="occupancy") && this.host.siteMetadata?.(atoms);
-      const colors = coloring(colorMode,atoms,this.changes,metadata,state.tint,state);
+      const colors = colorMode==="role" ? roleColors(roles,atoms) :
+        coloring(colorMode,atoms,this.changes,metadata,state.tint,state);
       this.legend = colors.legend;
       this.stops = colors.stops;
       if (this.changes && graph) {
@@ -1860,78 +2529,255 @@
       }
       this.material.samples?.queue();
     }
-    async download() {
-      if (this.locked || this.exporting) return;
+    // Temporarily borrow this renderer so the clip includes unsaved
+    // changes, completed surfaces and the exact lights of the live view.
+    // Restore synchronously on cancellation, even during a pending encode.
+    captureFrames(width,height,transparent,turn=false,verticalFill=.94) {
+      const {viewer,state,material} = this;
+      const renderer = viewer.getRenderer(), source = renderer.getCanvas();
+      const pose = viewer.getView().slice(), slab = viewer.getSlab();
+      const orthographic = state.projection==="orthographic", fov = this.perspectiveFov;
+      const scale = Math.min(width,height)/Math.min(source.width,source.height);
+      if (!(scale>0 && Number.isFinite(scale)) || renderer.isLost()) throw Error("Missing view");
+      const config = {radius:this.displayRadius(),cameraZ:pose[3]+viewer.getPerceivedDistance(),fov,orthographic,
+        aspect:width/height,verticalFill};
+      const atoms = this.preview ? [...this.framingAtoms(),...this.preview.atoms] : this.framingAtoms();
+      const {orbit,still} = window.StructureExport;
+      const fixed = !turn && this.matchedFrame();
+      const framing = fixed ? {depth:fixed.depth,frame:()=>fixed.pose.slice()} : (turn ? orbit : still)(atoms,pose,config);
+      const units = n=>(n+.5)/renderer.devicePixelRatio;
+      const smooth = !!(state.smooth && material.samples && !material.samples.failed);
+      this.editor?.editor?.recovery?.viewChanged(true);
+      this.orbiting = {camera:this.cameraSnapshot()};
+      material.samples?.cancel();
+      let finished = false;
+      const restore = ()=>{
+        if (finished) return;
+        finished = true;
+        try {
+          this.effects();
+          viewer.setSlab(slab.near,slab.far);
+          this.projection();
+          viewer.setView(pose);
+          viewer.resize();
+          viewer.render();
+        } finally {
+          this.orbiting = null;
+          this.resize();
+          this.editor?.overlay();
+          material.samples?.queue();
+        }
+      };
+      const prepare = ()=>{
+        viewer.setWidth(units(width));
+        viewer.setHeight(units(height));
+        source.style.width = source.style.height = "100%";
+        this.effects(scale);
+        viewer.setCameraParameters({orthographic,fov:orthographic ? orthographicFov(fov,units(width)/units(height)) : fov});
+        const cut = state.style==="cut" ? state.cut/100 : 0;
+        viewer.setSlab(framing.depth*(2*cut-1),framing.depth);
+      };
+      const draw = (context,i=0,count=1)=>{
+        if (finished || renderer.isLost()) throw Error("Video source unavailable");
+        // A window resize can also reach 3Dmol directly.
+        if (i===0 || source.width!==width || source.height!==height) prepare();
+        viewer.setView(framing.frame(i,count));
+        const passes = smooth ? material.samples.capture(!turn && state.fine,!turn) : 1;
+        if (turn && smooth && passes!==4) throw Error("Video smoothing unavailable");
+        if (renderer.isLost() || source.width!==width || source.height!==height)
+          throw Error("Video frame unavailable");
+        if (transparent) context.clearRect(0,0,width,height);
+        else {
+          context.fillStyle = this.backgroundPaint(context,width,height);
+          context.fillRect(0,0,width,height);
+        }
+        context.drawImage(source,0,0);
+        return passes || 1;
+      };
+      const frame = turn ? null : {width,height,pose:framing.frame(),depth:framing.depth};
+      return {draw,restore,smooth,w:units(width),h:units(height),frame};
+    }
+    setPin(pin) {
+      // A reference belongs only to this file in this viewer. Never add
+      // its pixels to the draft, a style preset or another document.
+      this.pin = pin;
+      for (const root of this.panels) q(root,".sv-reference").hidden = !pin;
+    }
+    matchedFrame() {
+      // Matching fitted exports preserves scale as well as angle. A new
+      // representation may use larger radii and otherwise move the camera.
+      const pin = this.pin;
+      if (!pin?.matched || !pin.frame || this.state.projection!==pin.camera.projection) return null;
+      const pose = this.viewer.getView();
+      if (!pin.camera.pose.slice(4).every((v,i)=>Math.abs(v-pose[i+4])<1e-6)) return null;
+      return pin.frame;
+    }
+    pngDimensions() {
+      const fixed = this.matchedFrame();
+      if (fixed) return {width:fixed.width,height:fixed.height};
+      const {shape,resolution} = this.state;
+      const source = this.viewer.getRenderer().getCanvas();
+      const w = source.width, h = source.height;
+      if (!w || !h) return {width:0,height:0};
+      const edge = resolution==="screen" ? Math.max(w,h) : Number(resolution);
+      const ratio = {wide:16/9,square:1,portrait:4/5,story:9/16}[shape] || w/h;
+      return {width:Math.round(edge*Math.min(1,ratio)),height:Math.round(edge*Math.min(1,1/ratio))};
+    }
+    printSize() {
+      const {shape,density} = this.state;
+      if (!window.StructureStudio) return;
+      const {width,height} = this.pngDimensions();
+      for (const root of this.panels) {
+        q(root,".sv-reframe").hidden = shape==="screen";
+        const size = q(root,".sv-print-size");
+        size.hidden = !width || !height || (density==="auto" && shape==="screen");
+        if (!size.hidden) size.textContent = width+" × "+height+" px"+
+          (density==="auto" ? "" : " · "+window.StructureStudio.printSize(width,height,+density));
+      }
+    }
+    renderPNG(image,scale) {
+      const {state,viewer} = this;
+      const context = image.getContext("2d");
+      if (state.shape!=="screen") {
+        const labels = state.annotations ? this.annotationLayout(context,image) : null;
+        const shot = this.captureFrames(image.width,image.height,state.transparent,false,labels?.verticalFill);
+        try {
+          const passes = shot.draw(context);
+          const omitted = labels ? this.annotate(context,image,shot.w,shot.h,labels) : 0;
+          return {passes,omitted,frame:shot.frame};
+        } finally { shot.restore(); }
+      }
+      const source = viewer.getRenderer().getCanvas(), fine = state.fine;
+      let passes = 1;
+      if (!state.transparent) {
+        context.fillStyle = this.backgroundPaint(context,image.width,image.height);
+        context.fillRect(0,0,image.width,image.height);
+      }
+      // Reuse the original camera and surface. Complete every sample
+      // before copying the image, independent of the idle-view timer.
+      const scaleStrokes = scale!==1 && (state.style==="mesh" || state.outline>0);
+      try {
+        if (scale!==1) {
+          const ratio = source.width/this.gl.clientWidth;
+          viewer.setWidth(Math.ceil(image.width/ratio));
+          viewer.setHeight(Math.ceil(image.height/ratio));
+          // Keep screen-space outlines and triangle edges in proportion
+          // to the figure. The model-space radii already scale naturally.
+          if (scaleStrokes) this.effects(scale);
+        }
+        viewer.render();
+        if (source.width<image.width-1 || source.height<image.height-1 || viewer.getRenderer().isLost())
+          throw Error("Render target unavailable");
+        if (state.smooth) passes = this.material.samples?.capture(fine,true) || 1;
+        if (viewer.getRenderer().isLost()) throw Error("Render target lost");
+        context.drawImage(source,0,0,image.width,image.height);
+      } finally {
+        if (scale!==1) {
+          if (scaleStrokes) this.effects();
+          viewer.resize();
+          viewer.render();
+          this.editor?.overlay();
+        }
+      }
+      const omitted = state.annotations ? this.annotate(context,image) : 0;
+      return {passes,omitted};
+    }
+    async download(preview=false) {
+      if (this.locked || this.exporting || this.editor?.drag) return;
       if (this.surface.job) return this.status("Wait for the surface to finish.");
       this.interaction(false);
       this.exporting = true;
-      const {state,viewer,gl} = this;
-      const source = gl.querySelector("canvas");
+      const request = this.pngRequest = {};
+      const {state} = this;
+      const density = Number(state.density) || 0, transparent = state.transparent;
+      const camera = preview && this.cameraSnapshot();
       const fine = state.fine;
-      let passes = 1;
-      const width = source.width, height = source.height;
-      const scale = state.resolution==="screen" ? 1 : +state.resolution/Math.max(width,height);
+      const {width,height} = this.pngDimensions();
+      const scale = width/this.viewer.getRenderer().getCanvas().width;
       const image = document.createElement("canvas");
-      image.width = Math.round(width*scale);
-      image.height = Math.round(height*scale);
+      image.width = width;
+      image.height = height;
       this.status("Preparing PNG…");
       try {
         if (!image.width || !image.height) throw Error("Empty viewport");
-        const context = image.getContext("2d");
-        if (!state.transparent) {
-          context.fillStyle = this.backgroundPaint(context,image.width,image.height);
-          context.fillRect(0,0,image.width,image.height);
-        }
-        // Reuse the original camera and surface. Complete every sample
-        // before copying the image, independent of the idle-view timer.
-        const scaleStrokes = scale!==1 && (state.style==="mesh" || state.outline>0);
-        try {
-          if (scale!==1) {
-            const ratio = width/gl.clientWidth;
-            viewer.setWidth(Math.ceil(image.width/ratio));
-            viewer.setHeight(Math.ceil(image.height/ratio));
-            // Keep screen-space outlines and triangle edges in proportion
-            // to the figure. The model-space radii already scale naturally.
-            if (scaleStrokes) this.effects(scale);
-          }
-          viewer.render();
-          if (source.width<image.width-1 || source.height<image.height-1 || viewer.getRenderer().isLost())
-            throw Error("Render target unavailable");
-          if (state.smooth) passes = this.material.samples?.capture(fine) || 1;
-          if (viewer.getRenderer().isLost()) throw Error("Render target lost");
-          context.drawImage(source,0,0,image.width,image.height);
-        } finally {
-          if (scale!==1) {
-            if (scaleStrokes) this.effects();
-            viewer.resize();
-            viewer.render();
-            this.editor?.overlay();
-          }
-        }
-        const omitted = state.annotations ? this.annotate(context,image) : 0;
-        const blob = await new Promise(resolve=>image.toBlob(resolve,"image/png"));
+        const {passes,omitted,frame} = this.renderPNG(image,scale);
+        const pin = preview && {camera,frame,shape:state.shape,resolution:state.resolution};
+        const blob = window.StructureExport ? await window.StructureExport.png(image,density) :
+          await new Promise(resolve=>image.toBlob(resolve,"image/png"));
+        if (this.pngRequest!==request) return;
         if (!blob?.size) throw Error("PNG encoding failed");
-        const link = document.createElement("a"), url = URL.createObjectURL(blob);
-        link.href = url;
-        link.download = "atomic-view.png";
-        link.click();
-        setTimeout(()=>URL.revokeObjectURL(url),30000);
+        if (preview) {
+          const dialog = this.previewWindow = new window.StructureStudio.Preview("PNG preview");
+          const resume = this.host.suspend?.();
+          dialog.onDismiss = ()=>{
+            if (this.previewWindow===dialog) this.previewWindow = null;
+            resume?.();
+          };
+          try { await dialog.image(blob,image.width,image.height,density,transparent,this,pin); }
+          catch (error) {
+            if (dialog.closed) return;
+            dialog.close();
+            throw error;
+          }
+          if (this.pngRequest!==request) return;
+        } else {
+          const link = document.createElement("a"), url = URL.createObjectURL(blob);
+          link.href = url;
+          link.download = "atomic-view.png";
+          link.click();
+          setTimeout(()=>URL.revokeObjectURL(url),60000);
+        }
         this.status(text("PNG ready")+" · "+image.width+" × "+image.height+
           (fine ? " · "+passes+"×" : "")+
           (omitted ? " · "+text("Color labels omitted")+" "+omitted : ""));
         return true;
       } catch {
-        this.status("PNG export unavailable. Try a smaller size.");
+        if (this.pngRequest===request) this.status("PNG export unavailable. Try a smaller size.");
       } finally {
-        this.exporting = false;
-        // A large PNG may take longer to encode than the idle delay.
-        if (scale!==1) this.material.samples?.queue();
+        if (this.pngRequest===request) {
+          this.pngRequest = null;
+          this.exporting = false;
+          // A large PNG may take longer to encode than the idle delay.
+          if (scale!==1 || state.shape!=="screen") this.material.samples?.queue();
+        }
       }
     }
-    annotate(context,image) {
+    annotationLayout(context,image) {
       const {width,height}=image, size=Math.max(10,Math.round(Math.min(width,height)/48));
-      const ink="#081928", paper="#eefbff", gold="#ffcf68";
       const label = this.editor?.editor.find("measure").textContent;
+      const lang = document.documentElement.lang || "en";
+      const title = text(styles[this.state.style])+"   ·   "+this.atoms.length.toLocaleString(lang)+" "+text("atoms")+
+        (this.colorMode==="default" ? "" : "   ·   "+text(colorCaption(this.colorMode)))+
+        (this.stops ? " · "+text(scaleNames[this.state.colorScale]) : "");
+      const lines = [title,label,this.summary?.maximum ?
+        text("Largest displacement")+"   "+this.summary.maximum.toLocaleString(lang,{minimumFractionDigits:3,maximumFractionDigits:3})+" Å" : ""].filter(Boolean);
+      const max = Math.max(size,width-3.6*size);
+      context.save();
+      // Preserve the selected scale in exported figures, including an
+      // explicit missing-data swatch for an unavailable source property.
+      context.font = "500 "+size*.9+"px system-ui, sans-serif";
+      const entries = (this.sourceLegend || this.legend).map(([key,color,count])=>{
+        const {name,literal} = legendEntry(this.colorMode,key);
+        return [(literal ? name : text(name))+(count==null?"":" "+count.toLocaleString(lang)),color];
+      });
+      if (!this.preview && this.graph?.selected.size) {
+        entries.unshift([text("Selection")+" "+this.graph.selected.size,0xffcf68]);
+      }
+      const {rows,omitted} = legendLayout(entries,max,size,name=>context.measureText(name).width);
+      context.restore();
+      // Keep measured labels outside the fitted subject. A small legend
+      // needs much less clearance than three rows and a scale bar.
+      const top = 1.8+1.5*lines.length+(this.stops ? .56 : 0);
+      const scale = this.state.projection==="orthographic" && this.state.showScale && !this.preview;
+      const bottom = (scale ? 3.85 : .8)+2.3*rows.length;
+      const verticalFill = Math.max(.35,1-2*(Math.max(top,bottom)+.65)*size/height);
+      return {label,lines,size,max,entries,rows,omitted,verticalFill};
+    }
+    annotate(context,image,viewportWidth=this.gl.clientWidth,viewportHeight=this.gl.clientHeight,
+        labels=this.annotationLayout(context,image)) {
+      const {width,height} = image;
+      const {label,lines,size,max,entries,rows,omitted} = labels;
+      const ink="#081928", paper="#eefbff", gold="#ffcf68";
       const points = this.graph?.selection.map(a=>a.p) || [];
       context.save();
       context.font = "600 "+size+"px system-ui, sans-serif";
@@ -1945,7 +2791,7 @@
       // Project labels in the restored CSS viewport and scale them into
       // export pixels. Never burn manipulation handles into the image.
       if (label && points.length>=2 && points.length<=4 && points.every(this.editor.basis().shown)) {
-        const projected = this.editor.project(points).map(([x,y])=>[x*width/this.gl.clientWidth,y*height/this.gl.clientHeight]);
+        const projected = this.editor.project(points).map(([x,y])=>[x*width/viewportWidth,y*height/viewportHeight]);
         context.beginPath();
         projected.forEach(([x,y],i)=>i ? context.lineTo(x,y) : context.moveTo(x,y));
         context.setLineDash([size*.45,size*.22]);
@@ -1969,12 +2815,7 @@
         });
         context.textAlign = "left";
       }
-      const title = text(styles[this.state.style])+"   ·   "+this.atoms.length.toLocaleString()+" "+text("atoms")+
-        (this.colorMode==="default" ? "" : "   ·   "+text(colorModes[this.colorMode]))+
-        (this.stops ? " · "+text(scaleNames[this.state.colorScale]) : "");
-      const lines = [title,label,this.summary?.maximum ?
-        text("Largest displacement")+"   "+this.summary.maximum.toFixed(3)+" Å" : ""].filter(Boolean);
-      const max = Math.max(size,width-3.6*size);
+
       const w = Math.min(max,Math.max(...lines.map(s=>context.measureText(s).width)))+size*1.6;
       plate(size,size,w,size*(.8+1.5*lines.length+(this.stops ? .56 : 0)));
       if (this.stops) {
@@ -1991,21 +2832,11 @@
         context.fillStyle = i?gold:paper;
         context.fillText(s,size*1.8,size*(2.15+1.5*i),max);
       });
-      // Preserve the selected scale in exported figures, including an
-      // explicit missing-data swatch for an unavailable source property.
       context.font = "500 "+size*.9+"px system-ui, sans-serif";
-      const entries = (this.sourceLegend || this.legend).map(([key,color,count])=>{
-        const {name,literal} = legendEntry(this.colorMode,key);
-        return [(literal ? name : text(name))+(count==null?"":" "+count),color];
-      });
-      if (!this.preview && this.graph?.selected.size) {
-        entries.unshift([text("Selection")+" "+this.graph.selected.size,0xffcf68]);
-      }
-      const {rows,omitted} = legendLayout(entries,max,size,name=>context.measureText(name).width);
       if (this.state.projection==="orthographic" && this.state.showScale && !this.preview) {
-        const measure = scaleBar(this.viewer,this.gl.clientWidth);
+        const measure = scaleBar(this.viewer,viewportWidth);
         if (measure) {
-          const length = measure.pixels*width/this.gl.clientWidth;
+          const length = measure.pixels*width/viewportWidth;
           const span = Math.max(context.measureText(measure.label).width,length)+size*1.5;
           const x = width-size-span/2, y = height-size*(2.55+(entries.length?2.3*rows.length:0));
           plate(x-span/2,y-size*1.3,span,size*2.5);
@@ -2042,15 +2873,24 @@
     }
   }
   StructureView.ViewState = ViewState;
+  StructureView.zoomFrame = zoomFrame;
+  StructureView.zoomFov = zoomFov;
+  StructureView.retainDetail = retainDetail;
+  StructureView.captureStyle = captureStyle;
+  StructureView.readStyle = readStyle;
+  StructureView.lampAngles = lampAngles;
   StructureView.legendLayout = legendLayout;
   StructureView.scaleBar = scaleBar;
   StructureView.orthographicFov = orthographicFov;
   StructureView.shortAxis = shortAxis;
   StructureView.matchFraming = matchFraming;
+  StructureView.validCamera = validCamera;
   StructureView.framedDistance = framedDistance;
   StructureView.editMap = editMap;
   StructureView.editSummary = editSummary;
   StructureView.coloring = coloring;
+  StructureView.roleColors = roleColors;
+  StructureView.resultColorMode = resultColorMode;
   StructureView.traceGroups = traceGroups;
   StructureView.surfaceSite = surfaceSite;
   StructureView.wireBatches = wireBatches;

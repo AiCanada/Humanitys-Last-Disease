@@ -191,6 +191,19 @@ await withBrowser(binary, async ({call, events, send, profile, waitFor}) => {
   const snapshot = (part, motion='') => run('camera("' + part + '","' + motion + '")');
   const checkDefaultRibbon = () => check('q("[data-style=alternate]").ariaPressed==="true" && ' +
     '["Helix","Coil"].every(name=>q(".sv-legend").textContent.includes(name))');
+  const checkResultRibbon = async part => {
+    const roles = {disease:['Disease'],complex:['Disease','Binder'],binder:['Binder']};
+    const legend = () => run('[...q(".sv-legend").children].map(n=>n.textContent)');
+    await check('q("[data-style=alternate]").ariaPressed==="true" && '+
+      'q("[data-view=color]").selectedOptions[0].textContent==="Structure role"');
+    assert.deepEqual(await legend(),roles[part]);
+    // The former secondary-structure palette is still available on every
+    // preview. Verify both directions without reopening the editor.
+    await run('changeValue(q("[data-view=color]"),"secondary")');
+    await checkDefaultRibbon();
+    await run('changeValue(q("[data-view=color]"),"default")');
+    assert.deepEqual(await legend(),roles[part]);
+  };
   const sameCamera = (a,b,label) => {
     const debug = label + ' ' + JSON.stringify({a,b});
     assert.ok(b.w && b.h && Math.abs(b.extent/a.extent-1)<.005,debug);
@@ -236,7 +249,7 @@ await withBrowser(binary, async ({call, events, send, profile, waitFor}) => {
     await open('result("' + part + '").querySelector(".atom-edit-structure").click()');
     await settle();
     sameCamera(pose,await snapshot('main'),'Edit from ' + part);
-    await checkDefaultRibbon();
+    await checkResultRibbon(part);
     await check('el("viewer-status").dataset.rotation === "paused"');
     await check('state().count.startsWith("' + count + ' atoms")');
     assert.equal(await run('!action("binder").hidden'),part === 'binder');
@@ -259,6 +272,7 @@ await withBrowser(binary, async ({call, events, send, profile, waitFor}) => {
     await check('!state().open');
     await settle();
     const returned = await snapshot('main');
+    await check('el("atomic-legend").hidden && el("ribbon-colors").hidden && el("display-layers").value==="both"');
     if (part==='complex') assert.ok(Math.abs(returned.extent/pose.extent-1)<.005, 'Keep the close-up');
     else assert.ok(returned.extent>=pose.extent*.995, 'Avoid progressively tighter crops');
   }
@@ -293,6 +307,18 @@ await withBrowser(binary, async ({call, events, send, profile, waitFor}) => {
   await key('y',2);
   await exitWarning(true);
   assert.deepEqual(await run('coords()'),moved);
+  await key('k',2);
+  await until('el("switch-dialog").open && el("switch-tab-edits")');
+  await run('el("switch-tab-viewer").click()');
+  await until('el("workspace").dataset.draft==="paused" && !el("switch-dialog").open');
+  await exitWarning(true);
+  await key('k',2);
+  await until('el("switch-dialog").open && el("switch-tab-edits").textContent.includes("Edit paused")');
+  await check('el("switch-search").getAttribute("aria-activedescendant")==="switch-tab-edits"');
+  await key('Enter');
+  await until('el("workspace").dataset.draft==="editing" && q(".se-panel").clientWidth');
+  assert.deepEqual(await run('coords()'),moved);
+  await exitWarning(true);
   await run('click("undo"); el("minimize-panel").click()');
   await check('!q(".se-panel").getClientRects().length && el("workspace").dataset.draft==="paused"');
   await check('el("stage").tabIndex===0 && !el("page-view").getClientRects().length');
@@ -345,6 +371,80 @@ await withBrowser(binary, async ({call, events, send, profile, waitFor}) => {
     await open('el("scene-edit-structure").click()');
     await check('state().name.endsWith("Model 2")');
   };
+  // A picker changes its value before the application can ask about an
+  // unsaved edit. Exercise both refusal and successful completion.
+  await run('tab("structures");window.testLocal=' + JSON.stringify(source));
+  await run('('+function() {
+    const list = new DataTransfer();
+    for (const name of ["first.pdb","second.pdb","blocked.pdb","slow.pdb"]) {
+      list.items.add(new File([window.testLocal],name));
+    }
+    delete window.testLocal;
+    window.originalRead = File.prototype.text;
+    File.prototype.text = function() {
+      if (this.name==="blocked.pdb") return Promise.reject(Error("Unreadable sample"));
+      if (this.name==="slow.pdb") return new Promise(resolve=>{
+        window.resumeRead = ()=>window.originalRead.call(this).then(resolve);
+      });
+      return window.originalRead.call(this);
+    };
+    el("structure-file").files = list.files;
+    el("structure-file").dispatchEvent(new Event("change"));
+  }+')()');
+  await until('el("specimen-title").textContent==="first.pdb" && el("local-file").selectedIndex===0');
+  await run('tab("viewer")');
+  await open('el("scene-edit-structure").click()');
+  await run('pick("atX",1.25);click("apply");tab("structures")');
+  await exitWarning(true);
+  // Native dialog close events may arrive a frame after the button. A new
+  // choice immediately after Cancel must get its own unsaved-changes prompt.
+  await run('el("local-next").click()');
+  await until('!!document.querySelector(".se-question[open]")');
+  await check(`(()=>{
+    const first=document.querySelector(".se-question[open]");
+    first.querySelector("[value=cancel]").click();
+    el("local-remove").click();
+    const next=document.querySelectorAll(".se-question[open]");
+    return !first.open && next.length===1 && next[0]!==first;
+  })()`);
+  await run('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
+  await check('document.querySelectorAll(".se-question[open]").length===1 && el("local-file").length===4');
+  await run('document.querySelector(".se-question [value=cancel]").click()');
+  await until('!document.querySelector(".se-question[open]") && state().changed && coords()[0]===1.25');
+  await exitWarning(true);
+  for (const attempt of ['el("local-next").click()','el("local-remove").click()',
+    'el("local-file").selectedIndex=1;el("local-file").dispatchEvent(new Event("change"))']) {
+    await run(attempt);
+    await until('!!document.querySelector(".se-question[open]")');
+    await check('el("local-file").selectedIndex===0 && el("local-file").length===4');
+    await run('document.querySelector(".se-question [value=cancel]").click()');
+    await until('!document.querySelector(".se-question[open]") && state().changed && coords()[0]===1.25');
+    await check('!action("undo").disabled && el("local-file").selectedIndex===0 && el("local-file").length===4');
+    await exitWarning(true);
+  }
+  await run('el("local-next").click()');
+  await until('!!document.querySelector(".se-question[open]")');
+  await run('document.querySelector(".se-question [value=discard]").click()');
+  await until('el("specimen-title").textContent==="second.pdb" && el("local-file").selectedIndex===1');
+  await exitWarning(false);
+  await run('el("local-next").click()');
+  await until('!el("local-issue").hidden && el("local-issue-name").textContent==="blocked.pdb"');
+  await check('el("specimen-title").textContent==="second.pdb" && el("local-file").selectedIndex===1');
+  await run('el("local-forget-failed").click()');
+  await check('el("local-issue").hidden && el("local-file").length===3 && el("local-file").selectedIndex===1');
+  await run('el("local-next").click()');
+  await until('!!window.resumeRead');
+  await check('el("local-file").selectedIndex===1');
+  await run('el("local-next").click()');
+  await until('el("specimen-title").textContent==="first.pdb" && el("local-file").selectedIndex===0');
+  await run('resumeRead()');
+  await run('File.prototype.text=window.originalRead;delete window.originalRead;delete window.resumeRead');
+  await settle();
+  await check('el("specimen-title").textContent==="first.pdb" && el("local-file").selectedIndex===0');
+  await run('el("forget-folder").click()');
+  assert.deepEqual(posts.slice(start),[]);
+  console.log("Picker and removal cancellation, unreadable files and late reads preserved the correct selection.");
+
   await loadLocal('replace.pdb',source);
   await open('el("scene-edit-structure").click()');
   await check('state().name.endsWith("Model 1") && state().count.startsWith("6 atoms")');
@@ -560,7 +660,7 @@ await withBrowser(binary, async ({call, events, send, profile, waitFor}) => {
   await open('el("atom-complex").closest("figure").querySelector(".atom-edit-structure").click()');
   await settle();
   sameCamera(standalone,await snapshot('main'),'Standalone pose');
-  await checkDefaultRibbon();
+  await checkResultRibbon('complex');
   await run('click("language")');
   await until('action("save").textContent === "Enregistrer dans Structures"');
   await run('click("language"); click("insert");pick("kind","strand");pick("length",8);click("place")');

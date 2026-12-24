@@ -168,6 +168,29 @@
       this.apply(patch, forward);
       (forward ? this.undo : this.redo).push(patch);
     }
+    // Jump through existing transactions only. The destination owns its
+    // selection, and returning to the end must still be possible afterward.
+    seek(index) {
+      if (!Number.isInteger(index) || index<0 || index>this.undo.length+this.redo.length)
+        throw new RangeError("Choose an available history step.");
+      while (this.undo.length>index) this.step(false);
+      while (this.undo.length<index) this.step(true);
+    }
+    checkpoint(index) {
+      const n = this.undo.length, total = n+this.redo.length;
+      if (!(Number.isInteger(index) && index>=0 && index<=total)) return null;
+      const step = index===0 ? null : index<=n ? this.undo[index-1] : this.redo[total-index];
+      let label = "Original";
+      if (step) {
+        const added = step.atoms.some(([,before,after])=>!before && after);
+        const removed = step.atoms.some(([,before,after])=>before && !after);
+        label = added && removed ? "Replacement" : added ? "Added" : removed ? "Deleted" :
+          !step.atoms.length ? "Connections" :
+          step.atoms.some(([,a,b])=>!samePosition(a.p,b.p)) ? "Position" : "Properties";
+      }
+      return {label, count:step ? step.atoms.length || step.bonds.length : 0,
+        saved:!!step && step===this.saved, current:index===n};
+    }
     move(transform, atoms = this.selection) {
       this.commit(new Map(atoms.map(a => [a.id, {...a, p: transform(a.p)}])));
     }

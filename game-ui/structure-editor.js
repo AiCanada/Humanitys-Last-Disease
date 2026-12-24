@@ -58,6 +58,18 @@
       '<div class="se-inspect"><strong class="se-measure"></strong><div class="se-lengths"></div>'+
       '<div class="se-warnings"></div></div></div><div class="se-hint"></div></div>'+
       '<aside class="se-panel"><div class="se-scroll"><div class="se-views"></div>'+
+      '<details class="se-group se-recovery"><summary><span>Local recovery</span>'+
+      '<span class="se-recovery-state"></span></summary><div>'+
+      '<p class="se-recovery-note" role="status"></p><time class="se-recovery-date" translate="no" hidden></time>'+
+      '<div class="se-recovery-summary" hidden>'+["Undo","Redo","Selected"].map(key=>
+        '<span><span>'+key+'</span> <b translate="no"></b></span>').join("")+'</div>'+
+      '<label class="se-recovery-future" hidden><input type="checkbox" class="se-recovery-remember">'+
+        '<span>Enable recovery for future edits in this browser</span></label>'+
+      '<div class="se-row">'+[["enable","Enable for this edit"],["recover","Restore draft"],
+        ["retry","Check again"],["disable","Turn off recovery"],["forget","Delete draft"]].map(([key,text])=>
+          '<button type="button" data-action="recovery" data-recovery="'+key+'" class="'+
+          (key==="recover" ? "se-primary" : key==="forget" ? "se-danger" : "")+'" hidden>'+text+'</button>').join("")+
+      '</div></div></details>'+
       '<div class="se-tabs">'+button("selection","Edit atoms")+button("insert","Insert Structure")+
       '</div><div class="se-selection">'+
       '<details class="se-group se-select-group" open><summary>Selection</summary><div>'+
@@ -88,7 +100,14 @@
       '</div></details>'+
       '</div><div class="se-insert" hidden>'+insertionLayout()+'</div></div>'+
       '<footer class="se-footer"><p class="se-status" role="status"></p>'+
-      '<details class="se-group se-history"><summary>History &amp; Save</summary><div><p class="se-steps"></p>'+
+      '<details class="se-group se-history"><summary><span>History &amp; Save</span>'+
+      '<span class="se-cursor" translate="no" hidden></span></summary><div>'+
+      '<p class="se-steps" translate="no"></p>'+
+      '<div class="se-timeline" hidden>'+
+      '<input type="range" data-field="timeline" aria-label="Review history" min="0" max="0" step="1">'+
+      '<div class="se-row"><select data-field="checkpoint" aria-label="Edit history" translate="no"></select>'+
+      '<input type="number" inputmode="numeric" data-field="step" aria-label="Step number" min="0" max="0" step="1" hidden>'+
+      button("jump","Go to step")+'</div><p class="se-step-note" translate="no" hidden></p></div>'+
       '<div class="se-row">'+button("pdb","Download PDB")+button("cif","Download mmCIF")+'</div>'+
       button("binder","Download edited binder only")+'</div></details><div class="se-save-fields" hidden>'+
       '<div class="se-row">'+field("copy","Copy name","","maxlength=80")+select("format","Format",[["cif","mmCIF"],["pdb","PDB"]])+'</div>'+
@@ -140,6 +159,7 @@
       this.field = name => asElement('[data-field="'+name+'"]',dialog);
       this.action = name => asElement('[data-action="'+name+'"]',dialog);
       this.action("pdb").title = pdbHint;
+      this.find("history").addEventListener("toggle",()=>this.history());
       this.set = (key,value) => this.field(key).value = value;
       this.get = key => this.field(key).value.trim();
       this.touch = window.matchMedia?.("(pointer: coarse)");
@@ -152,10 +172,19 @@
       dialog.addEventListener("click", e => {
         const control = e.target.closest("[data-action]");
         if (!control || control.disabled || this.busy) return;
+        if (control.dataset.recovery) return this.recoveryAction(control);
         this.run(control.dataset.action).catch(e=>this.error(e));
       });
       dialog.addEventListener("input", e => {
-        if (e.target === this.field("scope")) this.updateHint();
+        if (this.busy) return;
+        if (e.target.closest(".se-timeline")) {
+          this.stepInput(e.target.type==="select-one" ? +e.target.value : e.target.valueAsNumber);
+          return;
+        }
+        if (e.target === this.field("scope")) {
+          this.updateHint();
+          this.recovery?.viewChanged();
+        }
         if (e.target === this.field("axis")) this.find("custom").hidden = this.get("axis") !== "custom";
         if (e.target === this.field("format")) {
           this.find("format-hint").hidden = this.get("format") !== "pdb";
@@ -172,10 +201,23 @@
         }
         this.updatePreview();
       });
-      dialog.addEventListener("cancel",e=>{ e.preventDefault(); this.escape(); });
+      // A platform Back request can close a group of dialogs without a
+      // cancellable event. Only release() may end a standalone edit.
+      dialog.addEventListener("cancel",e=>{
+        if (!e.cancelable || e.target!==dialog) return;
+        e.preventDefault();
+        if (!this.question && !this.canvas?.tools.previewWindow) this.escape();
+      });
+      if (!host) dialog.addEventListener("close",()=>{
+        if (this.graph && !dialog.open) {
+          dialog.showModal();
+          this.find("drawing").focus({preventScroll:true});
+        }
+      });
       // Do not intercept inputs, shortcuts in other panels, or a confirmation.
       document.addEventListener("keydown", e=>{
-        if (this.editing && !this.question && (!host || dialog.contains(e.target) ||
+        if (this.editing && !this.question && !this.canvas?.tools.previewWindow &&
+            (!host || dialog.contains(e.target) ||
             host.stage.contains(e.target) || e.target === document.body)) this.key(e);
       },true);
       document.addEventListener("fullscreenchange",()=>this.fullscreenLabel());
@@ -225,6 +267,9 @@
       this.set("axis","X");
       this.find("custom").hidden = true;
       this.find("status").textContent = "";
+      // An older running server may still be serving its original bundle.
+      this.find("recovery").hidden = !window.StructureRecovery;
+      if (window.StructureRecovery) this.recovery = new window.StructureRecovery(this);
       try {
         if (this.host) this.host.begin(this);
         else dialog.showModal();
@@ -255,6 +300,7 @@
     setEditing(value) {
       if (!this.graph || !this.host || this.editing === value) return;
       if (!value && this.canvas?.drag) this.canvas.cancel();
+      if (!value) this.recovery?.viewChanged(true);
       this.editing = value;
       this.dialog.inert = !value;
       this.drawing.hidden = !value;
@@ -264,10 +310,12 @@
     ask() {
       const question = this.question = document.createElement("dialog");
       question.className = "se-question";
+      const keep = !this.inserting && this.recovery?.canKeep;
       question.innerHTML = '<form method="dialog"><strong id="se-confirm-title">Unsaved changes</strong>'+
         '<p>'+(this.inserting ? "Cancel the placement preview and discard any unsaved edits?" :
           "Save a copy before leaving the editor?")+'</p><div class="se-choices">'+
         '<button value="cancel" autofocus>Cancel</button><button value="discard">Discard</button>'+
+        (keep ? '<button value="keep" aria-describedby="se-keep-note">'+translate("Keep draft")+'</button>' : "")+
         (this.inserting ? "" : '<button value="save">Save copy</button>')+'</div></form>';
       question.setAttribute("aria-labelledby","se-confirm-title");
       if (!this.inserting) {
@@ -280,20 +328,49 @@
         hint();
         question.querySelector(".se-choices").before(fields);
         if (this.options.chains) fields.append(this.find("scope").cloneNode(true));
+        if (keep) {
+          const note = document.createElement("p");
+          note.id = "se-keep-note";
+          note.textContent = "Keep draft stores your edits and view in this browser. Reopen the same file and model to resume.";
+          fields.after(note);
+        }
       }
       (document.fullscreenElement || document.body).append(question);
       question.showModal();
-      return new Promise(resolve => question.addEventListener("close", () => {
-        if (question.returnValue === "save") {
-          for (const field of question.querySelectorAll("[data-field]")) this.set(field.dataset.field,field.value);
-        }
-        this.question = null;
-        question.remove();
-        resolve(question.returnValue);
-      }, {once:true}));
+      return new Promise(resolve => {
+        const finish = () => {
+          if (this.question !== question) return;
+          if (question.returnValue === "save") {
+            for (const field of question.querySelectorAll("[data-field]")) this.set(field.dataset.field,field.value);
+          }
+          this.question = null;
+          question.remove();
+          resolve(question.returnValue);
+        };
+        // The dialog stops blocking input before the browser delivers
+        // "close". Release a cancelled prompt right away so a second file
+        // choice can ask again, even in the same animation frame.
+        const cancel = event => {
+          event.preventDefault();
+          question.close("cancel");
+          finish();
+        };
+        question.addEventListener("cancel",cancel);
+        question.addEventListener("keydown",event=>{
+          if (event.key==="Escape" && !event.defaultPrevented) {
+            event.stopPropagation();
+            cancel(event);
+          }
+        });
+        question.addEventListener("submit",event => {
+          if (event.submitter?.value === "cancel") cancel(event);
+        });
+        question.addEventListener("close",finish,{once:true});
+      });
     }
     async close(switching = false, discard = false) {
       if (this.busy || this.question || this.canvas?.drag) return false;
+      let keep = false;
       if (!discard && (this.graph.dirty || this.inserting)) {
         const answer = await this.ask();
         if (answer === "save") {
@@ -305,10 +382,25 @@
             this.field("copy").select();
             return false;
           }
+        } else if (answer === "keep" && this.recovery) {
+          this.busy = true;
+          this.dialog.setAttribute("aria-busy","true");
+          try { keep = await this.recovery.keep(); }
+          catch (error) { this.recovery.problem(error); }
+          finally {
+            this.dialog.removeAttribute("aria-busy");
+            this.busy = false;
+          }
+          if (!keep) {
+            this.resume();
+            this.find("recovery").open = true;
+            this.announce("The draft could not be confirmed. Your edits are still open.",true);
+            return false;
+          }
         } else if (answer === "discard") discard = true;
         else return false;
       }
-      const saved = discard ? null : this.saved;
+      const saved = discard || keep ? null : this.saved;
       if (saved && this.host) {
         // Resolve the confirmed copy before releasing the draft or its undo history.
         try {
@@ -320,11 +412,21 @@
           return false;
         }
       }
+      if (!keep && (this.recovery?.enabled || this.recovery?.owned)) {
+        this.busy = true;
+        try { await this.recovery.clear(); }
+        catch (error) {
+          this.recovery.problem(error);
+          if (!confirm(translate("A local recovery draft may remain in this browser. Close anyway?"))) return false;
+        } finally { this.busy = false; }
+      }
       if (document.fullscreenElement === this.surface) await document.exitFullscreen();
       this.release(saved,switching);
       return true;
     }
     release(saved,switching,failed = false) {
+      this.recovery?.dispose();
+      this.recovery = null;
       const fullView = !failed && this.host && this.options.chains && !!this.canvas?.tools.framingBase();
       this.canvas?.clear();
       this.editing = false;
@@ -335,6 +437,7 @@
       } else this.dialog.close();
       const options = this.options;
       this.graph = this.options = this.doc = this.preview = this.saved = null;
+      this.historyStamp = null;
       this.syncExitWarning();
       this.host?.end(saved,options,failed,fullView);
       window.dispatchEvent(new CustomEvent("structure-editor-close",{detail:{switching}}));
@@ -355,6 +458,7 @@
       toggle.lang = fr ? "en" : "fr-CA";
       toggle.setAttribute("aria-label",toggle.textContent + " · " + toggle.title);
       this.find("file").textContent = this.options.name+"  ·  "+translate("Model")+" "+this.graph.model;
+      this.history();
       this.readout();
       if (this.canvas && this.editing) this.feedback();
     }
@@ -398,6 +502,19 @@
       if (error && !this.find("save-fields").hidden) this.revealSave();
     }
     error(e) { this.announce(e.message || "The edit could not be applied.",true); }
+    async recoveryAction(control) {
+      if (this.inserting || this.canvas.drag) {
+        this.announce("Finish or cancel the preview or drag before restoring.",true);
+        return;
+      }
+      this.busy = true;
+      try { await this.recovery.act(control.dataset.recovery); }
+      catch (error) { this.recovery.problem(error); }
+      finally {
+        this.busy = false;
+        if (control.hidden) this.find("recovery").querySelector("summary").focus({preventScroll:true});
+      }
+    }
     triple(key) { return xyz.map(c => this.field(key+c).valueAsNumber); }
     setTriple(key,values) {
       xyz.forEach((c,i)=>this.set(key+c,key === "at" ? values[i] : round(values[i])));
@@ -447,15 +564,68 @@
       this.graph.select(list[i],this.get("scope"));
       this.refresh(true,false);
     }
+    history() {
+      const graph = this.graph;
+      if (!graph) return;
+      const index = graph.undo.length, total = index+graph.redo.length;
+      this.find("steps").textContent = translate("Undo")+" "+index+"  ·  "+translate("Redo")+" "+graph.redo.length;
+      const marker = this.find("cursor");
+      marker.hidden = !total;
+      marker.textContent = total ? index+" / "+total : "";
+      marker.style.setProperty("--position",total ? (index/total*100)+"%" : "0%");
+      const controls = this.find("timeline");
+      controls.hidden = !total || this.inserting;
+      if (controls.hidden || !this.find("history").open) return;
+      const range = this.field("timeline"), choices = this.field("checkpoint"), exact = this.field("step");
+      const long = total>250;
+      range.max = exact.max = total;
+      choices.hidden = long;
+      exact.hidden = !long;
+      const lang = document.documentElement.lang;
+      const stamp = this.historyStamp;
+      if (stamp?.graph===graph && stamp.revision===graph.revision && stamp.saved===graph.saved && stamp.lang===lang)
+        return;
+      this.historyStamp = {graph,revision:graph.revision,saved:graph.saved,lang};
+      // Native menus work with a keyboard, touch or a screen reader.
+      // For long histories, allow direct numeric entry with bounded DOM.
+      choices.replaceChildren();
+      if (!long) {
+        const options = document.createDocumentFragment();
+        for (let i=0;i<=total;i++) options.append(new Option(this.stepLabel(i,true),String(i)));
+        choices.append(options);
+      }
+      this.stepInput(index);
+    }
+    stepLabel(index,compact=false) {
+      const step = this.graph.checkpoint(index);
+      if (!step) return "";
+      return [index,translate(step.label)+(step.count>1 ? " ×"+step.count : ""),
+        step.saved && translate("Saved"),step.current && (compact ? "✓" : translate("Current"))]
+        .filter(v=>v!==false).join(" · ");
+    }
+    stepInput(index) {
+      const range = this.field("timeline"), choices = this.field("checkpoint"), exact = this.field("step");
+      const summary = this.stepLabel(index);
+      this.action("jump").disabled = !summary || index===this.graph.undo.length;
+      const note = this.find("step-note");
+      note.hidden = !choices.hidden && !!summary;
+      note.textContent = summary || translate("Choose an available history step.");
+      if (!summary) return;
+      range.value = index;
+      range.setAttribute("aria-valuetext",summary);
+      if (!choices.hidden) choices.value = index;
+      if (exact.valueAsNumber!==index) exact.value = index;
+    }
     refresh(sync = true,follow = true) {
       this.syncExitWarning();
+      this.recovery?.changed();
       const graph = this.graph, selection = graph.selection, count = selection.length, atom = selection.at(-1);
       this.find("dirty").hidden = !graph.dirty;
       this.action("undo").disabled = !graph.undo.length || this.inserting;
       this.action("redo").disabled = !graph.redo.length || this.inserting;
       this.action("reset").disabled = !graph.undo.length || this.inserting;
       this.action("discard").disabled = !graph.dirty && !this.inserting;
-      this.find("steps").textContent = translate("Undo")+" "+graph.undo.length+"  ·  "+translate("Redo")+" "+graph.redo.length;
+      this.history();
       for (const key of ["clear","delete","duplicate","apply","turn"]) this.action(key).disabled = !count;
       this.action("focus").disabled = !this.preview && !count;
       this.action("change").disabled = count !== 1;
@@ -606,6 +776,12 @@
         case "prev": case "next": return this.browse(action === "prev" ? -1 : 1);
         case "clear": graph.selected.clear(); break;
         case "undo": case "redo": graph.step(action === "redo"); break;
+        case "jump":
+          if (this.inserting) return;
+          graph.seek(this.field("step").valueAsNumber);
+          this.refresh();
+          this.field("timeline").focus({preventScroll:true});
+          return;
         case "reset": {
           const atoms = new Map([...graph.atoms.keys()].map(id=>[id,null]));
           const bonds = new Map([...graph.bonds.keys()].map(key=>[key,null]));
@@ -697,12 +873,23 @@
           if (save) {
             if (!result?.name) throw Error("The service did not confirm the copy.");
             graph.markSaved();
+            this.history();
             this.syncExitWarning();
             this.saved = {name:result.name,content,format};
             this.find("dirty").hidden = true;
             this.action("discard").disabled = true;
             this.saveFields(false);
             this.announce("Saved to Edited structures · "+result.name);
+            if (this.recovery?.enabled || this.recovery?.owned) {
+              try {
+                await this.recovery.clear();
+                this.recovery.autoEnable();
+              }
+              catch (error) {
+                this.recovery.problem(error);
+                this.announce("Copy saved. A recovery draft may still be stored in this browser.",true);
+              }
+            }
             window.dispatchEvent(new Event("structure-saved"));
             return;
           }

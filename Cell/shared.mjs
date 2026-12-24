@@ -2,7 +2,8 @@
 import {createServer,request} from 'node:http';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {isIPv4} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 import {withBrowser} from '../game-ui/smoke-browser.mjs';
@@ -16,9 +17,61 @@ function backendFor(port, desktopPort) {
 }
 const client = readFileSync(new URL('./shared/sync.js',import.meta.url));
 const mirrorIcon = readFileSync(new URL('./shared/mirror-180.png',import.meta.url));
+const shellLimit = 8*1024*1024;
+
+// An older desktop process can read today's index.html from disk while its
+// in-memory route table still lacks the corresponding scripts. Check the
+// same bundle contract as Start-GameUI before opening a shared window.
+function currentShell(page,protocol,editor) {
+  return protocol==='6' && editor==='1' && page.includes('id="tab-home"') &&
+    page.includes('id="session-label"') && page.includes('src="bundles/workspace.js"');
+}
+
+async function readAsset(url,options,read,mime) {
+  const response=await read(url,options);
+  if(response.status!==200 || !mime.test(response.headers.get('content-type')??'') ||
+      Number(response.headers.get('content-length'))>shellLimit || !response.body){
+    await response.body?.cancel();
+    throw Error('Missing desktop asset.');
+  }
+  const parts=[];
+  let size=0;
+  for await(const chunk of response.body){
+    size+=chunk.length;
+    if(size>shellLimit) throw Error('Unexpected desktop asset size.');
+    parts.push(chunk);
+  }
+  return {text:Buffer.concat(parts).toString(),headers:response.headers};
+}
+
+export async function verifyDesktop(port,desktopPort,read=fetch) {
+  const backend=backendFor(port,desktopPort);
+  const options={redirect:'error',signal:AbortSignal.timeout(5000)};
+  let page;
+  try {
+    page=await readAsset(backend,options,read,/^text\/html\b/i);
+  } catch {
+    throw Error('Start Game UI on '+backend+' first.');
+  }
+  if(!page.text.includes('id="tab-home"')) throw Error('Start Game UI on '+backend+' first.');
+  if(port===4180) return; // Independent API, served without a shared window.
+  if(currentShell(page.text,page.headers.get('x-game-ui-protocol'),page.headers.get('x-game-ui-editor'))){
+    try {
+      const bundle=await readAsset(backend+'bundles/workspace.js',options,read,/^(?:text|application)\/javascript\b/i);
+      if(['window.gameCameraHeader','window.StructureRecovery','window.ReportReader']
+        .every(name=>bundle.text.includes(name))) return;
+    } catch { /* Give the same recovery steps for a missing or partial bundle. */ }
+  }
+  const other=desktopPort===4175?4183:4175;
+  throw Error('The desktop on '+backend+' is outdated or incomplete. Restart it when idle, or start '+
+    'the current Game UI on '+other+' and run Start-SharedCell.ps1 with -DesktopPort '+other+'.');
+}
 
 export function mirrorPage(html) {
   return html.replace(/<title>[^<]*<\/title>/, '<title>H.U.M.A.N Mirror</title>')
+    .replace('<span id="session-label">',
+      '<span id="mirror-label" translate="no" lang="en">Desktop Mirror</span><span id="session-label">')
+    .replace('aria-labelledby="session-label session-open"', 'aria-labelledby="mirror-label session-label session-open"')
     .replace(/<link rel="icon"[^>]*>/, '<link rel="icon" href="/mirror-180.png" type="image/png">')
     .replace('</head>', '<link rel="apple-touch-icon" sizes="180x180" href="/mirror-180.png">' +
       '<meta name="apple-mobile-web-app-title" content="H.U.M.A.N Mirror"></head>')
@@ -47,22 +100,33 @@ export function identity(status, phone, {mirror=false}={}) {
 
 // A failed check immediately invalidates the lease and any open transfers.
 // Monotonic time also bounds stale access during wall-clock adjustments.
-export function pinPeer(read, first, server, onRevoked=()=>{}) {
-  let verified=performance.now();
-  const authorized=()=>performance.now()-verified<15000;
-  const check=()=>{
-    try {
-      const now=read();
-      if(now.host===first.host && now.id===first.id) {
-        verified=performance.now();
-        return;
-      }
-    } catch { /* A lost connection to the local Tailscale daemon is a denial. */ }
+export function pinPeer(read, first, server, onRevoked=()=>{}, clock=()=>performance.now()) {
+  let verified=clock(), revision=0;
+  const revoke=()=>{
     if(verified!==-Infinity){
       verified=-Infinity;
       onRevoked();
       server.closeAllConnections();
     }
+  };
+  const authorized=()=>{
+    if(clock()-verified>=15000) revoke();
+    return verified!==-Infinity;
+  };
+  const check=()=>{
+    const request=++revision;
+    const apply=peer=>{
+      if(request!==revision) return;
+      // A successful lookup after sleep still starts a fresh session.
+      authorized();
+      if(peer?.host===first.host && peer.id===first.id) verified=clock();
+      else revoke();
+    };
+    try {
+      const peer=read();
+      if(peer?.then) return peer.then(apply,()=>apply(null));
+      apply(peer);
+    } catch { apply(null); }
   };
   return {authorized,check};
 }
@@ -113,6 +177,10 @@ async function selectTab(call,value,desktop) {
       const t=document.getElementById('tab-${value}');
       if(!t || t.disabled) return false;
       if(t.ariaSelected!=='true'){
+        // A script can click a tab behind a modal even though a person
+        // cannot. Acknowledge with the current desktop tab and drop the
+        // request instead of navigating under a dialog or replaying it.
+        if(document.querySelector('dialog[open]')) return true;
         const pick=t.getAttribute('aria-expanded')==='true' &&
           document.querySelector('.window-pick[aria-controls="${value}"]');
         (pick || t).click();
@@ -144,24 +212,30 @@ function forward(req,res,send,mirror,backend) {
       }
       out.Location=next.pathname+next.search+next.hash;
     }
-    reply.on('error',()=>res.destroy());
+    const failed=()=>res.headersSent?res.destroy():send(502);
+    reply.on('error',failed);
     if(mirror && req.url.split('?')[0]==='/' && reply.statusCode===200){
       const parts=[];
       let length=0;
       reply.on('data',chunk=>{
         length+=chunk.length;
-        if(length>8*1024*1024){reply.destroy();send(502);return;}
+        if(length>shellLimit){reply.destroy();send(502);return;}
         parts.push(chunk);
       });
       reply.on('end',()=>{
-        const page=mirrorPage(Buffer.concat(parts).toString());
-        res.writeHead(200,out);res.end(page);
+        if(res.destroyed || res.writableEnded) return;
+        const html=Buffer.concat(parts).toString();
+        if(!reply.complete || !currentShell(html,reply.headers['x-game-ui-protocol'],reply.headers['x-game-ui-editor']))
+          return send(503,'The desktop changed. Restart Mirror with the current Game UI.');
+        res.writeHead(200,out);res.end(mirrorPage(html));
       });
     }else{
       res.writeHead(reply.statusCode,out);reply.pipe(res);
     }
   });
-  upstream.setTimeout(300000,()=>upstream.destroy());
+  // Bound desktop startup separately from long-running requests and downloads.
+  const opening=mirror && req.method==='GET' && req.url.split('?')[0]==='/';
+  upstream.setTimeout(opening?10000:300000,()=>upstream.destroy(Error('Desktop timed out.')));
   upstream.on('error',()=>res.headersSent?res.destroy():send(502));
   req.on('aborted',()=>upstream.destroy());
   res.on('close',()=>{if(!res.writableFinished) upstream.destroy();});
@@ -237,21 +311,26 @@ export function relay({host,phone,call,authorized,route=forward,port=4177,deskto
   return server;
 }
 
-async function main() {
-  const [binary,phone,tailscale='tailscale.exe',portText='4177',desktopText='4175']=process.argv.slice(2);
-  const port=Number(portText);
-  const desktopPort=Number(desktopText);
+export function shareTargets(status,phone,port,secondPhone) {
+  if(![4177,4180,4182].includes(port)) throw Error('Unsupported Cell port.');
+  const targets=[{phone,port,...identity(status,phone,{mirror:port!==4180})}];
+  if(secondPhone!==undefined){
+    if(port===4180) throw Error('The independent API accepts one phone.');
+    const second=identity(status,secondPhone,{mirror:true});
+    if(targets[0].id===second.id || phone===secondPhone) throw Error('Select two different phones.');
+    targets.push({phone:secondPhone,port:port===4177?4182:4177,...second});
+  }
+  return targets;
+}
+
+async function shareWindow({host,id,phone,port},binary,desktopPort,status) {
   const backend=backendFor(port,desktopPort);
   const mirror=port!==4180;
-  const read = () => identity(JSON.parse(execFileSync(tailscale,['status','--json'],
-    {timeout:4000,windowsHide:true,encoding:'utf8',maxBuffer:8388608})),phone,{mirror});
-  const {host,id}=read();
-  const response=await fetch(backend,{redirect:'error',signal:AbortSignal.timeout(4000)});
-  if (!response.ok || !(await response.text()).includes('id="tab-home"')) throw Error('Start Game UI on '+backend+' first.');
+  const read=async()=>identity(await status(),phone,{mirror});
   const serve=async ({call,stopped,events}={}) => {
     const server=relay({host,phone,call,authorized:()=>peer.authorized(),port,desktopPort});
     const peer=pinPeer(read,{host,id},server,server.revoke);
-    const check=setInterval(peer.check,10000);
+    let check,finish;
     try {
       if(mirror){
         await call('Page.enable');
@@ -261,9 +340,12 @@ async function main() {
           await delay(200);
         }
       }
-      peer.check();
+      await peer.check();
       if(!peer.authorized()) throw Error('The selected phone is no longer available.');
+      if(stopped?.aborted) return;
+      check=setInterval(peer.check,10000);
       await new Promise((resolve,reject)=>{
+        finish=resolve;
         server.once('error',reject);
         stopped?.addEventListener('abort',resolve,{once:true});
         events?.once('Inspector.detached',resolve);
@@ -272,10 +354,36 @@ async function main() {
         server.listen(port,host,()=>console.log((mirror?'Mirror':'App API')+' ready at http://'+host+':'+port+'/'));
       });
     } finally {
+      if(finish){
+        process.off('SIGINT',finish);
+        process.off('SIGTERM',finish);
+        events?.off('Inspector.detached',finish);
+        stopped?.removeEventListener('abort',finish);
+      }
       clearInterval(check); server.close(); server.closeAllConnections();
     }
   };
   if(mirror) await withBrowser(binary,serve,{sharedWindow:true,sharedPort:desktopPort});
   else await serve();
+}
+async function main() {
+  const [binary,phone,tailscale='tailscale.exe',portText='4177',desktopText='4175',secondPhone]=process.argv.slice(2);
+  const port=Number(portText),desktopPort=Number(desktopText);
+  const run=promisify(execFile);
+  // Share only an in-flight daemon lookup. No cached permission or cookies
+  // are reused across windows, and a slow lookup does not block the relay.
+  let checking;
+  const status=()=>checking??=run(tailscale,['status','--json'],
+    {timeout:4000,windowsHide:true,encoding:'utf8',maxBuffer:8388608})
+    .then(({stdout})=>JSON.parse(stdout)).finally(()=>{checking=null;});
+  const targets=shareTargets(await status(),phone,port,secondPhone);
+  await verifyDesktop(port,desktopPort);
+  await Promise.all(targets.map(async target=>{
+    try { await shareWindow(target,binary,desktopPort,status); }
+    catch(error){
+      console.error('Cell port '+target.port+' stopped. '+error.message);
+      process.exitCode=1;
+    }
+  }));
 }
 if (import.meta.main) main().catch(e=>{console.error(e.message);process.exitCode=1;});
