@@ -12,7 +12,7 @@ import {withBrowser} from '../game-ui/smoke-browser.mjs';
 // shared window runs the current UI. Keep requests and tab sync together.
 function backendFor(port, desktopPort) {
   if(![4177,4180,4182].includes(port)) throw Error('Unsupported Cell port.');
-  if(![4175,4183].includes(desktopPort)) throw Error('Unsupported Game UI port.');
+  if(![4175,4183,4212].includes(desktopPort)) throw Error('Unsupported Game UI port.');
   return 'http://127.0.0.1:'+(port===4180 ? 4181 : desktopPort)+'/';
 }
 const client = readFileSync(new URL('./shared/sync.js',import.meta.url));

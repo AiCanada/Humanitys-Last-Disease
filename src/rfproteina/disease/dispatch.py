@@ -40,6 +40,12 @@ LOCAL_HOSTS = frozenset({"local", "localhost"})
 #: caller of it would otherwise have to thread a handle back out.
 _running: set[subprocess.Popen[bytes]] = set()
 _running_lock = threading.Lock()
+#: Finished local starts kept so a later status read can see the exit code.
+#: A running child is not counted against this limit and is not dropped.
+_FINISHED_JOBS = 64
+_jobs: dict[str, _LocalJob] = {}
+_job_order: list[str] = []
+_key_token: dict[tuple[str, tuple[str, ...]], str] = {}
 _PINNED_CIF = re.compile(r"hotspot-input-([0-9a-f]{64})\.cif", re.ASCII)
 _SHA256 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 
@@ -70,6 +76,14 @@ class RunResult:
     host: str
     argv: list[str]
     returncode: int
+
+
+@dataclass
+class _LocalJob:
+    """One child started from the page, then its exit code after it ends."""
+
+    process: subprocess.Popen[bytes] | None
+    returncode: int | None = None
 
 
 def is_local_host(host: str) -> bool:
@@ -226,36 +240,120 @@ def execute_generation(
 _local_jobs: dict[tuple[str, tuple[str, ...]], subprocess.Popen[bytes]] = {}
 
 
+def _local_key(argv: list[str], cwd: Path) -> tuple[str, tuple[str, ...]]:
+    return (str(Path(cwd).resolve()), tuple(argv))
+
+
+def _remember_exit_locked(token: str, code: int) -> None:
+    """Store an exit and keep that token among the most recent finished records."""
+    job = _jobs.get(token)
+    if job is None or job.returncode is not None:
+        return
+    job.returncode = code
+    job.process = None
+    if token in _job_order:
+        _job_order.remove(token)
+        _job_order.append(token)
+    _evict_finished_locked()
+
+
+def _evict_finished_locked() -> None:
+    """Drop the earliest finished records past :data:`_FINISHED_JOBS`.
+
+    A running child stays where it was registered. Finishing moves that token
+    to the end of ``_job_order``, so the records dropped here finished first.
+    """
+    finished = [
+        token for token in _job_order
+        if (job := _jobs.get(token)) is not None and job.returncode is not None
+    ]
+    overflow = len(finished) - _FINISHED_JOBS
+    if overflow <= 0:
+        return
+    drop = set(finished[:overflow])
+    _job_order[:] = [token for token in _job_order if token not in drop]
+    for token in drop:
+        _jobs.pop(token, None)
+    for key, token in list(_key_token.items()):
+        if token in drop:
+            del _key_token[key]
+
+
+def local_job_token(argv: list[str], cwd: Path) -> str | None:
+    """The token for the latest ``start_local`` of this folder and command."""
+    with _running_lock:
+        return _key_token.get(_local_key(argv, cwd))
+
+
+def local_job_status(token: str) -> str | None:
+    """``running``, ``finished``, or ``failed`` for a known token.
+
+    ``None`` means this process no longer has that start. The result names no
+    folder, command, or exit text.
+    """
+    if not isinstance(token, str) or not token:
+        return None
+    with _running_lock:
+        job = _jobs.get(token)
+        if job is None:
+            return None
+        if job.returncode is None and job.process is not None:
+            code = job.process.poll()
+            if code is None:
+                return "running"
+            _remember_exit_locked(token, code)
+            job = _jobs.get(token)
+            if job is None:
+                return None
+        if job.returncode == 0:
+            return "finished"
+        return "failed"
+
+
 def start_local(argv: list[str], *, cwd: Path) -> int:
     """Start ``argv`` in ``cwd`` and return the child pid without waiting.
 
     A second request with the same folder and command returns the pid of the
     child that is still running. The child is registered with :func:`stop_running`
-    until it exits.
+    until it exits. Its exit code stays available through :func:`local_job_status`.
     """
     if not argv:
         raise ValueError("A generation command needs a program to run.")
     folder = Path(cwd).resolve()
     if not folder.is_dir():
         raise OSError(f"The Proteina input folder is missing: {folder.name}")
-    key = (str(folder), tuple(argv))
+    key = _local_key(argv, folder)
     program = local_program(argv[0])
     with _running_lock:
         existing = _local_jobs.get(key)
         if existing is not None and existing.poll() is None:
             return existing.pid
         process = subprocess.Popen([program, *argv[1:]], cwd=folder)
+        token = secrets.token_urlsafe(16)
+        while token in _jobs:
+            token = secrets.token_urlsafe(16)
+        _jobs[token] = _LocalJob(process)
+        _job_order.append(token)
+        _key_token[key] = token
         _running.add(process)
         _local_jobs[key] = process
+        _evict_finished_locked()
 
     def _wait() -> None:
+        code = 1
         try:
-            process.wait()
+            code = process.wait()
         finally:
             with _running_lock:
+                job = _jobs.get(token)
+                if job is not None and job.returncode is None:
+                    _remember_exit_locked(
+                        token, process.returncode if process.returncode is not None else code,
+                    )
                 _running.discard(process)
                 if _local_jobs.get(key) is process:
                     _local_jobs.pop(key, None)
+                _evict_finished_locked()
 
     threading.Thread(target=_wait, name="proteina-page", daemon=True).start()
     return process.pid
@@ -286,6 +384,39 @@ def subprocess_runner(argv: list[str]) -> int:
     finally:
         with _running_lock:
             _running.discard(process)
+
+
+def stop_local(token: str) -> str | None:
+    """Stop the one local child named by ``token``.
+
+    Other children keep running. A child that has already exited keeps that
+    result. ``None`` means this process has no such start. The result names no
+    folder, command, or exit text. This does not take the start lock.
+    """
+    if not isinstance(token, str) or not token:
+        return None
+    with _running_lock:
+        job = _jobs.get(token)
+        if job is None:
+            return None
+        process = job.process if job.returncode is None else None
+    if process is not None:
+        try:
+            process.terminate()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                return local_job_status(token)
+    return local_job_status(token)
 
 
 def stop_running() -> int:

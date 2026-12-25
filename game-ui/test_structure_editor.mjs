@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {gunzipSync} from 'node:zlib';
 
 globalThis.window = globalThis;
@@ -463,4 +467,41 @@ test('The bundled project example retains original rows and supports editable te
   assert.equal(after.atoms.length,doc.atoms.length+template.atoms.length);
   assert.equal(after.overrides.size,template.bonds.length);
   assert.equal(g.undo.length,1);
+});
+
+test('Gemmi reads the editor PDB rounding and the mmCIF connection table', () => {
+  const pdbDoc = read(pdb,'pdb'), pdbGraph = workingCopy(pdbDoc,1);
+  pdbGraph.select(3);
+  pdbGraph.change({name:'NC'});
+  pdbGraph.move(()=>[1.123456789,9.1246,2.7904]);
+  pdbGraph.select(4,'multiple');
+  pdbGraph.bond(0);
+  const pdbText = write(pdbDoc,pdbGraph,'pdb');
+  assert.match(pdbText,/1\.123/);
+  assert.equal(pdbText.includes('1.123456789'),false);
+  const cifDoc = read(cif,'cif'), cifGraph = workingCopy(cifDoc,0,[],['B']);
+  cifGraph.select(1);
+  cifGraph.move(()=>[17.123456789,2,3]);
+  const cifText = write(cifDoc,cifGraph,'cif');
+  assert.equal(cifText.includes('17.123456789'),true);
+  const folder = mkdtempSync(join(tmpdir(),'human-editor-bytes-'));
+  const pdbPath = join(folder,'edited.pdb'), cifPath = join(folder,'edited.cif');
+  writeFileSync(pdbPath,pdbText);
+  writeFileSync(cifPath,cifText);
+  const toWsl = path => JSON.stringify(path.replace(/\\/g,'/').replace(/^([A-Za-z]):/,'/mnt/$1').toLowerCase());
+  const repoWsl = JSON.stringify(fileURLToPath(new URL('..', import.meta.url))
+    .replace(/[\\/]+$/, '')
+    .replace(/\\/g, '/')
+    .replace(/^([A-Za-z]):/, (_, drive) => '/mnt/' + drive.toLowerCase()));
+  try {
+    const check = spawnSync('wsl',['-e','bash','-lc',
+      'cd ' + repoWsl + ' && .venv/bin/python -B game-ui/check_editor_bytes.py '
+      +toWsl(pdbPath)+' '+toWsl(cifPath)],{encoding:'utf8'});
+    assert.equal(check.status,0,(check.stdout||'')+(check.stderr||''));
+    assert.match(check.stdout,/PDB rounded/);
+    assert.match(check.stdout,/mmCIF kept/);
+    console.log(check.stdout.trim());
+  } finally {
+    rmSync(folder,{recursive:true,force:true});
+  }
 });

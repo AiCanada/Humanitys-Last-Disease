@@ -745,6 +745,7 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 }
 .page-run[open] #start-indicator { display: none; }
 .page-run :is(.feedback, #start-indicator)[data-error="true"] { color: var(--run-issue); }
+#start-indicator[data-state="running"] { color: var(--amber); }
 .page-run .feedback { line-height: 1.55; }
 .page-run .run-target {
   padding: 8px 10px;
@@ -832,7 +833,8 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 #start-log strong { color: var(--ink); flex: 1 1 6em; font-weight: 500; }
 #start-log span { font-size: 11px; }
 #start-log li[data-outcome="reply"] span { color: var(--mint); }
-#start-log li[data-outcome="pending"] span { color: var(--amber); }
+#start-log li[data-outcome="pending"] span, #start-log li[data-outcome="running"] span { color: var(--amber); }
+#start-check { margin: 8px 0 0; }
 #start-log li[data-outcome="issue"] :is(span, p) { color: var(--run-issue); }
 #start-log p { flex: 1 0 100%; min-width: 0; }
 @container actions (min-width: 600px) {

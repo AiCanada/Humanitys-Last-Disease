@@ -42,7 +42,7 @@ The 100-run test starts in a fresh browser profile. Later sizes reuse static res
 To repeat the browser test, start the desktop launcher and run the following from the repository root with the browser executable and launcher port for that session.
 
 ```powershell
-node game-ui/smoke.mjs "$env:CHROME_BINARY" 4174 --performance
+node game-ui/smoke.mjs "$env:CHROME_BINARY" 4176 --performance
 ```
 
 The test uses a temporary profile and synthetic catalogue. It checks keyboard focus on the last PDF row, filtered selections, bulk actions, following the current run, Back and Forward navigation and access to the final saved run. It also checks that changing languages updates previously hidden captions and that replacing an archive during preparation preserves the new run order.

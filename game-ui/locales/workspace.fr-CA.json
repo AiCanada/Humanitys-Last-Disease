@@ -207,6 +207,8 @@
   "Generations per structure must be a positive whole number.": "Le nombre de générations par structure doit être un entier positif.",
   "Running {0} of {1}…": "Exécution de l’action {0} sur {1}…",
   "Started.": "Exécution lancée.",
+  "Finished.": "Terminé.",
+  "The run stopped before it finished.": "L’exécution s’est arrêtée avant la fin.",
   "That did not start.": "Le lancement a échoué.",
   "Run controls are unavailable on this server.": "Les commandes d’exécution ne sont pas disponibles sur ce serveur.",
   "Run controls couldn’t load. Check the local connection or open a saved report.": "Impossible de charger les commandes d’exécution. Vérifiez la connexion locale ou ouvrez un rapport enregistré.",

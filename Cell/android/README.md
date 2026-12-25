@@ -113,8 +113,9 @@ or start a dedicated one from the repository root as follows.
    Keep the shared window open. To switch connections, use **Change desktop**
    or press Back from the root page.
 
-To use [the standard shared session](../README.md#shared-game-ui-on-4177)
-with Game UI already on `4175`, omit both port options. Entering just the
+Ports 4174 and 4175 are reserved for another program. To use
+[the standard shared session](../README.md#shared-game-ui-on-4177)
+with Game UI already on `4183`, omit both port options. Entering just the
 desktop IP in Mirror selects the default phone port `4177`. Each phone port
 can serve a separate phone and window. Only the selected tab follows the window.
 Form entries, scroll position and downloads stay on the device where you used them.

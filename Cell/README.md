@@ -75,12 +75,13 @@ with the same account. Connect both devices, then start the shared window.
 ## Shared Game UI on 4177
 
 Run these commands in separate PowerShell windows from the repository root.
-Skip the first if the Game UI service is already running on loopback port 4175.
+Ports 4174 and 4175 are reserved for another program. Do not start this interface on either port.
+Skip the first command if Game UI is already running on loopback port 4183.
 Replace `Ubuntu` with your WSL distribution and `<phone-tailscale-ipv4>` with
 the phone's Tailscale IPv4 address.
 
 ```powershell
-wsl.exe -d Ubuntu -- .venv/bin/python -B game-ui/serve.py --port 4175
+wsl.exe -d Ubuntu -- .venv/bin/python -B game-ui/serve.py --port 4183
 ```
 
 ```powershell
@@ -92,7 +93,7 @@ online. The launcher needs Node.js 24.2+ and Chrome or Edge. No USB connection
 is needed for Mirror.
 
 The phone loads the same Game UI and backend as the shared desktop window.
-Both use the existing 4175 server. The app sizes its controls for each screen.
+Both use the existing 4183 server. The app sizes its controls for each screen.
 The phone can operate the application, including starting jobs and changing
 settings. Only select a trusted phone. Sharing uses a direct
 Tailscale IPv4 listener and checks the peer identity and owner. No public listener

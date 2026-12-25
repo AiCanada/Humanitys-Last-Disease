@@ -3,12 +3,13 @@
   Open the Game UI, reusing the server if it is handling work.
 
 .DESCRIPTION
-  A compatible busy server on the requested port is opened in place. An older
-  busy instance on the default port stays open while a separate Game UI
-  opens on 4175. An explicit -Port always selects that port. Otherwise, idle
-  servers for this checkout are restarted on the requested port. Busy
-  servers on other ports are left alone. A different program on the
-  requested port blocks the launch.
+  Ports 4174 and 4175 are reserved for another program. This launcher does
+  not bind, restart, or stop them. An explicit -Port of either port is
+  refused. The default port is 4176. A compatible busy server on the
+  requested port is opened in place. Otherwise, idle servers for this
+  checkout are restarted on the requested port. Busy servers on other
+  ports are left alone. A different program on the requested port blocks
+  the launch.
 
   Closing this window does not stop the server.
 
@@ -16,7 +17,7 @@
   The WSL distribution holding the checkout's environment. Default: the default one.
 
 .PARAMETER Port
-  Loopback port. Default 4174, the game UI's own port.
+  Loopback port. Default 4176. Ports 4174 and 4175 are reserved for another program.
 
 .PARAMETER UseDefaultBrowser
   Open the normal browser profile instead of a dedicated high-performance window.
@@ -28,7 +29,7 @@
 [CmdletBinding()]
 param(
     [string]$Distro = "",
-    [int]$Port = 4174,
+    [int]$Port = 4176,
     [switch]$UseDefaultBrowser
 )
 
@@ -67,6 +68,11 @@ function Get-GameUIPageState([string]$Address) {
 
 if ($Port -lt 1 -or $Port -gt 65535) {
     Write-Host "The game UI port must be a number from 1 to 65535." -ForegroundColor Yellow
+    Wait-Quiet
+    exit 2
+}
+if ($Port -eq 4174 -or $Port -eq 4175) {
+    Write-Host "Ports 4174 and 4175 are reserved for another program. Choose another port." -ForegroundColor Yellow
     Wait-Quiet
     exit 2
 }
@@ -120,7 +126,8 @@ try {
         # inspect alternate ports. Never stop their listeners.
         while ($check -eq 10 -and $state -eq 'Incompatible' -and
                -not $PSBoundParameters.ContainsKey('Port') -and $Port -lt 65535) {
-            $Port++
+            do { $Port++ } while (($Port -eq 4174 -or $Port -eq 4175) -and $Port -lt 65535)
+            if ($Port -eq 4174 -or $Port -eq 4175) { break }
             Write-Host "Keep the existing workflow open on $page. Checking a separate Game UI on port $Port." -ForegroundColor Yellow
             $page = "http://127.0.0.1:$Port/"
             & $wsl @distroArgs --exec "$repoPath/.venv/bin/python" -B "$repoPath/scripts/game_ui_lifecycle.py" --inspect $Port

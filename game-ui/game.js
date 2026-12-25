@@ -2681,6 +2681,7 @@
     feedback("start-status", text, issue);
     runIndicator.hidden = !text;
     runIndicator.dataset.error = String(issue);
+    runIndicator.dataset.state = !issue && text.startsWith("Running ") ? "running" : "";
     runIndicator.textContent = issue ? "Check status" : text;
   }
 
@@ -2726,15 +2727,263 @@
   function recordReply(item, outcome, text, detail = "") {
     item.line.dataset.outcome = outcome;
     item.state.textContent = text;
-    if (detail) item.line.append(node("p", detail));
+    const note = item.line.querySelector("p");
+    if (detail && detail !== text) {
+      if (note) note.textContent = detail;
+      else item.line.append(node("p", detail));
+    } else if (note) note.remove();
+    if (item.job) item.line.dataset.job = item.job;
+    else delete item.line.dataset.job;
+    syncStoredJobs();
+  }
+
+  function failedLabel(sentence) {
+    if (sentence.startsWith("That did not start.")) return "That did not start.";
+    if (sentence.startsWith("The run stopped before it finished.")) return "The run stopped before it finished.";
+    return "Check status";
+  }
+
+  function summarize(actions) {
+    const total = actions.length;
+    const unsent = actions.filter(item => !item.line.dataset.outcome).length;
+    if (unsent || actions.some(item => item.line.dataset.outcome === "issue")) {
+      if (unsent) runMessage(`Stopped at request ${total - unsent} of ${total}. Unsent · ${unsent}.`, true);
+      else {
+        const at = Math.max(0, actions.findIndex(item => item.line.dataset.outcome === "issue"));
+        runMessage(`Check request ${at + 1} of ${total}.`, true);
+      }
+      return;
+    }
+    const running = actions.findIndex(item => item.line.dataset.outcome === "running");
+    if (running >= 0) {
+      runMessage(`Running ${running + 1} of ${total}…`);
+      return;
+    }
+    if (actions.every(item => item.line.dataset.outcome === "reply")) {
+      const allFinished = actions.every(item => item.settled === "finished");
+      runMessage(allFinished && total === 1 ? "Finished." :
+        total === 1 ? "Reply received" : `Replies received · ${total} of ${total}`);
+    }
+  }
+
+  function pause(signal, ms) {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, ms);
+      signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        resolve();
+      }, {once: true});
+    });
+  }
+
+  async function watchRunning(actions, signal) {
+    while (!signal.aborted && actions.some(item => item.line.dataset.outcome === "running")) {
+      for (const item of actions) {
+        if (signal.aborted || item.line.dataset.outcome !== "running" || !item.job) continue;
+        let status;
+        try {
+          status = await request("/api/start-status?job=" + encodeURIComponent(item.job), {signal});
+          signal.throwIfAborted();
+        } catch (error) {
+          if (signal.aborted) return;
+          const gone = error.status === 404;
+          if (gone) item.job = "";
+          recordReply(item, "issue", "Outcome unknown", gone
+            ? "That start is no longer on this page. Check the results before trying again."
+            : "No confirmation. Check the results before trying again.");
+          continue;
+        }
+        const sentence = typeof status?.sentence === "string" ? status.sentence.trim() : "";
+        if (status?.state === "running") continue;
+        if (status?.state === "finished") {
+          item.settled = "finished";
+          item.job = "";
+          recordReply(item, "reply", "Finished.", sentence);
+        } else if (status?.state === "failed") {
+          item.job = "";
+          recordReply(item, "issue", failedLabel(sentence || "The run stopped before it finished."), sentence);
+        } else {
+          recordReply(item, "issue", "Outcome unknown", "No confirmation. Check the results before trying again.");
+        }
+      }
+      if (!signal.aborted && actions.some(item => item.line.dataset.outcome === "running")) {
+        summarize(actions);
+        await pause(signal, 250);
+      }
+    }
   }
 
   const stopWaiting = element("start-stop");
   const waitNote = element("start-wait");
+  const checkAgainButton = element("start-check");
   let starting;
-  // This cancels a wait in this tab only. A sent request might already
-  // have been accepted, so record it separately from unsent requests.
-  stopWaiting.addEventListener("click", () => starting?.abort());
+  let cancelRequested = false;
+  let canceling = null;
+  const storedJobKey = "game-start-jobs";
+  const storedJobToken = /^[A-Za-z0-9_-]{1,80}$/;
+
+  function storedJobLabel(value) {
+    const label = value.trim();
+    return label && label.length <= 80 && !/[\\/:]/.test(label) ? label : "Run";
+  }
+
+  function readStoredJobs() {
+    try {
+      const data = JSON.parse(storedJobRaw() || "null");
+      if (!data || !Array.isArray(data.jobs)) return [];
+      const jobs = [];
+      const seen = new Set();
+      for (const entry of data.jobs) {
+        const token = entry?.token;
+        if (jobs.length >= 32 || typeof token !== "string" || !storedJobToken.test(token) || seen.has(token)) continue;
+        seen.add(token);
+        const label = typeof entry.label === "string" ? storedJobLabel(entry.label) : "Run";
+        jobs.push({token, label});
+      }
+      return jobs;
+    } catch {
+      return [];
+    }
+  }
+
+  function syncStoredJobs() {
+    try {
+      const jobs = [];
+      const seen = new Set();
+      for (const line of element("start-log").children) {
+        const token = line.dataset.job;
+        if (!token || !storedJobToken.test(token) || seen.has(token) || jobs.length >= 32) continue;
+        seen.add(token);
+        jobs.push({token, label: storedJobLabel(original(line.querySelector("strong")))});
+      }
+      if (jobs.length) localStorage.setItem(storedJobKey, JSON.stringify({jobs}));
+      else localStorage.removeItem(storedJobKey);
+      sessionStorage.removeItem(storedJobKey);
+    } catch { /* The receipt on this page still works. */ }
+  }
+
+  function storedJobRaw() {
+    try {
+      const current = localStorage.getItem(storedJobKey);
+      if (current) return current;
+    } catch { /* A tab copy can still resume this page. */ }
+    try {
+      const older = sessionStorage.getItem(storedJobKey);
+      if (!older) return null;
+      try {
+        localStorage.setItem(storedJobKey, older);
+        sessionStorage.removeItem(storedJobKey);
+      } catch { /* Keep the tab copy if the profile store is unavailable. */ }
+      return older;
+    } catch {
+      return null;
+    }
+  }
+
+  function syncCheckAgain() {
+    checkAgainButton.hidden = Boolean(starting) || ![...element("start-log").children].some(line => line.dataset.job);
+  }
+
+  function resumeStoredJobs() {
+    if (starting || element("start-log").children.length) return;
+    const jobs = readStoredJobs();
+    if (!jobs.length) return;
+    const actions = jobs.map(entry => {
+      const line = node("li");
+      const name = node("strong", entry.label);
+      const state = node("span", "Started.");
+      line.dataset.outcome = "running";
+      line.dataset.job = entry.token;
+      line.append(name, state);
+      return {job: entry.token, line, state};
+    });
+    element("start-log").replaceChildren(...actions.map(item => item.line));
+    runDetails.hidden = false;
+    starting = new AbortController();
+    void watchStoredJobs(actions, starting.signal);
+  }
+
+  async function watchStoredJobs(actions, signal) {
+    stopWaiting.hidden = waitNote.hidden = false;
+    runOptions.disabled = runButton.disabled = true;
+    runButton.setAttribute("aria-busy", "true");
+    syncCheckAgain();
+    try {
+      summarize(actions);
+      await watchRunning(actions, signal);
+      if (signal.aborted && !cancelRequested) {
+        for (const item of actions) {
+          if (item.line.dataset.outcome === "running") {
+            recordReply(item, "issue", "Outcome unknown",
+              "You stopped waiting. This request may still finish. Check the results before trying again.");
+          }
+        }
+      }
+      if (!(signal.aborted && cancelRequested)) {
+        summarize(actions);
+        runDetails.open = true;
+      }
+    } finally {
+      const onStop = document.activeElement === stopWaiting;
+      if (canceling) await canceling;
+      starting = undefined;
+      stopWaiting.hidden = waitNote.hidden = true;
+      runOptions.disabled = runButton.disabled = false;
+      runButton.removeAttribute("aria-busy");
+      syncCheckAgain();
+      showCount();
+      if (onStop) runStatus.focus({preventScroll: true});
+    }
+  }
+  // Stop waiting ends the local child this page still holds. It does not
+  // start another request. A start that has no token yet is only a wait.
+  stopWaiting.addEventListener("click", () => { void requestCancel(); });
+
+  function requestCancel() {
+    if (canceling) return canceling;
+    canceling = performCancel().finally(() => { canceling = null; });
+    return canceling;
+  }
+
+  async function performCancel() {
+    cancelRequested = true;
+    try {
+      const jobs = [...element("start-log").children]
+        .filter(line => line.dataset.outcome === "running" && storedJobToken.test(line.dataset.job || ""))
+        .map(line => line.dataset.job);
+      starting?.abort();
+      if (!jobs.length) return;
+      const results = await Promise.all(jobs.map(async job => {
+        try {
+          return {job, status: await request("/api/start-cancel", {body: {job}})};
+        } catch (error) {
+          return {job, error};
+        }
+      }));
+      for (const result of results) {
+        const line = [...element("start-log").children].find(row => row.dataset.job === result.job);
+        if (!line) continue;
+        const sentence = typeof result.status?.sentence === "string" ? result.status.sentence.trim() : "";
+        if (result.error || result.status?.state === "running") {
+          setLine(line, "issue", "Outcome unknown",
+            "You stopped waiting. This request may still finish. Check the results before trying again.", true);
+        } else if (result.status?.state === "finished") {
+          setLine(line, "reply", "Finished.", sentence, false);
+        } else if (result.status?.state === "failed") {
+          setLine(line, "issue", failedLabel(sentence || "The run stopped before it finished."), sentence, false);
+        } else {
+          setLine(line, "issue", "Outcome unknown",
+            "You stopped waiting. This request may still finish. Check the results before trying again.", true);
+        }
+      }
+      const rows = [...element("start-log").children];
+      summarize(rows.map(line => ({line, settled: line.dataset.outcome === "reply" &&
+        line.querySelector("span")?.textContent === "Finished." ? "finished" : ""})));
+      runDetails.open = true;
+    } finally {
+      cancelRequested = false;
+    }
+  }
   async function runSelected() {
     if (starting) return;
     const chosen = checkedActions();
@@ -2759,6 +3008,7 @@
     const log = element("start-log");
     element("start-subject").textContent = original(element("start-run"));
     log.replaceChildren(...actions.map(item => item.line));
+    syncStoredJobs();
     runDetails.open = false;
     runDetails.hidden = false;
     const refocus = document.activeElement === runButton;
@@ -2767,11 +3017,12 @@
     stopWaiting.hidden = waitNote.hidden = false;
     runOptions.disabled = runButton.disabled = true;
     runButton.setAttribute("aria-busy", "true");
-    let replies = 0;
+    syncCheckAgain();
     try {
       for (const item of actions) {
         recordReply(item, "pending", "Waiting for a reply…");
-        runMessage(`Sending request ${replies + 1} of ${total}…`);
+        const sent = actions.filter(row => row.line.dataset.outcome && row.line.dataset.outcome !== "pending").length;
+        runMessage(`Sending request ${sent + 1} of ${total}…`);
         let answer;
         try {
           answer = await request("/api/start", {body: item.body, signal});
@@ -2787,32 +3038,61 @@
             rejected ? error.message : "No confirmation. Check the results before trying again.");
           break;
         }
-        // An empty 2xx response cannot establish that the action started.
-        if (typeof answer?.sentence !== "string" || !answer.sentence.trim()) {
+        const sentence = typeof answer?.sentence === "string" ? answer.sentence.trim() : "";
+        const state = answer?.state;
+        if (state === "failed") {
+          recordReply(item, "issue", failedLabel(sentence || "That did not start."), sentence);
+          break;
+        }
+        if (state === "finished" && sentence) {
+          item.settled = "finished";
+          recordReply(item, "reply", "Finished.", sentence);
+          continue;
+        }
+        if (state === "running") {
+          if (typeof answer.job === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(answer.job)) {
+            item.job = answer.job;
+            recordReply(item, "running", "Started.", sentence);
+            continue;
+          }
           recordReply(item, "issue", "Outcome unknown", "No confirmation. Check the results before trying again.");
           break;
         }
-        recordReply(item, "reply", "Reply received", answer.sentence);
-        replies++;
+        // An empty 2xx response cannot establish that the action started.
+        if (!sentence) {
+          recordReply(item, "issue", "Outcome unknown", "No confirmation. Check the results before trying again.");
+          break;
+        }
+        recordReply(item, "reply", "Reply received", sentence);
       }
-      if (replies === total) {
-        runMessage(total === 1 ? "Reply received" : `Replies received · ${replies} of ${total}`);
-      } else {
-        const left = total - replies - 1;
-        runMessage(left ? `Stopped at request ${replies + 1} of ${total}. Unsent · ${left}.` :
-          `Check request ${replies + 1} of ${total}.`, true);
+      if (!signal.aborted && actions.some(item => item.line.dataset.outcome === "running")) {
+        summarize(actions);
+        await watchRunning(actions, signal);
       }
-      runDetails.open = true;
-      // Scroll inside the receipt only. Keep the affected row readable
-      // even when a long batch ends below the first screen.
-      const issue = log.querySelector('[data-outcome="issue"]');
-      log.scrollTop = issue ? log.scrollTop + issue.getBoundingClientRect().top - log.getBoundingClientRect().top : 0;
+      if (signal.aborted && !cancelRequested) {
+        for (const item of actions) {
+          if (item.line.dataset.outcome === "running") {
+            recordReply(item, "issue", "Outcome unknown",
+              "You stopped waiting. This request may still finish. Check the results before trying again.");
+          }
+        }
+      }
+      if (!(signal.aborted && cancelRequested)) {
+        summarize(actions);
+        runDetails.open = true;
+        // Scroll inside the receipt only. Keep the affected row readable
+        // even when a long batch ends below the first screen.
+        const issue = log.querySelector('[data-outcome="issue"]');
+        log.scrollTop = issue ? log.scrollTop + issue.getBoundingClientRect().top - log.getBoundingClientRect().top : 0;
+      }
     } finally {
       const onStop = document.activeElement === stopWaiting;
+      if (canceling) await canceling;
       starting = undefined;
       stopWaiting.hidden = waitNote.hidden = true;
       runOptions.disabled = runButton.disabled = false;
       runButton.removeAttribute("aria-busy");
+      syncCheckAgain();
       showCount();
       // Do not reclaim focus or drag the workspace back if the user left.
       if (onStop || (refocus && document.activeElement === document.body && runPanel.open && isVisibleAction())) {
@@ -2820,6 +3100,70 @@
       }
       if (runPanel.open && (isVisibleAction() || onStop)) revealStatus();
     }
+  }
+
+  checkAgainButton.addEventListener("click", () => void checkAgain());
+  async function checkAgain() {
+    if (starting) return;
+    const lines = [...element("start-log").children].filter(line => line.dataset.job);
+    if (!lines.length) return;
+    starting = new AbortController();
+    const {signal} = starting;
+    const refocus = document.activeElement === checkAgainButton;
+    checkAgainButton.disabled = true;
+    runButton.disabled = true;
+    syncCheckAgain();
+    try {
+      for (const line of lines) {
+        if (signal.aborted || !line.dataset.job) continue;
+        let status;
+        try {
+          status = await request("/api/start-status?job=" + encodeURIComponent(line.dataset.job), {signal});
+          signal.throwIfAborted();
+        } catch (error) {
+          if (signal.aborted) return;
+          const gone = error.status === 404;
+          setLine(line, "issue", "Outcome unknown", gone
+            ? "That start is no longer on this page. Check the results before trying again."
+            : "No confirmation. Check the results before trying again.", !gone);
+          continue;
+        }
+        const sentence = typeof status?.sentence === "string" ? status.sentence.trim() : "";
+        if (status?.state === "running") {
+          setLine(line, "running", "Started.", sentence, true);
+        } else if (status?.state === "finished") {
+          setLine(line, "reply", "Finished.", sentence, false);
+        } else if (status?.state === "failed") {
+          setLine(line, "issue", failedLabel(sentence || "The run stopped before it finished."), sentence, false);
+        } else {
+          setLine(line, "issue", "Outcome unknown", "No confirmation. Check the results before trying again.", true);
+        }
+      }
+      const rows = [...element("start-log").children];
+      const standins = rows.map(line => ({line, settled: line.dataset.outcome === "reply" &&
+        line.querySelector("span")?.textContent === "Finished." ? "finished" : ""}));
+      summarize(standins);
+    } finally {
+      const focusCheck = document.activeElement === checkAgainButton;
+      starting = undefined;
+      checkAgainButton.disabled = false;
+      runButton.disabled = false;
+      syncCheckAgain();
+      if ((refocus || focusCheck) && checkAgainButton.hidden) runStatus.focus({preventScroll: true});
+    }
+  }
+
+  function setLine(line, outcome, text, detail, keepJob) {
+    line.dataset.outcome = outcome;
+    const state = line.querySelector("span");
+    if (state) state.textContent = text;
+    const note = line.querySelector("p");
+    if (detail && detail !== text) {
+      if (note) note.textContent = detail;
+      else line.append(node("p", detail));
+    } else if (note) note.remove();
+    if (!keepJob) delete line.dataset.job;
+    syncStoredJobs();
   }
 
   function isVisibleAction() {
@@ -2860,6 +3204,7 @@
       report("ready");
       if (refocus && (document.activeElement === document.body || document.activeElement === retryControls))
         element("home-start-title").focus({preventScroll: true});
+      resumeStoredJobs();
     } catch (error) {
       if (signal.aborted) return;
       const unsupported = [404, 405, 501].includes(error.status);

@@ -431,5 +431,61 @@ async function recover(browser) {
   clean();
   console.log('Standalone Results, French strings, reload, restore, discard and network isolation passed.');
 }
-await withBrowser(binary,create,{afterRestart:recover,highPerformance:true});
-assert.equal((await verify()).source,fixture.source);
+if (!process.argv.includes('--kill-only')) {
+  await withBrowser(binary,create,{afterRestart:recover,highPerformance:true});
+  assert.equal((await verify()).source,fixture.source);
+}
+
+let placed = null;
+let dragged = null;
+async function killUnstored(session) {
+  const {run,open,state,until,clean}=await harness(session);
+  await open(example,'kill-check.pdb');
+  await state('off',{dirty:false,guarded:false});
+  await run('change(1.125)');
+  await state('off',{dirty:true,guarded:true});
+  assert.deepEqual(await run('countRecords()'),[-1,-1],'No recovery DB before opt-in');
+  assert.notEqual(await run('localStorage.getItem("human-enable-editor-recovery")'),'on');
+  await run('click("enable")');
+  const stored=await state('stored',{x:1.125,dirty:true,guarded:true,history:'Undo 1  ·  Redo 0'});
+  placed=await run('[field("atX").valueAsNumber,field("atY").valueAsNumber,field("atZ").valueAsNumber]');
+  const point=await run(`(() => {
+    click("move");
+    const canvas=q("#molecule canvas");
+    const rect=canvas.getBoundingClientRect();
+    return {x:rect.left+rect.width/2,y:rect.top+rect.height/2,w:rect.width,h:rect.height,
+      mode:q(".se-drawing")?.dataset.mode};
+  })()`);
+  assert.equal(point.mode,'move',JSON.stringify(point));
+  assert.ok(point.w>40 && point.h>40,JSON.stringify(point));
+  const pointer=async (type,x,y,buttons)=>session.call('Input.dispatchMouseEvent',{
+    type,x,y,button:'left',buttons,clickCount:1});
+  await pointer('mousePressed',point.x,point.y,1);
+  await pointer('mouseMoved',point.x+64,point.y+36,1);
+  await until(`(function(){
+    const now=[field("atX").valueAsNumber,field("atY").valueAsNumber,field("atZ").valueAsNumber];
+    const was=${JSON.stringify(placed)};
+    return state()==="stored" && now.some((n,i)=>n!==was[i]);
+  })()`);
+  dragged=await run('[field("atX").valueAsNumber,field("atY").valueAsNumber,field("atZ").valueAsNumber]');
+  assert.equal(await run('state()'),'stored');
+  assert.notDeepEqual(dragged,placed);
+  assert.deepEqual(await run('countRecords()'),[1,1]);
+  assert.match(stored.selected,/C/);
+  clean();
+  session.stop();
+}
+async function keptStored(session) {
+  const {run,open,state,clean}=await harness(session);
+  await open(example,'kill-check.pdb');
+  await state('found',{visible:true,dirty:false});
+  await run('click("recover")');
+  await state('stored',{x:1.125,dirty:true,guarded:true,history:'Undo 1  ·  Redo 0'});
+  const restored=await run('[field("atX").valueAsNumber,field("atY").valueAsNumber,field("atZ").valueAsNumber]');
+  assert.deepEqual(restored,placed);
+  assert.notDeepEqual(restored,dragged);
+  assert.notEqual(await run('localStorage.getItem("human-enable-editor-recovery")'),'on');
+  clean();
+  console.log('A process kill during an unstored drag kept the stored draft and dropped the drag.');
+}
+await withBrowser(binary,killUnstored,{afterRestart:keptStored,highPerformance:true});

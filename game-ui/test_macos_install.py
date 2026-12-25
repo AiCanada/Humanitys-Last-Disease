@@ -338,15 +338,26 @@ class DesktopBrowserTest(unittest.TestCase):
             serve.main()
             self.assertTrue(opened.wait(timeout=2))
         server.serve_forever.assert_called_once()
-        self.assertEqual(bind.call_args_list, [call(4174, None), call(0, None)])
+        self.assertEqual(bind.call_args_list, [call(4176, None), call(0, None)])
         browser.assert_called_once_with(server.origin + "/")
 
     def test_an_explicit_port_is_respected(self):
         with (
-            patch.object(sys, "argv", ["serve.py", "--open-browser", "--port", "4174"]),
+            patch.object(sys, "argv", ["serve.py", "--open-browser", "--port", "4176"]),
             patch.object(serve, "GameServer", side_effect=OSError(errno.EADDRINUSE, "busy")),
             patch("webbrowser.open") as browser,
             self.assertRaises(OSError),
         ):
             serve.main()
         browser.assert_not_called()
+
+    def test_reserved_ports_are_refused(self):
+        for port in ("4174", "4175"):
+            with (
+                patch.object(sys, "argv", ["serve.py", "--port", port]),
+                patch.object(serve, "GameServer") as bind,
+                self.assertRaises(SystemExit) as raised,
+            ):
+                serve.main()
+            self.assertEqual(raised.exception.code, 2)
+            bind.assert_not_called()

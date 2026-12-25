@@ -23,10 +23,12 @@ Game UI installation also falls back to the compatibility form with a warning.
 Run the launcher from the repository root in the same Python environment that runs `human`. The configured WSL environment uses this command.
 
 ```bash
-.venv/bin/python -B game-ui/serve.py
+.venv/bin/python -B game-ui/serve.py --port 4176
 ```
 
-Open [Home](http://127.0.0.1:4174/) in your browser. Use `--port` if that port is occupied. Stop the launcher with Ctrl+C.
+Ports 4174 and 4175 are reserved for another program. Do not start, restart, or stop this interface on either port.
+
+Open [Home](http://127.0.0.1:4176/) in your browser. Pass `--port` with another free port when 4176 is occupied. Stop the launcher with Ctrl+C.
 
 A separate desktop icon does the same launch. From the repository root:
 
@@ -34,13 +36,14 @@ A separate desktop icon does the same launch. From the repository root:
 powershell -ExecutionPolicy Bypass -File scripts\Install-GameUIShortcut.ps1
 ```
 
-**Humanity's Last Disease** reuses a compatible busy server on port 4174. If an older version
-is busy there, leave its tab open. The default Windows launcher checks 4175
-and continues past older Game UI instances to find a compatible or free port. The existing workflow stays on its original
-port. An explicit `-Port` always selects that port. The launcher verifies the
-running server and page before opening the browser. It leaves busy instances,
-other programs and unrelated checkouts alone. Closing the shortcut window
-leaves the server running. `-Remove` deletes the Humanity's Last Disease icon.
+**Humanity's Last Disease** does not bind, restart, or stop ports 4174 or 4175.
+Those ports are reserved for another program. The Windows launcher starts on
+4176 unless `-Port` names another free port. An explicit `-Port` of 4174 or
+4175 is refused. A compatible busy server on the selected port is reused. The
+launcher verifies the running server and page before opening the browser. It
+leaves busy instances, other programs and unrelated checkouts alone. Closing
+the shortcut window leaves the server running. `-Remove` deletes the
+Humanity's Last Disease icon.
 
 ## Language / Langue
 
@@ -116,17 +119,17 @@ Use the Workspace tabs on the left to open multiple windows. A yellow mark on th
 
 | Tab | Available options |
 | --- | --- |
-| [Home](http://127.0.0.1:4174/#home) | The same run controls as every other page, plus search, library counts, and the synthetic cage. |
-| [Disease](http://127.0.0.1:4174/#disease) | Open the disease workflow for a disease or biological condition, local catalog, PDB or CIF upload or structure-ID CSV. To search saved runs by disease or target, choose **Disease archive** on Home. |
-| [Longevity / Anti-aging](http://127.0.0.1:4174/#longevity) | Open Life Extensions/Longevity Search and review matched studies. The reading list appears only on the first page, where you can browse the 100 references and export selected citations. Use the **Structures** tab to preview saved and local files. |
-| [Atomic Viewer](http://127.0.0.1:4174/#viewer) | Choose a coordinate model, open **Views** for representations, colors, lighting, camera and PNGs, or use **Edit Structure** to work on a copy in the same scene. |
-| [Forward Simulation / iid / MP4](http://127.0.0.1:4174/#dynamics) | Work with the simulation controls, play a saved frame range or a pair of structures, and export one MP4 from many files. |
-| [Manual Edits / Hotspots](http://127.0.0.1:4174/#edits) | Edit a working copy, manage workflow hotspots or switch to viewer highlights. Returning to **Edit Structure** resumes a paused edit. |
-| [Structures](http://127.0.0.1:4174/#structures) | Set workflow directories and search output files. Under **View structures**, filter by source, open files or folders, or drop PDB and mmCIF files on the viewer. Use the arrows to step through local files. Clearing the browser list leaves the files on disk. |
-| [Generation Results](http://127.0.0.1:4174/#results) | Browse saved reports by type or filename. Print screening and refolding previews together. Find runs by name, disease or target. Filter by binder kind, sort by date, name or disease, and use the filtered list for a PDF. |
-| [Wet Lab Handoff / PDF reports](http://127.0.0.1:4174/#pdf) | Set up a generation PDF for Disease or Longevity, download reports from saved runs, and review a shortlist for laboratory delivery as a ZIP with an editable Excel submission. |
-| [Power-Ups / Models](http://127.0.0.1:4174/#power) | Edit binder settings, review the generation model, set research defaults, manage encrypted API keys and add custom models. |
-| [Machines](http://127.0.0.1:4174/#machines) | Set where the Disease workflow runs, choose worker limits, search known SSH hosts and view local system information. The separate local file explorer lists names, sizes and relative paths for a folder you choose. Close the folder to clear the list. |
+| [Home](http://127.0.0.1:4176/#home) | The same run controls as every other page, plus search, library counts, and the synthetic cage. |
+| [Disease](http://127.0.0.1:4176/#disease) | Open the disease workflow for a disease or biological condition, local catalog, PDB or CIF upload or structure-ID CSV. To search saved runs by disease or target, choose **Disease archive** on Home. |
+| [Longevity / Anti-aging](http://127.0.0.1:4176/#longevity) | Open Life Extensions/Longevity Search and review matched studies. The reading list appears only on the first page, where you can browse the 100 references and export selected citations. Use the **Structures** tab to preview saved and local files. |
+| [Atomic Viewer](http://127.0.0.1:4176/#viewer) | Choose a coordinate model, open **Views** for representations, colors, lighting, camera and PNGs, or use **Edit Structure** to work on a copy in the same scene. |
+| [Forward Simulation / iid / MP4](http://127.0.0.1:4176/#dynamics) | Work with the simulation controls, play a saved frame range or a pair of structures, and export one MP4 from many files. |
+| [Manual Edits / Hotspots](http://127.0.0.1:4176/#edits) | Edit a working copy, manage workflow hotspots or switch to viewer highlights. Returning to **Edit Structure** resumes a paused edit. |
+| [Structures](http://127.0.0.1:4176/#structures) | Set workflow directories and search output files. Under **View structures**, filter by source, open files or folders, or drop PDB and mmCIF files on the viewer. Use the arrows to step through local files. Clearing the browser list leaves the files on disk. |
+| [Generation Results](http://127.0.0.1:4176/#results) | Browse saved reports by type or filename. Print screening and refolding previews together. Find runs by name, disease or target. Filter by binder kind, sort by date, name or disease, and use the filtered list for a PDF. |
+| [Wet Lab Handoff / PDF reports](http://127.0.0.1:4176/#pdf) | Set up a generation PDF for Disease or Longevity, download reports from saved runs, and review a shortlist for laboratory delivery as a ZIP with an editable Excel submission. |
+| [Power-Ups / Models](http://127.0.0.1:4176/#power) | Edit binder settings, review the generation model, set research defaults, manage encrypted API keys and add custom models. |
+| [Machines](http://127.0.0.1:4176/#machines) | Set where the Disease workflow runs, choose worker limits, search known SSH hosts and view local system information. The separate local file explorer lists names, sizes and relative paths for a folder you choose. Close the folder to clear the list. |
 
 The main view starts with the project’s calmodulin example in **Default**. It retains the original atomic colors and uses the available display annotations for ribbons. Files opened locally are parsed in the browser. The synthetic cage remains available in Atomic Viewer.
 
@@ -304,7 +307,7 @@ During initial setup, **Switch to Disease** moves the current Longevity draft to
 
 If the launcher cannot load the model list, choose **Retry loading settings** or reopen this tab. Both menus keep your draft if a save returns incomplete settings or different defaults. Check the selections before trying again.
 
-Open **Power-Ups / Models → Binder and model** before starting a workflow, or choose **Edit in Power-Ups / Models** from Disease or Longevity setup. Old [Model bookmarks](http://127.0.0.1:4174/#model) open this section. The tab keeps the binder kind and modified checkpoint with the current draft. Choose **Manual Edits / Hotspots · 06** to set hotspots. Use the workflow link to return and check the summary. Closing the workflow clears the draft.
+Open **Power-Ups / Models → Binder and model** before starting a workflow, or choose **Edit in Power-Ups / Models** from Disease or Longevity setup. Old [Model bookmarks](http://127.0.0.1:4176/#model) open this section. The tab keeps the binder kind and modified checkpoint with the current draft. Choose **Manual Edits / Hotspots · 06** to set hotspots. Use the workflow link to return and check the summary. Closing the workflow clears the draft.
 
 At final review, choose **Review in Power-Ups / Models**. The setup fields are locked and the workflow shows which checkpoint is available. Each run uses one model. If a modified checkpoint is available, you can choose between it and the original release.
 
@@ -574,7 +577,7 @@ node --test game-ui/test_handoff_guide.mjs game-ui/test_handoff_suggestions.mjs 
 With the launcher running, test desktop and phone navigation using Node 22 or later and an existing Chromium browser. The test uses a temporary profile and simulated settings, API keys, AI requests, directory browsing, machine discovery, the Windows picker, the embedded workflow and wet lab handoff requests. Only local GET requests can reach the launcher.
 
 ```bash
-node game-ui/smoke.mjs "$CHROME_BINARY" 4174
+node game-ui/smoke.mjs "$CHROME_BINARY" 4176
 ```
 
 ### Structure editor checks
@@ -652,10 +655,10 @@ For keyboard navigation through all panels, use `--panels --focus`. Add `--axe=p
 
 ### Repeatable browser audit
 
-Use the existing launcher on port 4174. The following command runs workspace, layout, archive performance and movie checks with a fresh temporary profile for each suite. Node controls Chromium through a private pipe. There is no additional HTTP listener or debugging port.
+Use the existing launcher on port 4176. Ports 4174 and 4175 are reserved for another program. The following command runs workspace, layout, archive performance and movie checks with a fresh temporary profile for each suite. Node controls Chromium through a private pipe. There is no additional HTTP listener or debugging port.
 
 ```bash
-node game-ui/smoke.mjs "$CHROME_BINARY" 4174 --audit
+node game-ui/smoke.mjs "$CHROME_BINARY" 4176 --audit
 ```
 
 The audit prints a seed. To reproduce an earlier pair of sample groups, append the printed option, for example `--isolated=abb7690e`. For just the workspace checks use `--isolated` by itself. Each group has three sample records and two text previews per record. The test checks the preview bodies and PDF selections even when filenames repeat. It also simulates failed loads, stale replies, simultaneous edits in two windows, damaged local message storage, and interrupted PDF downloads.

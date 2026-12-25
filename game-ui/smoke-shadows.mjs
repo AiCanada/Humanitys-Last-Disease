@@ -70,6 +70,7 @@ function geometryTest() {
     v.render();
   }
   const model=v.addModel();
+  const blocker=v.addModel();
   function spheres(points,radius) {
     model.removeAtoms(model.selectedAtoms({}));
     model.addAtoms(points.map(([x,y,z],i)=>({elem:"C",serial:i+1,bonds:[],bondOrder:[],x,y,z})));
@@ -244,6 +245,57 @@ function geometryTest() {
     cast.push({projection,flipped,full,center:base[j]-hard[j],soft:diff(hard,soft),redraw:diff(hard,repeat),
       away:diff(other,otherBase),box:[xmin,ymin,xmax,ymax],stable:view.every((a,i)=>a===v.getView()[i])});
   }
+  // Contact and ambient occlusion read the camera depth buffer. An
+  // off-screen caster and a caster hidden behind a nearer sphere are
+  // absent from that buffer. The projected lamp can still see the hidden
+  // caster. Compare each pair against the same scene without that caster.
+  function place(caster,cover,radius=.55) {
+    model.removeAtoms(model.selectedAtoms({}));
+    blocker.removeAtoms(blocker.selectedAtoms({}));
+    const add=(target,list,span)=>{
+      if (!list) return;
+      target.addAtoms(list.map(([x,y,z],i)=>({elem:"C",serial:i+1,bonds:[],bondOrder:[],x,y,z})));
+      target.setStyle({},{sphere:{color:0xdac784,radius:span}});
+    };
+    add(model,caster,radius);
+    add(blocker,cover,1.7);
+    lighting.bounds=StructureLighting.lampBounds([
+      ...model.selectedAtoms({}),...blocker.selectedAtoms({}),...vertexArr]);
+  }
+  function paint(kind) {
+    Object.assign(state,{
+      azimuth:0,softness:0,
+      cast:kind==="cast"?100:0,
+      contact:kind==="contact"?100:0,
+      occlusion:kind==="occlusion"?160:0,
+    });
+    lighting.update(state);
+    const shadows=state.cast||state.contact;
+    v.setViewStyle({style:(state.occlusion||shadows)?"ambientOcclusion":"",
+      strength:state.occlusion/100||(shadows?1:0)});
+    v.render();
+    return pixels(false);
+  }
+  camera("perspective",17);
+  v.setView([0,0,0,v.getView()[3],0,0,0,1]);
+  v.setCameraParameters({orthographic:false,fov:23});
+  v.render();
+  place(points,null,.94);
+  const offContact=paint("contact"), offOcclusion=paint("occlusion");
+  place(null,null);
+  const screenOff={contact:diff(offContact,paint("contact")),occlusion:diff(offOcclusion,paint("occlusion"))};
+  const cover=[[1.2,0,4.2]], hidden=[[1.2,0,1.5]];
+  place(null,cover);
+  const covered={cast:paint("cast"),contact:paint("contact"),occlusion:paint("occlusion")};
+  place(hidden,cover);
+  const screenHidden={
+    cast:diff(covered.cast,paint("cast")),
+    contact:diff(covered.contact,paint("contact")),
+    occlusion:diff(covered.occlusion,paint("occlusion")),
+  };
+  blocker.removeAtoms(blocker.selectedAtoms({}));
+  Object.assign(state,{occlusion:0,contact:0,cast:0,softness:0});
+  v.setViewStyle({style:"ambientOcclusion",strength:1});
   const original=gl.texStorage2D;
   const normal=draw(180,0,45);
   gl.texStorage2D=()=>{throw Error("Injected allocation failure");};
@@ -254,10 +306,10 @@ function geometryTest() {
   const failureCleanup=!lighting.lamp.depth && !lighting.lamp.target;
   const adapter=lighting.adapter;
   stage.remove();
-  return {compare,rods,cast,fallback,warning,failureCleanup,adapter,w,h};
+  return {compare,rods,cast,fallback,warning,failureCleanup,adapter,w,h,screenOff,screenHidden};
 }
 
-function checkGeometry({compare,rods,cast,fallback,warning,failureCleanup,adapter,w,h}) {
+function checkGeometry({compare,rods,cast,fallback,warning,failureCleanup,adapter,w,h,screenOff,screenHidden}) {
   assert.equal(compare.length,16);
   assert.equal(rods.length,32);
   for (const projection of ["perspective","orthographic"]) {
@@ -296,7 +348,13 @@ function checkGeometry({compare,rods,cast,fallback,warning,failureCleanup,adapte
   }
   assert.deepEqual(fallback,{total:0,alpha:0,changed:0});
   assert.ok(warning && failureCleanup);
+  for (const [label,row] of [["off-screen contact",screenOff.contact],["off-screen occlusion",screenOff.occlusion],
+    ["hidden contact",screenHidden.contact],["hidden occlusion",screenHidden.occlusion]]) {
+    assert.deepEqual(row,{total:0,alpha:0,changed:0},label+" "+JSON.stringify(row));
+  }
+  assert.ok(screenHidden.cast.changed>20 && !screenHidden.cast.alpha,JSON.stringify(screenHidden.cast));
   console.log("Offscreen shadow reached the receiver in both projections and orientations. Allocation failure preserved direct lighting.");
+  console.log(adapter,"screen-space contact and occlusion missed the off-screen caster and the caster behind the receiver. Projected pixels changed:",screenHidden.cast.changed);
 }
 
 export async function shadowAudit({run,until,frames,render,styles,check,png,interruptDisplay,stillImage,standalone,go,printGrid}) {

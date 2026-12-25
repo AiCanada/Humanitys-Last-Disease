@@ -24,6 +24,7 @@ from serve import AI_SYSTEM_MESSAGE, BUNDLES, STATIC, STRUCTURE_EVIDENCE_SYSTEM,
 from workflow import WorkflowError
 
 from rfproteina.disease import custom_llms
+from rfproteina.disease.home_start import StartReceipt
 from rfproteina.disease.generation_report_controls import ReportForm
 from rfproteina.disease.key_store import (
     KeySlot,
@@ -1057,12 +1058,14 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(plan["screens"], [])
         planned.assert_called_once()
-        with patch("serve.start_design", return_value="Proteina started, process 7.") as designed:
+        with patch("serve.start_design", return_value=StartReceipt("Proteina started, process 7.", "running", "job-7-example-token")) as designed:
             status, answer = self.request(
                 "/api/start",
                 {"kind": "design", "method": "refine", "runId": run_id, "checkpoint": "original"},
             )
         self.assertEqual(status, 200)
+        self.assertEqual(answer["state"], "running")
+        self.assertEqual(answer["job"], "job-7-example-token")
         self.assertIn("process 7", answer["sentence"])
         self.assertEqual(designed.call_args.kwargs["model"], "original")
         self.assertNotIn(str(root), answer["sentence"])
@@ -1092,20 +1095,24 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual(busy["error"], "A start is already running.")
         message = "Proteina started, process 99. Output goes to home-proteina in that run."
-        with patch("serve.start_proteina", return_value=message) as started:
+        with patch("serve.start_proteina", return_value=StartReceipt(message, "running", "job-99-example-token")) as started:
             status, answer = self.request("/api/start", {"kind": "proteina", "runId": run_id})
         self.assertEqual(status, 200)
+        self.assertEqual(answer["state"], "running")
+        self.assertEqual(answer["job"], "job-99-example-token")
         self.assertIn("process 99", answer["sentence"])
         self.assertNotIn(str(root), answer["sentence"])
         self.assertNotIn("Users", answer["sentence"])
         started.assert_called_once()
         self.assertEqual(started.call_args.args[0].resolve(), run.resolve())
         self.assertEqual(started.call_args.kwargs["generations"], 1)
-        with patch("serve.start_proteina", return_value="Proteina started, process 7.") as counted:
+        with patch("serve.start_proteina", return_value=StartReceipt("Proteina started, process 7.", "finished")) as counted:
             status, answer = self.request(
                 "/api/start", {"kind": "proteina", "runId": run_id, "generations": 7},
             )
         self.assertEqual(status, 200)
+        self.assertEqual(answer["state"], "finished")
+        self.assertNotIn("job", answer)
         self.assertIn("process 7", answer["sentence"])
         self.assertEqual(counted.call_args.kwargs["generations"], 7)
         self.assertEqual(
@@ -1127,6 +1134,173 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("one condition spec", refused["error"])
         self.assertNotIn(str(root), refused["error"])
+        secret = "sk-" + "a" * 16
+        with patch(
+            "rfproteina.disease.home_start.start_local",
+            side_effect=OSError(2, "missing /home/secret " + secret),
+        ):
+            status, answer = self.request("/api/start", {"kind": "proteina", "runId": run_id})
+        self.assertEqual(status, 200)
+        self.assertEqual(answer, {"sentence": "That did not start.", "state": "failed"})
+        encoded = json.dumps(answer)
+        self.assertNotIn("secret", encoded)
+        self.assertNotIn(secret, encoded)
+        self.assertNotIn(str(root), encoded)
+
+    def test_start_status_reads_a_finished_child_without_another_submission(self) -> None:
+        import time
+
+        from rfproteina.disease.dispatch import local_job_status, local_job_token, start_local
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        argv = [sys.executable, "-c", "import sys; sys.exit(0)"]
+        start_local(argv, cwd=folder)
+        token = local_job_token(argv, cwd=folder)
+        self.assertIsNotNone(token)
+        deadline = time.time() + 5
+        state = "running"
+        while time.time() < deadline:
+            state = local_job_status(token)
+            if state != "running":
+                break
+            time.sleep(0.02)
+        self.assertEqual(state, "finished")
+        with patch("serve.start_proteina") as started:
+            status, body = self.request("/api/start-status?job=" + token)
+        self.assertEqual((status, body), (200, {"state": "finished", "sentence": "Finished."}))
+        started.assert_not_called()
+        self.assertEqual(self.request("/api/start-status?job=" + "n" * 16)[0], 404)
+        self.assertEqual(self.request("/api/start-status")[0], 404)
+        foreign = Request(
+            self.server.origin + "/api/start-status?job=" + token,
+            headers={"Origin": "http://127.0.0.1:9"},
+        )
+        with self.assertRaises(HTTPError) as rejected:
+            urlopen(foreign, timeout=4)
+        self.assertEqual(rejected.exception.code, 403)
+        rejected.exception.close()
+        failed = [sys.executable, "-c", "import sys; sys.exit(1)"]
+        start_local(failed, cwd=folder)
+        failed_token = local_job_token(failed, cwd=folder)
+        deadline = time.time() + 5
+        state = "running"
+        while time.time() < deadline:
+            state = local_job_status(failed_token)
+            if state != "running":
+                break
+            time.sleep(0.02)
+        self.assertEqual(state, "failed")
+        status, body = self.request("/api/start-status?job=" + failed_token)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["state"], "failed")
+        self.assertEqual(body["sentence"], "The run stopped before it finished.")
+        self.assertNotIn("\\", json.dumps(body))
+        self.assertNotIn("/", json.dumps(body["sentence"]))
+
+    def test_start_status_is_readable_while_a_start_holds_the_lock(self) -> None:
+        from rfproteina.disease.dispatch import local_job_token, start_local, stop_running
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        argv = [sys.executable, "-c", "import time; time.sleep(30)"]
+        self.addCleanup(stop_running)
+        start_local(argv, cwd=folder)
+        token = local_job_token(argv, cwd=folder)
+        self.assertIsNotNone(token)
+        self.server.start_lock.acquire()
+        try:
+            status, body = self.request("/api/start-status?job=" + token)
+            self.assertTrue(self.server.start_lock.locked())
+        finally:
+            self.server.start_lock.release()
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"state": "running"})
+        self.assertNotIn("/", json.dumps(body))
+        self.assertNotIn("\\", json.dumps(body))
+        self.assertNotIn(folder.name, json.dumps(body))
+
+    def test_stop_waiting_cancels_one_child_and_leaves_another_running(self) -> None:
+        from rfproteina.disease.dispatch import local_job_status, local_job_token, start_local, stop_running
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.addCleanup(stop_running)
+        first_argv = [sys.executable, "-c", "import time; time.sleep(30)", "first"]
+        second_argv = [sys.executable, "-c", "import time; time.sleep(30)", "second"]
+        start_local(first_argv, cwd=folder)
+        start_local(second_argv, cwd=folder)
+        first = local_job_token(first_argv, cwd=folder)
+        second = local_job_token(second_argv, cwd=folder)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        rejected, denial = self.request("/api/start-cancel", {"job": first}, origin="http://127.0.0.1:9")
+        self.assertEqual(rejected, 403)
+        self.assertEqual(local_job_status(first), "running")
+        self.assertNotIn(folder.name, json.dumps(denial))
+        self.server.start_lock.acquire()
+        try:
+            status, body = self.request("/api/start-cancel", {"job": first})
+            self.assertTrue(self.server.start_lock.locked())
+        finally:
+            self.server.start_lock.release()
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"state": "failed", "sentence": "The run stopped before it finished."})
+        encoded = json.dumps(body)
+        self.assertNotIn("/", encoded)
+        self.assertNotIn("\\", encoded)
+        self.assertNotIn(folder.name, encoded)
+        self.assertEqual(local_job_status(first), "failed")
+        self.assertEqual(local_job_status(second), "running")
+        missing, gone = self.request("/api/start-cancel", {"job": "n" * 16})
+        self.assertEqual(missing, 404)
+        self.assertNotIn(folder.name, json.dumps(gone))
+        self.assertEqual(local_job_status(second), "running")
+
+    def test_a_running_child_outlives_the_finished_record_cap(self) -> None:
+        import time
+
+        from rfproteina.disease.dispatch import _FINISHED_JOBS, local_job_status, local_job_token, start_local, stop_running
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        flag = folder / "release"
+        self.addCleanup(stop_running)
+        self.addCleanup(flag.write_text, "x", encoding="utf-8")
+        script = "import pathlib, sys, time\np = pathlib.Path(sys.argv[1])\nwhile not p.exists():\n    time.sleep(0.05)\n"
+        held_argv = [sys.executable, "-c", script, str(flag)]
+        start_local(held_argv, cwd=folder)
+        held = local_job_token(held_argv, cwd=folder)
+        self.assertIsNotNone(held)
+        self.assertEqual(local_job_status(held), "running")
+        tokens = []
+        for index in range(_FINISHED_JOBS + 1):
+            argv = [sys.executable, "-c", "import sys; sys.exit(0)", str(index)]
+            start_local(argv, cwd=folder)
+            token = local_job_token(argv, cwd=folder)
+            self.assertIsNotNone(token)
+            deadline = time.time() + 10
+            while time.time() < deadline and local_job_status(token) == "running":
+                time.sleep(0.01)
+            tokens.append(token)
+        first, last = tokens[0], tokens[-1]
+        self.assertIsNone(local_job_status(first))
+        self.assertEqual(local_job_status(last), "finished")
+        self.assertEqual(local_job_status(held), "running")
+        self.server.start_lock.acquire()
+        try:
+            status, body = self.request("/api/start-status?job=" + held)
+            self.assertTrue(self.server.start_lock.locked())
+        finally:
+            self.server.start_lock.release()
+        self.assertEqual((status, body), (200, {"state": "running"}))
+        flag.write_text("x", encoding="utf-8")
+        deadline = time.time() + 10
+        while time.time() < deadline and local_job_status(held) == "running":
+            time.sleep(0.02)
+        status, body = self.request("/api/start-status?job=" + held)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"state": "finished", "sentence": "Finished."})
+        encoded = json.dumps(body)
+        self.assertNotIn("/", encoded)
+        self.assertNotIn("\\", encoded)
+        self.assertNotIn(folder.name, encoded)
 
     def test_a_present_checkpoint_can_be_selected_for_generation(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1164,10 +1338,16 @@ class SettingsTest(unittest.TestCase):
         run_id = library["runs"][0]["id"]
         with patch(
             "serve.start_proteina",
-            return_value="Proteina started, process 41. Output goes to home-proteina in that run.",
+            return_value=StartReceipt(
+                "Proteina started, process 41. Output goes to home-proteina in that run.",
+                "running",
+                "job-41-example-token",
+            ),
         ) as started:
             status, answer = ask("/api/start", {"kind": "proteina", "runId": run_id, "checkpoint": "modified"})
         self.assertEqual(status, 200)
+        self.assertEqual(answer["state"], "running")
+        self.assertEqual(answer["job"], "job-41-example-token")
         self.assertIn("process 41", answer["sentence"])
         self.assertNotIn(str(root), answer["sentence"])
         started.assert_called_once()

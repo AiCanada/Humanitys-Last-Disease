@@ -1,6 +1,6 @@
 // Use Chromium's inherited pipes. No listener, user profile or discovery file.
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {EventEmitter, once} from 'node:events';
 import {mkdtempSync, realpathSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
@@ -28,7 +28,7 @@ export async function withBrowser(binary, test, options = {}) {
 async function runProfile(binary, test, profile, {
   sharedWindow = false, sharedPort = 4175, highPerformance = false, webgl1Only = false, webglDisabled = false,
 }) {
-  let browser, closed;
+  let browser, closed, expectedStop = false;
   try {
     browser = spawn(binary, [
       ...(sharedWindow ? [`--app=http://127.0.0.1:${sharedPort}/`, '--window-size=1100,810'] : ['--headless=new']),
@@ -42,7 +42,19 @@ async function runProfile(binary, test, profile, {
     ], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: !sharedWindow});
     closed = new Promise(done => browser.once('close', done));
     const stopped = new AbortController();
-    const fail = error => stopped.abort(error);
+    const fail = error => { if (!expectedStop) stopped.abort(error); };
+    const stop = () => {
+      // End the process tree here. Browser.close would let pagehide store a drag.
+      expectedStop = true;
+      if (!browser?.pid || browser.exitCode !== null) return;
+      if (process.platform === 'win32') {
+        try {
+          execFileSync('taskkill', ['/PID', String(browser.pid), '/T', '/F'], {stdio: 'ignore'});
+          return;
+        } catch { /* The pipe kill below still ends this process. */ }
+      }
+      browser.kill();
+    };
     browser.once('error', fail);
     browser.once('exit', code => fail(new Error(`Test browser exited with code ${code}`)));
     const events = new EventEmitter();
@@ -67,10 +79,10 @@ async function runProfile(binary, test, profile, {
         fail(error);
       }
     });
-    function send(method, params = {}) {
+    function send(method, params = {}, session) {
       stopped.signal.throwIfAborted();
-      const session = method.startsWith('Browser.') ? undefined : sessionId;
-      input.write(JSON.stringify({id: ++id, method, params, sessionId: session}) + '\0');
+      const attached = method.startsWith('Browser.') ? undefined : (session ?? sessionId);
+      input.write(JSON.stringify({id: ++id, method, params, sessionId: attached}) + '\0');
       return id;
     }
     async function waitFor(event, timeout = 20000) {
@@ -83,8 +95,8 @@ async function runProfile(binary, test, profile, {
         throw new Error(`Timed out waiting for browser event ${event}`, {cause: error});
       }
     }
-    async function call(method, params, timeout) {
-      const reply = await waitFor(send(method, params), timeout);
+    async function call(method, params, timeout, session) {
+      const reply = await waitFor(send(method, params, session), timeout);
       const error = reply.error?.message || reply.result?.exceptionDetails?.exception?.description;
       assert.ok(!reply.error && !reply.result?.exceptionDetails, `Failed browser command ${method}${error ? `\n${error}` : ''}`);
       return reply.result;
@@ -93,8 +105,8 @@ async function runProfile(binary, test, profile, {
     const page = targetInfos.find(target => target.type === 'page') ||
       await call('Target.createTarget', {url: 'about:blank'});
     ({sessionId} = await call('Target.attachToTarget', {targetId: page.targetId, flatten: true}));
-    await test({send, call, events, waitFor, profile, stopped: stopped.signal});
-    if (sharedWindow && stopped.signal.aborted) return;
+    await test({send, call, events, waitFor, profile, stopped: stopped.signal, stop});
+    if (expectedStop || (sharedWindow && stopped.signal.aborted)) return;
     stopped.signal.throwIfAborted();
     send('Browser.close');
     await Promise.race([closed, delay(1500, null, {ref: false})]);

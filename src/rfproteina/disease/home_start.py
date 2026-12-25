@@ -8,11 +8,12 @@ screen is installed, and a test can replace the launcher so nothing is generated
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rfproteina.disease.binder_refold_summary import METHODS as REFOLD_IDS
-from rfproteina.disease.dispatch import start_local
+from rfproteina.disease.dispatch import local_job_token, start_local
 from rfproteina.disease.shards import MODIFIED_EXPERIMENT, ORIGINAL_EXPERIMENT, model_overrides
 
 if TYPE_CHECKING:
@@ -49,6 +50,22 @@ _PAYLOAD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}\Z")
 _MODIFIED_UNAVAILABLE = (
     "Modified Low Toxic needs a checkpoint file, so Original RFD4 is the model this page can generate with."
 )
+_SECRET_MARKS = ("sk-", "xai-", "hf_", "ghp_", "github_pat_", "nvapi-", "AKIA")
+_DID_NOT_START = "That did not start."
+
+
+@dataclass(frozen=True)
+class StartReceipt:
+    """What the page can say about one start.
+
+    ``state`` is ``running``, ``finished``, or ``failed``. ``job`` is present
+    only for a local child this process can still report on. The sentence names
+    no folder from this machine.
+    """
+
+    sentence: str
+    state: str
+    job: str | None = None
 
 
 def offerings() -> dict[str, object]:
@@ -111,13 +128,15 @@ def start_proteina(
     model: str = "original",
     modified_ckpt: Path | None = None,
     generations: int | None = None,
-) -> str:
+) -> StartReceipt:
     """Start generation from the one condition spec in ``run``.
 
     ``model`` is ``original`` or ``modified``. ``generations`` is the generation
     page's count, one positive whole number of designs for that structure.
     The new samples go to ``home-proteina`` inside that run. The reply names
     that folder, the model, and the process, not a path on this machine.
+    ``running`` means a child was accepted. A launch error is ``failed`` and
+    carries no token.
     """
     if model not in _MODELS:
         raise ValueError("Choose Original RFD4 or Modified Low Toxic.")
@@ -144,15 +163,15 @@ def start_proteina(
     ]
     command = _public_command(argv)
     count = f"{generations} generations per structure with " if generations is not None else ""
-    sentence = f"Proteina will generate {count}{_MODELS[model]} from the condition spec in the selected run."
-    try:
-        pid = start_local(argv, cwd=spec.parent)
-    except OSError as error:
-        detail = error.strerror or "the program could not be started"
-        return f"{sentence} Proteina did not start: {detail}. From that folder, run: {command}"
-    return (
-        f"{sentence} Proteina started, process {pid}. "
-        f"Output goes to home-proteina in that run. Command: {command}"
+    preview = f"Proteina will generate {count}{_MODELS[model]} from the condition spec in the selected run."
+    failed, pid = _launch(argv, spec.parent)
+    if failed is not None:
+        return failed
+    return StartReceipt(
+        f"{preview} Proteina started, process {pid}. "
+        f"Output goes to home-proteina in that run. Command: {command}",
+        "running",
+        local_job_token(argv, spec.parent),
     )
 
 
@@ -171,7 +190,7 @@ def plan_for(run: Path) -> dict[str, object]:
     return {"screens": _screen_plan(folder), "refolds": _refold_plan(folder), "validation": _validation_plan(folder)}
 
 
-def start_design(run: Path, mode: str, *, model: str = "original", modified_ckpt: Path | None = None) -> str:
+def start_design(run: Path, mode: str, *, model: str = "original", modified_ckpt: Path | None = None) -> StartReceipt:
     """Start refine, diversify, or in-model sequence redesign for one generated structure."""
     if mode not in _DESIGN_IDS:
         raise ValueError("Choose refine, diversify, or sequence.")
@@ -201,15 +220,17 @@ def start_design(run: Path, mode: str, *, model: str = "original", modified_ckpt
         sentence, command = prepare_partial_diffusion(data, destination, mode=mode, designed_chain=chain)
     argv = _with_checkpoint(command.split(), model, modified_ckpt)
     public = _public_command(argv)
-    try:
-        pid = start_local(argv, cwd=destination)
-    except OSError as error:
-        detail = error.strerror or "the program could not be started"
-        return f"{sentence} Proteina did not start: {detail}. From that folder, run: {public}"
-    return f"{sentence} Proteina started, process {pid}. Command: {public}"
+    failed, pid = _launch(argv, destination)
+    if failed is not None:
+        return failed
+    return StartReceipt(
+        f"{sentence} Proteina started, process {pid}. Command: {public}",
+        "running",
+        local_job_token(argv, destination),
+    )
 
 
-def start_results(run: Path, action: str) -> str:
+def start_results(run: Path, action: str) -> StartReceipt:
     """Run one results-page action on the saved run and keep any text inside it."""
     if action not in _RESULT_IDS:
         raise ValueError("Choose a listed results action.")
@@ -236,10 +257,10 @@ def start_results(run: Path, action: str) -> str:
         except OSError:
             raise ValueError("That action did not start.") from None
         sentence = f"{sentence} The text is in home-results in that run."
-    return sentence
+    return _receipt(sentence)
 
 
-def start_validation(run: Path, check: str) -> str:
+def start_validation(run: Path, check: str) -> StartReceipt:
     """Run one output-file check and return a sentence without a folder."""
     labels = {item.key: item.label for item in _validation_checks()}
     if check not in labels:
@@ -255,10 +276,10 @@ def start_validation(run: Path, check: str) -> str:
         raise ValueError(f"{labels[check]} did not start.{detail}") from None
     detail = _public_reason(result.get(check, ""))
     tail = f" {detail}" if detail else ""
-    return f"{labels[check]} finished.{tail}"
+    return _receipt(f"{labels[check]} finished.{tail}")
 
 
-def start_screen(run: Path, method: str) -> str:
+def start_screen(run: Path, method: str) -> StartReceipt:
     """Run one listed screen on ``run`` and say how it finished."""
     label = _listed(method, "screens")
     if label is None:
@@ -266,7 +287,7 @@ def start_screen(run: Path, method: str) -> str:
     return _execute(run, method, label)
 
 
-def start_refold(run: Path, method: str) -> str:
+def start_refold(run: Path, method: str) -> StartReceipt:
     """Run one listed binder refold on ``run`` and say how it finished."""
     label = _listed(method, "refolds")
     if label is None:
@@ -284,7 +305,7 @@ def _listed(method: str, group: str) -> str | None:
     return None
 
 
-def _execute(run: Path, method: str, label: str) -> str:
+def _execute(run: Path, method: str, label: str) -> StartReceipt:
     folder = _run_dir(run)
     from rfproteina.disease import catalogue_history
     from rfproteina.disease.screen_panel import run as run_methods
@@ -297,8 +318,8 @@ def _execute(run: Path, method: str, label: str) -> str:
         try:
             catalogue_history.save(folder, None, results)
         except (OSError, ValueError):
-            return _outcome(label, results) + " The screening receipt could not be saved."
-    return _outcome(label, results)
+            return _receipt(_outcome(label, results) + " The screening receipt could not be saved.")
+    return _receipt(_outcome(label, results))
 
 
 def _outcome(label: str, results: object) -> str:
@@ -441,6 +462,34 @@ def _inside(folder: Path, path: Path) -> bool:
     except OSError:
         return False
     return resolved.is_file() and folder.resolve() in resolved.parents
+
+
+def _launch(argv: list[str], cwd: Path) -> tuple[StartReceipt | None, int]:
+    """A failure receipt, or ``None`` and the accepted process id."""
+    try:
+        pid = start_local(argv, cwd=cwd)
+    except OSError as error:
+        return StartReceipt(_launch_failure(error), "failed"), 0
+    return None, pid
+
+
+def _launch_failure(error: OSError) -> str:
+    """A fixed launch failure. A path or a key-shaped detail is left out."""
+    detail = _public_reason(error.strerror or "")
+    if not detail or any(mark in detail for mark in _SECRET_MARKS):
+        return _DID_NOT_START
+    return f"{_DID_NOT_START} {detail}"
+
+
+def _receipt(sentence: str) -> StartReceipt:
+    """A finished action, or a failure when the sentence says the work did not run or failed."""
+    failed = (
+        " did not start." in sentence
+        or " was not started." in sentence
+        or " finished as failed." in sentence
+        or sentence.endswith(" finished as failed")
+    )
+    return StartReceipt(sentence, "failed" if failed else "finished")
 
 
 def _public_command(argv: list[str]) -> str:

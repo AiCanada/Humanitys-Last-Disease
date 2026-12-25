@@ -71,6 +71,7 @@
   "Choose something this page can run.": "Choisissez une action que vous pouvez lancer à partir de cette page.",
   "Choose Original RFD4 or Modified Low Toxic.": "Choisissez RFD4 d’origine ou Modified Low Toxic.",
   "A start is already running.": "Un lancement est déjà en cours.",
+  "That start is no longer on this page. Check the results before trying again.": "Ce lancement n’est plus suivi par cette page. Vérifiez les résultats avant de réessayer.",
   "This report could not be displayed.": "Impossible d’afficher ce rapport.",
   "The structure could not be decoded.": "Impossible de décoder la structure.",
   "Open the loopback address printed by the launcher.": "Ouvrez l’adresse de bouclage affichée par le lanceur.",

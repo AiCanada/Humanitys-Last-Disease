@@ -46,7 +46,10 @@ def test_proteina_starts_from_the_one_condition_spec(tmp_path, monkeypatch):
         return 99
 
     monkeypatch.setattr("rfproteina.disease.home_start.start_local", fake_start)
-    sentence = start_proteina(run)
+    receipt = start_proteina(run)
+    sentence = receipt.sentence
+    assert receipt.state == "running"
+    assert receipt.job is None
     assert seen["cwd"] == run.resolve()
     assert seen["argv"] == [
         "rfd4-generate",
@@ -88,7 +91,9 @@ def test_modified_checkpoint_generates_only_when_the_file_is_present(tmp_path, m
         return 41
 
     monkeypatch.setattr("rfproteina.disease.home_start.start_local", fake_start)
-    sentence = start_proteina(run, model="modified", modified_ckpt=ckpt)
+    receipt = start_proteina(run, model="modified", modified_ckpt=ckpt)
+    sentence = receipt.sentence
+    assert receipt.state == "running"
     assert seen["cwd"] == run.resolve()
     assert seen["argv"][:5] == [
         "rfd4-generate",
@@ -117,7 +122,9 @@ def test_proteina_uses_the_generation_page_count(tmp_path, monkeypatch):
         return 7
 
     monkeypatch.setattr("rfproteina.disease.home_start.start_local", fake_start)
-    sentence = start_proteina(run, generations=7)
+    receipt = start_proteina(run, generations=7)
+    sentence = receipt.sentence
+    assert receipt.state == "running"
     assert seen["argv"] == [
         "rfd4-generate",
         "inference_experiment=inference_on_user_inputs",
@@ -207,7 +214,9 @@ def test_refinement_starts_from_the_one_generated_structure(tmp_path, monkeypatc
 
     monkeypatch.setattr("rfproteina.disease.design_spec.prepare_partial_diffusion", prepare)
     monkeypatch.setattr("rfproteina.disease.home_start.start_local", lambda argv, *, cwd: seen.update(argv=argv, cwd=cwd) or 7)
-    sentence = start_design(run, "refine")
+    receipt = start_design(run, "refine")
+    sentence = receipt.sentence
+    assert receipt.state == "running"
     assert seen["mode"] == "refine"
     assert seen["chain"] == "B"
     assert seen["argv"][0] == "rfd4-generate"
@@ -228,7 +237,10 @@ def test_a_results_action_keeps_its_text_inside_the_run(tmp_path, monkeypatch):
         payload_name = "binder.fasta"
 
     monkeypatch.setattr("rfproteina.disease.results_actions.perform", lambda *_args, **_kwargs: Done())
-    sentence = start_results(run, "results-fasta")
+    receipt = start_results(run, "results-fasta")
+    sentence = receipt.sentence
+    assert receipt.state == "finished"
+    assert receipt.job is None
     assert (run / "home-results" / "binder.fasta").read_text(encoding="utf-8") == ">binder\nACDE\n"
     assert "home-results" in sentence
     assert str(tmp_path) not in sentence
@@ -247,7 +259,9 @@ def test_a_screen_start_uses_only_that_method(tmp_path, monkeypatch):
         return [{"id": methods[0], "status": "reported"}]
 
     monkeypatch.setattr("rfproteina.disease.screen_panel.run", fake_run)
-    sentence = start_screen(tmp_path, "ligand_alerts")
+    receipt = start_screen(tmp_path, "ligand_alerts")
+    sentence = receipt.sentence
+    assert receipt.state == "finished"
     assert seen == {
         "directory": tmp_path.resolve(),
         "candidate": None,
@@ -277,7 +291,87 @@ def test_an_inapplicable_refold_names_the_reason_without_a_path(tmp_path, monkey
             "reason": f"Missing {tmp_path / 'complex.cif'}",
         }],
     )
-    sentence = start_refold(tmp_path, "boltz2_msa")
+    receipt = start_refold(tmp_path, "boltz2_msa")
+    sentence = receipt.sentence
+    assert receipt.state == "failed"
     assert sentence == "Boltz-2 binder refold with MSA was not started."
     assert str(tmp_path) not in sentence
     assert "Users" not in sentence
+
+
+def test_a_failed_screen_is_not_a_successful_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "rfproteina.disease.screen_panel.run",
+        lambda *_args, **_kwargs: [{"status": "failed", "reason": "The provider refused the request."}],
+    )
+    receipt = start_screen(tmp_path, "ligand_alerts")
+    assert receipt.state == "failed"
+    assert receipt.job is None
+    assert receipt.sentence.endswith("finished as failed. The provider refused the request.")
+
+
+def test_a_missing_program_does_not_report_a_path_or_a_key(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "binder.yaml").write_text("name: binder\n", encoding="utf-8")
+    secret = "sk-" + "a" * 16
+
+    def explode(argv, *, cwd):
+        raise OSError(2, f"missing /home/secret {secret}")
+
+    monkeypatch.setattr("rfproteina.disease.home_start.start_local", explode)
+    receipt = start_proteina(run)
+    assert receipt.state == "failed"
+    assert receipt.job is None
+    assert receipt.sentence == "That did not start."
+    assert "secret" not in receipt.sentence
+    assert secret not in receipt.sentence
+    assert str(tmp_path) not in receipt.sentence
+
+
+def test_a_safe_launch_error_keeps_its_short_detail(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "binder.yaml").write_text("name: binder\n", encoding="utf-8")
+
+    def explode(argv, *, cwd):
+        raise OSError(2, "The program could not be started")
+
+    monkeypatch.setattr("rfproteina.disease.home_start.start_local", explode)
+    receipt = start_proteina(run)
+    assert receipt.sentence == "That did not start. The program could not be started"
+
+
+def test_a_local_child_is_watched_until_it_exits(tmp_path):
+    import sys
+    import time
+
+    from rfproteina.disease.dispatch import local_job_status, local_job_token, start_local
+
+    hold = [sys.executable, "-c", "import time; time.sleep(0.4)"]
+    pid = start_local(hold, cwd=tmp_path)
+    token = local_job_token(hold, cwd=tmp_path)
+    assert token
+    assert local_job_status(token) == "running"
+    assert start_local(hold, cwd=tmp_path) == pid
+    assert local_job_token(hold, cwd=tmp_path) == token
+    deadline = time.time() + 5
+    while time.time() < deadline and local_job_status(token) == "running":
+        time.sleep(0.02)
+    assert local_job_status(token) == "finished"
+    assert local_job_status("not-a-real-token") is None
+
+    failed = [sys.executable, "-c", "import sys; sys.exit(1)"]
+    start_local(failed, cwd=tmp_path)
+    failed_token = local_job_token(failed, cwd=tmp_path)
+    deadline = time.time() + 5
+    state = "running"
+    while time.time() < deadline:
+        state = local_job_status(failed_token)
+        if state != "running":
+            break
+        time.sleep(0.02)
+    assert state == "failed"
+    again = start_local(failed, cwd=tmp_path)
+    assert local_job_token(failed, cwd=tmp_path) != failed_token
+    assert again

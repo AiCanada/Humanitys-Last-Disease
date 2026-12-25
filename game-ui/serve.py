@@ -31,9 +31,11 @@ import yaml
 import zstandard
 
 from rfproteina.disease import custom_llms
+from rfproteina.disease.dispatch import local_job_status, stop_local
 from rfproteina.disease.edited_structures import SAVE_REQUEST_LIMIT, save_edited_structure
 from rfproteina.disease.generation_report_locale import REPORT_LANGUAGES
 from rfproteina.disease.home_start import (
+    StartReceipt,
     checkpoint_choices,
     offerings,
     plan_for,
@@ -160,6 +162,28 @@ def _prepared_message(preset_id: object) -> dict[str, object] | None:
     if not isinstance(preset_id, str):
         return None
     return next((item for item in _prepared_messages() if item["id"] == preset_id), None)
+
+
+_JOB_TOKEN = re.compile(r"[A-Za-z0-9_-]{16,80}\Z")
+_START_STATES = frozenset({"running", "finished", "failed"})
+
+
+def _public_start(receipt: StartReceipt) -> dict[str, str]:
+    """The start reply the page may show. A path or a malformed token is refused."""
+    sentence = receipt.sentence if isinstance(receipt, StartReceipt) else ""
+    state = receipt.state if isinstance(receipt, StartReceipt) else ""
+    if (
+        not isinstance(sentence, str) or not sentence.strip() or state not in _START_STATES
+        or any(mark in sentence for mark in ("\\", "/"))
+    ):
+        raise RequestError(HTTPStatus.BAD_REQUEST, "Choose something this page can run.")
+    body = {"sentence": sentence, "state": state}
+    job = receipt.job
+    if job is not None:
+        if state != "running" or _JOB_TOKEN.fullmatch(job) is None:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose something this page can run.")
+        body["job"] = job
+    return body
 
 
 # Bump with incompatible changes to the page/launcher contract. An older
@@ -625,6 +649,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({**offerings(), "checkpoints": checkpoint_choices(self.server.modified_ckpt)})
             elif path == "/api/plan":
                 self._plan()
+            elif path == "/api/start-status":
+                self._start_status(query)
             elif path == "/api/phone-engine" and self.server.phone_engine is not None:
                 self._json(self.server.phone_engine.status())
             elif path == "/api/phone-engine/tools" and self.server.phone_engine is not None:
@@ -666,7 +692,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._proxy_workflow(target)
                 return
             if self.path not in (
-                "/api/keys", "/api/models", "/api/pdf", "/api/start", "/api/ai/message", "/api/ai/scrub-message",
+                "/api/keys", "/api/models", "/api/pdf", "/api/start", "/api/start-cancel", "/api/ai/message", "/api/ai/scrub-message",
                 "/api/workflow", "/api/workflow/stop", "/api/machines/browse", "/api/directories",
                 "/api/generation-report", "/api/custom-models", "/api/account-models",
                 "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff",
@@ -703,6 +729,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._wet_lab_handoff(data, preview=False)
             elif self.path == "/api/start":
                 self._start(data)
+            elif self.path == "/api/start-cancel":
+                self._start_cancel(data)
             elif self.path == "/api/phone-engine/test":
                 if self.server.phone_engine is None:
                     raise RequestError(HTTPStatus.NOT_FOUND, "Phone CPU engine unavailable.")
@@ -1038,6 +1066,44 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from error
         self._json(listed)
 
+    def _start_status(self, query: str) -> None:
+        """Read one local child. This does not start a job and does not take the start lock."""
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != self.server.origin:
+            raise RequestError(HTTPStatus.FORBIDDEN, "This action is available from the local game UI.")
+        jobs = parse_qs(query, max_num_fields=2).get("job", [])
+        token = jobs[0] if len(jobs) == 1 else ""
+        state = local_job_status(token) if _JOB_TOKEN.fullmatch(token or "") else None
+        if state not in {"running", "finished", "failed"}:
+            raise RequestError(
+                HTTPStatus.NOT_FOUND,
+                "That start is no longer on this page. Check the results before trying again.",
+            )
+        body = {"state": state}
+        if state == "finished":
+            body["sentence"] = "Finished."
+        elif state == "failed":
+            body["sentence"] = "The run stopped before it finished."
+        self._json(body)
+
+    def _start_cancel(self, data: dict) -> None:
+        """Stop one local child. This does not start a job and does not take the start lock."""
+        if set(data) - {"job"}:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose something this page can run.")
+        token = data.get("job")
+        state = stop_local(token) if isinstance(token, str) and _JOB_TOKEN.fullmatch(token) else None
+        if state not in {"running", "finished", "failed"}:
+            raise RequestError(
+                HTTPStatus.NOT_FOUND,
+                "That start is no longer on this page. Check the results before trying again.",
+            )
+        body = {"state": state}
+        if state == "finished":
+            body["sentence"] = "Finished."
+        elif state == "failed":
+            body["sentence"] = "The run stopped before it finished."
+        self._json(body)
+
     def _start(self, data: dict) -> None:
         if set(data) - {"kind", "method", "runId", "checkpoint", "generations"}:
             raise RequestError(HTTPStatus.BAD_REQUEST, "Choose something this page can run.")
@@ -1069,24 +1135,24 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.CONFLICT, "A start is already running.")
         try:
             if kind == "proteina":
-                sentence = start_proteina(
+                receipt = start_proteina(
                     folder, model=checkpoint, modified_ckpt=self.server.modified_ckpt, generations=generations,
                 )
             elif kind == "design":
-                sentence = start_design(folder, method, model=checkpoint, modified_ckpt=self.server.modified_ckpt)
+                receipt = start_design(folder, method, model=checkpoint, modified_ckpt=self.server.modified_ckpt)
             elif kind == "screen":
-                sentence = start_screen(folder, method)
+                receipt = start_screen(folder, method)
             elif kind == "refold":
-                sentence = start_refold(folder, method)
+                receipt = start_refold(folder, method)
             elif kind == "results":
-                sentence = start_results(folder, method)
+                receipt = start_results(folder, method)
             else:
-                sentence = start_validation(folder, method)
+                receipt = start_validation(folder, method)
         except ValueError as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from error
         finally:
             self.server.start_lock.release()
-        self._json({"sentence": sentence})
+        self._json(_public_start(receipt))
 
     def _reports(self, route: str) -> None:
         run_id, separator, document_id = route.partition("/")
@@ -1330,9 +1396,17 @@ def _open_browser(url: str) -> None:
     print(f"Open {url} in your browser to use the Game UI.", flush=True)
 
 
+# Another program owns these loopback ports. Never bind them.
+RESERVED_PORTS = frozenset({4174, 4175})
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, help="Loopback port for the game UI (default 4174)")
+    parser.add_argument(
+        "--port",
+        type=int,
+        help="Loopback port for the game UI (default 4176). Ports 4174 and 4175 are reserved.",
+    )
     parser.add_argument("--open-browser", action="store_true", help="Open the Game UI in the default browser")
     parser.add_argument(
         "--modified-ckpt",
@@ -1341,6 +1415,9 @@ def main() -> None:
         help="Disease checkpoint file. When that file is present, Home can generate with Modified Low Toxic.",
     )
     args = parser.parse_args()
+    port = 4176 if args.port is None else args.port
+    if port in RESERVED_PORTS:
+        parser.error("Ports 4174 and 4175 are reserved for another program. Choose another port.")
     modified = usable_checkpoint(args.modified_ckpt)
     if args.modified_ckpt is not None and modified is None:
         print(
@@ -1348,7 +1425,7 @@ def main() -> None:
             flush=True,
         )
     try:
-        server = GameServer(4174 if args.port is None else args.port, modified)
+        server = GameServer(port, modified)
     except OSError as error:
         # A desktop launch should only open a socket that this process owns.
         if not args.open_browser or args.port is not None or error.errno != errno.EADDRINUSE:

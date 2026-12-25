@@ -12,6 +12,7 @@ from http import HTTPStatus
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import sleep
+from urllib.parse import parse_qs
 
 import serve
 from attached import AttachedWorkflow
@@ -175,18 +176,25 @@ class SampleHandler(serve.Handler):
             with self.server.notes:
                 self._json({
                     "fixture": "two-sample-panels", "requests": self.server.calls,
+                    "statusReads": self.server.status_reads,
+                    "cancels": self.server.cancels,
                     "disease": self.server.workflow.events, "longevity": self.server.longevity_workflow.events,
                 })
         elif path in ("/api/library", "/api/settings", "/api/starts") and "offline" in self.server.faults:
             self._json({"error": "Local request failed."}, HTTPStatus.SERVICE_UNAVAILABLE)
         elif path == "/api/starts" and "legacy" in self.server.faults:
             self._json({"error": "Unavailable"}, HTTPStatus.NOT_FOUND)
+        elif path == "/api/starts" and "delay-starts" in self.server.faults:
+            sleep(1.2)
+            self._json(ACTIONS)
         elif path == "/api/workflow" and "unreachable" in self.server.faults:
             self._json({"error": "Sample unavailable"}, HTTPStatus.SERVICE_UNAVAILABLE)
         elif path == "/api/starts":
             self._json(ACTIONS)
         elif path == "/api/plan":
             self._json({"screens": [{"id": "preview", "installed": True, "recommended": False}]})
+        elif path == "/api/start-status":
+            self._start_status()
         elif path == "/api/library":
             self._json(examples())
         elif path.startswith("/api/reports/"):
@@ -214,7 +222,7 @@ class SampleHandler(serve.Handler):
         ):
             return super().do_POST()
         if (
-            self.path not in ("/ui-check", "/api/start", "/api/directories")
+            self.path not in ("/ui-check", "/api/start", "/api/start-cancel", "/api/directories")
             or self.headers.get("X-Game-UI") != "1"
             or self.headers.get("Origin") != self.server.origin or self.headers.get_all("Host") != [self.server.host]
         ):
@@ -232,6 +240,9 @@ class SampleHandler(serve.Handler):
             return
         if self.path == "/ui-check":
             self.server.faults = set(data.get("faults", []))
+            self.server.status_reads = 0
+            self.server.cancels.clear()
+            self.server.cancelled = False
             if "hold-2" in self.server.faults:
                 self.server.release_reply.clear()
             else:
@@ -248,6 +259,9 @@ class SampleHandler(serve.Handler):
                 with self.server.notes:
                     self.server.calls.clear()
             self._json({"ok": True})
+            return
+        if self.path == "/api/start-cancel":
+            self._cancel(data)
             return
         with self.server.notes:
             keys = ("kind", "runId", "method", "checkpoint", "generations")
@@ -268,8 +282,55 @@ class SampleHandler(serve.Handler):
             self.close_connection = True
         elif f"empty-{index}" in faults:
             self._json({})
+        elif "fail-start" in faults:
+            self._json({"sentence": "That did not start.", "state": "failed"})
+        elif faults.intersection({"finish-1", "fail-run", "sticky-running"}):
+            self._json({"sentence": f"Sample reply {index}.", "state": "running", "job": "job-1"})
         else:
             self._json({"sentence": f"Sample reply {index}."})
+
+    def _start_status(self) -> None:
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != self.server.origin:
+            self._json({"error": "This action is available from the local game UI."}, HTTPStatus.FORBIDDEN)
+            return
+        job = parse_qs(self.path.partition("?")[2], max_num_fields=2).get("job", [""])[0]
+        if job != "job-1":
+            self._json(
+                {"error": "That start is no longer on this page. Check the results before trying again."},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        with self.server.notes:
+            self.server.status_reads += 1
+            read = self.server.status_reads
+        faults = self.server.faults
+        if self.server.cancelled:
+            self._json({"state": "failed", "sentence": "The run stopped before it finished."})
+        elif "sticky-running" in faults:
+            self._json({"state": "running"})
+        elif "fail-run" in faults and read >= 2:
+            self._json({"state": "failed", "sentence": "The run stopped before it finished."})
+        elif "finish-1" in faults and read >= 2:
+            self._json({"state": "finished", "sentence": "Finished."})
+        elif faults.intersection({"finish-1", "fail-run"}):
+            self._json({"state": "running"})
+        else:
+            self._json({"state": "finished", "sentence": "Finished."})
+
+    def _cancel(self, data: dict) -> None:
+        job = data.get("job") if isinstance(data, dict) else None
+        if job != "job-1":
+            self._json(
+                {"error": "That start is no longer on this page. Check the results before trying again."},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        with self.server.notes:
+            self.server.cancels.append(job)
+            self.server.cancelled = True
+            self.server.faults.discard("sticky-running")
+        self._json({"state": "failed", "sentence": "The run stopped before it finished."})
 
 
 def run(port: int) -> None:
@@ -277,7 +338,8 @@ def run(port: int) -> None:
         serve.REPOSITORY = ui.STRUCTURE_REPOSITORY = Path(folder)
         server.RequestHandlerClass = SampleHandler
         server.workflow, server.longevity_workflow = SampleForms(), SampleForms()
-        server.notes, server.calls, server.faults = Lock(), [], set()
+        server.notes, server.calls, server.faults, server.status_reads = Lock(), [], set(), 0
+        server.cancels, server.cancelled = [], False
         server.release_reply = Event()
         print(server.origin, flush=True)
         try:

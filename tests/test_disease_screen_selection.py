@@ -1072,7 +1072,7 @@ def test_pdbcheck_picker_and_selected_receipt_are_candidate_scoped(finished, mon
     reopened, = mcp_api.call_tool("read_screening_history", {"directory": str(finished),
                                                              "candidate_id": second.key})["results"]
     assert reopened["measurement"] == result["measurement"]
-    assert home_start.start_screen(finished, method).endswith("finished with status reported.")
+    assert home_start.start_screen(finished, method).sentence.endswith("finished with status reported.")
     assert called == [None, "binder_1", None]
     run_saved, = catalogue_history.latest(finished, None)
     assert run_saved["measurement"]["reported"] == 2
@@ -1161,7 +1161,7 @@ def test_bond_angle_picker_history_and_report_preserve_descriptive_coverage(fini
     decisions = verdict["method_selection"]["candidate_decisions"][method]
     assert [row["decision"] for row in decisions] == ["undecided", "undecided"]
     before = (finished / "screen.json").read_bytes()
-    assert home_start.start_screen(finished, method).endswith("finished with status partial.")
+    assert home_start.start_screen(finished, method).sentence.endswith("finished with status partial.")
     assert called == [None, None]
     saved, = catalogue_history.latest(finished, None)
     assert saved["measurement"]["samples"][1]["reference_sha256"] == "a" * 64

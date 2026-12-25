@@ -1,6 +1,12 @@
 // Use only the temporary library served by smoke-editor.py. Check real
 // rendered files from both editor hosts, including failure and cancellation.
 import assert from "node:assert/strict";
+import {spawnSync} from "node:child_process";
+import {mkdtempSync} from "node:fs";
+import {writeFile, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {withTestPage} from "./smoke-page.mjs";
 
@@ -11,6 +17,7 @@ const sandbox=async()=> (await fetch(origin+"/editor-test-fixture",{redirect:"er
 const fixture=await sandbox();
 assert.ok(fixture.temporary && fixture.source && Number.isInteger(fixture.results),"Start smoke-editor.py");
 const touch=process.argv.includes("--touch");
+let printSheet;
 
 function setup() {
   const q=s=>document.querySelector(s);
@@ -199,6 +206,12 @@ async function audit({evaluate,errors,navigate,key,viewport,version},embedded) {
     return f;
   };
   let hash;
+  const printBytes=async()=>run(`(async()=>{
+    const bytes=new Uint8Array(await saved().arrayBuffer());
+    const parts=[];
+    for(let i=0;i<bytes.length;i+=4096) parts.push(String.fromCharCode(...bytes.subarray(i,i+4096)));
+    return btoa(parts.join(""));
+  })()`);
   for(const ppi of ["auto",300,600]){
     await run("image("+JSON.stringify(ppi)+",true)");
     const f=await file("atomic-view.png");
@@ -212,6 +225,7 @@ async function audit({evaluate,errors,navigate,key,viewport,version},embedded) {
     }
     hash??=f.hash;
     assert.equal(f.hash,hash,"Setting print metadata changed the picture");
+    if(ppi===300 && !printSheet) printSheet={w:f.w,h:f.h,ppi,bytes:await printBytes()};
     assert.deepEqual(await run("zoom()"),{fits:true,zoomed:true,backgrounds:["grid","light","dark"]});
     await close(ppi===300);
   }
@@ -282,3 +296,22 @@ async function audit({evaluate,errors,navigate,key,viewport,version},embedded) {
 for(const embedded of [true,false])
   await withTestPage(browser,page=>audit(page,embedded),{highPerformance:true});
 assert.equal((await sandbox()).source,fixture.source);
+assert.ok(printSheet?.bytes,"The 300 ppi export was not captured");
+const folder=mkdtempSync(join(tmpdir(),"human-print-"));
+const png=join(folder,"view.png");
+try {
+  await writeFile(png,Buffer.from(printSheet.bytes,"base64"));
+  const wsl=png.replace(/\\/g,"/").replace(/^([A-Za-z]):/,"/mnt/$1").toLowerCase();
+  const repoWsl=JSON.stringify(fileURLToPath(new URL("..",import.meta.url))
+    .replace(/[\\/]+$/,"")
+    .replace(/\\/g,"/")
+    .replace(/^([A-Za-z]):/,(_,drive)=>"/mnt/"+drive.toLowerCase()));
+  const check=spawnSync("wsl",["-e","bash","-lc",
+    "cd "+repoWsl+" && .venv/bin/python -B game-ui/check_print_pdf.py "+JSON.stringify(wsl)],
+    {encoding:"utf8"});
+  assert.equal(check.status,0,(check.stdout||"")+(check.stderr||""));
+  assert.match(check.stdout,new RegExp(printSheet.w+" x "+printSheet.h));
+  console.log(check.stdout.trim());
+} finally {
+  await rm(folder,{recursive:true,force:true});
+}
