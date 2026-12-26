@@ -301,13 +301,21 @@ Before the first checklist opens, the workflow looks up the original proteins in
 
 For each high or very high confidence site, the table shows up to three predicted upstream kinases. Each protein retains up to ten distinct kinases, ranked by their best score across sites. Positions use UniProt numbering. A phosphorylation prediction does not establish binding to the displayed structure.
 
+When these limits remove scores, the review compares the retained counts with the valid results before filtering. For example, **Kinases retained 8 of 372** means eight distinct kinases remain from 372 scored for that substrate. **Scores retained 9 of 1116** counts each site and kinase pair once. Zero scores count toward the total. Duplicate records, repeated structures and invalid scores do not inflate it. An incomplete lookup can still show the valid subset.
+
 Select **Kinases (AlphaFold Kinome)** to include up to 20 matching experimental PDB rows per kinase. A successful search with no PDB hits triggers an exact AlphaFold DB model lookup. **Predicted structures** controls whether those models appear. A row shared with **Proteins** keeps its number and is selected once.
 
-The run saves settings, retrieval time, predictions, matched row numbers and lookup problems in `alphafold_kinome.json`. Match the numbers to `returned_structures.json`. [AlphaFold Kinome data](https://www.alphafold.ebi.ac.uk/download) are licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+The run saves settings, retrieval time, predictions, matched row numbers and lookup problems in `alphafold_kinome.json`. Match the numbers to `returned_structures.json`. The `filtering` section records counts for substrates affected by either limit. The `row_keys` list ties each position to its structure, accession and source. If rows move or change identity, the checklist hides the mismatched evidence table. Appending rows and sorting the display preserve the matches. [AlphaFold Kinome data](https://www.alphafold.ebi.ac.uk/download) are licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
 
 To refresh a saved checklist, run `human --ui --structures-json previous/returned_structures.json --out-dir refreshed` with your own input path and a fresh output folder. Choose **Search structures**. The workflow keeps saved row numbers, appends new discoveries and clears the Kinases label from rows without a current verified match. An empty result keeps every structure.
 
-Each saved row records whether it was an original input in `kinome_input`. For older lists, keep `alphafold_kinome.json` beside the checklist so the workflow can recognize original proteins that also matched as kinases. Without that evidence, it skips rows already labeled Kinases when refreshing predictions.
+Each saved row records whether it was an original input in `kinome_input`. This flag takes precedence over the companion file. For older lists, keep the original `alphafold_kinome.json` beside the checklist so the workflow can recognize original proteins that also matched as kinases.
+
+Older searches without row keys rely on the saved row order. The loader ignores evidence that conflicts with a saved row number, structure selector or known protein accession. It also checks the accession in an AlphaFold model ID, including the isoform, even when the row uses an alias. Without matching evidence or an explicit flag, the workflow skips rows already labeled Kinases when refreshing predictions.
+
+During automatic hotspot review, each matching card shows its role in the current Kinome search. A substrate gets separate counts of distinct phosphorylation sites and candidate kinases. A predicted kinase gets its own accession. A protein can have both roles. An incomplete lookup is labeled separately from a search with no qualifying predictions.
+
+The reported sites belong to the substrate. Kinome cannot establish a binding hotspot, so its predictions do not select or rank sites, resolve competing recommendations, or change manual choices. The review reuses the checklist results without sending another query.
 
 ### Life Extensions/Longevity Search
 

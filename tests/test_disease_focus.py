@@ -239,6 +239,7 @@ def test_the_panel_ranks_a_chosen_pathway_before_the_disease_proteins(tmp_path, 
     catalog.write_text('[{"name": "Asthma", "disease_id": "EFO_0000270"}]', encoding="utf-8")
     out = tmp_path / "ranked"
     searched: list[str] = []
+    kinome_entries: list[str] = []
 
     def post(url: str, payload: dict) -> dict:
         if url == OPENTARGETS_URL:
@@ -258,6 +259,12 @@ def test_the_panel_ranks_a_chosen_pathway_before_the_disease_proteins(tmp_path, 
                     }
                 }
             }
+        if url == "https://data.rcsb.org/graphql":
+            # Only the gene row needs deposit metadata for the Kinome checklist.
+            assert "KinomeEntries" in payload["query"]
+            assert payload["variables"] == {"ids": ["3GEN"]}
+            kinome_entries.extend(payload["variables"]["ids"])
+            return {"data": {"entries": [{"rcsb_id": "3GEN", "polymer_entities": []}]}}
         assert url == RCSB_SEARCH_URL
         value = payload["query"]["parameters"]["value"]
         searched.append(value)
@@ -324,3 +331,4 @@ def test_the_panel_ranks_a_chosen_pathway_before_the_disease_proteins(tmp_path, 
     assert "Biological focus: pathway Chosen pathway, mechanism any, target none." in captured.out
     assert "Inference was not confirmed. Generation was not started." in captured.out
     assert searched.index("P11111") < searched.index("Q9Y6K9")
+    assert kinome_entries == ["3GEN"]

@@ -1,6 +1,7 @@
 """AlphaFold Kinome discovery, provenance and selection without network access."""
 
 import json
+import re
 from dataclasses import replace
 from datetime import datetime
 from http.client import IncompleteRead
@@ -9,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from rfproteina.disease import cli, ui
-from rfproteina.disease.kinome import KINOME_API, KINOME_LICENSE, search_kinome
+from rfproteina.disease.hotspot_preview import Card, Evidence
+from rfproteina.disease.kinome import KINOME_API, KINOME_LICENSE, KinomeContext, KinomeFiltering, search_kinome
 from rfproteina.disease.sources import ALPHAFOLD_API, MAX_STRUCTURE_ROWS, RCSB_SEARCH_URL, UNIPROT_ATTRIBUTE
 from rfproteina.disease.structures import (
     KINASES,
@@ -134,6 +136,71 @@ def test_limits_are_per_distinct_site_and_protein_with_all_repeated_evidence():
     assert len(result.predictions) == 13 and len(result.no_structures) == 11
     assert calls.count(keys[0]) == calls.count(f"{ALPHAFOLD_API}/{keys[0]}") == 1
     assert calls.count(keys[3]) == 1
+    assert result.filtering == {
+        "P04637": KinomeFiltering(scored_sites=12, scored_kinases=14, scored_pairs=15, retained_pairs=11)
+    }
+    contexts = result.review_context(rows, {1, 2})
+    first_card, second_card = (contexts[structure_selector(r)] for r in rows)
+    assert (first_card.site_count, first_card.candidate_count) == (9, 10)
+    assert first_card.filtering == result.filtering["P04637"] and second_card.filtering is None
+    shown = ui._kinome_review(first_card)
+    assert "Phosphosites <b>9 of 12</b>" in shown
+    assert "Kinases retained <b>10 of 14</b>" in shown
+    assert "Scores retained <b>11 of 15</b>" in shown
+    assert "Scores retained <b>13 of 17</b>" in ui.render_structures(rows, kinome=result)
+
+
+def test_trimming_scores_is_visible_even_when_every_kinase_and_site_remains(tmp_path):
+    keys = ["P00001", "P00002", "P00003", "P00004"]
+    pairs = [(key, i / 10) for i, key in enumerate(keys)]
+    sites = [
+        _site(1, *pairs),
+        _site(1, *pairs),  # Repeated measurements do not raise the denominator.
+        _site(2, *zip(keys[::-1], [0, 0.1, 0.2, 0.3], strict=True)),
+        _site(3, ("Q00987", 0.4), confidence="medium"),
+        _site(4, ("P00005", float("nan"))),
+    ]
+    transport, _ = _transport(
+        {"P04637": {"results": sites}}, {key: [] for key in keys}, models={key: [] for key in keys}
+    )
+    rows, search = search_kinome([SUBSTRATE, SUBSTRATE], **transport)
+    assert search.filtering == {
+        "P04637": KinomeFiltering(scored_sites=2, scored_kinases=4, scored_pairs=8, retained_pairs=6)
+    }
+    context = search.review_context(rows, {1, 2})[structure_selector(SUBSTRATE)]
+    assert context.incomplete and (context.site_count, context.candidate_count) == (2, 4)
+    for html in (ui._kinome_review(context), ui.render_structures(rows, kinome=search)):
+        assert "Scores retained <b>6 of 8</b>" in html
+    # The explanatory note belongs to the cards in this review only.
+    card = Card(structure_selector(SUBSTRATE), "1YCR", "B")
+    other = replace(card, selector="unrelated")
+    review = {card.selector: context}
+    limit_note = "The checklist keeps up to"
+    assert ui.render_inference(2, hotspot_cards=[other, card], kinome_context=review).count(limit_note) == 1
+    assert limit_note not in ui.render_inference(1, hotspot_cards=[other], kinome_context=review)
+    assert limit_note not in ui.render_inference(1, hotspots="manual", hotspot_cards=[card], kinome_context=review)
+    search.save(tmp_path)
+    record = json.loads((tmp_path / "alphafold_kinome.json").read_text())
+    assert record["filtering"]["P04637"] == {
+        "scored_sites": 2,
+        "scored_kinases": 4,
+        "scored_pairs": 8,
+        "retained_pairs": 6,
+    }
+    assert len(record["predictions"]) == 6
+    assert "P00005" not in json.dumps(record)
+
+
+@pytest.mark.parametrize("unusable", [(), (("P00001", None),)])
+def test_late_scores_preserve_first_seen_order_for_ties(unusable):
+    sites = [_site(1, *unusable), _site(2, ("P00002", 0.5)), _site(1, ("P00001", 0.5))]
+    transport, _ = _transport(
+        {"P04637": {"results": sites}}, {"P00001": [], "P00002": []}, models={"P00001": [], "P00002": []}
+    )
+    rows, result = search_kinome([SUBSTRATE], **transport)
+    assert [p.site for p in result.predictions] == ["S1", "S2"]
+    assert result.scored_pairs == 2 and not result.filtering
+    assert result.review_context(rows, {1})[structure_selector(SUBSTRATE)].incomplete
 
 
 def test_resolve_only_unambiguous_exact_accessions_and_never_send_local_names():
@@ -276,6 +343,115 @@ def test_no_predictions_and_lookup_failure_are_distinct():
     page = ui.render_structures(rows, kinome=result)
     assert "No high or very high confidence predictions for</span> P04637" in page
     assert "Lookup problems (1)" in page and "Invalid response" in page
+    contexts = result.review_context(rows, {1, 2})
+    empty, failed = (ui._kinome_review(contexts[structure_selector(row)]) for row in rows)
+    assert "No high or very high confidence predictions." in empty and "incomplete" not in empty
+    assert "Kinome lookup incomplete." in failed and "No high" not in failed
+
+
+def test_empty_scores_cannot_establish_a_negative_result(tmp_path):
+    partial = replace(SUBSTRATE, accession="Q00987", chain="A")
+    transport, _ = _transport(
+        {
+            "P04637": {"results": [_site(1)]},
+            "Q00987": {"results": [_site(1, substrate="Q00987"), _site(2, ("P31749", 0.7), substrate="Q00987")]},
+        },
+        {"P31749": []},
+        models={"P31749": []},
+    )
+    rows, search = search_kinome([SUBSTRATE, partial], **transport)
+    assert not search.no_predictions
+    assert {f.identifier for f in search.failures} == {"P04637", "Q00987"}
+    review = search.review_context(rows, {1, 2})
+    for row, expected in zip(rows, [0, 1], strict=True):
+        context = review[structure_selector(row)]
+        assert context.incomplete and context.site_count == expected
+        assert "No high" not in ui._kinome_review(context)
+    search.save(tmp_path)
+    saved = json.loads((tmp_path / "alphafold_kinome.json").read_text())
+    assert not saved["no_predictions"] and len(saved["failures"]) == 2
+
+
+def test_review_rejects_stale_positions_and_colliding_uploads_but_accepts_appends():
+    other = replace(SUBSTRATE, accession="Q00987", chain="A")
+    transport, _ = _transport({"P04637": {"results": []}, "Q00987": {"results": []}}, {})
+    rows, search = search_kinome([SUBSTRATE, other], **transport)
+    expected = search.review_context(rows, {1, 2})
+    assert len(expected) == 2
+    assert not search.review_context(rows, {-1, 0, 3})
+    assert search.review_context(rows[:1], {1, 2}) == search.review_context(rows, {1})
+    assert not search.review_context(rows[::-1], {1, 2})
+    for changed in (rows[::-1], rows[:1]):
+        stale = ui.render_structures(changed, kinome=search)
+        assert "Kinome results hidden because the checklist changed." in stale
+        assert "No high or very high confidence predictions for" not in stale
+    # An accession change leaves the download selector unchanged.
+    edited = [replace(SUBSTRATE, accession="P04637-2"), other]
+    assert search.review_context(edited, {1, 2}) == search.review_context(rows, {2})
+    extended = [*rows, replace(other, chain="X", kinome_input=False)]
+    assert search.review_context(extended, {1, 2, 3}) == expected
+    ranked = ui.render_structures(extended, kinome=search, ranking=[{"number": 2}, {"number": 1}])
+    assert "No high or very high confidence predictions for" in ranked
+    assert "Kinome results hidden" not in ranked
+    upload = replace(SUBSTRATE, source="upload")
+    assert not search.review_context([*rows, upload], {1, 3})
+    assert search.review_context([*rows, upload], {1}) == search.review_context(rows, {1})
+
+
+def test_only_consistent_checked_duplicates_share_a_review_card():
+    transport, _ = _transport({"P04637": {"results": []}}, {})
+    duplicate = replace(SUBSTRATE, title="Other label", kinome_input=False)
+    conflict = replace(duplicate, accession="P04637-2")
+    rows, search = search_kinome([conflict, SUBSTRATE, duplicate], **transport)
+    assert search.substrates == {"P04637": [2]}
+    assert len({structure_selector(row) for row in rows}) == 1
+    expected = search.review_context(rows, {2})
+    assert len(expected) == 1 and search.review_context(rows, {2, 3}) == expected
+    assert not search.review_context(rows, {1, 2})
+    assert not search.review_context(rows, {1, 2, 3})
+    assert not search.review_context(rows, {3})
+
+
+def test_kinome_review_keeps_substrate_counts_and_kinase_roles_separate():
+    dual = replace(SUBSTRATE, accession="P31749", entry_id="1H10", chain="A")
+    sites = [_site(1, ("P31749", 0.9), ("Q13535", 0.7)), _site(2, ("P31749", 0.8))]
+    partial = [_site(3, ("Q13535", 0.9), substrate="P31749"), {}]
+    transport, calls = _transport(
+        {"P04637": {"results": sites}, "P31749": {"results": partial}},
+        {"P31749": ["1H10_1"], "Q13535": ["2NEW_1"]},
+        [_deposit("1H10", "P31749"), _deposit("2NEW", "Q13535")],
+    )
+    rows, search = search_kinome([SUBSTRATE, dual], **transport)
+    before = calls.copy()
+    keys = [structure_selector(row) for row in rows]
+    context = search.review_context(rows, {1, 2, 3})
+    assert context == {
+        keys[0]: KinomeContext("P04637", (), 2, 2, False),
+        keys[1]: KinomeContext("P31749", ("P31749",), 1, 1, True),
+        keys[2]: KinomeContext(None, ("Q13535",), 0, 0, False),
+    }
+    assert search.review_context(rows, {3}) == {keys[2]: context[keys[2]]}
+    assert calls == before
+    # A single downloaded card cannot stand for conflicting substrate identifiers.
+    conflict = replace(SUBSTRATE, accession=dual.accession)
+    assert not search.review_context([SUBSTRATE, conflict], {1, 2})
+    assert not search.review_context([replace(SUBSTRATE, source="upload")], {1})
+
+
+@pytest.mark.parametrize("studies, state", [(0, "none"), (1, "recommended"), (2, "choose_site")])
+def test_kinome_cannot_create_or_change_a_hotspot_choice(studies, state):
+    selector = structure_selector(SUBSTRATE)
+    evidence = tuple(Evidence("Supported by a study", "Example", choice_id=f"choice-{i}") for i in range(studies))
+    card = Card(selector, "1YCR", "B", status="Choices available", evidence=evidence)
+    context = {selector: KinomeContext("P04637", (), 2, 1, False)}
+    plain = ui.render_inference(1, hotspot_cards=[card])
+    page = ui.render_inference(1, hotspot_cards=[card], kinome_context=context)
+    assert f'data-hotspot-outcome="{state}"' in page
+    assert "Phosphosites <b>2" in page and KINOME_LICENSE in page
+    assert re.findall(r"<input\b[^>]*>", page) == re.findall(r"<input\b[^>]*>", plain)
+    assert "kinome-review hint" not in ui.render_inference(
+        1, hotspot_cards=[card], hotspots="manual", kinome_context=context
+    )
 
 
 def _reopen(path):
@@ -367,6 +543,93 @@ def test_explicit_origins_override_old_evidence_and_legacy_skipped_inputs_stay_e
         options_from_records(payload)
 
 
+def test_legacy_companion_cannot_override_conflicting_protein_accessions(tmp_path):
+    rows = [
+        replace(SUBSTRATE, accession="p00001-2", campaigns=(KINASES,)),
+        replace(SUBSTRATE, accession="A0AB40D056"),
+        replace(SUBSTRATE, group="gene", accession="Example", campaigns=(KINASES,)),
+    ]
+    records = json.loads(save_returned_structures(tmp_path, rows).read_text())["structures"]
+    for record in records:
+        del record["kinome_input"]
+    path = tmp_path / "alphafold_kinome.json"
+
+    def origins(substrate, kinase):
+        path.write_text(
+            json.dumps(
+                {
+                    "source": "AlphaFold Kinome",
+                    "substrates": {substrate: [1], "P00003": [3]},
+                    "matches": {kinase: [2]},
+                }
+            )
+        )
+        return [r.kinome_input for r in options_from_records(records, kinome_path=path)]
+
+    assert origins("P00001-2", "A0AB40D056") == [True, False, True]
+    assert origins("P00001", "A0AB40D055") == [False, True, True]
+    assert origins("P00001-3", "P00002") == [False, True, True]
+
+
+@pytest.mark.parametrize(
+    "group, entry, accession, conflict",
+    [
+        ("protein", "AF-P00001-2-F3", "P00001-2", "P00001"),
+        ("gene", "AF_AFA0AB40D056F3", "A0AB40D056", "A0AB40D055"),
+    ],
+)
+def test_legacy_alias_cannot_hide_a_conflicting_model_accession(tmp_path, group, entry, accession, conflict):
+    model = replace(SUBSTRATE, group=group, entry_id=entry, accession="Alias", predicted=True, campaigns=(KINASES,))
+    records = json.loads(save_returned_structures(tmp_path, [model]).read_text())["structures"]
+    del records[0]["kinome_input"]
+    path = tmp_path / "alphafold_kinome.json"
+
+    def is_input(key):
+        path.write_text(json.dumps({"source": "AlphaFold Kinome", "substrates": {key: [1]}}))
+        return options_from_records(records, kinome_path=path)[0].kinome_input
+
+    assert is_input(accession.lower())
+    assert not is_input(conflict)
+    assert not is_input("invalid")
+
+
+def test_saved_evidence_only_restores_origins_for_matching_records(tmp_path):
+    shared = replace(SUBSTRATE, accession="P31749", entry_id="1H10", chain="A")
+    transport, _ = _transport(
+        {"P04637": {"results": [_site(1, ("P31749", 0.9))]}, "P31749": {"results": []}},
+        {"P31749": ["1H10_1", "2NEW_1"]},
+        [_deposit("1H10", "P31749"), _deposit("2NEW", "P31749")],
+    )
+    rows, search = search_kinome([SUBSTRATE, shared], **transport)
+    search.save(tmp_path)
+    path = tmp_path / "alphafold_kinome.json"
+    legacy = json.loads(save_returned_structures(tmp_path, rows).read_text())["structures"]
+    for record in legacy:
+        del record["kinome_input"]
+
+    def origins(records):
+        return [r.kinome_input for r in options_from_records(records, kinome_path=path)]
+
+    assert origins(legacy) == [True, True, False]
+    assert origins(legacy[::-1]) == [False, True, True]
+    assert origins([dict(r, number=n) for n, r in enumerate(legacy[::-1], 1)]) == [False, True, True]
+    assert origins([legacy[0], dict(legacy[1], accession="P31749-2"), legacy[2]]) == [True, False, False]
+    assert origins([*legacy, dict(legacy[1], number=4)]) == [True, True, False, False]
+    # An invalid identity table must never fall back to trusting positions.
+    evidence = json.loads(path.read_text())
+    for invalid in (None, {}, [], [False, "bad", 3]):
+        path.write_text(json.dumps(dict(evidence, row_keys=invalid)))
+        assert origins(legacy) == [True, False, False]
+        assert origins([legacy[0], dict(legacy[1], kinome_input=True)]) == [True, True]
+    del evidence["row_keys"]
+    path.write_text(json.dumps(evidence))
+    assert origins(legacy) == [True, True, False]
+    assert origins(legacy[::-1]) == [False, True, True]
+    for stale_number in (1, 3, "2", None):
+        assert origins([legacy[0], dict(legacy[1], number=stale_number)]) == [True, False]
+    assert origins([legacy[0], dict(legacy[1], selector=legacy[0]["selector"])]) == [True, False]
+
+
 def test_saved_checklist_opens_without_a_disease_and_new_imports_follow_saved_numbers(tmp_path, monkeypatch):
     block_live_calls(monkeypatch)
     monkeypatch.setenv("RFD4_KEY_DIR", str(tmp_path / "keys"))
@@ -387,6 +650,7 @@ def test_saved_checklist_opens_without_a_disease_and_new_imports_follow_saved_nu
             assert f"{KINASES}: 0 structures." in page and "No high or very high" in page
             return {"pick": ["2"]}
         assert len(pages) == 3 and 'name="generate_with"' in page
+        assert "No high or very high confidence predictions." in page
         return {"accept": ["count"], "generations_per_structure": ["0"]}
 
     assert (
@@ -504,6 +768,8 @@ def test_choose_retry_and_review_use_one_search_and_one_saved_numbering(tmp_path
                 assert 'name="pick" value="2" checked' in page and "Review selected structures" in page
             return {"campaign": [KINASES]}
         assert 'name="generate_with"' in page
+        assert 'Predicted kinase <b translate="no">P31749</b>' in page
+        assert "Phosphosites <b>" not in page
         if len(pages) == 4:
             return {"__nav": ["review_selection"]}
         assert len(pages) == 6

@@ -81,7 +81,7 @@ from rfproteina.disease.key_store import (
     save_key_slots,
     save_model_choices,
 )
-from rfproteina.disease.kinome import KINOME_LICENSE, KinomeSearch
+from rfproteina.disease.kinome import KINOME_LICENSE, PER_PROTEIN, PER_SITE, KinomeContext, KinomeSearch
 from rfproteina.disease.logs import log, redact_fields
 from rfproteina.disease.longevity import (
     LONGEVITY_SEARCH_ACTION,
@@ -512,6 +512,7 @@ ul.campaign input { width: 1rem; height: 1rem; margin-top: 1px; accent-color: #0
 .kinome { margin: 0 0 14px; font-size: 13px; overflow-wrap: anywhere; }
 .kinome p { margin: 5px 0; line-height: 1.45; }
 .kinome-counts { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.kinome-review { padding: 3px 10px; border-inline-start: 3px solid var(--mint, #0b6e4f); overflow-wrap: anywhere; }
 .kinome summary { cursor: pointer; font-weight: 600; }
 .kinome-scroll { max-height: 13rem; overflow: auto; border: 1px solid var(--line, #d5dee6); border-radius: 7px; }
 .kinome table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -2338,6 +2339,7 @@ class OptionPanel:
         remote_workers: int | None = None,
         hotspots: str | None = None,
         preview: HotspotPreview | None = None,
+        kinome_context: Mapping[str, KinomeContext] | None = None,
     ) -> tuple[bool, bool, str, WorkerChoice, dict[str, tuple[str, ...]], set[str]]:
         """Inference, starting generation, and which of the two models generates.
 
@@ -2378,6 +2380,7 @@ class OptionPanel:
                         generations_per_structure=generations_per_structure,
                         hotspots=hotspots,
                         hotspot_cards=cards.values() if cards is not None else None,
+                        kinome_context=kinome_context,
                         hotspot_token=token,
                         hotspot_revision=revision,
                         retry=retry,
@@ -4057,7 +4060,8 @@ def render_options(
 <h2>Disease</h2>
 <div class="row"{disease_only}>
 <label class="field">Disease or Biological Condition
-<input type="text" name="disease" value="{_esc(form.disease or "")}"{disease_required}>
+<input type="text" name="disease" value="{_esc(form.disease or "")}"{disease_required}
+  placeholder="Scientific or medical name.">
 <span>Leave blank to use just the files or identifiers below.</span>
 </label>
 <label class="field">Catalog JSON
@@ -4853,6 +4857,7 @@ def render_inference(
     generations_per_structure: int = 1,
     hotspots: str | None = None,
     hotspot_cards: Iterable[Card] | None = None,
+    kinome_context: Mapping[str, KinomeContext] | None = None,
     hotspot_token: str = "",
     hotspot_revision: int = -1,
     retry: _InferenceRetry | None = None,
@@ -4912,6 +4917,7 @@ def render_inference(
         hotspot_section = _render_hotspot_cards(
             cards, hotspot_token, revision=hotspot_revision, manual=bool(hotspots), retry=retry,
             generations_per_structure=generations_per_structure, include_counts=not embedded,
+            kinome_context=kinome_context,
         )
     # The embedded preview lives in Manual Edits. Keep every required count
     # visible on the confirmation page, in the same order as the cards.
@@ -5007,14 +5013,60 @@ def _render_structure_count(index: int, total: int, value: int, *, numbered: boo
 </div>'''
 
 
+_KINOME_ATTRIBUTION = (
+    '<strong><a href="https://alphafold.ebi.ac.uk/api-docs" target="_blank" '
+    'rel="noopener noreferrer">AlphaFold Kinome</a></strong> · '
+    f'<a href="{KINOME_LICENSE}" target="_blank" rel="noopener noreferrer">CC BY-NC 4.0</a>'
+)
+_KINOME_FILTER_NOTE = (
+    '<p class="hint">'
+    f"<span>The checklist keeps up to {PER_SITE} kinases per site and {PER_PROTEIN} per substrate.</span> "
+    "<span>Each site and kinase pair counts once, including pairs with a score of zero.</span></p>"
+)
+
+
+def _kinome_count(label: str, kept: int, total: int | None = None) -> str:
+    count = f"{kept} of {total}" if total is not None and total > kept else str(kept)
+    return f"<span>{_esc(label)} <b>{count}</b></span>"
+
+
+def _kinome_review(context: KinomeContext) -> str:
+    """Keep phosphorylation context outside the live evidence and selectable controls."""
+    parts = []
+    if context.substrate:
+        parts.append(f'<span>Substrate <b translate="no">{_esc(context.substrate)}</b></span>')
+        if context.site_count:
+            limits = context.filtering
+            parts.append(_kinome_count("Phosphosites", context.site_count, limits.scored_sites if limits else None))
+            parts.append(
+                _kinome_count("Kinases retained", context.candidate_count, limits.scored_kinases if limits else None)
+            )
+            if limits:
+                parts.append(_kinome_count("Scores retained", limits.retained_pairs, limits.scored_pairs))
+        elif not context.incomplete:
+            parts.append("<span>No high or very high confidence predictions.</span>")
+        if context.incomplete:
+            parts.append("<span>Kinome lookup incomplete.</span>")
+    if context.as_kinase:
+        names = _esc(", ".join(context.as_kinase))
+        parts.append(f'<span>Predicted kinase <b translate="no">{names}</b></span>')
+    return f'<p class="kinome-counts kinome-review hint"><strong>AlphaFold Kinome</strong>{"".join(parts)}</p>'
+
+
 def _render_hotspot_cards(
     cards: Iterable[Card], token: str, *, revision: int, manual: bool, retry: _InferenceRetry | None = None,
     generations_per_structure: int = 1, include_counts: bool = True,
+    kinome_context: Mapping[str, KinomeContext] | None = None,
 ) -> str:
     cards = tuple(cards)
     rows = []
+    show_kinome = show_limits = False
     for index, card in enumerate(cards):
         selector = _esc(card.selector)
+        context = kinome_context.get(card.selector) if kinome_context and not manual else None
+        if context:
+            show_kinome = True
+            show_limits |= context.filtering is not None
         draft = retry.picks.get(card.selector, "") if retry else ""
         chosen = retry.choices.get(card.selector, ()) if retry else ()
         without = retry is not None and card.selector in retry.without
@@ -5043,12 +5095,22 @@ def _render_hotspot_cards(
 <h3 id="structure-title-{index + 1}">{_esc(card.structure_id)} · Chain {_esc(card.requested_chain)}</h3>
 {retry_note}
 {_render_structure_count(index, len(cards), generations_per_structure) if include_counts else ""}
+{_kinome_review(context) if context else ""}
 {site_actions}
 {picker}
 {decline_field}
 <button type="button" class="nav" data-picker-evidence-toggle aria-expanded="true" hidden>Evidence and sites</button>
 <div data-hotspot-evidence>{_render_hotspot_evidence(card, manual=manual, selected=chosen)}</div>
 </article>''')
+    kinome_note = ""
+    if show_kinome:
+        kinome_note = (
+            f'<p class="hint">{_KINOME_ATTRIBUTION} · <span>'
+            "Kinome links phosphorylation sites on the substrate to candidate kinases. "
+            "Hotspot recommendations require separate evidence of binding.</span></p>"
+        )
+        if show_limits:
+            kinome_note += _KINOME_FILTER_NOTE
     instructions = (
         "Your typed hotspots are used unless you apply an edited 3D selection or choose Generate without hotspots."
         if manual else "Every suggestion starts unchecked. You can continue without waiting for the search."
@@ -5071,6 +5133,7 @@ def _render_hotspot_cards(
 <h2>Hotspots</h2><p class="hint">{instructions}</p>
 {compare}
 {action}
+{kinome_note}
 <div role="status">
 <p class="hint" data-hotspot-delay hidden>Evidence updates are delayed. Retrying automatically.</p>
 </div>
@@ -5406,24 +5469,25 @@ def _structure_numbers(numbers: Sequence[int]) -> str:
     return ", ".join(str(a) if a == b else f"{a}\N{EN DASH}{b}" for a, b in ranges) or "—"
 
 
-def _kinome_html(search: KinomeSearch | None) -> str:
+def _kinome_html(search: KinomeSearch | None, rows: Sequence[StructureOption]) -> str:
     """Show one line per site and kinase, independent of how many deposits matched."""
     if search is None:
         return ""
-    html = [
-        '<div class="kinome"><p><strong><a href="https://alphafold.ebi.ac.uk/api-docs" '
-        'target="_blank" rel="noopener noreferrer">AlphaFold Kinome</a></strong> · '
-        f'<a href="{KINOME_LICENSE}" target="_blank" rel="noopener noreferrer">CC BY-NC 4.0</a></p>'
-    ]
+    if not search.matches_checklist(rows):
+        return '<p class="notice" role="status">Kinome results hidden because the checklist changed.</p>'
+    html = [f'<div class="kinome"><p>{_KINOME_ATTRIBUTION}</p>']
     if search.predictions:
         kinases = {p.kinase for p in search.predictions}
         sites = {(p.substrate, p.site) for p in search.predictions}
+        scores = _kinome_count("Scores retained", len(search.predictions), search.scored_pairs)
         html.append(
             '<p class="kinome-counts">'
             f"<span>Proteins queried <b>{len(search.substrates)}</b></span>"
-            f"<span>Sites <b>{len(sites)}</b></span>"
-            f"<span>Predicted kinases <b>{len(kinases)}</b></span>"
+            f"<span>Sites retained <b>{len(sites)}</b></span>"
+            f"<span>Kinases retained <b>{len(kinases)}</b></span>"
+            f"{scores}"
             f"<span>Kinases with structures <b>{len(search.matches)}</b></span></p>"
+            f'{_KINOME_FILTER_NOTE if search.filtering else ""}'
             '<p class="hint">These predictions concern phosphorylation at observed serine or threonine sites. '
             "They do not demonstrate binding to the displayed structure. Sites use UniProt numbering.</p>"
             '<div class="kinome-scroll" tabindex="0" role="region" aria-label="Kinase predictions">'
@@ -5713,7 +5777,7 @@ All Structure</label>"""
     if embedded and evidence:
         evidence = f"<template data-longevity-evidence>{evidence}</template>"
     context += evidence
-    kinase_evidence = _kinome_html(kinome)
+    kinase_evidence = _kinome_html(kinome, rows)
     if reviewing is not None:
         return _page("Choose structures", f"""
 <section>

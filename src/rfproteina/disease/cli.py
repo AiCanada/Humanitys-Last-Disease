@@ -1811,6 +1811,9 @@ def _run(
                     selected = revised.downloads
                     written = download_selection(selected)
                     preview = HotspotPreview(selected, written, args.binder_kind)
+                kinome_context = None
+                if kinome and not hotspots and args.binder_kind in PPI_BINDER_KINDS:
+                    kinome_context = kinome.review_context(flat, review_numbers)
                 try:
                     decision = panel.confirm_inference(
                         len(written),
@@ -1821,6 +1824,7 @@ def _run(
                         remote_workers=args.remote_workers,
                         hotspots=args.hotspots if hotspots else None,
                         preview=preview,
+                        kinome_context=kinome_context,
                     )
                 except ReviewSelectionError:
                     revising = True

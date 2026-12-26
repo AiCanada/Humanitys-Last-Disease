@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError
 
+from rfproteina.disease.protein_ids import alphafold_uniprot, expanded_model_id, kinome_accession
 from rfproteina.disease.publish import scrubbed_json, write_text_atomically
 
 GROUPS = ("protein", "dna", "rna", "gene")
@@ -89,6 +90,22 @@ def structure_selector(row: StructureOption) -> str:
     return hashlib.sha256(identity).hexdigest()
 
 
+def kinome_identifiers(row: StructureOption) -> tuple[str, str]:
+    """Return the protein and model accessions separately so conflicts stay visible."""
+    direct = kinome_accession(row.accession) if row.group == "protein" else ""
+    return direct, alphafold_uniprot(expanded_model_id(row.entry_id))
+
+
+def kinome_row_key(row: StructureOption) -> str:
+    """Bind evidence to the listed accession and source as well as the download.
+
+    Titles, scores and campaign labels can change when a checklist is refreshed.
+    The origin flag is deliberately excluded so older rows can recover it.
+    """
+    identity = json.dumps(["kinome-row-v1", structure_selector(row), row.accession, row.source], separators=(",", ":"))
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
 def _write_source_record(dest: Path, record: StructureOption, payload: bytes) -> None:
     """Note where these coordinates came from, beside the file they went into.
 
@@ -122,7 +139,7 @@ def _write_source_record(dest: Path, record: StructureOption, payload: bytes) ->
         print(f"Source record was not written for {dest.name}: {exc}")
 
 
-def _legacy_kinome_inputs(path: Path) -> dict[int, bool]:
+def _legacy_kinome_inputs(path: Path, rows: list[StructureOption]) -> dict[int, bool]:
     """Recover row origins from the optional search saved beside an older checklist."""
     try:
         search = json.loads(path.read_text(encoding="utf-8"))
@@ -130,21 +147,36 @@ def _legacy_kinome_inputs(path: Path) -> dict[int, bool]:
         return {}
     if not isinstance(search, dict) or search.get("source") != "AlphaFold Kinome":
         return {}
+    keys = search.get("row_keys")
+    if "row_keys" in search and not isinstance(keys, list):
+        return {}
 
     origins: dict[int, bool] = {}
 
-    def record(numbers: object, original: bool) -> None:
-        if isinstance(numbers, list):
-            for number in numbers:
-                if type(number) is int and number > 0:
-                    origins[number] = original
+    def record(numbers: object, original: bool, accession: str | None = None) -> None:
+        if not isinstance(numbers, list):
+            return
+        expected = kinome_accession(accession)
+        if accession is not None and not expected:
+            return
+        for number in numbers:
+            if type(number) is not int or not 1 <= number <= len(rows):
+                continue
+            row = rows[number - 1]
+            if keys is not None:
+                if number > len(keys) or keys[number - 1] != kinome_row_key(row):
+                    continue
+            elif expected and any(key and key != expected for key in kinome_identifiers(row)):
+                # A legacy alias may still carry an exact accession in the model ID.
+                continue
+            origins[number] = original
 
     # A matched kinase can itself have been an input, even one we could not resolve.
     for key, original in (("matches", False), ("substrates", True)):
         groups = search.get(key)
         if isinstance(groups, dict):
-            for numbers in groups.values():
-                record(numbers, original)
+            for accession, numbers in groups.items():
+                record(numbers, original, accession)
     record(search.get("skipped_rows"), True)
     return origins
 
@@ -163,9 +195,7 @@ def options_from_records(payload: object, *, kinome_path: Path | None = None) ->
         rows = None
     if not isinstance(rows, list):
         raise ValueError("Structure records must be a list, or a returned_structures file.")
-    origins = {}
-    if kinome_path and any(isinstance(r, dict) and "kinome_input" not in r for r in rows):
-        origins = _legacy_kinome_inputs(kinome_path)
+    missing_origins = set()
     known = {item.name for item in fields(StructureOption)}
     loaded: list[StructureOption] = []
     for number, row in enumerate(rows, 1):
@@ -176,13 +206,28 @@ def options_from_records(payload: object, *, kinome_path: Path | None = None) ->
         if isinstance(campaigns, list):
             values["campaigns"] = tuple(str(name) for name in campaigns)
         if "kinome_input" not in values:
-            values["kinome_input"] = origins.get(number, KINASES not in (campaigns or ()))
+            values["kinome_input"] = KINASES not in (campaigns or ())
+            if kinome_path:
+                missing_origins.add(number)
         elif not isinstance(values["kinome_input"], bool):
             raise ValueError(f"Structure {number} must have a boolean kinome_input.")
         try:
             loaded.append(StructureOption(**values))
         except TypeError as exc:
             raise ValueError(f"Structure record could not be read: {exc}") from exc
+    if kinome_path and missing_origins:
+        for number, original in _legacy_kinome_inputs(kinome_path, loaded).items():
+            if number not in missing_origins:
+                continue
+            # Even a pre-key search can be ruled out when the checklist itself
+            # records a different position or structure for this row.
+            record, option = rows[number - 1], loaded[number - 1]
+            position = record.get("number", number)
+            if type(position) is not int or position != number:
+                continue
+            if "selector" in record and record["selector"] != structure_selector(option):
+                continue
+            loaded[number - 1] = replace(option, kinome_input=original)
     return loaded
 
 

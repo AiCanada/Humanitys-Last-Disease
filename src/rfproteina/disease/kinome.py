@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -12,10 +13,10 @@ from itertools import batched
 from pathlib import Path
 
 from rfproteina.disease.hotspot_sources import public_entry_id
+from rfproteina.disease.protein_ids import expanded_model_id, kinome_accession
 from rfproteina.disease.publish import scrubbed_json, write_text_atomically
 from rfproteina.disease.research import LookupMissError
 from rfproteina.disease.sources import (
-    _UNIPROT_ACCESSION,
     ALPHAFOLD_API,
     ALPHAFOLD_ENTRY,
     MAX_STRUCTURE_ROWS,
@@ -25,20 +26,25 @@ from rfproteina.disease.sources import (
     ReadValue,
     alphafold_api_url,
     alphafold_match,
-    alphafold_uniprot,
     experimental_record,
     rcsb_accession_query,
     rcsb_entity_id,
     rcsb_options_from_results,
 )
-from rfproteina.disease.structures import KINASES, StructureOption, structure_campaigns
+from rfproteina.disease.structures import (
+    KINASES,
+    StructureOption,
+    kinome_identifiers,
+    kinome_row_key,
+    structure_campaigns,
+    structure_selector,
+)
 
 KINOME_API = f"{ALPHAFOLD_ENTRY}/api/kinase-annotations"
 KINOME_LICENSE = "https://creativecommons.org/licenses/by-nc/4.0/"
 CONFIDENCE = ("high", "very high")
 PER_SITE = 3
 PER_PROTEIN = 10
-_ACCESSION = re.compile(rf"{_UNIPROT_ACCESSION}(?:-[1-9][0-9]*)?")
 _LOOKUP_ERRORS = (OSError, HTTPException, ValueError, LookupMissError)
 _RCSB_GRAPHQL = "https://data.rcsb.org/graphql"
 # One request per batch, even when ten kinases each have twenty deposits.
@@ -81,6 +87,28 @@ class LookupFailure:
     reason: str
 
 
+@dataclass(frozen=True)
+class KinomeFiltering:
+    """Counts for one substrate when the checklist limits removed valid scores."""
+
+    scored_sites: int
+    scored_kinases: int
+    scored_pairs: int
+    retained_pairs: int
+
+
+@dataclass(frozen=True)
+class KinomeContext:
+    """Checklist roles for display only. Counts always describe the substrate."""
+
+    substrate: str | None
+    as_kinase: tuple[str, ...]
+    site_count: int
+    candidate_count: int
+    incomplete: bool
+    filtering: KinomeFiltering | None = None
+
+
 @dataclass
 class KinomeSearch:
     """All row numbers refer to returned_structures.json, irrespective of display sorting."""
@@ -93,6 +121,75 @@ class KinomeSearch:
     no_structures: list[str] = field(default_factory=list)
     failures: list[LookupFailure] = field(default_factory=list)
     retrieved_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    row_keys: tuple[str, ...] = ()
+    filtering: dict[str, KinomeFiltering] = field(default_factory=dict)
+
+    @property
+    def scored_pairs(self) -> int:
+        """Each substrate contributes its own scores, regardless of its number of structures."""
+        return len(self.predictions) + sum(f.scored_pairs - f.retained_pairs for f in self.filtering.values())
+
+    def matches_checklist(self, rows: Sequence[StructureOption]) -> bool:
+        """Allow new rows after the search, while keeping every cited position fixed."""
+        return len(rows) >= len(self.row_keys) and all(
+            kinome_row_key(rows[i]) == key for i, key in enumerate(self.row_keys)
+        )
+
+    def review_context(self, rows: Sequence[StructureOption], selected: set[int]) -> dict[str, KinomeContext]:
+        """Join this search to the checked positions before duplicate downloads collapse."""
+        selectors: dict[int, str] = {}
+        first_key: dict[str, str] = {}
+        ambiguous = set()
+        for n in selected:
+            if not 1 <= n <= len(rows):
+                continue
+            row = rows[n - 1]
+            selector = structure_selector(row)
+            if row.source == "upload" or n > len(self.row_keys):
+                ambiguous.add(selector)
+                continue
+            # Two checked positions can share a download but disagree about the
+            # source or accession, even if only one contributed to the search.
+            key = self.row_keys[n - 1]
+            if first_key.setdefault(selector, key) != key or key != kinome_row_key(row):
+                ambiguous.add(selector)
+            else:
+                selectors[n] = selector
+
+        def roles(groups: dict[str, list[int]]) -> dict[str, set[str]]:
+            by_selector: dict[str, set[str]] = defaultdict(set)
+            for accession, numbers in groups.items():
+                for number in numbers:
+                    if number in selectors:
+                        by_selector[selectors[number]].add(accession)
+            return by_selector
+
+        substrates = roles(self.substrates)
+        kinases = roles(self.matches)
+        sites: dict[str, set[str]] = defaultdict(set)
+        candidates: dict[str, set[str]] = defaultdict(set)
+        for prediction in self.predictions:
+            sites[prediction.substrate].add(prediction.site)
+            candidates[prediction.substrate].add(prediction.kinase)
+        # A partial reply can contain usable predictions and a lookup problem.
+        complete = sites.keys() | set(self.no_predictions)
+        complete.difference_update(f.identifier for f in self.failures if f.source == "AlphaFold Kinome")
+        context = {}
+        for selector in substrates.keys() | kinases.keys():
+            # Conflicting substrate identities cannot be assigned to a single card.
+            accessions = substrates.get(selector, set())
+            if selector in ambiguous or len(accessions) > 1:
+                continue
+            substrate = next(iter(accessions), None)
+            context[selector] = KinomeContext(
+                substrate=substrate,
+                as_kinase=tuple(sorted(kinases.get(selector, ()))),
+                site_count=len(sites.get(substrate, ())) if substrate else 0,
+                candidate_count=len(candidates.get(substrate, ())) if substrate else 0,
+                incomplete=substrate is not None and substrate not in complete,
+                filtering=self.filtering.get(substrate) if substrate else None,
+            )
+        return context
 
     def save(self, directory: Path) -> None:
         directory.mkdir(parents=True, exist_ok=True)
@@ -121,24 +218,19 @@ class KinomeSearch:
         write_text_atomically(directory / "alphafold_kinome.json", scrubbed_json(record))
 
 
-def _accession(value: object) -> str:
-    text = value.strip().upper() if isinstance(value, str) and value.isascii() else ""
-    return text if _ACCESSION.fullmatch(text) else ""
-
-
-def _annotations(substrate: str, read: ReadValue) -> tuple[list[Prediction], str]:
-    """Retain every qualifying site for the selected kinases, including repeat hits."""
+def _annotations(substrate: str, read: ReadValue) -> tuple[list[Prediction], str, KinomeFiltering | None]:
+    """Count distinct, valid site and kinase pairs before applying either checklist limit."""
     try:
         payload = read(f"{KINOME_API}/{substrate}?confidence_threshold={CONFIDENCE[0]}")
     except _LOOKUP_ERRORS:
-        return [], "Lookup failed"
+        return [], "Lookup failed", None
     results = payload.get("results") if isinstance(payload, dict) else None
     if not isinstance(results, list):
-        return [], "Invalid response"
+        return [], "Invalid response", None
     sites: dict[str, dict[str, Prediction]] = {}
     problem = ""
     for item in results:
-        if not isinstance(item, dict) or _accession(item.get("substrate_accession")) != substrate:
+        if not isinstance(item, dict) or kinome_accession(item.get("substrate_accession")) != substrate:
             problem = "Invalid substrate record"
             continue
         confidence = str(item.get("confidence_classification")).strip().lower()
@@ -157,9 +249,14 @@ def _annotations(substrate: str, read: ReadValue) -> tuple[list[Prediction], str
             problem = "Invalid site record"
             continue
         site = f"{residue}{number}"
+        # Reserve the first occurrence for stable ties, even if only a later
+        # record for the same site provides usable scores.
         hits = sites.setdefault(site, {})
+        if not kinases:
+            problem = "Invalid site record"
+            continue
         for kinase in kinases:
-            accession = _accession(kinase.get("kinase_accession")) if isinstance(kinase, dict) else ""
+            accession = kinome_accession(kinase.get("kinase_accession")) if isinstance(kinase, dict) else ""
             score = kinase.get("score") if accession else None
             if type(score) not in (int, float) or not 0 <= score <= 1:
                 problem = "Invalid kinase record"
@@ -171,7 +268,17 @@ def _annotations(substrate: str, read: ReadValue) -> tuple[list[Prediction], str
     top = [p for hits in sites.values() for p in sorted(hits.values(), key=lambda p: -p.score)[:PER_SITE]]
     top.sort(key=lambda p: -p.score)  # Preserve API order for tied scores.
     selected = set(list(dict.fromkeys(p.kinase for p in top))[:PER_PROTEIN])
-    return [p for p in top if p.kinase in selected], problem
+    retained = [p for p in top if p.kinase in selected]
+    scored_pairs = sum(map(len, sites.values()))
+    filtering = None
+    if scored_pairs > len(retained):
+        filtering = KinomeFiltering(
+            scored_sites=sum(bool(hits) for hits in sites.values()),
+            scored_kinases=len({key for hits in sites.values() for key in hits}),
+            scored_pairs=scored_pairs,
+            retained_pairs=len(retained),
+        )
+    return retained, problem, filtering
 
 
 def _entries(ids: Sequence[str], post: PostJson, result: KinomeSearch) -> dict[str, dict]:
@@ -213,16 +320,9 @@ def _entity(entry: dict, chain: str) -> tuple[str, set[str]]:
             ]
         else:
             values = ids.get("uniprot_ids")
-        accessions = {_accession(value) for value in values} if isinstance(values, list) else set()
+        accessions = {kinome_accession(value) for value in values} if isinstance(values, list) else set()
         return entity, accessions - {""}
     return "", set()
-
-
-def _model_id(row: StructureOption) -> str:
-    """Expand RCSB's compact AlphaFold archive ID without dropping the fragment."""
-    value = row.entry_id.strip().upper()
-    match = re.fullmatch(rf"AF_AF({_UNIPROT_ACCESSION})(F[0-9]+)", value)
-    return f"AF-{match[1]}-{match[2]}" if match else value
 
 
 def _substrates(rows: Sequence[StructureOption], post: PostJson, result: KinomeSearch) -> dict[str, dict]:
@@ -234,8 +334,7 @@ def _substrates(rows: Sequence[StructureOption], post: PostJson, result: KinomeS
         resolved[number] = ""
         if row.source == "upload":
             continue
-        direct = _accession(row.accession) if row.group == "protein" else ""
-        model = alphafold_uniprot(_model_id(row))
+        direct, model = kinome_identifiers(row)
         if direct and model and direct != model:
             continue
         if direct or model:
@@ -335,13 +434,16 @@ def search_kinome(
     entries = _substrates(original, post, result)
     with ThreadPoolExecutor(max_workers=3) as pool:
         annotations = pool.map(lambda key: _annotations(key, read), result.substrates)
-        for index, (substrate, (predictions, error)) in enumerate(zip(result.substrates, annotations, strict=True)):
+        for index, (substrate, reply) in enumerate(zip(result.substrates, annotations, strict=True)):
+            predictions, error, filtering = reply
             if progress:
                 progress(index + 1, len(result.substrates), substrate)
             if error:
                 result.failures.append(LookupFailure("AlphaFold Kinome", substrate, error))
             elif not predictions:
                 result.no_predictions.append(substrate)
+            if filtering:
+                result.filtering[substrate] = filtering
             result.predictions.extend(predictions)
 
         kinases = list(dict.fromkeys(p.kinase for p in result.predictions))
@@ -366,7 +468,7 @@ def search_kinome(
             rows[number - 1] = replace(row, campaigns=tuple(name for name in row.campaigns if name != KINASES))
         if row.group not in {"protein", "gene"} or row.source == "upload":
             continue
-        entry = public_entry_id(row.entry_id) or _model_id(row)
+        entry = public_entry_id(row.entry_id) or expanded_model_id(row.entry_id)
         listed.setdefault((entry, row.chain), number)
         if entry.startswith("AF-") and row.chain == "1":
             # RCSB lists the model's polymer entity as 1. AlphaFold DB uses chain A.
@@ -386,4 +488,5 @@ def search_kinome(
             classes = tuple(dict.fromkeys((*structure_campaigns(existing), *structure_campaigns(option), KINASES)))
             rows[number - 1] = replace(existing, campaigns=classes, predicted=option.predicted, methodology_known=True)
             result.matches.setdefault(kinase, []).append(number)
+    result.row_keys = tuple(kinome_row_key(row) for row in rows)
     return rows, result

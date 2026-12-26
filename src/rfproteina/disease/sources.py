@@ -20,6 +20,9 @@ from urllib.request import Request, urlopen
 from rfproteina.disease.hotspot_sources import public_entry_id
 from rfproteina.disease.limits import USER_AGENT, slot
 from rfproteina.disease.lookup import Disease
+from rfproteina.disease.protein_ids import ALPHAFOLD_ID as _AF_ID
+from rfproteina.disease.protein_ids import UNIPROT_ACCESSION_PATTERN as _UNIPROT_ACCESSION
+from rfproteina.disease.protein_ids import alphafold_uniprot as alphafold_uniprot
 from rfproteina.disease.structures import StructureOption
 
 OPENTARGETS_URL = "https://api.platform.opentargets.org/api/v4/graphql"
@@ -39,11 +42,6 @@ MAX_ENTRY_WORKERS = 8
 STRING_PARTNERS_URL = "https://string-db.org/api/json/interaction_partners"
 REACTOME_PATHWAYS_URL = "https://reactome.org/ContentService/data/mapping/UniProt"
 REACTOME_PARTICIPANTS_URL = "https://reactome.org/ContentService/data/participants"
-# Ten-character accessions (A0AB40D056) are tried before the six-character forms so a
-# search inside a FASTA header does not stop on the first six characters.
-_UNIPROT_ACCESSION = (
-    r"(?:[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){2}" r"|[OPQ][0-9][A-Z0-9]{3}[0-9]" r"|[A-NR-Z][0-9][A-Z0-9]{3}[0-9])"
-)
 _UNIPROT_ID = re.compile(rf"^{_UNIPROT_ACCESSION}$")
 _GENE_SYMBOL = re.compile(r"^[A-Za-z][A-Za-z0-9-]{1,14}$")
 
@@ -306,12 +304,6 @@ def cif_url(entry_id: str) -> str:
 
 ALPHAFOLD_API = "https://alphafold.ebi.ac.uk/api/prediction"
 ALPHAFOLD_ENTRY = "https://alphafold.ebi.ac.uk"
-#: AF-<UniProt>-F<fragment>. F1 is the usual segment. A long protein also has F2, F3, ....
-#: An isoform is AF-P00533-4-F1. The id does not contain an AF3 token.
-_AF_ID = re.compile(
-    rf"^AF-(?P<body>{_UNIPROT_ACCESSION}(?:-\d+)?)-F\d+$",
-    re.IGNORECASE,
-)
 _FASTA_ID = re.compile(
     rf"(AF-{_UNIPROT_ACCESSION}(?:-\d+)?-F\d+|{_UNIPROT_ACCESSION})",
     re.IGNORECASE,
@@ -326,14 +318,6 @@ def is_alphafold_id(entry_id: str) -> bool:
 def is_rcsb_model_id(entry_id: str) -> bool:
     """RCSB computed-model identifiers use an archive prefix and a compact ID."""
     return re.fullmatch(r"(?:AF_AF[A-Z0-9]+F[0-9]+|MA_[A-Z0-9]+)", entry_id.strip().upper()) is not None
-
-
-def alphafold_uniprot(entry_id: str) -> str:
-    """UniProt accession carried by an AF id, including an isoform such as ``P00533-4``."""
-    match = _AF_ID.fullmatch(entry_id.strip())
-    if match is None:
-        return ""
-    return match.group("body").upper()
 
 
 def alphafold_api_url(entry_id: str) -> str | None:
