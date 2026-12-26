@@ -47,7 +47,7 @@
     "[translate=no]", "[contenteditable]", "script", "style", "noscript", "pre:not([data-ui-notice])", "code", "kbd",
     "svg > *", "#ai-answer", "#record-grid table", "#record-file option", "#record-print-document",
     "#output-entries .output-entry span", "#directory-reports", "#local-file option:not([hidden])", "#machine-path", "#machine-files bdi",
-    "#scope-name", ".host-list li", ".structure-rows label", ".prior-reply", ".llm-results",
+    "#scope-name", ".host-list li", ".prior-reply", ".llm-results",
     ".llm-review", "#longevity-papers li", "#longevity-papers .comparison", ".attachment span", "#mark-list",
     "#model-fields option", ".provider option",
     "#key-model option:not([value=''])", "#ai-provider option:not([value=''])",
@@ -208,8 +208,11 @@
   function updateText(node) {
     if (language === "en" && !textSources.has(node)) return;
     const parent = node.parentElement;
-    // Result buttons contain a raw filename and one or more UI caption spans.
-    if (!parent || parent.matches("textarea, .result-button, .screen-board-page .results-tools th[scope=row]")) return;
+    // Keep raw filenames and numbered structure titles intact. Their child
+    // badges and the unnumbered select-all control are interface text.
+    if (!parent || parent.matches(
+      "textarea, .result-button, .structure-rows label[data-kind], .screen-board-page .results-tools th[scope=row]"
+    )) return;
     const source = original(node);
     let display = translate(source, parent.id.startsWith("screen-reason-"));
     if (language === "fr-CA" && parent.matches(".atom-detail")) {

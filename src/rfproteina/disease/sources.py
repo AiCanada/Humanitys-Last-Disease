@@ -17,6 +17,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from rfproteina.disease.hotspot_sources import public_entry_id
 from rfproteina.disease.limits import USER_AGENT, slot
 from rfproteina.disease.lookup import Disease
 from rfproteina.disease.structures import StructureOption
@@ -414,6 +415,28 @@ def accession_from_fasta(text: str) -> str:
 def rcsb_accession_query(accession: str, *, rows: int = MAX_STRUCTURE_ROWS) -> dict:
     """Search polymer entities whose reference sequence is this UniProt accession."""
     return _rcsb_query(UNIPROT_ATTRIBUTE, accession, rows=rows)
+
+
+def experimental_record(record: dict) -> bool:
+    """Only accept a deposit with an explicit experimental determination method."""
+    if not isinstance(record, dict) or not isinstance(record.get("struct", {}), dict):
+        return False
+    info = record.get("rcsb_entry_info")
+    if not isinstance(info, dict):
+        return False
+    return str(info.get("structure_determination_methodology")).strip().lower() == "experimental"
+
+
+def rcsb_entity_id(hit: object) -> str | None:
+    """Require a polymer entity. A missing entity must never turn into a guessed chain A."""
+    identifier = hit.get("identifier") if isinstance(hit, dict) else None
+    if not isinstance(identifier, str) or not identifier.isascii():
+        return None
+    entry, _, entity = identifier.strip().rpartition("_")
+    pdb = public_entry_id(entry)
+    if not pdb or not entity.isdecimal() or entity.startswith("0"):
+        return None
+    return f"{pdb}_{entity}"
 
 
 def is_gene_symbol(value: str) -> bool:

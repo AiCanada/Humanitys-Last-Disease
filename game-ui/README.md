@@ -295,6 +295,20 @@ Use PDB IDs, AlphaFold IDs, RCSB computed model IDs (`AF_` or `MA_`), UniProt ac
 
 The app requests each selected record from its archive and saves a CIF file. If a record is missing (HTTP 404 or 410), the other downloads continue. The Results board lists the unavailable IDs and how many files were saved. An incomplete selection stops before the next step.
 
+### Kinases in Choose structures
+
+Before the first checklist opens, the workflow looks up the original proteins in [AlphaFold Kinome](https://alphafold.ebi.ac.uk/api-docs). It uses exact UniProt accessions and reports rows it cannot resolve. Uploaded filenames and structure titles stay out of this lookup. Newly found kinases do not start another search.
+
+For each high or very high confidence site, the table shows up to three predicted upstream kinases. Each protein retains up to ten distinct kinases, ranked by their best score across sites. Positions use UniProt numbering. A phosphorylation prediction does not establish binding to the displayed structure.
+
+Select **Kinases (AlphaFold Kinome)** to include up to 20 matching experimental PDB rows per kinase. A successful search with no PDB hits triggers an exact AlphaFold DB model lookup. **Predicted structures** controls whether those models appear. A row shared with **Proteins** keeps its number and is selected once.
+
+The run saves settings, retrieval time, predictions, matched row numbers and lookup problems in `alphafold_kinome.json`. Match the numbers to `returned_structures.json`. [AlphaFold Kinome data](https://www.alphafold.ebi.ac.uk/download) are licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+
+To refresh a saved checklist, run `human --ui --structures-json previous/returned_structures.json --out-dir refreshed` with your own input path and a fresh output folder. Choose **Search structures**. The workflow keeps saved row numbers, appends new discoveries and clears the Kinases label from rows without a current verified match. An empty result keeps every structure.
+
+Each saved row records whether it was an original input in `kinome_input`. For older lists, keep `alphafold_kinome.json` beside the checklist so the workflow can recognize original proteins that also matched as kinases. Without that evidence, it skips rows already labeled Kinases when refreshing predictions.
+
 ### Life Extensions/Longevity Search
 
 Open **Longevity / Anti-aging** (tab 03) and choose **Open longevity workflow**. Opening the workflow leaves the search idle.

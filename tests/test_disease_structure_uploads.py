@@ -208,17 +208,31 @@ def test_mixed_imports_without_disease_reach_review_before_any_run(tmp_path, mon
     def unused(*args, **kwargs):
         pytest.fail("Unexpected live lookup, terminal prompt or job")
 
+    lookups = []
+
+    def public_entities(url, payload):
+        assert url == "https://data.rcsb.org/graphql"
+        assert payload["variables"] == {"ids": ["1YCR"]}
+        lookups.append("1YCR")
+        return {"data": {"entries": [{"rcsb_id": "1YCR", "polymer_entities": []}]}}
+
+    def annotations(url):
+        assert url == "https://alphafold.ebi.ac.uk/api/kinase-annotations/P00533?confidence_threshold=high"
+        lookups.append("P00533")
+        return {"results": []}
+
     result = cli.main(
         ["--ui"],
         exchange=exchange,
-        post=unused,
+        post=public_entities,
         get=unused,
-        read_json=unused,
+        read_json=annotations,
         read_line=unused,
         fetch=fetch,
         runner=unused,
     )
     assert result == 0
+    assert lookups == ["1YCR", "P00533"]
     assert steps == ["landing", "choose", "forward", "choose", "review"]
     assert fetched == [
         "https://files.rcsb.org/download/1YCR.cif",

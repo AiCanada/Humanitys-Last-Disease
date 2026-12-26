@@ -206,6 +206,13 @@ window.createGameWorkflow = ({
   function renderFiles() {
     const { submitting } = live;
     attachments.replaceChildren();
+    // A checklist supplied by --structures-json is already part of this form.
+    const checklist = form.elements.structures_json?.value;
+    if (checklist) {
+      const row = node("div", "", "attachment");
+      row.append(node("span", checklist.split(/[\\/]/).pop()));
+      attachments.append(row);
+    }
     let savedCsv = false;
     for (const [name, choose] of uploads) {
       const field = fileInput(name);

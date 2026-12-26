@@ -10,9 +10,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError
 
-from rfproteina.disease.publish import scrubbed_json
+from rfproteina.disease.publish import scrubbed_json, write_text_atomically
 
 GROUPS = ("protein", "dna", "rna", "gene")
+KINASES = "Kinases (AlphaFold Kinome)"
 #: Design classes a returned 3D structure can start. The count of rows in each class
 #: is the campaign score. One deposit can count in more than one class.
 CAMPAIGNS = (
@@ -21,6 +22,7 @@ CAMPAIGNS = (
     "Small Molecules",
     "Sugars (Glycans)",
     "Antibodies & Nanobodies",
+    KINASES,
 )
 
 
@@ -68,6 +70,8 @@ class StructureOption:
     methodology_known: bool = True
     #: Design classes this row can start. Empty means they are read from the group and title.
     campaigns: tuple[str, ...] = ()
+    #: Membership in the original checklist is independent of the latest kinase matches.
+    kinome_input: bool = True
 
     @property
     def prefers_label_chain(self) -> bool:
@@ -118,7 +122,34 @@ def _write_source_record(dest: Path, record: StructureOption, payload: bytes) ->
         print(f"Source record was not written for {dest.name}: {exc}")
 
 
-def options_from_records(payload: object) -> list[StructureOption]:
+def _legacy_kinome_inputs(path: Path) -> dict[int, bool]:
+    """Recover row origins from the optional search saved beside an older checklist."""
+    try:
+        search = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(search, dict) or search.get("source") != "AlphaFold Kinome":
+        return {}
+
+    origins: dict[int, bool] = {}
+
+    def record(numbers: object, original: bool) -> None:
+        if isinstance(numbers, list):
+            for number in numbers:
+                if type(number) is int and number > 0:
+                    origins[number] = original
+
+    # A matched kinase can itself have been an input, even one we could not resolve.
+    for key, original in (("matches", False), ("substrates", True)):
+        groups = search.get(key)
+        if isinstance(groups, dict):
+            for numbers in groups.values():
+                record(numbers, original)
+    record(search.get("skipped_rows"), True)
+    return origins
+
+
+def options_from_records(payload: object, *, kinome_path: Path | None = None) -> list[StructureOption]:
     """Read structure rows from a list or from a ``returned_structures.json`` file.
 
     The saved file is ``{"version": 1, "structures": [...]}``. Extra score fields
@@ -132,15 +163,22 @@ def options_from_records(payload: object) -> list[StructureOption]:
         rows = None
     if not isinstance(rows, list):
         raise ValueError("Structure records must be a list, or a returned_structures file.")
+    origins = {}
+    if kinome_path and any(isinstance(r, dict) and "kinome_input" not in r for r in rows):
+        origins = _legacy_kinome_inputs(kinome_path)
     known = {item.name for item in fields(StructureOption)}
     loaded: list[StructureOption] = []
-    for row in rows:
+    for number, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise ValueError("Each structure record must be an object.")
         values = {key: row[key] for key in known if key in row}
         campaigns = values.get("campaigns")
         if isinstance(campaigns, list):
             values["campaigns"] = tuple(str(name) for name in campaigns)
+        if "kinome_input" not in values:
+            values["kinome_input"] = origins.get(number, KINASES not in (campaigns or ()))
+        elif not isinstance(values["kinome_input"], bool):
+            raise ValueError(f"Structure {number} must have a boolean kinome_input.")
         try:
             loaded.append(StructureOption(**values))
         except TypeError as exc:
@@ -302,6 +340,7 @@ def returned_structure_records(
                 "kind": structure_kind(row),
                 "source": row.source,
                 "campaigns": list(row.campaigns),
+                "kinome_input": row.kinome_input,
                 "program_score": databases,
                 "instances": instances,
                 "databases": databases,
@@ -320,7 +359,7 @@ def save_returned_structures(
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "returned_structures.json"
     payload = {"version": 1, "structures": returned_structure_records(rows, scores)}
-    path.write_text(scrubbed_json(payload), encoding="utf-8")
+    write_text_atomically(path, scrubbed_json(payload))
     return path
 
 

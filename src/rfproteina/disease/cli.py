@@ -39,8 +39,9 @@ import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from http.client import HTTPException
 from pathlib import Path
 
@@ -67,6 +68,7 @@ from rfproteina.disease.hotspot_preview import Card, HotspotPreview, input_diges
 from rfproteina.disease.hotspot_sources import permits_selection_source, public_entry_id
 from rfproteina.disease.hotspots import PPI_BINDER_KINDS, HotspotRequest, parse_hotspots
 from rfproteina.disease.jobs import PreparedJob, check_job_destinations, prepare_job
+from rfproteina.disease.kinome import KinomeSearch, search_kinome
 from rfproteina.disease.logs import log, start_log, stop_log
 from rfproteina.disease.longevity import (
     LONGEVITY_CONTEXT,
@@ -166,7 +168,7 @@ from rfproteina.disease.structures import (
     options_from_records,
     returned_structure_records,
     save_returned_structures,
-    select_options,
+    structure_kind,
     structure_selector,
 )
 from rfproteina.disease.tables import downloaded_proteome, sample_line, stage_for_run
@@ -213,29 +215,6 @@ class ChoiceRequiredError(Exception):
 def _load_catalog(path: Path) -> list[Disease]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     return [Disease(name=row["name"], disease_id=row["disease_id"]) for row in payload]
-
-
-def _flat_options(grouped: dict[str, list[StructureOption]]) -> list[StructureOption]:
-    return [row for group in GROUPS for row in grouped.get(group, [])]
-
-
-def _append_found(
-    records: list[StructureOption],
-    grouped: dict[str, list[StructureOption]],
-    flat: list[StructureOption],
-    added: list[StructureOption],
-) -> None:
-    """Put structures the first search found after the last listed number.
-
-    Rebuilding the list by group would drop a new protein into the protein
-    block. A list that already ends at 239 would then show those new rows as
-    36-44 and move every later number, and a ranking of the old numbers would
-    no longer name the same structures. Appending leaves both where they were.
-    """
-    records.extend(added)
-    flat.extend(added)
-    for row in added:
-        grouped[row.group].append(row)
 
 
 def _print_listing(text: str) -> None:
@@ -313,30 +292,25 @@ def _read_longevity_studies(argv: list[str]) -> int:
     return 0
 
 
-def _print_structures(
-    grouped: dict[str, list[StructureOption]], longevity_targets: Mapping[str, LongevityTarget]
-) -> list[StructureOption]:
-    flat = _flat_options(grouped)
+def _print_structures(flat: list[StructureOption], longevity_targets: Mapping[str, LongevityTarget]) -> None:
     print("You can initiate a binding design campaign against the following targets:")
     for name, count in campaign_counts(flat):
         print(f"  {name}: {count} structures")
-    number = 1
+    previous = None
+    for number, row in enumerate(flat, 1):
+        if row.group != previous:
+            print(f"{row.group}:")
+            previous = row.group
+        if row.predicted:
+            mark = " predicted"
+        elif not row.methodology_known:
+            mark = " method unknown"
+        else:
+            mark = ""
+        _print_listing(f"  {number}. {structure_hit_label(row, longevity_targets)}{mark}")
     for group in GROUPS:
-        rows = grouped.get(group, [])
-        print(f"{group}:")
-        if not rows:
-            print("  (none)")
-            continue
-        for row in rows:
-            if row.predicted:
-                mark = " predicted"
-            elif not row.methodology_known:
-                mark = " method unknown"
-            else:
-                mark = ""
-            _print_listing(f"  {number}. {structure_hit_label(row, longevity_targets)}{mark}")
-            number += 1
-    return flat
+        if not any(row.group == group for row in flat):
+            print(f"{group}:\n  (none)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -926,6 +900,24 @@ def main(
     # for them twice. It is held here and not in a module global, so one run cannot
     # hand stale records to the next.
     entry_records: dict[str, dict] = {}
+
+    @lru_cache(maxsize=1)
+    def kinome_for(original: tuple[StructureOption, ...]) -> tuple[list[StructureOption], KinomeSearch]:
+        # Back and Forward replay the run. The same input must keep the same
+        # kinase row numbers, even if a public service goes down during review.
+        action = "Searching AlphaFold Kinome"
+        try:
+            panel.note_progress(0, len(original), "UniProt", action)
+            return search_kinome(
+                original,
+                read=read_json or read_value or read_public_json,
+                post=post,
+                get=get,
+                progress=lambda done, total, label: panel.note_progress(done, total, label, action),
+            )
+        finally:
+            panel.clear_download()
+
     try:
         # Going back cannot unwind a stack of blocking page calls, so the run restarts
         # and the panel replays the earlier answers until it reaches the page asked for.
@@ -949,6 +941,7 @@ def main(
                         complete=complete,
                         ask_desktop=ask_desktop,
                         entry_records=entry_records,
+                        kinome_for=kinome_for,
                         report=preview_report if preview_requested and report is None else report,
                     )
             except StepBackError as back:
@@ -957,10 +950,12 @@ def main(
                 continue
             except ReturnToStartError:
                 log().info("panel returned to the start page")
+                kinome_for.cache_clear()
                 panel.prepare_saved_start()
                 continue
             except RestartFreshError:
                 log().info("panel restarted")
+                kinome_for.cache_clear()
                 entry_records.clear()
                 panel.prepare_fresh_start()
                 continue
@@ -973,10 +968,12 @@ def main(
                     choice = "close"
                 if choice == "start":
                     log().info("panel returned to the start page")
+                    kinome_for.cache_clear()
                     panel.prepare_saved_start()
                     continue
                 if choice == "fresh":
                     log().info("panel restarted")
+                    kinome_for.cache_clear()
                     entry_records.clear()
                     panel.prepare_fresh_start()
                     continue
@@ -1038,6 +1035,7 @@ def _run(
     read_json: ReadJson | None,
     complete: Complete | None,
     ask_desktop: AskDesktop | None,
+    kinome_for: Callable[[tuple[StructureOption, ...]], tuple[list[StructureOption], KinomeSearch]],
     entry_records: dict[str, dict] | None = None,
     report: Report | None = None,
 ) -> int:
@@ -1177,7 +1175,8 @@ def _run(
     longevity_records: list[StructureOption] | None = None
     longevity_result: LongevitySearch | None = None
     while True:
-        imports_only = bool(selected.target_structure or selected.structures_csv) and not (
+        saved_list = False
+        imports_only = bool(selected.target_structure or selected.structures_csv or selected.structures_json) and not (
             selected.disease or selected.catalog or selected.longevity_search
         )
         if imports_only:
@@ -1189,7 +1188,9 @@ def _run(
             query = ""  # The landing button supplies the protocol. No disease name was entered for this search.
             try:
                 if selected.structures_json is not None:
-                    longevity_records = _load_records(selected.structures_json, disease.disease_id, post=post, get=get)
+                    longevity_records, saved_list = _load_records(
+                        selected.structures_json, disease.disease_id, post=post, get=get
+                    )
                 else:
                     try:
                         longevity_result = search_longevity_panel(
@@ -1313,7 +1314,7 @@ def _run(
         records = []
     else:
         try:
-            records = _load_records(
+            records, saved_list = _load_records(
                 args.structures_json,
                 disease.disease_id,
                 post=post,
@@ -1326,7 +1327,7 @@ def _run(
         except (OSError, ValueError) as exc:
             _fail(f"Structure lookup failed: {exc}")
             return 2
-    checked_rows: set[StructureOption] | None = None
+    imported_rows: set[StructureOption] = set()
     if args.structures_csv:
         try:
             imported = expand_gene_options(
@@ -1336,7 +1337,7 @@ def _run(
         except (OSError, ValueError) as exc:
             _fail(f"Structure CSV: {exc}")
             return 2
-        records, checked_rows = merge_imported_options(records, imported)
+        records, imported_rows = merge_imported_options(records, imported, append=saved_list)
     if not records and not args.target_structure:
         print(f"No atomic structures found for {disease.name}.")
         if args.preview_hotspots:
@@ -1354,9 +1355,39 @@ def _run(
         except (OSError, ValueError) as exc:
             _fail(f"The uploaded target could not be read: {exc}")
             return 2
-        records = [*uploads, *records]
+        records = [*records, *uploads] if saved_list else [*uploads, *records]
+    # Group a fresh search once. Saved lists may already have discoveries after
+    # the last group, and their row numbers are shared with the search evidence.
     grouped = group_options(records)
-    flat = _print_structures(grouped, longevity_targets)
+    flat = records if saved_list else [row for group in GROUPS for row in grouped[group]]
+    try:
+        choice = _choose(flat, take_all=args.all, picks=args.pick, selectors=args.select_structure)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    program_selected = choice.downloads
+    checked_numbers = _first_row_numbers(flat, imported_rows)
+
+    # Only a run opening the checklist expands it. Freeze the seed list before any
+    # model requests, questions or review passes can bring the page back.
+    kinome = None
+    if args.ui and not program_selected:
+        original = flat
+        expanded, kinome = kinome_for(tuple(original))
+        flat = list(expanded)  # Later model searches must not extend the cached list.
+        try:
+            kinome.save(args.out_dir)
+        except OSError as exc:
+            _fail(f"Could not save the AlphaFold Kinome search: {exc}")
+            return 2
+        log().info(
+            "AlphaFold Kinome searched %s proteins, added %s structures, skipped %s rows, %s lookup problems",
+            len(kinome.substrates),
+            len(flat) - len(original),
+            len(kinome.skipped_rows),
+            len(kinome.failures),
+        )
+    _print_structures(flat, longevity_targets)
     if report is not None:
         report(
             "structure_options",
@@ -1373,6 +1404,7 @@ def _run(
                     "methodology_known": row.methodology_known,
                     "source": row.source,
                     "campaigns": list(row.campaigns),
+                    "kinome_input": row.kinome_input,
                 }
                 for number, row in enumerate(flat, 1)
             ],
@@ -1401,13 +1433,6 @@ def _run(
     # The question box is both the message and the reply history. Each ask appends.
     transcript = panel.posted_question()
     try:
-        program_selected = _choose(
-            grouped,
-            flat,
-            take_all=args.all,
-            picks=args.pick,
-            selectors=args.select_structure,
-        )
         # The page stays up after a search or a question. The first search adds
         # structures, the second ranks them, and a question sends the box to the
         # checked models and keeps their replies in that box. Download leaves the
@@ -1443,12 +1468,11 @@ def _run(
                 focus=focus,
                 search_context=search_context,
                 longevity_targets=longevity_targets,
-                checked=checked_rows,
+                kinome=kinome,
+                checked=checked_numbers,
             )
-            if checked_rows is not None and action != "download":
-                # Keep the submitted rows across a search or question, including
-                # an explicit choice to clear every imported row.
-                checked_rows = set(_choose(grouped, flat, take_all=take_all, picks=picks))
+            choice = _choose(flat, take_all=take_all, picks=picks)
+            checked_numbers = choice.numbers
             notice = ""
             # A ticked earlier reply is part of the message. The typed question
             # stays at the end. Other buttons leave the box as it was posted.
@@ -1512,8 +1536,8 @@ def _run(
                     found_report.get("not_in_the_data_bank"),
                     len(found_by),
                 )
-                if added:
-                    _append_found(records, grouped, flat, added)
+                # Later model hits keep the next free numbers and never seed a Kinome refresh.
+                flat.extend(replace(row, kinome_input=False) for row in added)
                 continue
             if action == "rank":
                 order = rank_structures(
@@ -1529,15 +1553,7 @@ def _run(
                 print(format_structure_ranking(order))
                 log().info("second search ranked %s structure(s)", len(ranking))
                 continue
-            program_selected = _choose(
-                grouped,
-                flat,
-                take_all=take_all,
-                picks=picks,
-                selectors=args.select_structure,
-            )
-            if checked_rows is not None:
-                checked_rows = set(program_selected)
+            program_selected = choice.downloads
             if hotspots and len(program_selected) > 1:
                 notice = _ONE_HOTSPOT_TARGET
                 program_selected = []
@@ -1765,23 +1781,34 @@ def _run(
     cards: dict[str, Card] = {}
     if args.ui:
         assert preview is not None
-        review_rows = list(dict.fromkeys([*flat, *selected]))
+        # Ranked targets also come from flat. Keep the exact manual picks and
+        # resolve only the additional records that came without a row number.
+        additional = set(selected).difference(program_selected)
+        review_numbers = choice.numbers | _first_row_numbers(flat, additional)
         revising = False
         try:
             for _review in range(MAX_PANEL_PASSES):
                 if revising:
                     _, take_all, picks, _ = panel.choose_structures(
-                        review_rows, score_map, ranking=ranking, notice=notice, reviewing=set(selected),
-                        focus=focus, search_context=search_context, longevity_targets=longevity_targets,
+                        flat,
+                        score_map,
+                        ranking=ranking,
+                        notice=notice,
+                        reviewing=review_numbers,
+                        focus=focus,
+                        search_context=search_context,
+                        longevity_targets=longevity_targets,
+                        kinome=kinome,
                     )
-                    revised = _choose(group_options(review_rows), review_rows, take_all=take_all, picks=picks)
-                    if not revised:
+                    revised = _choose(flat, take_all=take_all, picks=picks)
+                    review_numbers = revised.numbers
+                    if not revised.downloads:
                         notice = "Select at least one structure to continue."
                         continue
-                    if hotspots and len(revised) != 1:
+                    if hotspots and len(revised.downloads) != 1:
                         notice = _ONE_HOTSPOT_TARGET
                         continue
-                    selected = revised
+                    selected = revised.downloads
                     written = download_selection(selected)
                     preview = HotspotPreview(selected, written, args.binder_kind)
                 try:
@@ -2114,9 +2141,10 @@ def _load_records(
     extra_accessions: list[str] | None = None,
     extra_symbols: list[str] | None = None,
     read_value: ReadValue | None = None,
-) -> list[StructureOption]:
+) -> tuple[list[StructureOption], bool]:
+    """Return the rows and whether they already have stable checklist numbers."""
     if structures_json is None:
-        return collect_structure_options(
+        rows = collect_structure_options(
             disease_id,
             post=post,
             get=get,
@@ -2126,8 +2154,13 @@ def _load_records(
             extra_symbols=extra_symbols,
             read_value=read_value,
         )
+        return rows, False
     payload = json.loads(structures_json.read_text(encoding="utf-8"))
-    return options_from_records(payload)
+    saved_list = isinstance(payload, dict) or (
+        isinstance(payload, list) and any(isinstance(row, dict) and "number" in row for row in payload)
+    )
+    evidence = structures_json.with_name("alphafold_kinome.json") if saved_list else None
+    return options_from_records(payload, kinome_path=evidence), saved_list
 
 
 def _biological_focus(
@@ -2272,17 +2305,49 @@ def _add_targets(
     return rows
 
 
+def _first_row_numbers(rows: list[StructureOption], selected: Iterable[StructureOption]) -> set[int]:
+    """CSV imports and ranked targets identify a record, so check its first occurrence."""
+    remaining = set(selected)
+    numbers = set()
+    for number, row in enumerate(rows, 1):
+        if not remaining:
+            break
+        if row in remaining:
+            numbers.add(number)
+            remaining.remove(row)
+    return numbers
+
+
+@dataclass(frozen=True)
+class _StructureSelection:
+    """Every checked position, with one download per selector in first-picked order."""
+
+    numbers: set[int]
+    downloads: list[StructureOption]
+
+
 def _choose(
-    grouped: dict[str, list[StructureOption]],
     flat: list[StructureOption],
     *,
     take_all: bool,
     picks: str | None,
     selectors: list[str] | None = None,
-) -> list[StructureOption]:
-    chosen: list[StructureOption] = []
+) -> _StructureSelection:
+    numbers: set[int] = set()
+    downloads: dict[str, StructureOption] = {}
+
+    def select(number: int) -> None:
+        if not 1 <= number <= len(flat):
+            raise ValueError(f"Structure choice {number} is outside 1..{len(flat)}.")
+        if number not in numbers:
+            numbers.add(number)
+            row = flat[number - 1]
+            downloads.setdefault(structure_selector(row), row)
+
     if take_all:
-        chosen.extend(select_options(grouped, None))
+        for number, row in enumerate(flat, 1):
+            if structure_kind(row) == "experimental":
+                select(number)
     if picks:
         for token in picks.split(","):
             text = token.strip()
@@ -2290,23 +2355,17 @@ def _choose(
                 continue
             if not text.isdigit():
                 raise ValueError(f"Structure choice {text!r} is not a number from the list.")
-            index = int(text)
-            if not 1 <= index <= len(flat):
-                raise ValueError(f"Structure choice {index} is outside 1..{len(flat)}.")
-            row = flat[index - 1]
-            if row not in chosen:
-                chosen.append(row)
-    by_selector = {structure_selector(row): row for row in flat}
+            select(int(text))
+    by_selector = {structure_selector(row): n for n, row in enumerate(flat, 1)} if selectors else {}
     for supplied in selectors or []:
         selector = supplied.strip().casefold()
         if len(selector) != 64 or any(character not in "0123456789abcdef" for character in selector):
             raise ValueError("A structure selector must be the 64-character value returned in structure_options.")
-        row = by_selector.get(selector)
-        if row is None:
+        number = by_selector.get(selector)
+        if number is None:
             raise ValueError("Structure selection is no longer listed; refresh structure_options.")
-        if row not in chosen:
-            chosen.append(row)
-    return chosen
+        select(number)
+    return _StructureSelection(numbers, list(downloads.values()))
 
 
 def _download(

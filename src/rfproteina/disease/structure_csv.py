@@ -176,9 +176,9 @@ def expand_gene_options(
 
 
 def merge_imported_options(
-    records: list[StructureOption], imported: list[StructureOption]
+    records: list[StructureOption], imported: list[StructureOption], *, append: bool = False
 ) -> tuple[list[StructureOption], set[StructureOption]]:
-    """Keep existing metadata and preselect one row per imported entry and chain."""
+    """Preselect one row per imported entry and chain. Append to an already numbered checklist."""
     existing = {}
     for row in records:
         existing.setdefault((row.entry_id.upper(), row.chain), row)
@@ -190,4 +190,4 @@ def merge_imported_options(
             existing[key] = row
             added.append(row)
         checked.add(existing[key])
-    return added + records, checked
+    return (records + added if append else added + records), checked

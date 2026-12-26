@@ -81,6 +81,7 @@ from rfproteina.disease.key_store import (
     save_key_slots,
     save_model_choices,
 )
+from rfproteina.disease.kinome import KINOME_LICENSE, KinomeSearch
 from rfproteina.disease.logs import log, redact_fields
 from rfproteina.disease.longevity import (
     LONGEVITY_SEARCH_ACTION,
@@ -167,6 +168,7 @@ from rfproteina.disease.structure_view import (
     viewer_javascript,
 )
 from rfproteina.disease.structures import (
+    KINASES,
     StructureOption,
     apply_structure_view,
     campaign_counts,
@@ -186,6 +188,7 @@ if TYPE_CHECKING:
     from rfproteina.disease.game_desktop import GameDesktop
 
 Exchange = Callable[[str], dict[str, list[str]]]
+StructureChecks = set[int] | set[StructureOption]
 #: Where :py:func:`with_nav` puts the Back and Forward buttons. The renderers do not
 #: know which moves are available, so the panel fills this in when it shows the page.
 NAV_SLOT = "<!--rfd4-nav-->"
@@ -506,6 +509,16 @@ ul.campaign label { display: flex; gap: 8px; align-items: flex-start; cursor: po
   padding: 7px 9px; border: 1px solid #d5dee6; border-radius: 7px; background: #f8fafb;
   font-weight: 600; font-size: 13px; }
 ul.campaign input { width: 1rem; height: 1rem; margin-top: 1px; accent-color: #0b6e4f; }
+.kinome { margin: 0 0 14px; font-size: 13px; overflow-wrap: anywhere; }
+.kinome p { margin: 5px 0; line-height: 1.45; }
+.kinome-counts { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.kinome summary { cursor: pointer; font-weight: 600; }
+.kinome-scroll { max-height: 13rem; overflow: auto; border: 1px solid var(--line, #d5dee6); border-radius: 7px; }
+.kinome table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.kinome th, .kinome td { text-align: left; padding: 6px 9px; white-space: nowrap; }
+.kinome th { position: sticky; top: 0; background: var(--control, #edf5f2); }
+.kinome tr + tr td { border-top: 1px solid var(--line, #d5dee6); }
+.kinome td:last-child { white-space: normal; min-width: 7em; }
 .badge { font-weight: 400; color: #8a5a00; }
 button { margin: 4px 0 0; padding: 10px 18px; border: 0; border-radius: 8px;
   background: #0b6e4f; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
@@ -685,7 +698,8 @@ _PAGE_SCRIPT = """
       });
       // A new file starts an import. The dedicated search button can still combine both sources.
       if (retry) retry.disabled = fresh;
-      diseaseBox.required = Boolean(catalog.value.trim()) || !(fresh || retained || retry);
+      var savedList = form.querySelector("input[name=structures_json]");
+      diseaseBox.required = Boolean(catalog.value.trim()) || !(fresh || retained || savedList || retry);
     }
     syncDiseaseRequirement();
     catalog.addEventListener("input", syncDiseaseRequirement);
@@ -1220,6 +1234,9 @@ _PAGE_SCRIPT = """
       }
       return false;
     }
+    // Keep the displayed classes even while a single row is being edited.
+    // Unticking a row clears the class tick without immediately redrawing the list.
+    var displayedCampaigns = [];
     function applyStructureView() {
       var sort = view.querySelector('select[name="sort"]');
       var experimental = view.querySelector('select[name="experimental"]');
@@ -1276,6 +1293,7 @@ _PAGE_SCRIPT = """
         return leftNumber - rightNumber;
       });
       var wanted = checkedCampaigns();
+      displayedCampaigns = wanted;
       labels.forEach(function (label) {
         var kind = label.getAttribute("data-kind");
         var kindShown = kind === "predicted" ? showPredicted : showExperimental;
@@ -1325,6 +1343,8 @@ _PAGE_SCRIPT = """
       }
       var chosen = campaignBoxes();
       for (var c = 0; c < chosen.length; c++) {
+        if (!chosen[c].checked) chosen[c].removeAttribute("data-chosen");
+        if (wanted.length && !chosenCampaign(chosen[c])) chosen[c].checked = false;
         if (chosen[c].checked) applyCampaign(chosen[c]);
       }
       syncAllBox();
@@ -1414,7 +1434,7 @@ _PAGE_SCRIPT = """
         }
         var covered = false;
         for (var j = 0; j < others.length; j++) {
-          if (others[j] === box || !others[j].checked) continue;
+          if (others[j] === box || !others[j].checked || !chosenCampaign(others[j])) continue;
           if (hasCampaign(label, others[j].value)) covered = true;
         }
         if (!covered) pick.checked = false;
@@ -1424,6 +1444,9 @@ _PAGE_SCRIPT = """
       var boxes = campaignBoxes();
       var labels = structureLabels();
       for (var i = 0; i < boxes.length; i++) {
+        // Every visible kinase may also be a protein. Mirroring that subset
+        // into Proteins would submit the hidden proteins as well.
+        if (displayedCampaigns.length && displayedCampaigns.indexOf(boxes[i].value) === -1) continue;
         var count = 0;
         var marked = 0;
         for (var j = 0; j < labels.length; j++) {
@@ -1838,7 +1861,7 @@ class OptionPanel:
             refused = 0
             where = ""
             hosts_text = None
-            imports_only = not form.catalog and (form.target_structures or form.structures_csv)
+            imports_only = not form.catalog and (form.target_structures or form.structures_csv or form.structures_json)
             if form.longevity_search or form.disease or imports_only:
                 return to_argv(form)
             notice = "Enter the scientific or medical name of the disease."
@@ -1908,8 +1931,9 @@ class OptionPanel:
         focus: BiologicalFocus | None = None,
         search_context: str = "",
         longevity_targets: Mapping[str, LongevityTarget] | None = None,
-        reviewing: set[StructureOption] | None = None,
-        checked: set[StructureOption] | None = None,
+        kinome: KinomeSearch | None = None,
+        reviewing: StructureChecks | None = None,
+        checked: StructureChecks | None = None,
     ) -> tuple[str, bool, str | None, list[str]]:
         """Structure ticks, plus the model ticks and the question box.
 
@@ -1936,6 +1960,7 @@ class OptionPanel:
                 focus=focus,
                 search_context=search_context,
                 longevity_targets=longevity_targets,
+                kinome=kinome,
                 reviewing=reviewing,
                 checked=checked,
             ),
@@ -4014,7 +4039,8 @@ def render_options(
             '<button type="submit" name="__action" '
             f'value="{LONGEVITY_SEARCH_ACTION}" formnovalidate>{_esc(LONGEVITY_SEARCH_LABEL)}</button>'
         )
-    disease_required = " required" if form.catalog or not (form.longevity_search or uploaded or csv_upload) else ""
+    has_input = form.longevity_search or uploaded or csv_upload or form.structures_json
+    disease_required = " required" if form.catalog or not has_input else ""
     carried += _carried_screening(form)
     carried += _carried_research(form)
     kept_structures = ""
@@ -5361,11 +5387,83 @@ def generation_model_from_fields(fields: dict[str, list[str]], *, modified: str 
 
 _CAMPAIGN_NOTES = {
     "Proteins": "General protein-to-protein interfaces, such as oncological targets like PD-L1.",
+    KINASES: "Predicted upstream kinases for the listed proteins.",
     "DNA & RNA": "Nucleic acid binding complexes.",
     "Small Molecules": "Binding pockets around therapeutic drug targets or chemical substrates.",
     "Sugars (Glycans)": "Complex carbohydrates.",
     "Antibodies & Nanobodies": "Structural motifs that act as immune-system binders.",
 }
+
+
+def _structure_numbers(numbers: Sequence[int]) -> str:
+    """Keep long runs of adjacent checklist numbers readable in the evidence table."""
+    ranges = []
+    for number in sorted(set(numbers)):
+        if ranges and ranges[-1][1] + 1 == number:
+            ranges[-1][1] = number
+        else:
+            ranges.append([number, number])
+    return ", ".join(str(a) if a == b else f"{a}\N{EN DASH}{b}" for a, b in ranges) or "—"
+
+
+def _kinome_html(search: KinomeSearch | None) -> str:
+    """Show one line per site and kinase, independent of how many deposits matched."""
+    if search is None:
+        return ""
+    html = [
+        '<div class="kinome"><p><strong><a href="https://alphafold.ebi.ac.uk/api-docs" '
+        'target="_blank" rel="noopener noreferrer">AlphaFold Kinome</a></strong> · '
+        f'<a href="{KINOME_LICENSE}" target="_blank" rel="noopener noreferrer">CC BY-NC 4.0</a></p>'
+    ]
+    if search.predictions:
+        kinases = {p.kinase for p in search.predictions}
+        sites = {(p.substrate, p.site) for p in search.predictions}
+        html.append(
+            '<p class="kinome-counts">'
+            f"<span>Proteins queried <b>{len(search.substrates)}</b></span>"
+            f"<span>Sites <b>{len(sites)}</b></span>"
+            f"<span>Predicted kinases <b>{len(kinases)}</b></span>"
+            f"<span>Kinases with structures <b>{len(search.matches)}</b></span></p>"
+            '<p class="hint">These predictions concern phosphorylation at observed serine or threonine sites. '
+            "They do not demonstrate binding to the displayed structure. Sites use UniProt numbering.</p>"
+            '<div class="kinome-scroll" tabindex="0" role="region" aria-label="Kinase predictions">'
+            "<table><thead><tr><th>Kinase</th><th>Predicted substrate</th><th>UniProt site</th>"
+            "<th>Site confidence</th><th>Kinase score</th><th>Structure rows</th></tr></thead><tbody>"
+        )
+        for p in search.predictions:
+            kinase = f"{p.name} ({p.kinase})" if p.name else p.kinase
+            numbers = _structure_numbers(search.matches.get(p.kinase, ()))
+            html.append(
+                f'<tr><td translate="no">{_esc(kinase)}</td>'
+                f'<td><a href="https://alphafold.ebi.ac.uk/entry/{_esc(p.substrate)}" '
+                f'target="_blank" rel="noopener noreferrer">{_esc(p.substrate)}</a></td>'
+                f"<td>{_esc(p.site)}</td><td>{_esc(p.confidence)}</td><td>{p.score:g}</td><td>{numbers}</td></tr>"
+            )
+        html.append("</tbody></table></div>")
+    if search.no_predictions:
+        html.append(
+            '<p><span>No high or very high confidence predictions for</span> '
+            f'{_esc(", ".join(search.no_predictions))}.</p>'
+        )
+    if search.no_structures:
+        html.append(
+            f'<p><span>No PDB or AlphaFold DB structure for</span> {_esc(", ".join(search.no_structures))}.</p>'
+        )
+    if search.skipped_rows:
+        html.append(
+            "<p><span>Rows skipped without a unique UniProt accession</span> · "
+            f"{_structure_numbers(search.skipped_rows)}</p>"
+        )
+    if not search.substrates and not search.skipped_rows:
+        html.append("<p>No proteins to query.</p>")
+    if search.failures:
+        html.append(f"<details><summary>Lookup problems ({len(search.failures)})</summary><ul>")
+        for failure in search.failures:
+            html.append(
+                f"<li>{_esc(failure.source)} · {_esc(failure.identifier)} · <span>{_esc(failure.reason)}</span></li>"
+            )
+        html.append("</ul></details>")
+    return "".join(html) + "</div>"
 
 
 def _longevity_citation_html(paper: LongevityStudy | StudyCommentary) -> str:
@@ -5470,8 +5568,9 @@ def render_structures(
     focus: BiologicalFocus | None = None,
     search_context: str = "",
     longevity_targets: Mapping[str, LongevityTarget] | None = None,
-    reviewing: set[StructureOption] | None = None,
-    checked: set[StructureOption] | None = None,
+    kinome: KinomeSearch | None = None,
+    reviewing: StructureChecks | None = None,
+    checked: StructureChecks | None = None,
 ) -> str:
     """Structure ticks, campaign counts, and the model ticks at the top.
 
@@ -5516,16 +5615,17 @@ def render_structures(
     # A ranked page lists rows in value order while every tick keeps its own number,
     # so the numbers a later --pick names do not move under the user.
     numbered = list(enumerate(rows, start=1))
-    order = [number for number in (values or {}) if 1 <= number <= len(rows)]
+    order = [number for number in values if 1 <= number <= len(rows)]
     if order:
-        # A model rating still decides the order. The biological role stays on the label.
-        order.sort(key=lambda number: list(values).index(number))
+        # The dictionary already follows the ranking's insertion order.
         placed = set(order)
         numbered = [(number, rows[number - 1]) for number in order]
         numbered += [(number, row) for number, row in enumerate(rows, start=1) if number not in placed]
     elif focus is not None:
         numbered = display_rank(rows, focus)
-    selected_rows = reviewing if reviewing is not None else checked or set()
+    # The workflow passes listed numbers so equal records can be checked
+    # independently. Callers selecting by record still get all matching rows.
+    selected = reviewing if reviewing is not None else checked or set()
     ticks = [
         """<label><input type="checkbox" name="all" value="yes">
 All Structure</label>"""
@@ -5540,6 +5640,8 @@ All Structure</label>"""
     matched_targets = longevity_targets or {}
     for number, row in numbered:
         mark = ' <span class="badge">predicted</span>' if row.predicted else ""
+        if KINASES in row.campaigns:
+            mark += ' <span class="badge">Kinome</span>'
         label = f"{number}. {structure_hit_label(row, matched_targets)}"
         role = row_role(row, focus) if focus is not None else ""
         if role:
@@ -5584,14 +5686,15 @@ All Structure</label>"""
             f'data-models="{_esc("|".join(row_models.get(number, ())))}" '
             f'data-number="{number}" data-campaigns="{_esc(classes)}">'
             f'<input type="checkbox" name="pick" value="{number}"'
-            f'{_on(row in selected_rows)}>'
+            f'{_on(number in selected or row in selected)}>'
             f'\n{_esc(label)}{mark}</label>'
         )
     joined = "\n".join(ticks)
     campaign = "\n".join(
         "<li><label>"
         f'<input type="checkbox" class="campaign-select" name="campaign" value="{_esc(name)}">\n'
-        f"{_esc(name)}: {count} structures. {_esc(_CAMPAIGN_NOTES[name])}</label></li>"
+        f"{_esc(name)}: {count} {'structure' if count == 1 else 'structures'}. "
+        f"{_esc(_CAMPAIGN_NOTES[name])}</label></li>"
         for name, count in campaign_counts(rows)
     )
     search = _research_grouped_html(saved)
@@ -5610,6 +5713,7 @@ All Structure</label>"""
     if embedded and evidence:
         evidence = f"<template data-longevity-evidence>{evidence}</template>"
     context += evidence
+    kinase_evidence = _kinome_html(kinome)
     if reviewing is not None:
         return _page("Choose structures", f"""
 <section>
@@ -5618,6 +5722,7 @@ All Structure</label>"""
 <p class="hint">Your current structures are checked. Existing downloads will be reused.
 Only newly selected structures need to be downloaded. You will review the selection before generation.</p>
 <ul class="campaign">{campaign}</ul>
+{kinase_evidence}
 {controls}
 <div class="ticks structure-rows">{joined}</div>
 </section>""", "Review selected structures")
@@ -5667,9 +5772,11 @@ The next page lets you set the number of generations per structure.</p>
 <ul class="campaign">
 {campaign}
 </ul>
-<p class="hint">The score is how many of UniProt, NCBI, STRING, IntAct, the Human
+{kinase_evidence}
+<p class="hint"><strong>Structure list score</strong> ·
+<span>The score is how many of UniProt, NCBI, STRING, IntAct, the Human
 Protein Atlas, PRIDE, and PeptideAtlas returned a record for same structure.
-Returned structures are saved for comparison with the LLM search.</p>
+Returned structures are saved for comparison with the LLM search.</span></p>
 {controls}
 <div class="ticks structure-rows">
 {joined}

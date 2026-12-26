@@ -4,14 +4,15 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from http.client import HTTPException
 
-from rfproteina.disease.hotspot_sources import public_entry_id
 from rfproteina.disease.longevity_studies import LONGEVITY_STUDIES, LongevityStudy
 from rfproteina.disease.lookup import Disease
 from rfproteina.disease.sources import (
     RCSB_SEARCH_URL,
     GetJson,
     PostJson,
+    experimental_record,
     rcsb_accession_query,
+    rcsb_entity_id,
     rcsb_options_from_results,
 )
 from rfproteina.disease.structures import StructureOption
@@ -182,27 +183,6 @@ class LongevitySearch:
     warnings: tuple[str, ...]
 
 
-def _experimental_record(record: dict) -> bool:
-    if not isinstance(record, dict) or not isinstance(record.get("struct", {}), dict):
-        return False
-    info = record.get("rcsb_entry_info")
-    if not isinstance(info, dict):
-        return False
-    return str(info.get("structure_determination_methodology")).strip().lower() == "experimental"
-
-
-def _entity_id(hit: object) -> str | None:
-    """Require a polymer entity. A missing entity must never turn into a guessed chain A."""
-    identifier = hit.get("identifier") if isinstance(hit, dict) else None
-    if not isinstance(identifier, str) or not identifier.isascii():
-        return None
-    entry, _, entity = identifier.strip().rpartition("_")
-    pdb = public_entry_id(entry)
-    if not pdb or not entity.isdecimal() or entity.startswith("0"):
-        return None
-    return f"{pdb}_{entity}"
-
-
 def search_longevity_panel(
     *,
     post: PostJson,
@@ -229,7 +209,7 @@ def search_longevity_panel(
         if not hits:
             missing.append(target.symbol)
             continue
-        entities = [_entity_id(hit) for hit in hits[:LONGEVITY_ROWS_PER_TARGET]]
+        entities = [rcsb_entity_id(hit) for hit in hits[:LONGEVITY_ROWS_PER_TARGET]]
         if None in entities:
             warnings.append(f"{target.symbol} returned invalid polymer entity identifiers.")
         rows = []
@@ -247,9 +227,9 @@ def search_longevity_panel(
 
     def experimental_entry(url: str) -> dict:
         record = get(url)
-        return record if _experimental_record(record) else {}
+        return record if experimental_record(record) else {}
 
-    cache = {key: record for key, record in (records or {}).items() if _experimental_record(record)}
+    cache = {key: record for key, record in (records or {}).items() if experimental_record(record)}
     options = rcsb_options_from_results(
         results,
         get=experimental_entry,
