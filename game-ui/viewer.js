@@ -251,6 +251,8 @@
   const segmentChecks = new Map();
   let inEditor = false;
   let loading = true;
+  let initialized = false;
+  let pendingPreview;
   let savingImage = false;
   let snapshotTimer;
   let expandedView = false;
@@ -261,11 +263,48 @@
   let draft = null, viewTools;
   let startingCamera, startingSlab, startingStyle, startingOptics, startingAxis;
 
+  // Results can draw before both the main canvas and the initial file finish.
+  // A failed canvas must also settle the request so check() can report it.
+  function previewSettled() {
+    return initialized && (!loading || !activeModel || !!canvasViewer);
+  }
+
+  function cancelPreview(button) {
+    if (!button || pendingPreview?.button === button) pendingPreview?.finish(false);
+  }
+
+  function waitForPreview(button) {
+    cancelPreview();
+    if (previewSettled()) return;
+    const page = button.ownerDocument;
+    const frame = page.defaultView.frameElement;
+    const action = button.onclick;
+    const label = window.gameLocale?.original(button) ?? button.textContent;
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    button.textContent = "Loading…";
+    return new Promise(resolve => {
+      const cancel = () => finish(false);
+      function finish(accepted) {
+        pendingPreview = null;
+        page.defaultView?.removeEventListener("pagehide", cancel);
+        button.removeAttribute("aria-busy");
+        button.textContent = label;
+        if (button.onclick === action) button.disabled = false;
+        resolve(accepted && button.isConnected && button.onclick === action &&
+          (!frame || (frame.isConnected && !frame.hidden && frame.contentDocument === page)));
+      }
+      pendingPreview = {button, finish};
+      page.defaultView.addEventListener("pagehide", cancel, {once: true});
+    });
+  }
+
   function updateSnapshots() {
     for (const button of snapshotButtons) button.disabled = loading || !activeModel || movie.recording || savingImage;
     for (const button of structureButtons) {
       if (button) button.disabled = loading || !activeModel || movie.recording || !!canvasViewer || !window.StructureEditor;
     }
+    if (pendingPreview && previewSettled()) pendingPreview.finish(true);
   }
 
   function setLoading(value) {
@@ -1459,6 +1498,7 @@
       activeModel = activeAtoms = undefined;
       return false;
     } finally {
+      initialized = true;
       updateControls();
     }
   }
@@ -1485,12 +1525,13 @@
   }
   window.StructureEditor?.connect({
     stage, gl:host, dock:el("edit-structure"),
+    waitForPreview, cancelPreview,
     canDisplay: () => !canvasViewer && window.StructureLighting.canDisplay(),
     get viewer() { return viewer; },
     get tools() { return viewTools; },
     layers: () => ({layers:layers.value,ribbonColors:ribbonColors.value}),
     check() {
-      if (!viewer || loading || movie.recording || canvasViewer) throw Error("The interactive viewer is unavailable.");
+      if (!viewer || !activeModel || loading || movie.recording || canvasViewer) throw Error("The interactive viewer is unavailable.");
     },
     begin(editor) {
       stopPlayback();
@@ -1996,16 +2037,16 @@
       };
       const describe = atom => [atom.chain, atom.resn, atom.resi, atom.atom, display.describe(atom)].filter(Boolean).join(" · ");
       let pinned;
-      scene.edit.disabled = !window.StructureEditor;
-      scene.edit.onclick = () => {
+      scene.edit.disabled = !window.StructureEditor?.canDisplay;
+      scene.edit.onclick = async () => {
         try {
-          window.StructureEditor.open({
+          await window.StructureEditor.open({
             name: item.sample + " · " + name, data, rendered:model.selectedAtoms({}), annotations:display, chains, pin:pinned,
             roles:colors.value==="role" ? roles : null,
             view:viewer.getView().slice(), slab:viewer.getSlab(), optics:scene.home?.optics?.(),
             viewSize:[scene.stage.clientWidth,scene.stage.clientHeight],
             binderUrl:name === "binder" ? new URL("../copy/" + encodeURIComponent(item.complex_token) + "?scope=binder", endpoint) : null,
-          });
+          }, scene.edit);
         } catch (error) { status.textContent = error.message; }
       };
       viewer.setHoverable(selection, true, atom => {
@@ -2035,6 +2076,8 @@
       // The combined view and the third view share one saved file.
       const files = new Map();
       for (const scene of scenes) {
+        cancelPreview(scene.edit);
+        scene.edit.onclick = null;
         scene.edit.disabled = true;
         scene.viewer?.clear();
         scene.viewer?.render();

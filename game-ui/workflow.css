@@ -2,6 +2,7 @@
 .display-still *, .display-still *::before, .display-still *::after {
   transition: none !important; animation: none !important;
 }
+@keyframes edit-wait { to { transform: rotate(1turn); } }
 .display-contrast :focus-visible { outline: 3px solid var(--mint); outline-offset: 1px; }
 .display-contrast :is(input:not([type=range]),textarea,select,button) { border-color: var(--line); }
 @font-face {
@@ -454,6 +455,25 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review, .longevity-setup)
     color: var(--surface);
     background: var(--mint);
     border-color: var(--mint);
+  }
+  .atom-views .atom-tools .atom-edit-structure[aria-busy=true] {
+    opacity: 1;
+    cursor: progress;
+    color: var(--mint);
+    background: var(--surface);
+    border-color: currentColor;
+    &::before {
+      content: "";
+      display: inline-block;
+      width: .7em;
+      height: .7em;
+      margin-inline-end: .6em;
+      vertical-align: -.1em;
+      border: .14em solid;
+      border-right-color: transparent;
+      border-radius: 50%;
+      @media (prefers-reduced-motion: no-preference) { animation: edit-wait .9s linear infinite; }
+    }
   }
   .atom-views .atom-stage + .atom-tools {
     margin-block: 7px;

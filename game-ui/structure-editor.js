@@ -935,7 +935,12 @@
   window.StructureEditor = {
     connect(bridge) { host = bridge; },
     get canDisplay() { return host?.canDisplay?.() ?? window.StructureLighting.canDisplay(); },
-    open(options) { return (editor ??= new Editor(host)).open(options); },
+    open(options, previewButton) {
+      const start = () => (editor ??= new Editor(host)).open(options);
+      const waiting = previewButton && host?.waitForPreview?.(previewButton);
+      return waiting ? waiting.then(accepted => accepted && start()) : start();
+    },
+    cancelPreview(button) { host?.cancelPreview?.(button); },
     get active() { return !!editor?.graph; },
     get editing() { return !!editor?.editing; },
     setEditing(value) { editor?.setEditing(value); },

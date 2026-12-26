@@ -120,6 +120,7 @@
   }
 
   function openPanel(tab, { focus = false, jump = "", push = true, top = false, revealTab = true } = {}) {
+    if (tab !== activeTab) window.StructureEditor?.cancelPreview?.();
     const id = tab.getAttribute("aria-controls");
     const previous = recentTabs.indexOf(tab);
     if (previous>=0) recentTabs.splice(previous,1);
@@ -351,6 +352,7 @@
   }
 
   function closePanel() {
+    window.StructureEditor?.cancelPreview?.();
     restoreSection();
     workflow?.activate("home");
     scrollPositions.set(activeTab, panelScroll.scrollTop);

@@ -37,7 +37,8 @@ _VIEWER_BYTES: bytes | None = None
 _EDITOR_DIR = _VIEWER_PATH.parents[2] / "game-ui"
 _EDITOR_MODULES = (
     "locale", "structure-model", "structure-templates", "structure-io", "structure-lighting",
-    "mp4", "structure-export", "structure-studio", "structure-view", "structure-canvas", "structure-recovery", "structure-editor",
+    "mp4", "structure-export", "structure-studio", "structure-view", "structure-canvas",
+    "structure-recovery", "structure-editor",
 )
 
 
@@ -904,9 +905,19 @@ _VIEWER_SCRIPT = """
     }
     viewer._atomView.restore();
   }
+  function previewEditor() {
+    if (window.parent !== window) {
+      try { return window.parent.StructureEditor || window.StructureEditor; } catch {}
+    }
+    return window.StructureEditor;
+  }
   function clearScene(name) {
     var editButton = field(name, ".atom-edit-structure");
-    if (editButton) editButton.disabled = true;
+    if (editButton) {
+      previewEditor()?.cancelPreview?.(editButton);
+      editButton.onclick = null;
+      editButton.disabled = true;
+    }
     previews[name]?.clear();
     delete repaint[name];
     delete scenes[name];
@@ -1202,6 +1213,9 @@ _VIEWER_SCRIPT = """
     }
     panel.addEventListener("toggle", () => {
       if (panel.hidden || !repaint[name]) return;
+      // Opening the inline tools supersedes an earlier request for a full copy.
+      const editButton = field(name, ".atom-edit-structure");
+      if (panel.open && editButton) previewEditor()?.cancelPreview?.(editButton);
       for (const [atom, edit] of edits) [atom.x, atom.y, atom.z] = panel.open ? edit.next : edit.original;
       refresh();
     });
@@ -1449,14 +1463,11 @@ _VIEWER_SCRIPT = """
           navigators[name].setEntries(entries);
           var editButton = field(name, ".atom-edit-structure");
           if (editButton && window.StructureEditor) {
-            var editor = window.StructureEditor;
-            if (window.parent !== window) {
-              try { editor = window.parent.StructureEditor || editor; } catch {}
-            }
+            var editor = previewEditor();
             editButton.disabled = editor.canDisplay === false;
             var note = field(name, ".atom-preview-only");
             if (note) note.hidden = !editButton.disabled;
-            editButton.onclick = function () {
+            editButton.onclick = async function () {
               var item = catalog[picker?.value || 0];
               var chains = name === "disease" ? item.disease_chains : name === "binder" ? item.binder_chains : null;
               if (previews[name]?.active()) {
@@ -1480,7 +1491,7 @@ _VIEWER_SCRIPT = """
                 if (editor !== window.StructureEditor && document.fullscreenElement) {
                   document.exitFullscreen().catch(function () {});
                 }
-                editor.open(options);
+                await editor.open(options, editButton);
               } catch (error) { status.textContent = error.message; }
             };
           }
