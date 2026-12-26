@@ -80,7 +80,7 @@ from rfproteina.utils.metrics_files import RECEIPT, file_sha256, file_version
 if __package__:
     from .handoff_assessment import ASSESSMENTS_FILE, assess_candidate
     from .handoff_guide import BLOCK_SIZE, render_guide
-    from .handoff_request import RESPONSE_FIELDS, Brief, parse_brief
+    from .handoff_request import RESPONSE_FIELDS, Brief, parse_brief, shareable_title
     from .handoff_request import InvalidBriefError as InvalidBriefError
     from .handoff_submission import submission_note
     from .handoff_summary import (
@@ -98,7 +98,7 @@ if __package__:
 else:
     from handoff_assessment import ASSESSMENTS_FILE, assess_candidate
     from handoff_guide import BLOCK_SIZE, render_guide
-    from handoff_request import RESPONSE_FIELDS, Brief, parse_brief
+    from handoff_request import RESPONSE_FIELDS, Brief, parse_brief, shareable_title
     from handoff_request import InvalidBriefError as InvalidBriefError
     from handoff_submission import submission_note
     from handoff_summary import (
@@ -2796,20 +2796,43 @@ def _validate_zip(path: Path, artifacts: list[dict]) -> None:
 
 def package_inventory(path: Path) -> dict[str, int]:
     """Summarize the manifest of a ZIP successfully verified by create_package."""
+    invalid = "The wet lab handoff archive inventory could not be verified."
     counts = dict.fromkeys(_INVENTORY_KINDS, 0)
-    with (
-        ZipFile(path) as archive,
-        archive.open("artifacts.csv") as stream,
-        io.TextIOWrapper(stream, encoding="utf-8", newline="") as manifest,
-    ):
-        for row in csv.DictReader(manifest):
-            if row["path"] and row["status"] == "available":
-                kind = row["kind"]
+    with ZipFile(path) as archive:
+        # Matching totals alone cannot detect a duplicate row concealing a
+        # missing file. Consume each actual member exactly once by its path.
+        members = archive.infolist()
+        pending = {item.filename: item.file_size for item in members}
+        if (
+            "artifacts.csv" not in pending
+            or len({name.casefold() for name in pending}) != len(members)
+            or not all(_safe_member(name) for name in pending)
+        ):
+            raise ValueError(invalid)
+        del pending["artifacts.csv"]
+        with (
+            archive.open("artifacts.csv") as stream,
+            io.TextIOWrapper(stream, encoding="utf-8-sig", newline="") as manifest,
+        ):
+            rows = csv.DictReader(manifest, strict=True)
+            columns = rows.fieldnames or []
+            if len(set(columns)) != len(columns) or not {"path", "status", "kind"} <= set(columns):
+                raise ValueError(invalid)
+            for row in rows:
+                name, kind, status = row["path"], row["kind"], row["status"]
+                if None in row or None in row.values() or not kind or not status or kind == "manifest":
+                    raise ValueError(invalid)
+                if bool(name) != (status == "available"):
+                    raise ValueError(invalid)
+                if not name:
+                    continue
+                size = pending.pop(name, None)
+                if size is None or ("size" in row and row["size"] != str(size)):
+                    raise ValueError(invalid)
                 counts[kind if kind in counts else "other_verified_artifacts"] += 1
-        # The manifest is a required, verified ZIP member that cannot list itself.
-        counts["manifest"] = 1
-        if sum(counts.values()) != len(archive.namelist()):
-            raise ValueError("The wet lab handoff archive inventory could not be verified.")
+        if pending:
+            raise ValueError(invalid)
+    counts["manifest"] = 1
     return counts
 
 
@@ -2833,6 +2856,7 @@ def _create_package_staged(
         from handoff_workbook import build_workbook
 
     selected, excluded_sites = _checked_coding_selection(review, ids, coding_host, coding_excluded_sites)
+    title = shareable_title(title)
     instructions = parse_brief(brief, review.revision, ids)
     review.unchanged()
     candidates, components, statuses, experiments = [], [], [], []

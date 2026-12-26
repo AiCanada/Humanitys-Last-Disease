@@ -1,11 +1,13 @@
 // Sender suggestions use the current shortlist and the workbook's own field catalog.
 import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {documentFixture, fixtureChecksum, fixtureZip} from './smoke-zip.mjs';
 
 const source = path => readFileSync(new URL(path, import.meta.url), 'utf8');
-const context = {window: {}};
+const context = {window: {}, TextDecoder, TextEncoder, crypto: webcrypto};
 runInNewContext(source('./wet-lab-handoff.js'), context);
 const suggest = context.suggestHandoffInstructions;
 const acquired = context.acquiredProjectData;
@@ -24,6 +26,116 @@ const french = text => {
 };
 const fields = {Review: {'Review.review_notes': 'Review notes'}};
 const clean = {run_id: 'a', example_id: 'Private sample', gaps: [], missing_files: [], completeness: 'complete'};
+
+const receipt = {
+  manifest: 1, laboratory_workbook: 1, package_guide: 1, recipient_guide: 1, submission_note: 1,
+  handoff_summary: 1, full_run_generation_report: 1, candidate_index: 1, component_index: 1,
+  evidence_status: 1, recorded_metrics: 2, experimental_records: 1,
+};
+const readReceipt = (data, counts = receipt) => context.handoffReceipt(new Blob([data]), JSON.stringify(counts));
+
+test('the project folder check never combines names from two folders or accepts ambiguous paths', () => {
+  const names = (...paths) => [...context.handoffFileNames(paths.map(webkitRelativePath => ({webkitRelativePath})))];
+  assert.deepEqual(names('project/index.csv', 'project/structures/File.cif', 'project/nested/other.csv'),
+    ['index.csv', 'structures/*.cif']);
+  for (const path of ['another/index.csv', 'project/index.csv', 'project/../index.csv', '/index.csv',
+    'project//index.csv', 'project/structures/../../index.csv', 'index.csv']) {
+    assert.deepEqual(names('project/index.csv', path), []);
+  }
+});
+
+test('the project receipt needs complete document counts matching the ZIP that arrived', async () => {
+  const files = documentFixture();
+  const {bytes} = fixtureZip(files);
+  assert.deepEqual({...await readReceipt(bytes)}, receipt);
+  for (const wrong of [null, {}, {manifest: 1}, {...receipt, extra: 1}, {...receipt, recorded_metrics: 1},
+    {...receipt, laboratory_workbook: 0, extra: 1}, {...receipt, extra: -1}, {...receipt, extra: 2**55}]) {
+    assert.equal(await readReceipt(bytes, wrong), null);
+  }
+  assert.equal(await context.handoffReceipt(new Blob([bytes]), '{'), null);
+  assert.equal(await readReceipt(bytes.subarray(0,-1)), null);
+  assert.equal(await readReceipt(bytes.subarray(0,17)), null);
+  delete files['Lab-Submission.xlsx'];
+  assert.equal(await readReceipt(fixtureZip({...files,'umlaut.txt':'test'}).bytes), null);
+  const damaged = Buffer.from(bytes);
+  damaged[damaged.readUInt32LE(damaged.length - 6)] = 0;
+  assert.equal(await readReceipt(damaged), null);
+});
+
+test('the ZIP inventory rejects repeated names, aliases, missing payloads and spanned files', async () => {
+  const {bytes} = fixtureZip({...documentFixture(), 'extra.txt': 'different'});
+  const extra = {...receipt, other: 1};
+  const start = bytes.readUInt32LE(bytes.length - 6);
+  for (const alias of ['README.md', '../xx.txt', 'a//xx.txt', 'a/./x.txt']) {
+    const changed = Buffer.from(bytes);
+    changed.write(alias, changed.lastIndexOf('extra.txt'));
+    assert.equal(await readReceipt(changed, extra), null, alias);
+  }
+  for (const [at, value] of [[start + 34, 1], [start + 42, start], [start + 8, 0x40]]) {
+    const changed = Buffer.from(bytes);
+    changed.writeUInt32LE(value, at);
+    assert.equal(await readReceipt(changed, extra), null);
+  }
+});
+
+test('ZIP64 directory counts, locator, length and record must agree with the normal footer', async () => {
+  const {bytes} = fixtureZip(documentFixture(), true);
+  const footer = bytes.subarray(-22);
+  const extension = Buffer.alloc(76);
+  extension.writeUInt32LE(0x06064b50);
+  extension.writeBigUInt64LE(44n, 4);
+  extension.writeUInt16LE(45, 12);
+  extension.writeUInt16LE(45, 14);
+  extension.writeBigUInt64LE(BigInt(footer.readUInt16LE(8)), 24);
+  extension.writeBigUInt64LE(BigInt(footer.readUInt16LE(10)), 32);
+  extension.writeBigUInt64LE(BigInt(footer.readUInt32LE(12)), 40);
+  extension.writeBigUInt64LE(BigInt(footer.readUInt32LE(16)), 48);
+  extension.writeUInt32LE(0x07064b50, 56);
+  extension.writeBigUInt64LE(BigInt(bytes.length - 22), 64);
+  extension.writeUInt32LE(1, 72);
+  const wide = Buffer.concat([bytes.subarray(0, -22), extension, footer]);
+  assert.deepEqual({...await readReceipt(wide)}, receipt);
+  for (const at of [0, 4, 16, 20, 24, 32, 40, 48, 56, 60, 64, 72, 88, 92]) {
+    const changed = Buffer.from(wide);
+    changed[bytes.length - 22 + at] ^= 1;
+    assert.equal(await readReceipt(changed), null, 'ZIP64 offset ' + at);
+  }
+});
+
+test('large central directories and optional file categories retain exact counts', async () => {
+  const counts = {...receipt, other_verified_artifacts: 5100};
+  const files = documentFixture();
+  for (let i = 0; i < counts.other_verified_artifacts; i++) files['optional/record-' + i] = '';
+  const {bytes} = fixtureZip(files);
+  assert.deepEqual({...await readReceipt(bytes, counts)}, counts);
+});
+
+test('transfer verification covers the receipt, cover offsets and every block and stops when cancelled', async () => {
+  const inventory = JSON.stringify(receipt), cover = '1,2,1';
+  const block = 4 * 1024 * 1024;
+  const bytes = Buffer.alloc(block * 2 + 1, 31);
+  const digest = fixtureChecksum(bytes, inventory, cover);
+  const verify = context.handoffTransferMatches;
+  const zip = new Blob([bytes]);
+  assert.equal(await verify(zip, inventory, cover, digest), true);
+  assert.equal(await verify(zip, inventory, cover, ''), false);
+  assert.equal(await verify(zip, inventory, '1,2,2', digest), false);
+  assert.equal(await verify(zip, inventory.replace('manifest', 'other'), cover, digest), false);
+  for (const at of [0, block, 2 * block]) {
+    bytes[at] ^= 1;
+    assert.equal(await verify(new Blob([bytes]), inventory, cover, digest), false);
+    bytes[at] ^= 1;
+  }
+  const controller = new AbortController();
+  const ranges = [];
+  const cancelled = {size: zip.size, slice(start, end) {
+    ranges.push([start, end]);
+    controller.abort();
+    return zip.slice(start, end);
+  }};
+  assert.equal(await verify(cancelled, inventory, cover, digest, controller.signal), false);
+  assert.deepEqual(ranges, [[0, block]]);
+});
 const incomplete = {...clean, completeness: 'incomplete', gaps: ['specific_detail'], missing_files: ['file_name']};
 
 test('An empty shortlist or an unavailable review field cannot introduce a request', () => {

@@ -24,7 +24,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import parse_qs
 
 import yaml
@@ -650,6 +650,20 @@ def check_installation() -> None:
     _generation_model()
     with GameServer(0):
         pass
+
+
+def _handoff_checksum(stream: BinaryIO, inventory: str, note: str) -> str:
+    """Bind both response headers and all downloaded bytes without buffering the ZIP.
+
+    v1 is SHA-256 of the two LF-terminated ASCII headers followed by the
+    32-byte SHA-256 of each consecutive 4 MiB block. Web Crypto can verify
+    this incrementally even when the download is larger than browser memory.
+    """
+    digest = hashlib.sha256(f"{inventory}\n{note}\n".encode("ascii"))
+    while block := stream.read(4 * 1024 * 1024):
+        digest.update(hashlib.sha256(block).digest())
+    stream.seek(0)
+    return "v1=" + digest.hexdigest()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1441,8 +1455,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(json.dumps(value, separators=(",", ":")).encode(), _JSON, status)
 
     def _response_headers(self, size: int, mime: str, status: HTTPStatus, *, etag: str = "",
-                          note: tuple[int, int, int] | None = None,
-                          inventory: dict[str, int] | None = None) -> None:
+                          note: str = "", inventory: str = "", checksum: str = "") -> None:
         self.send_response(status)
         self.send_header("X-Game-UI-Protocol", GAME_UI_PROTOCOL)
         self.send_header("X-Game-UI-Editor", "1")
@@ -1452,9 +1465,10 @@ class Handler(BaseHTTPRequestHandler):
         elif mime == "application/zip":
             self.send_header("Content-Disposition", 'attachment; filename="Wet-Lab-Handoff.zip"')
             if note:
-                self.send_header("X-Handoff-Note", ",".join(map(str, note)))
-            if inventory is not None:
-                self.send_header("X-Handoff-Inventory", json.dumps(inventory, ensure_ascii=True, separators=(",", ":")))
+                self.send_header("X-Handoff-Note", note)
+            if inventory:
+                self.send_header("X-Handoff-Inventory", inventory)
+                self.send_header("X-Handoff-Checksum", checksum)
         if status != HTTPStatus.NOT_MODIFIED:
             self.send_header("Content-Length", str(size))
         if etag:
@@ -1486,7 +1500,11 @@ class Handler(BaseHTTPRequestHandler):
     def _send_file(self, path: Path, mime: str, *, note: tuple[int, int, int] | None = None,
                    inventory: dict[str, int] | None = None) -> None:
         with path.open("rb") as stream:
-            self._response_headers(path.stat().st_size, mime, HTTPStatus.OK, note=note, inventory=inventory)
+            cover = ",".join(map(str, note)) if note else ""
+            receipt = json.dumps(inventory, ensure_ascii=True, separators=(",", ":")) if inventory is not None else ""
+            checksum = _handoff_checksum(stream, receipt, cover) if receipt else ""
+            self._response_headers(os.fstat(stream.fileno()).st_size, mime, HTTPStatus.OK,
+                                   note=cover, inventory=receipt, checksum=checksum)
             with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 shutil.copyfileobj(stream, self.wfile, length=1024 * 1024)
 

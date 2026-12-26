@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from functools import cache
 from pathlib import Path
+from urllib.parse import unquote
 
 from rfproteina.disease.generation_report_locale import french, tr
 from rfproteina.disease.publish import scrub_for_upload
@@ -77,6 +79,40 @@ def single_line(value: str) -> str:
 
 class InvalidBriefError(ValueError):
     """A sender instruction cannot be used as supplied."""
+
+
+# These fields are copied to multiple recipient documents. Check private local
+# destinations and links carrying credentials in addition to the shared scrubber.
+_PRIVATE_DESTINATION = re.compile(
+    r"\bfile:[/\\]|(?<![\w./])(?:/users/|[a-z]:[/\\]|\\\\[^\\\s]+\\"
+    r"|(?:~|%userprofile%|\$(?:home|\{home\}|env:userprofile))[/\\])"
+    r"|\b[a-z][a-z0-9+.-]*://[^/?#\s]*@"
+    r"|[?&#;](?:token|sig|signature|secret|x-(?:amz|goog)-(?:signature|credential|security-token))\s*=\s*[^&\s]"
+    r"""|\b(?:api[-_]?key|password|client[_-]secret|access[_-]token|refresh[_-]token)["']?\s*[:=]\s*\S"""
+    r"""|\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest)(?:\s+|\+)\S""",
+    re.IGNORECASE,
+)
+
+
+def _private_text(value: str) -> bool:
+    # Inspect pasted links, including escaped links inside another URL. Never
+    # rewrite valid addresses, punctuation or the text used for the request ID.
+    while True:
+        normalized = " ".join(unicodedata.normalize("NFKC", value).split())
+        if scrub_for_upload(value) != value or _PRIVATE_DESTINATION.search(normalized):
+            return True
+        if normalized != value and scrub_for_upload(normalized) != normalized:
+            return True
+        decoded = unquote(normalized)
+        if decoded == normalized:
+            return False
+        value = decoded
+
+
+def shareable_title(value: str) -> str:
+    """Redact an unsafe title consistently before any handoff document is rendered."""
+    title = scrub_for_upload(value)
+    return "[redacted]" if _private_text(title) else title
 
 
 @dataclass(frozen=True)
@@ -155,8 +191,7 @@ def parse_brief(data: object, revision: str, ids: list[str]) -> Brief | None:
         value = single_line(value)
         if required and not value:
             raise InvalidBriefError(invalid)
-        normalized = " ".join(value.split())
-        if scrub_for_upload(value) != value or scrub_for_upload(normalized) != normalized:
+        if _private_text(value):
             raise InvalidBriefError("Remove private paths and credentials from the recipient instructions.")
         return value
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {withBrowser} from './smoke-browser.mjs';
+import {documentFixture, fixtureChecksum, fixtureZip} from './smoke-zip.mjs';
 import {
   checkArchiveCopies, checkDraftConflicts, checkFolderPicker, checkModelSaves, checkRecovery, checkReportUpdates,
   pageTools, sampleArchive, simulateOutage,
@@ -507,8 +508,9 @@ async function smoke(binary, url, mode, archive) {
           const payload = JSON.parse(request.postData);
           handoffModes.push(payload.brief?.mode);
           if (payload.brief) {
-            const task = handoffModes.length === 4 ? payload.brief.task : 'Review the records';
-            if (handoffModes.length === 4) {
+            const applied = handoffModes.filter(mode => mode === 'workbook').length === 2;
+            const task = applied ? payload.brief.task : 'Review the records';
+            if (applied) {
               assert.match(task, /^Vérifiez chaque dossier/);
               assert.match(task, /ID complet/);
               assert.match(task, /Review notes/);
@@ -526,11 +528,21 @@ async function smoke(binary, url, mode, archive) {
           const cover = Buffer.from('PROJECT H.U.M.A.N.\nÉtude témoin\n');
           const note = Buffer.concat([cover, Buffer.from('Record index')]);
           const inventory = handoffV2Receipt();
+          const records = {...documentFixture(), 'Submission-Note.txt': note};
+          const total = Object.values(inventory).reduce((sum, count) => sum + count, 0);
+          for (let i = Object.keys(records).length; i < total; i++) records['example-' + i] = 'example';
+          const fixture = fixtureZip(records);
+          const range = [fixture.offsets.get('Submission-Note.txt'), note.length, cover.length].join(',');
+          const header = JSON.stringify(inventory);
+          const checksum = fixtureChecksum(fixture.bytes, header, range);
+          // Exercise a same-length transport error, a legacy launcher and then a clean retry.
+          if (handoffModes.length === 1) fixture.bytes[fixture.offsets.get('README.md')] ^= 1;
           send('Fetch.fulfillRequest', {requestId, responseCode: 200, responseHeaders: [
             {name: 'Content-Type', value: 'application/zip'},
-            {name: 'X-Handoff-Note', value: [2, note.length, cover.length].join(',')},
-            {name: 'X-Handoff-Inventory', value: JSON.stringify(inventory)},
-          ], body: Buffer.concat([Buffer.from('PK'), note]).toString('base64')});
+            {name: 'X-Handoff-Note', value: range},
+            {name: 'X-Handoff-Inventory', value: header},
+            ...(handoffModes.length === 2 ? [] : [{name: 'X-Handoff-Checksum', value: checksum}]),
+          ], body: fixture.bytes.toString('base64')});
         } else if (testLanguage && target.pathname === '/api/wet-lab-handoff/preview' && request.method === 'POST') {
           assert.deepEqual(JSON.parse(request.postData), {runs: ['fixture']});
           const candidate = (id, suggested, selectable) => ({candidate_id: id, run_id: 'fixture', example_id: id, original_run_name: 'Example',
@@ -868,7 +880,7 @@ async function smoke(binary, url, mode, archive) {
         expression: `(${checkHandoffV2})(${selectWindow}, ${JSON.stringify(handoffV2Receipt())})`, returnByValue: true, awaitPromise: true,
       });
       assert.equal(handoff.result.value, 'ok', handoff.result.value);
-      assert.deepEqual(handoffModes.splice(0), [undefined, 'workbook', 'reference', 'workbook']);
+      assert.deepEqual(handoffModes.splice(0), [undefined, undefined, undefined, 'workbook', 'reference', 'workbook']);
       assert.deepEqual(referenceLookups.splice(0), [undefined, undefined, true, undefined, undefined, undefined, undefined, undefined]);
       testHandoffV2 = false;
       console.log(width + 'px bilingual handoff search, pagination, selection and ZIP review passed');
@@ -1984,8 +1996,14 @@ async function checkHandoffV2(selectWindow, inventoryReceipt) {
   for (const id of ['handoff-filters', 'handoff-summary', 'wet-lab-handoff']) {
     if (el(id).scrollWidth > el(id).clientWidth + 1) return 'handoff overflow in ' + id;
   }
-  el('handoff-create').click();
   const link = el('handoff-download');
+  const unverified = () => el('project-download').hidden && !inventory.querySelector('[data-verified=true]');
+  el('handoff-create').click();
+  if (!await waitFor(() => el('handoff-status').dataset.error === 'true') || !link.hidden ||
+      !el('handoff-note').hidden || !unverified()) return 'reject a changed ZIP before exposing any download';
+  el('handoff-create').click();
+  if (!await waitFor(() => !link.hidden) || !unverified()) return 'legacy ZIP cannot receive a verification badge';
+  el('handoff-create').click();
   if (!await waitFor(() => !link.hidden && link.hreflang === 'fr-CA')) return 'export includes hidden selections';
   if (!await waitFor(() => inventory.querySelector('[data-kind~="generated_design"][data-verified=true]')) ||
       !inventory.querySelector('[data-kind~="candidate_index"][data-verified=true]') ||

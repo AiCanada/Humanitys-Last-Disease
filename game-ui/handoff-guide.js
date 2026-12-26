@@ -37,25 +37,33 @@ let onFolderCheck;
   const sections = document.querySelectorAll('#column-list section');
   if (sections.length) {
     const directory = byId('columns'), lookup = byId('column-search'), required = byId('column-required');
-    const normalize = text => fold(text).replace(/'([^']+)'!/g, '$1!').replace(/\$/g, '')
-      .replace(/!([a-z]{1,3})\d+\b/g, '!$1');
+    const normalize = text => fold(text).replace(/'([^']+)'!/g, '$1!').replace(/\$/g, '');
     const sheets = Array.from(sections, section => {
       const title = section.querySelector('h4').textContent;
       const entries = Array.from(section.querySelectorAll('li'), row => ({
         row, requested: Boolean(row.querySelector('.required')),
+        address: normalize(row.children[0].textContent).replace(/\d+$/, ''),
         text: normalize([title, ...Array.from(row.children, cell => cell.textContent)].join(' ')),
       }));
       return {section, entries};
     });
     const total = sheets.reduce((n, group) => n + group.entries.length, 0);
     function findColumns() {
-      const terms = normalize(lookup.value).trim().split(/\s+/).map(term => term.replace(/^([a-z]{1,3})\d+$/, '!$1'));
+      // Match the full column token. An address such as A12 must not also
+      // return AA or AB, but ordinary headings still support partial searches.
+      const query = normalize(lookup.value).trim();
+      const qualified = /^([^!]+![a-z]{1,3})\d*$/.exec(query);
+      const terms = qualified ? [entry => entry.address === qualified[1]] :
+        query.split(/\s+/).map(term => {
+          const cell = /^([a-z]{1,3})\d+$/.exec(term);
+          return cell ? entry => entry.address.endsWith('!' + cell[1]) : entry => entry.text.includes(term);
+        });
       let count = 0;
       for (const {section, entries} of sheets) {
         const before = count;
-        for (const {row, text, requested} of entries) {
-          row.hidden = Boolean(required?.checked && !requested) || !terms.every(term => text.includes(term));
-          if (!row.hidden) count++;
+        for (const entry of entries) {
+          entry.row.hidden = Boolean(required?.checked && !entry.requested) || !terms.every(matches => matches(entry));
+          if (!entry.row.hidden) count++;
         }
         section.hidden = count === before;
       }
@@ -206,10 +214,14 @@ let onFolderCheck;
   }
   async function checkFolder(files) {
     const entries = new Map();
+    let root;
     for (const file of files) {
-      const [, ...parts] = file.webkitRelativePath.split('/');
+      const [folderName, ...parts] = file.webkitRelativePath.split('/');
+      root ??= folderName;
       const path = parts.join('/');
-      if (!path || parts.some(part => !part || part === '.' || part === '..') || entries.has(path)) {
+      if (!folderName || folderName !== root || folderName === '.' || folderName === '..' ||
+          !path || file.webkitRelativePath.includes('\\') ||
+          parts.some(part => !part || part === '.' || part === '..') || entries.has(path)) {
         show('error', t('Cannot identify the folder contents.', 'Impossible de distinguer les fichiers du dossier.'));
         return;
       }

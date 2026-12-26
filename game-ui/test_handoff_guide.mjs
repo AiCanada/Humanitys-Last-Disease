@@ -87,6 +87,15 @@ test('column lookup matches either language and Excel addresses without changing
     assert.equal(review.hidden, false);
     assert.equal(other.hidden, true);
   }
+  get('column-search').value = "'Assay Results'!$L$42";
+  get('column-search').input();
+  assert.equal(review.hidden, true);
+  assert.equal(other.hidden, false);
+  for (const query of ['view!L42', 'Results!L2']) {
+    get('column-search').value = query;
+    get('column-search').input();
+    assert.equal(get('column-count').textContent, 'Aucun résultat');
+  }
   get('column-search').value = 'L42';
   get('column-search').input();
   assert.equal(get('column-count').textContent, '2 / 2');
@@ -115,6 +124,34 @@ test('offline verification distinguishes known gaps, missing files, extras and a
   assert.equal(await check(files), 'ok');
   assert.equal(get('problems').childElementCount, 0);
   assert.doesNotMatch(get('draft').value, /record\.csv/);
+});
+
+test('column search distinguishes A from AA and AB on wide worksheets', () => {
+  const items = ['A','AA','AB'].map(letter => ({
+    children: [{textContent: 'Review!' + letter + '1'}, {textContent: 'Status'}],
+    querySelector: () => null,
+  }));
+  const {get} = openGuide('en', webcrypto, [{
+    querySelector: () => ({textContent: 'Review'}), querySelectorAll: () => items,
+  }]);
+  for (const [query, expected] of [['A1', 0], ["'Review'!$A$42", 0], ['review!AA2', 1], ['AB51', 2]]) {
+    get('column-search').value = query;
+    get('column-search').input();
+    assert.deepEqual(items.map(row => !row.hidden), items.map((_, i) => i === expected), query);
+  }
+});
+
+test('folder verification does not merge two roots with complementary files', async () => {
+  const {get} = openGuide();
+  const picker = get('folder');
+  picker.files = Object.entries(files).map(([name, content]) => {
+    const file = new File([content], name);
+    Object.defineProperty(file, 'webkitRelativePath', {value: (name === payload ? 'two/' : 'one/') + name});
+    return file;
+  });
+  await picker.change();
+  assert.equal(get('result').dataset.state, 'error');
+  assert.match(get('result').textContent, /Cannot identify/);
 });
 
 test('folder checks limit concurrent reads and show failures in inventory order', async () => {
@@ -304,4 +341,36 @@ test('return check identifies duplicate, changed and missing IDs and modified he
   check = checkSheet('Constructs', sheet, rows, english);
   assert.match(check.errors[0], /column headings/);
   assert.equal(check.filled,0);
+});
+
+test('wide workbook checks use Excel column names and still flag a changed heading after Z', () => {
+  const headers = Array.from({length: 703}, (_, n) => 'Field ' + n);
+  const row = new Map();
+  for (const prefix of ['', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ']) {
+    for (const suffix of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') row.set(prefix + suffix, headers[row.size]);
+  }
+  row.set('AAA', headers[702]);
+  const spec = {headers, ids: [['one']], required: {AW: 'Notes'}, except: {}};
+  const rows = new Map([[1,row],[2,new Map([['A','one'], ['AW','recorded']])]]);
+  const checked = () => checkSheet('Review', spec, rows, english);
+  assert.equal(checked().identity, true);
+  assert.equal(checked().filled, 1);
+  for (const address of ['Z','AA','AO','AW','AZ','ZZ','AAA']) {
+    const saved = row.get(address);
+    row.set(address, 'changed');
+    assert.equal(checked().identity, false, address);
+    row.set(address, saved);
+  }
+});
+
+test('ambiguous original IDs and invisible-only responses cannot give a clean result', () => {
+  const rows = filledRows();
+  const duplicate = {...sheet, ids: [...sheet.ids, sheet.ids[0]], required: {}, except: {}};
+  const invalid = checkSheet('Constructs', duplicate, rows, english);
+  assert.equal(invalid.identity, false);
+  assert.match(invalid.errors.join(' '), /Duplicate ID/);
+  rows.get(4).set('C', ' \u200b\u200c\u2060\ufeff');
+  const incomplete = checkSheet('Constructs', sheet, rows, english);
+  assert.equal(incomplete.filled, 1);
+  assert.match(incomplete.errors[0], /C4.*Missing entry/);
 });

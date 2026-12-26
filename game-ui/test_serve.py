@@ -166,6 +166,28 @@ class SettingsTest(unittest.TestCase):
                 self.assertEqual(response.headers["Permissions-Policy"],
                                  "camera=(), microphone=(), geolocation=(), payment=()")
 
+    def test_handoff_download_checksum_covers_headers_and_each_block_without_consuming_the_file(self) -> None:
+        from hashlib import sha256
+
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "test.zip"
+        block = b"x" * (4 * 1024 * 1024)
+        inventory = {"manifest": 1, "other": 2}
+        for chunks in ((b"short",), (block,), (block, b"partial")):
+            with self.subTest(length=sum(map(len, chunks))):
+                path.write_bytes(b"".join(chunks))
+                handler = object.__new__(Handler)
+                handler.requestline = "GET /test.zip HTTP/1.1"
+                handler.request_version = "HTTP/1.1"
+                handler.wfile = BytesIO()
+                handler._send_file(path, "application/zip", note=(1, 2, 1), inventory=inventory)
+                headers, body = handler.wfile.getvalue().split(b"\r\n\r\n", 1)
+                self.assertEqual(body, b"".join(chunks))
+                self.assertIn(f"Content-Length: {len(body)}".encode(), headers)
+                self.assertIn(b'X-Handoff-Inventory: {"manifest":1,"other":2}', headers)
+                self.assertIn(b"X-Handoff-Note: 1,2,1", headers)
+                data = b'{"manifest":1,"other":2}\n1,2,1\n' + b"".join(sha256(part).digest() for part in chunks)
+                self.assertIn(b"X-Handoff-Checksum: v1=" + sha256(data).hexdigest().encode(), headers)
+
     def test_wet_lab_handoff_inventory_counts_future_artifacts(self) -> None:
         from zipfile import ZipFile
 
@@ -192,6 +214,33 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(inventory["manifest"], 1)
         self.assertNotIn("future_artifact_kind", inventory)
         self.assertEqual(sum(inventory.values()), 4)
+
+    def test_handoff_inventory_reconciles_paths_even_when_file_counts_match(self) -> None:
+        from zipfile import ZipFile
+
+        from wet_lab_handoff import package_inventory
+
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "sample.zip"
+        header = "path,kind,status,size\n"
+        first = "one.txt,other,available,1\n"
+        second = "two.txt,other,available,2\n"
+        for label, csv in {
+            "duplicate": header + first + first,
+            "wrong name": header + first + second.replace("two", "new"),
+            "self reference": header + first + second.replace("two.txt", "artifacts.csv"),
+            "wrong size": header + first + second.replace(",2", ",3"),
+            "wrong status": header + first + second + "extra.txt,other,missing,0\n",
+            "ambiguous heading": "path,kind,status,path\n" + first + second,
+            "extra field": header + first + second.rstrip() + ",3\n",
+            "missing field": header + first + second.replace(",2", ""),
+            "reserved kind": header + first + second.replace("other", "manifest"),
+        }.items():
+            with ZipFile(path, "w") as archive:
+                archive.writestr("one.txt", "1")
+                archive.writestr("two.txt", "22")
+                archive.writestr("artifacts.csv", csv)
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "inventory could not be verified"):
+                package_inventory(path)
 
     def test_wet_lab_handoff_local_selection_revision_and_zip_download(self) -> None:
         import csv

@@ -564,6 +564,8 @@ Use the saved-run selector and PDF settings in tab 09. The handoff review includ
 
 Editing the instructions or shortlist clears the previous message and downloads. Drafts stay in this tab while filtering or visiting another tab. Changing the saved runs or refreshing the archive clears the recipient details and requires a new review.
 
+**Verified in ZIP** means the launcher checked the files and the browser matched the download against its inventory and transfer checksum. A mismatch blocks the download and cover message. With an older launcher or a browser without Web Crypto, a download can still appear without a verification badge. Check the extracted folder before sharing. These checks detect changes in transit. They cannot establish who sent the ZIP.
+
 Use only contact information intended for everyone receiving the ZIP. Sender instructions appear in the submission note, offline guide, printable summary, README and **Start Here** worksheet. The exporter rejects recognized credentials and private paths. The request ID ties the instructions to the selected IDs and archive revision. Exports without instructions still use the original request format.
 
 #### Receiving a handoff
@@ -643,6 +645,17 @@ With the launcher running, test desktop and phone navigation using Node 22 or la
 ```bash
 node game-ui/smoke.mjs "$CHROME_BINARY" 4176
 ```
+
+### Offline handoff checks
+
+Run the recipient workbook tests with Node 22 or later and an installed browser. The test serves a temporary page on loopback and uses in-memory workbooks. It checks wide column addresses, stored and compressed data, duplicate or changed IDs, ambiguous cells, broken file metadata and recovery after an error. It needs no running launcher or saved runs.
+
+```bash
+node --test game-ui/test_handoff_guide.mjs game-ui/test_handoff_suggestions.mjs
+node game-ui/smoke-handoff.mjs "$CHROME_BINARY"
+```
+
+The guide and its checker are embedded at export time. Existing ZIPs keep their original checker. An unsupported workbook needs a manual review.
 
 ### Structure editor checks
 

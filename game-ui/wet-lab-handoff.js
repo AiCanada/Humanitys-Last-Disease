@@ -187,15 +187,107 @@ function acquiredProjectData(result, candidates) {
 // Compare names under one selected root. No File objects or local paths leave
 // the picker, and another project's nested folder cannot satisfy this list.
 function handoffFileNames(files) {
-  const names = new Set();
+  const names = new Set(), paths = new Set();
+  let root;
   for (const file of files) {
-    const parts = (file.webkitRelativePath || "").split("/");
+    const path = file.webkitRelativePath || "";
+    const parts = path.split("/");
+    root ??= parts[0];
+    if (parts.length < 2 || parts[0] !== root || paths.has(path) ||
+        parts.some(part => !part || part === "." || part === ".." || part.includes("\\"))) return new Set();
+    paths.add(path);
     if (parts.length === 2) names.add(parts[1]);
     if (parts.length === 3 && parts[1] === "structures" && /.+\.cif$/i.test(parts[2])) {
       names.add("structures/*.cif");
     }
   }
   return names;
+}
+
+// Compare the exact headers and ZIP bytes with the local launcher's receipt.
+// Keep one 4 MiB block in flight and just 32 bytes per block for the final hash.
+async function handoffTransferMatches(zip, inventory, note, checksum, signal) {
+  if (!/^v1=[0-9a-f]{64}$/.test(checksum) || !inventory || !zip.size) return false;
+  const block = 4 * 1024 * 1024;
+  const prefix = new TextEncoder().encode(inventory + '\n' + (note || '') + '\n');
+  const hashes = new Uint8Array(prefix.length + 32 * Math.ceil(zip.size / block));
+  hashes.set(prefix);
+  for (let pos = 0, at = prefix.length; pos < zip.size; pos += block, at += 32) {
+    if (signal?.aborted) return false;
+    const bytes = await zip.slice(pos, pos + block).arrayBuffer();
+    hashes.set(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), at);
+  }
+  const result = new Uint8Array(await crypto.subtle.digest('SHA-256', hashes));
+  return !signal?.aborted && checksum === 'v1=' + Array.from(result, n => n.toString(16).padStart(2, '0')).join('');
+}
+
+// Reconcile inventory counts with the directory of the actual download. Read
+// only bounded windows of metadata, even for a multi-gigabyte archive.
+async function handoffReceipt(zip, header, signal) {
+  if (!header) return null;
+  try {
+    const receipt = JSON.parse(header);
+    const required = {
+      manifest: 'artifacts.csv', laboratory_workbook: 'Lab-Submission.xlsx', package_guide: 'README.md',
+      recipient_guide: 'Start-Here.html', submission_note: 'Submission-Note.txt',
+      handoff_summary: 'Handoff-Summary.pdf', full_run_generation_report: 'Full-Run-Generation-Report.pdf',
+      candidate_index: 'candidates.csv', component_index: 'molecular_components.csv',
+      evidence_status: 'evidence/evidence_status.csv', experimental_records: 'evidence/experimental_records.csv',
+    };
+    if (receipt?.recorded_metrics !== 2 || Object.keys(required).some(key => receipt[key] !== 1)) return null;
+    let count = 0;
+    for (const [kind, total] of Object.entries(receipt)) {
+      if (!/^[a-z][a-z0-9_]*$/.test(kind) || !Number.isSafeInteger(total) || total < 0) return null;
+      count += total;
+    }
+    if (!Number.isSafeInteger(count)) return null;
+    const missing = new Set([...Object.values(required), 'evidence/generation_metrics.csv', 'evidence/evaluation_metrics.csv']);
+    // The launcher writes single-volume ZIPs with no comment. Its optional
+    // ZIP64 footer has a 56-byte record followed by the 20-byte locator.
+    const tail = new DataView(await zip.slice(-98).arrayBuffer());
+    const end = tail.byteLength - 22;
+    if (end < 0 || tail.getUint32(end, true) !== 0x06054b50 || tail.getUint32(end + 4, true) ||
+        tail.getUint16(end + 20, true) || tail.getUint16(end + 8, true) !== Math.min(65535, count) ||
+        tail.getUint16(end + 10, true) !== Math.min(65535, count)) return null;
+    const zip64 = end === 76 && tail.getUint32(56, true) === 0x07064b50;
+    const limit = zip.size - (zip64 ? 98 : 22);
+    const wide = at => Number(tail.getBigUint64(at, true));
+    if (zip64 && (tail.getUint32(0, true) !== 0x06064b50 || wide(4) !== 44 ||
+                  tail.getUint32(16, true) || tail.getUint32(20, true) ||
+                  wide(24) !== count || wide(32) !== count || tail.getUint32(60, true) ||
+                  wide(64) !== limit || tail.getUint32(72, true) !== 1)) return null;
+    if (!zip64 && count > 65535) return null;
+    const length = zip64 ? wide(40) : tail.getUint32(end + 12, true);
+    const offset = zip64 ? wide(48) : tail.getUint32(end + 16, true);
+    if (offset + length !== limit || length < count * 46 ||
+        tail.getUint32(end + 12, true) !== Math.min(length, 0xffffffff) ||
+        tail.getUint32(end + 16, true) !== Math.min(offset, 0xffffffff)) return null;
+    const decoder = new TextDecoder('utf-8', {fatal: true});
+    const names = new Set();
+    let directory, start, pos = offset;
+    for (let i = 0; i < count; i++) {
+      if (!directory || (pos + 46 + 65535 > start + directory.byteLength && start + directory.byteLength < limit)) {
+        if (signal?.aborted) return null;
+        start = pos;
+        directory = new DataView(await zip.slice(pos, Math.min(pos + 262144, limit)).arrayBuffer());
+      }
+      const at = pos - start;
+      const local = directory.getUint32(at + 42, true);
+      if (directory.getUint32(at, true) !== 0x02014b50 || (directory.getUint16(at + 8, true) & 0x41) ||
+          directory.getUint16(at + 34, true) || ![0, 8].includes(directory.getUint16(at + 10, true)) ||
+          (local + 30 > offset && !(zip64 && local === 0xffffffff))) return null;
+      const size = directory.getUint16(at + 28, true);
+      const name = decoder.decode(new Uint8Array(directory.buffer, at + 46, size));
+      if (names.has(name) || /[\\:\0]/.test(name) ||
+          name.split('/').some(part => !part || part === '.' || part === '..')) return null;
+      names.add(name);
+      missing.delete(name);
+      pos += 46 + size + directory.getUint16(at + 30, true) + directory.getUint16(at + 32, true);
+    }
+    return pos === limit && !missing.size ? receipt : null;
+  } catch {
+    return null;
+  }
 }
 
 function parseCodingExcludedSites(raw = "") {
@@ -485,22 +577,17 @@ window.createWetLabHandoff = () => {
         renderInventory();
       }
     }
-    function verify(revision, ids, header, href) {
+    function verify(revision, ids, receipt, href) {
       if (!sameSelection(revision, ids)) return false;
-      try {
-        const receipt = JSON.parse(header);
-        if (!receipt || receipt.manifest !== 1 || Object.values(receipt).some(value => !Number.isInteger(value) || value < 0)) {
-          throw new Error("invalid receipt");
-        }
-        acquired.receipt = receipt;
-        verifiedDownload.href = href;
-        verifiedDownload.hidden = false;
-        renderInventory();
-        return true;
-      } catch {
+      if (!receipt) {
         acquireStatus.textContent = "The ZIP was created. This launcher did not return a verified inventory receipt.";
         return false;
       }
+      acquired.receipt = receipt;
+      verifiedDownload.href = href;
+      verifiedDownload.hidden = false;
+      renderInventory();
+      return true;
     }
     acquire.onclick = acquireProject;
     build.onclick = () => create.click();
@@ -1520,7 +1607,22 @@ window.createWetLabHandoff = () => {
       const zip = await response.blob();
       if (request !== current) return;
       if (zip.type !== "application/zip") throw new Error("No wet lab handoff ZIP received.");
-      const submission = await submissionNote(zip, response.headers.get("X-Handoff-Note"));
+      const header = response.headers.get("X-Handoff-Inventory");
+      const cover = response.headers.get("X-Handoff-Note");
+      const checksum = response.headers.get("X-Handoff-Checksum");
+      const receipt = await handoffReceipt(zip, header, current.controller.signal);
+      if (request !== current) return;
+      if ((header !== null || checksum !== null) && !receipt) {
+        throw new Error("The wet lab handoff archive inventory could not be verified.");
+      }
+      // Older launchers and insecure browser contexts can still offer the
+      // download, but cannot earn a verified badge without a byte check.
+      const canCheck = checksum !== null && Boolean(globalThis.crypto?.subtle);
+      if (canCheck && !await handoffTransferMatches(zip, header, cover, checksum, current.controller.signal)) {
+        throw new Error("The wet lab handoff archive inventory could not be verified.");
+      }
+      if (request !== current) return;
+      const submission = await submissionNote(zip, cover);
       if (request !== current) return;
       if (submission) {
         noteDownload.href = noteURL = URL.createObjectURL(submission.file);
@@ -1531,7 +1633,7 @@ window.createWetLabHandoff = () => {
       download.href = zipURL = URL.createObjectURL(zip);
       download.hreflang = data.language;
       download.hidden = false;
-      const verified = projectRecordUi.verify(data.archive_revision, data.candidates, response.headers.get("X-Handoff-Inventory"), zipURL);
+      const verified = projectRecordUi.verify(data.archive_revision, data.candidates, canCheck ? receipt : null, zipURL);
       setStatus("Wet Lab Handoff package ready · " + Math.ceil(zip.size / 1024) + " KiB");
       if (!el("pdf").hidden) (verified ? projectRecordUi.verifiedDownload : download).focus();
     } catch (error) {

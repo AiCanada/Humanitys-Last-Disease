@@ -18,7 +18,7 @@ from rfproteina.disease.generation_report_locale import report_language
 if __package__:
     from . import wet_lab_handoff as handoff
     from .handoff_guide import required_cells
-    from .handoff_request import InvalidBriefError, parse_brief
+    from .handoff_request import InvalidBriefError, parse_brief, shareable_title
     from .handoff_summary import experimental_label
     from .handoff_workbook import build_workbook
     from .test_handoff_v3 import _Guide
@@ -26,7 +26,7 @@ if __package__:
 else:
     import wet_lab_handoff as handoff
     from handoff_guide import required_cells
-    from handoff_request import InvalidBriefError, parse_brief
+    from handoff_request import InvalidBriefError, parse_brief, shareable_title
     from handoff_summary import experimental_label
     from handoff_workbook import build_workbook
     from test_handoff_v3 import _Guide
@@ -225,6 +225,50 @@ class HandoffV4Test(unittest.TestCase):
         no_due = parse_brief({**REQUEST, "deadline": ""}, "rev", ["a", "b"])
         self.assertNotEqual(brief.request_id, no_due.request_id)
         self.assertIn(("Due date", "No fixed deadline"), no_due.details())
+
+    def test_private_instructions_are_neither_echoed_nor_copied_into_the_title(self) -> None:
+        for private in (
+            "file:///private/fixture",
+            "file:%2F%2F%2Fprivate%2Ffixture",
+            "%252Fhome%252Ffixture%252Finbox",
+            "/Users/" + "fixture/inbox",
+            r"%USERPROFILE%\fixture",
+            r"$env:USERPROFILE\fixture",
+            "$HOME/fixture",
+            r"D:\private\fixture",
+            r"\\server\fixture\inbox",
+            "https://desk:" + "fixture@example.invalid/",
+            "https://example.invalid/view?access_token=" + "fixture",
+            "https://example.invalid/view?ok=yes&X-Amz-Signature=fixture",
+            "https://example.invalid/record?X-Amz-Security-Token=fixture",
+            "https://example.invalid/desk?secret=fixture",
+            "https://example.invalid/view#%74oken=fixture",
+            '{"password":' + '"fixture"}',
+            "'api_key': " + "'fixture'",
+            "Authorization: Token " + "fixture",
+            "Authorization : " + "Bearer " + "fixture",
+            "X-API-Key:\u00a0" + "fixture",
+        ):
+            value = "Desk · " + private
+            self.assertNotIn("fixture", shareable_title(value))
+            for field in ("task", "return_to", "channel", "extras"):
+                with self.subTest(field=field, length=len(value)):
+                    with self.assertRaises(InvalidBriefError) as caught:
+                        parse_brief({**REQUEST, field: value}, "rev", ["a"])
+                    self.assertNotIn("fixture", str(caught.exception))
+
+    def test_contact_details_and_public_links_remain_literal(self) -> None:
+        for value in (
+            "desk@example.invalid",
+            "https://example.invalid/Users/desk?record=17&view=summary",
+            "https://example.invalid/inbox?subject=Notes%20for%20review",
+            "https://example.invalid/view?password_policy=current",
+            "Please confirm the authorization process with the desk.",
+            "Envoyez le dossier au secrétariat\u00a0: équipe A.",
+            "Review 100% of records. No password needed.",
+        ):
+            self.assertEqual(parse_brief({**REQUEST, "channel": value}, "rev", ["a"]).channel, value)
+            self.assertEqual(shareable_title(value), value)
 
     def test_locked_rows_are_not_requested(self) -> None:
         records = [

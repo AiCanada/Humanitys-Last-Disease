@@ -1,5 +1,13 @@
 // Embedded only when the sender requests a workbook. Never execute formulas, follow
 // workbook links or send file contents. Compare original identities, not row positions.
+function columnLetter(index) {
+  let letter = '';
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) {
+    letter = String.fromCharCode(65 + (n - 1) % 26) + letter;
+  }
+  return letter;
+}
+
 function checkResponseSheet(name, spec, rows, t) {
   const errors = [];
   const expected = new Map(spec.ids.map((ids, i) => [JSON.stringify(ids), i]));
@@ -10,9 +18,14 @@ function checkResponseSheet(name, spec, rows, t) {
     total += fields.length - (spec.except[i]?.length ?? 0);
   }
   const headers = rows.get(1);
-  if (!headers || spec.headers.some((label, i) => headers.get(String.fromCharCode(65 + i)) !== label)) {
+  if (!headers || headers.size !== spec.headers.length ||
+      spec.headers.some((label, i) => headers.get(columnLetter(i)) !== label)) {
     errors.push(name + ' · ' + t('Restore the original column headings and order.',
                                  'Rétablissez les titres et l’ordre des colonnes d’origine.'));
+    return {total, filled, errors, identity: false};
+  }
+  if (expected.size !== spec.ids.length) {
+    errors.push(name + ' · ' + t('Duplicate ID in the original index', 'ID en double dans l’index d’origine'));
     return {total, filled, errors, identity: false};
   }
   for (const [n, cells] of rows) {
@@ -32,7 +45,7 @@ function checkResponseSheet(name, spec, rows, t) {
     for (const [col, label] of fields) {
       if (spec.except[index]?.includes(col)) continue;
       const value = cells.get(col);
-      if (typeof value === 'string' && value.trim()) {
+      if (typeof value === 'string' && /[^\s\p{Default_Ignorable_Code_Point}\p{Cc}]/u.test(value)) {
         filled++;
       } else {
         const caption = spec.field_labels?.[label];
@@ -61,8 +74,15 @@ function checkResponseSheet(name, spec, rows, t) {
   const pause = () => window.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
   const decoder = new TextDecoder('utf-8', {fatal: true});
   const utf8 = bytes => decoder.decode(bytes);
-  const children = (node, tag) => Array.from(node.getElementsByTagNameNS('*', tag));
-  const first = (node, tag) => node.getElementsByTagNameNS('*', tag)[0];
+  // Only direct children belong to this record. Text in extensions, phonetic
+  // hints or a cached formula result is not a second source of cell values.
+  const children = (node, tag) => Array.from(node.children).filter(child =>
+    child.localName === tag && child.namespaceURI === node.namespaceURI);
+  function single(node, tag, optional = false) {
+    const matches = children(node, tag);
+    requireValid(matches.length === 1 || (optional && !matches.length));
+    return matches[0];
+  }
   const crcTable = Uint32Array.from({length: 256}, (_, n) => {
     for (let i = 0; i < 8; i++) n = (n >>> 1) ^ ((n & 1) ? 0xedb88320 : 0);
     return n;
@@ -89,7 +109,8 @@ function checkResponseSheet(name, spec, rows, t) {
     const count = tail.getUint16(end + 10, true);
     const length = tail.getUint32(end + 12, true);
     const offset = tail.getUint32(end + 16, true);
-    requireValid(count < 10000 && length <= 4194304 && offset + length <= file.size - tailSize + end);
+    requireValid(count === tail.getUint16(end + 8, true) && count < 10000 && length <= 4194304 &&
+                 offset + length === file.size - tailSize + end);
     const directory = await view(offset, length);
     const parts = new Map();
     let at = 0;
@@ -97,8 +118,10 @@ function checkResponseSheet(name, spec, rows, t) {
       requireValid(directory.getUint32(at, true) === 0x02014b50);
       const size = directory.getUint16(at + 28, true);
       const name = utf8(new Uint8Array(directory.buffer, at + 46, size));
-      requireValid(!parts.has(name) && !(directory.getUint16(at + 8, true) & 1));
+      const flags = directory.getUint16(at + 8, true);
+      requireValid(!parts.has(name) && !(flags & 0x41) && directory.getUint16(at + 34, true) === 0);
       parts.set(name, {
+        flags,
         method: directory.getUint16(at + 10, true), crc: directory.getUint32(at + 16, true),
         packed: directory.getUint32(at + 20, true), expanded: directory.getUint32(at + 24, true),
         start: directory.getUint32(at + 42, true),
@@ -113,8 +136,16 @@ function checkResponseSheet(name, spec, rows, t) {
                    entry.expanded <= limit && entry.expanded <= remaining);
       remaining -= entry.expanded;
       const header = await view(entry.start, 30);
-      requireValid(header.getUint32(0, true) === 0x04034b50 && entry.method === header.getUint16(8, true));
-      const start = entry.start + 30 + header.getUint16(26, true) + header.getUint16(28, true);
+      requireValid(header.getUint32(0, true) === 0x04034b50 && entry.flags === header.getUint16(6, true) &&
+                   entry.method === header.getUint16(8, true));
+      // Streamed ZIPs can defer these three fields to a data descriptor.
+      if (!(entry.flags & 8)) {
+        requireValid(header.getUint32(14, true) === entry.crc && header.getUint32(18, true) === entry.packed &&
+                     header.getUint32(22, true) === entry.expanded);
+      }
+      const localName = await view(entry.start + 30, header.getUint16(26, true));
+      requireValid(utf8(new Uint8Array(localName.buffer)) === name);
+      const start = entry.start + 30 + localName.byteLength + header.getUint16(28, true);
       requireValid(start + entry.packed <= offset);
       let stream = file.slice(start, start + entry.packed).stream();
       if (entry.method === 8) stream = stream.pipeThrough(new DecompressionStream('deflate-raw'));
@@ -139,33 +170,52 @@ function checkResponseSheet(name, spec, rows, t) {
       const text = utf8(output);
       requireValid(!/<!DOCTYPE|<!ENTITY/i.test(text));
       const doc = new DOMParser().parseFromString(text, 'application/xml');
-      requireValid(!first(doc, 'parsererror'));
-      return doc;
+      requireValid(!doc.getElementsByTagNameNS('*', 'parsererror').length);
+      return doc.documentElement;
     };
   }
 
-  function textOf(node) {
-    return children(node, 't').map(child => child.textContent).join('');
+  function literal(node) {
+    requireValid(!node.children.length);
+    return node.textContent;
   }
-  async function readSheet(xml, strings) {
+  function textOf(node) {
+    const plain = single(node, 't', true);
+    const runs = children(node, 'r');
+    requireValid(!plain || !runs.length);
+    return plain ? literal(plain) : runs.map(run => literal(single(run, 't'))).join('');
+  }
+  async function readSheet(xml, strings, namespace) {
+    requireValid(xml.localName === 'worksheet' && xml.namespaceURI === namespace);
     const rows = new Map();
-    for (const row of children(first(xml, 'sheetData'), 'row')) {
-      const n = Number(row.getAttribute('r'));
-      requireValid(Number.isInteger(n) && n > 0 && !rows.has(n));
+    for (const row of children(single(xml, 'sheetData'), 'row')) {
+      const rowNumber = row.getAttribute('r');
+      const n = Number(rowNumber);
+      requireValid(/^[1-9]\d*$/.test(rowNumber) && n <= 1048576 && !rows.has(n));
       const cells = new Map();
       for (const cell of children(row, 'c')) {
         const address = /^([A-Z]{1,3})([1-9]\d*)$/.exec(cell.getAttribute('r'));
-        requireValid(address && Number(address[2]) === n && !cells.has(address[1]));
+        requireValid(address && (address[1].length < 3 || address[1] <= 'XFD') &&
+                     Number(address[2]) === n && !cells.has(address[1]));
         const type = cell.getAttribute('t');
-        let value = first(cell, 'v')?.textContent ?? '';
-        if (type === 'e' || first(cell, 'f')) value = null;
-        else if (type === 'inlineStr') value = textOf(cell);
+        const cached = single(cell, 'v', true);
+        const inline = single(cell, 'is', true);
+        requireValid(type === 'inlineStr' ? !cached : !inline);
+        let value = cached ? literal(cached) : '';
+        if (type === 'e' || single(cell, 'f', true)) value = null;
+        else if (type === 'inlineStr') value = inline ? textOf(inline) : '';
         else if (type === 's') {
           requireValid(/^\d+$/.test(value) && Number(value) < strings.length);
           value = strings[Number(value)];
-        }
-        if (value !== '') cells.set(address[1], value);
+        } else if (type === null || type === 'n') {
+          requireValid(!value || (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value) &&
+                                  Number.isFinite(Number(value))));
+        } else if (type === 'b') requireValid(!value || ['0','1','true','false'].includes(value));
+        else requireValid(type === 'str' || type === 'd');
+        cells.set(address[1], value);
       }
+      // Keep blanks through duplicate detection, then ignore formatting-only rows.
+      for (const [column, value] of cells) if (value === '') cells.delete(column);
       rows.set(n, cells);
       if (rows.size % 256 === 0) await pause();
     }
@@ -176,18 +226,39 @@ function checkResponseSheet(name, spec, rows, t) {
     const part = await workbookParts(file);
     const book = await part('xl/workbook.xml');
     const relations = await part('xl/_rels/workbook.xml.rels');
-    const links = new Map(children(relations, 'Relationship').filter(r => !r.hasAttribute('TargetMode') ||
-      r.getAttribute('TargetMode') === 'Internal').map(r => [r.getAttribute('Id'), r.getAttribute('Target')]));
-    const sheets = new Map();
-    for (const sheet of children(book, 'sheet')) {
-      const name = sheet.getAttribute('name');
-      const id = sheet.getAttribute('r:id') || sheet.getAttributeNS(
-        'http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
-      const path = links.get(id);
-      requireValid(path && !sheets.has(name));
-      sheets.set(name, path.startsWith('/') ? path.slice(1) : 'xl/' + path);
+    const strict = book.namespaceURI === 'http://purl.oclc.org/ooxml/spreadsheetml/main';
+    const relNS = strict ? 'http://purl.oclc.org/ooxml/officeDocument/relationships' :
+                           'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    requireValid(book.localName === 'workbook' && relations.localName === 'Relationships' &&
+                 (strict || book.namespaceURI === 'http://schemas.openxmlformats.org/spreadsheetml/2006/main') &&
+                 relations.namespaceURI === 'http://schemas.openxmlformats.org/package/2006/relationships');
+    const links = new Map();
+    let stringTable;
+    for (const relation of children(relations, 'Relationship')) {
+      const id = relation.getAttribute('Id');
+      requireValid(id && !links.has(id));
+      const internal = !relation.hasAttribute('TargetMode') || relation.getAttribute('TargetMode') === 'Internal';
+      const type = relation.getAttribute('Type');
+      const path = relation.getAttribute('Target');
+      const target = internal && path ? (path.startsWith('/') ? path.slice(1) : 'xl/' + path) : null;
+      if (type === relNS + '/sharedStrings') {
+        requireValid(!stringTable && target === 'xl/sharedStrings.xml');
+        stringTable = target;
+      }
+      links.set(id, type === relNS + '/worksheet' ? target : null);
     }
-    const shared = await part('xl/sharedStrings.xml');
+    const sheets = new Map();
+    const used = new Set(), namesSeen = new Set();
+    for (const sheet of children(single(book, 'sheets'), 'sheet')) {
+      const name = sheet.getAttribute('name');
+      const target = links.get(sheet.getAttributeNS(relNS, 'id'));
+      requireValid(target && name && !namesSeen.has(name.toUpperCase()) && !used.has(target));
+      namesSeen.add(name.toUpperCase());
+      used.add(target);
+      sheets.set(name, target);
+    }
+    const shared = stringTable && await part(stringTable);
+    if (stringTable) requireValid(shared?.localName === 'sst' && shared.namespaceURI === book.namespaceURI);
     const strings = shared ? children(shared, 'si').map(textOf) : [];
     const errors = [];
     let filled = 0, total = 0, identity = true;
@@ -201,9 +272,17 @@ function checkResponseSheet(name, spec, rows, t) {
         continue;
       }
       requireValid(/^xl\/worksheets\/[^/]+\.xml$/.test(path));
-      const rows = await readSheet(await part(path), strings);
+      const rows = await readSheet(await part(path), strings, book.namespaceURI);
       if (name === 'Start Here') {
-        const values = new Map(Array.from(rows.values(), row => [row.get('A'), row.get('B')]));
+        const expected = new Set([...Object.keys(spec.start), ...spec.sheets.Candidates.ids.map(ids => ids[0])]);
+        const values = new Map();
+        for (const [n, row] of rows) {
+          const key = row.get('A');
+          if (!expected.has(key)) continue;
+          if (values.has(key)) {
+            errors.push('Start Here!A' + n + ' · ' + t('Duplicate ID', 'ID en double'));
+          } else values.set(key, row.get('B'));
+        }
         if (Object.entries(spec.start).some(([label, value]) => values.get(label) !== value)) {
           errors.push(t('Start Here · The request ID or archive revision differs. Use the workbook from this ZIP.',
                         'Start Here · L’ID de la demande ou la révision diffère. Utilisez le classeur de ce ZIP.'));

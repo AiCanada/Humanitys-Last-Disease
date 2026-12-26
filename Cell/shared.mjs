@@ -199,7 +199,7 @@ function forward(req,res,send,mirror,backend) {
   const upstream=request(backend,{path:req.url,method:req.method,headers,maxHeaderSize:128*1024},reply=>{
     const out={'Cache-Control':'no-store'};
     for(const name of ['content-type','content-disposition','etag','referrer-policy','x-frame-options',
-      'x-handoff-note','x-handoff-inventory','x-game-ui-protocol'])
+      'x-handoff-note','x-handoff-inventory','x-handoff-checksum','x-game-ui-protocol'])
       if(reply.headers[name]) out[name]=reply.headers[name];
     const policy=reply.headers['content-security-policy'];
     if(policy) out['Content-Security-Policy']=policy.replace("frame-src http://127.0.0.1:*","frame-src 'self'");
