@@ -680,6 +680,23 @@
     return text ? response.text() : response.json();
   }
 
+  // Bound only short acknowledgements. A timeout never resends a write
+  // and never limits how long the underlying job may run.
+  async function boundedRequest(url, body, signal, controller = new AbortController()) {
+    signal?.throwIfAborted();
+    const abort = () => controller.abort();
+    const timer = setTimeout(abort, 15000);
+    signal?.addEventListener("abort", abort, {once: true});
+    try {
+      const data = await request(url, {body, signal: controller.signal});
+      controller.signal.throwIfAborted();
+      return data;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      clearTimeout(timer);
+    }
+  }
+
   // Read-only startup inventories can overlap with a refresh or a saved
   // copy arriving. A slow read remains valid until explicitly superseded.
   const pendingReads = new Map();
@@ -958,6 +975,8 @@
     ["Saved results", "Archived PDFs", "pdf", "saved-pdf", "open existing"],
     ["Saved results", "Saved dynamics", "dynamics", "saved-dynamics", "records"],
     ["Settings", "Save model defaults", "power", "save-models", "preferences"],
+    ["Settings", "Check saved defaults", "power", "check-models", "model preferences reload compare"],
+    ["Settings", "Refresh key list", "power", "refresh-keys", "provider API keys check saved"],
     ["Settings", "Refresh machines", "machines", "refresh-machines", "hosts SSH"],
   ];
 
@@ -1264,14 +1283,44 @@
   const keyModel = element("key-model");
   const saveKey = element("save-key");
   const removeKey = element("remove-key");
+  const refreshKeyList = element("refresh-keys");
+  const checkKeyChange = element("check-key-change");
   let keys = null;
   let customModels = [];
+  let customListUnavailable = false;
   let keyEdit = null;
   let savingKey = false;
+  let keyDialogRead = null;
+  let keySaveReceipts = false;
+  let customModelReceipts = false;
+  let conditionalModelUpdates = false;
+  const modelConflicts = new Set();
 
   function modelFeedback(message, error = false) {
     feedback("model-status", message, error);
     feedback("power-model-status", message, error);
+  }
+
+  // WebKit can dispatch Enter before it scrolls a focused button into
+  // view. Disabling the button then cancels that pending scroll.
+  function settingsTrigger(control) {
+    if (!control || document.activeElement !== control) return null;
+    control.scrollIntoView({block: "nearest", inline: "nearest", behavior: "instant"});
+    return control;
+  }
+
+  // Leave the user where they moved while the request was pending.
+  function restoreSettingsFocus(control) {
+    if (!control) return;
+    function restore() {
+      const dialog = control.closest("dialog[open]");
+      if ((document.activeElement === document.body || document.activeElement === dialog) &&
+          control.isConnected && !control.matches(":disabled") && !control.closest("[inert]") &&
+          (dialog || isVisibleAction(control)))
+        control.focus({preventScroll:true});
+    }
+    restore();
+    if (document.activeElement === document.body) requestAnimationFrame(restore);
   }
 
   // Validate the entire reply before rebuilding either set of menus. A 200
@@ -1289,8 +1338,135 @@
   }
 
   function checkCustomModels(items) {
-    if (!distinctModelOptions(items) || items.some(item => !item.provider || !item.model))
+    if (!distinctModelOptions(items) || items.some(item =>
+        typeof item.provider !== "string" || !item.provider.trim() || typeof item.model !== "string" ||
+        !item.model.trim() || (item.url != null && typeof item.url !== "string")))
       throw Error("Custom model settings could not be read.");
+  }
+
+  function hasKeySlots(data, rows, {previous, requireRevisions = false} = {}) {
+    return rows.every(({id}) => {
+      const {revision, slots} = data?.[id] ?? {};
+      if (!Array.isArray(slots) || !slots.every(slot => typeof slot?.model === "string")) return false;
+      if (requireRevisions && (typeof revision !== "string" || !revision.trim())) return false;
+      const old = previous?.[id];
+      return !old || old.revision !== revision || (old.slots.length === slots.length &&
+        slots.every((slot,i) => slot.model === old.slots[i].model));
+    });
+  }
+
+  // The service returns display metadata only. Compare the complete ordered
+  // list before replacing the old one, including a removal from the middle.
+  function confirmedKeys(result, change) {
+    if (change.requestId && change.requestId !== result?.requestId) return false;
+    const data = result?.keys;
+    if (!hasKeySlots(data, providers, {previous:keys, requireRevisions:true})) return false;
+    const {provider, mode, index, model, revision} = change;
+    const next = data[provider];
+    const expected = keys[provider].slots.map(slot => slot.model);
+    // A replacement can leave the model label unchanged. An old revision
+    // needs an explicit no-change receipt for this specific submission.
+    if (next.revision === revision) {
+      if (mode !== "edit" || expected[index] !== model) return false;
+      if (change.requestId ? result.unchanged !== true : Boolean(change.secret.trim())) return false;
+    } else if (change.requestId && result.unchanged === true) return false;
+    if (mode === "add") expected.push(model);
+    else if (mode === "remove") expected.splice(index, 1);
+    else expected[index] = model;
+    return expected.length === next.slots.length && expected.every((value,i) => next.slots[i].model === value);
+  }
+
+  function modelDraft() {
+    return new Map(providers.flatMap(({id,selected}) => {
+      const value = element("model-" + id).value;
+      return value === selected ? [] : [[id,{value,selected}]];
+    }));
+  }
+
+  function draftFeedback(checked = false) {
+    if (modelConflicts.size) {
+      modelFeedback("Defaults changed elsewhere. Review each choice before saving.", true);
+    } else if (modelDraft().size) {
+      modelFeedback("Save model defaults to apply your changes.");
+    } else {
+      modelFeedback(checked ? "Your choices match the saved defaults." : "");
+    }
+  }
+
+  // Refresh untouched fields, preserve other edits and surface only divergent
+  // changes. Rechecking the same snapshot cannot dismiss a pending decision.
+  function mergeDefaults(rows, draft) {
+    providers = rows;
+    renderProviders();
+    for (const {id, selected, choices} of rows) {
+      const pending = draft.get(id);
+      if (!pending || pending.value === selected) {
+        modelConflicts.delete(id);
+        continue;
+      }
+      const offered = choices.some(choice => choice.id === pending.value);
+      if (pending.selected !== selected || !offered) modelConflicts.add(id);
+      for (const control of [element("model-" + id), element("power-model-" + id)]) {
+        if (!offered) {
+          const removed = option(pending.value, pending.value);
+          removed.disabled = true;
+          removed.translate = false;
+          control.add(removed);
+        }
+        control.value = pending.value;
+      }
+    }
+    renderModelReview();
+    draftFeedback(true);
+  }
+
+  function resolveDefault(id, value, review) {
+    for (const control of [element("model-" + id), element("power-model-" + id)]) {
+      control.value = value;
+      control.querySelector("option:disabled")?.remove();
+    }
+    if (modelConflicts.delete(id)) renderModelReview();
+    draftFeedback(true);
+    if (review) {
+      const prefix = review.id === "default-conflicts" ? "" : "power-";
+      const target = review.querySelector("button") || element("save-" + prefix + "models");
+      target.focus();
+    }
+  }
+
+  function renderModelReview() {
+    for (const review of [element("default-conflicts"), element("power-default-conflicts")]) {
+      review.replaceChildren();
+      review.hidden = !modelConflicts.size;
+      for (const {id, label, choices, selected} of providers) {
+        if (!modelConflicts.has(id)) continue;
+        const group = node("fieldset");
+        const legend = node("legend", label);
+        legend.translate = false;
+        group.append(legend);
+        const draft = element("model-" + id).value;
+        for (const [value, title, action] of [[selected, "Saved default", "Use saved"], [draft, "Your choice", "Keep mine"]]) {
+          const choice = choices.find(item => item.id === value);
+          const row = node("div");
+          const info = node("span");
+          const name = node("span", choice && choice.label !== value ? choice.label + " · " + value : value);
+          name.translate = false;
+          info.id = review.id + "-" + id + (value === selected ? "-saved" : "-draft");
+          info.append(node("small", title), name);
+          row.append(info);
+          if (choice) {
+            const use = button(action, () => resolveDefault(id, value, review));
+            use.setAttribute("aria-describedby", info.id);
+            row.append(use);
+          } else {
+            row.append(node("small", "No longer offered"));
+          }
+          group.append(row);
+        }
+        review.append(group);
+      }
+    }
+    updateModelActions();
   }
 
   // The compact defaults and detailed provider cards share one draft.
@@ -1310,6 +1486,7 @@
       );
       const card = element("provider-card").content.firstElementChild.cloneNode(true);
       card.id = "provider-" + provider.id;
+      card.querySelector("h3").id = card.id + "-name";
       card.querySelector("h3").textContent = provider.label;
       window.previewArt.drawIcon(card.querySelector("canvas"), provider.id);
       const add = card.querySelector("button");
@@ -1337,11 +1514,7 @@
           return option(choice.id, detail ? choice.label + " · " + choice.id : choice.label);
         }));
         control.value = provider.selected;
-        control.onchange = () => {
-          select.value = power.value = control.value;
-          const changed = providers.some(item => modelForm.elements[item.id].value !== item.selected);
-          modelFeedback(changed ? "Save model defaults to apply your changes." : "");
-        };
+        control.onchange = () => resolveDefault(id, control.value);
       }
       if (["openai", "claude"].includes(id)) {
         const browse = button("List account models", () => {
@@ -1361,7 +1534,6 @@
       models.append(row);
       cards.append(card);
     }
-    setModelsBusy(false);
     renderKeys();
   }
 
@@ -1369,31 +1541,54 @@
     for (const provider of providers) {
       const saved = keys?.[provider.id]?.slots ?? [];
       const card = element("provider-" + provider.id);
-      element("add-" + provider.id).disabled = !keys;
-      card.querySelector(".provider-header span").textContent = keys ? `${saved.length} saved` : "Unavailable";
+      card.querySelector(".provider-header span").textContent = keys?.[provider.id] ? `${saved.length} saved` : "Unavailable";
       for (const row of card.querySelectorAll(".key-row")) row.remove();
       for (const [index, slot] of saved.entries()) {
         const row = node("div", "", "key-row");
         const label = provider.choices.find((choice) => choice.id === slot.model)?.label || slot.model || "Any model";
         const edit = button("Edit / remove", () => editKey(provider, index));
-        edit.setAttribute("aria-label", `Edit or remove ${provider.label} key ${index + 1} for ${label}`);
+        const key = card.id + "-key-" + index;
+        edit.id = key + "-edit";
         const mask = node("span", "*****", "key-mask");
+        mask.id = key;
+        mask.setAttribute("role", "img");
         mask.setAttribute("aria-label", "Saved key " + (index + 1));
         const model = node("span", label);
+        model.id = key + "-model";
         model.translate = !slot.model;
+        edit.setAttribute("aria-labelledby", [edit.id, card.id + "-name", mask.id, model.id].join(" "));
         row.append(mask, model, edit);
         card.append(row);
       }
     }
+    updateKeyButtons();
+  }
+
+  function updateKeyButtons() {
+    refreshKeyList.disabled = savingKey || !providers.length;
+    for (const {id} of providers) {
+      const card = element("provider-" + id);
+      for (const control of card.querySelectorAll(".provider-header button, .key-row button"))
+        control.disabled = savingKey || !keys?.[id];
+    }
+  }
+
+  function setKeyBusy(busy) {
+    savingKey = busy;
+    for (const control of [saveKey, removeKey, keyValue, keyModel])
+      control.disabled = busy;
+    element("close-key-dialog").disabled = busy && !keyDialogRead;
+    checkKeyChange.disabled = busy || Boolean(keyValue.value);
+    updateKeyButtons();
   }
 
   function editKey(provider, index = null) {
+    if (savingKey || !keys?.[provider.id]) return;
     keyEdit = { provider: provider.id, index, revision: keys[provider.id].revision };
     const existing = index !== null;
     const current = existing ? keys[provider.id].slots[index].model : modelForm.elements[provider.id].value;
     element("key-title").textContent = `${existing ? "Edit" : "Add"} ${provider.label} API key`;
     element("key-value-label").textContent = provider.label + " API key";
-    element("key-model-label").textContent = provider.label + " model";
     keyValue.value = "";
     keyValue.required = !existing;
     keyValue.placeholder = existing ? "*****" : "Paste API key";
@@ -1404,6 +1599,7 @@
     if (current && !provider.choices.some((choice) => choice.id === current)) keyModel.append(option(current, current));
     keyModel.value = current;
     removeKey.hidden = !existing;
+    checkKeyChange.hidden = true;
     feedback("key-editor-status", "");
     keyDialog.showModal();
     keyValue.focus();
@@ -1412,53 +1608,122 @@
   async function changeKey(mode) {
     if (savingKey || !keyEdit) return;
     const payload = { ...keyEdit, mode, model: keyModel.value, secret: mode === "remove" ? "" : keyValue.value };
+    if (keySaveReceipts) payload.requestId = newUuid();
     keyValue.value = "";
-    savingKey = saveKey.disabled = removeKey.disabled = true;
+    setKeyBusy(true);
+    checkKeyChange.hidden = true;
+    let conflict = false;
     feedback("key-editor-status", "Saving…");
     try {
-      const result = await request("/api/keys", { body: payload });
+      const result = await boundedRequest("/api/keys", payload);
+      if (!confirmedKeys(result, payload)) throw Error();
       keys = result.keys;
+      keyEdit = null;
       keyDialog.close();
       renderKeys();
-      element("add-" + payload.provider).focus();
-      feedback("keys-status", mode === "remove" ? "Key removed." : "Key saved.");
+      feedback("keys-status", mode === "remove" ? "Key removed." :
+        payload.requestId && result.unchanged === true ? "Key already up to date." : "Key saved.");
       window.dispatchEvent(new Event("game-providers-changed"));
     } catch (error) {
       if (error.status === 409) {
+        keyEdit = null;
         keyDialog.close();
-        await refreshKeys();
-        feedback("keys-status", error.message, true);
-      } else feedback("key-editor-status", error.message, true);
+        conflict = true;
+      } else {
+        checkKeyChange.hidden = error instanceof ResponseError && error.status < 500;
+        feedback("key-editor-status", error instanceof ResponseError ? error.message :
+          "Save unconfirmed. Check your saved keys before trying again.", true);
+      }
     } finally {
-      savingKey = saveKey.disabled = removeKey.disabled = false;
+      setKeyBusy(false);
+      if (keyDialog.open && (document.activeElement === document.body || document.activeElement === keyDialog))
+        keyValue.focus({preventScroll:true});
     }
+    if (conflict) await refreshKeys(true);
+    else if (!keyDialog.open) element("add-" + payload.provider).focus();
   }
 
-  async function refreshKeys() {
+  // Read only the slot metadata. A changed list cannot prove which writer
+  // changed it or that the same row index still identifies the same key.
+  async function refreshKeys(conflict = false) {
+    const edit = keyDialog.open ? keyEdit : null;
+    if (savingKey || !providers.length || (edit && keyValue.value)) return;
+    const trigger = edit ? checkKeyChange : refreshKeyList;
+    const restore = settingsTrigger(trigger) || conflict;
+    const status = edit ? "key-editor-status" : "keys-status";
+    if (edit) keyDialogRead = new AbortController();
+    setKeyBusy(true);
+    feedback(status, "Checking saved keys…");
     try {
-      const settings = await request("/api/settings");
-      keys = settings.keys;
+      const settings = await boundedRequest("/api/settings", undefined, keyDialogRead?.signal);
+      if (edit && (!keyDialog.open || keyEdit !== edit)) return;
+      const next = settings?.keys;
+      if (!hasKeySlots(next, providers, {previous:keys, requireRevisions:true})) throw Error();
+      keys = next;
+      renderKeys();
+      if (conflict || (edit && keys[edit.provider].revision !== edit.revision)) {
+        if (edit) {
+          keyEdit = null;
+          keyDialog.close();
+        }
+        feedback("keys-status", "Saved keys changed. Review the refreshed list before editing.", true);
+      } else {
+        feedback(status, edit ? "Saved keys for this provider are unchanged." : "Key list refreshed.");
+      }
+      window.dispatchEvent(new Event("game-providers-changed"));
     } catch {
-      keys = null;
+      if (keyDialogRead?.signal.aborted) return;
+      if (conflict) {
+        keys = null;
+        renderKeys();
+      }
+      feedback(status, "Could not check saved keys. Try again.", true);
+    } finally {
+      const canceled = keyDialogRead?.signal.aborted;
+      keyDialogRead = null;
+      setKeyBusy(false);
+      if (!canceled && restore) restoreSettingsFocus(keyDialog.open ? checkKeyChange : refreshKeyList);
     }
-    renderKeys();
   }
 
+  refreshKeyList.onclick = () => void refreshKeys();
+  checkKeyChange.onclick = () => void refreshKeys();
+  keyValue.addEventListener("input", () => { checkKeyChange.disabled = savingKey || Boolean(keyValue.value); });
   element("key-form").addEventListener("submit", (event) => {
     event.preventDefault();
     if (keyEdit) void changeKey(keyEdit.index === null ? "add" : "edit");
   });
   removeKey.addEventListener("click", () => void changeKey("remove"));
-  element("close-key-dialog").addEventListener("click", () => { if (!savingKey) keyDialog.close(); });
-  keyDialog.addEventListener("cancel", (event) => { if (savingKey) event.preventDefault(); });
-  keyDialog.addEventListener("close", () => { keyValue.value = ""; keyEdit = null; });
+  element("close-key-dialog").addEventListener("click", () => { if (!savingKey || keyDialogRead) keyDialog.close(); });
+  keyDialog.addEventListener("cancel", (event) => { if (savingKey && !keyDialogRead) event.preventDefault(); });
+  keyDialog.addEventListener("close", () => {
+    if (!keyDialog.open) {
+      const edit = keyEdit;
+      keyDialogRead?.abort();
+      keyValue.value = "";
+      keyEdit = null;
+      if (edit && (keyDialogRead || !savingKey)) {
+        const id = edit.index === null ? "add-" + edit.provider : "provider-" + edit.provider + "-key-" + edit.index + "-edit";
+        restoreSettingsFocus(element(id));
+      }
+    }
+  });
+
+  function updateModelActions() {
+    const disabled = element("check-models").disabled || modelConflicts.size > 0;
+    element("save-models").disabled = element("save-power-models").disabled = disabled;
+  }
 
   function setModelsBusy(busy) {
     for (const field of document.querySelectorAll("#model-fields select, .provider-model select")) field.disabled = busy;
-    for (const field of document.querySelectorAll("#providers [aria-controls=account-choices]")) field.disabled = busy;
-    element("save-models").disabled = element("save-power-models").disabled = busy || !providers.length;
-    element("custom-fields").disabled = busy || !providers.length;
-    element("custom-saved").inert = busy;
+    const lockCatalog = busy || customListUnavailable || !providers.length;
+    for (const field of document.querySelectorAll("#providers [aria-controls=account-choices], #custom-saved button"))
+      field.disabled = lockCatalog;
+    element("check-models").disabled = element("check-power-models").disabled = busy || !providers.length;
+    element("default-conflicts").inert = element("power-default-conflicts").inert = busy;
+    updateModelActions();
+    element("custom-fields").disabled = lockCatalog;
+    element("custom-saved").inert = lockCatalog;
   }
 
   const customProvider = element("custom-provider");
@@ -1466,9 +1731,13 @@
   const customKey = element("custom-secret");
   const accountList = element("account-models");
   let accountLookup;
-  function setupConnection() {
+  function stopAccountLookup() {
     accountLookup?.abort();
+    accountLookup = undefined;
     element("account-load").disabled = false;
+  }
+  function setupConnection() {
+    stopAccountLookup();
     const external = customProvider.value === "custom";
     element("custom-connection").hidden = !external;
     element("custom-url").disabled = !external;
@@ -1484,57 +1753,124 @@
   element("account-load").onclick = async () => {
     const provider = customProvider.value;
     const load = element("account-load");
+    if (load.matches(":disabled")) return;
+    const refocus = settingsTrigger(load);
     accountLookup = new AbortController();
     const {signal} = accountLookup;
     load.disabled = true;
     element("account-choices").hidden = true;
     feedback("custom-status", "Loading account models…");
     try {
-      const {models} = await request("/api/account-models", {body: {provider}, signal});
+      const {models} = await boundedRequest("/api/account-models", {provider}, signal);
       if (signal.aborted) return;
+      if (!Array.isArray(models) || models.some(id => typeof id !== "string" || !id.trim()) ||
+          new Set(models).size !== models.length) throw Error();
       accountList.replaceChildren(...models.map(id => option(id, id)));
       accountList.selectedIndex = -1;
       element("account-choices").hidden = !models.length;
       feedback("custom-status", models.length ? "" : "No account models were returned.");
     } catch (error) {
-      if (!signal.aborted) feedback("custom-status", error.message, true);
-    } finally { if (!signal.aborted) load.disabled = false; }
+      if (!signal.aborted) feedback("custom-status", error instanceof ResponseError ? error.message :
+        "Could not load the account model list. Try again.", true);
+    } finally {
+      if (!signal.aborted) {
+        accountLookup = undefined;
+        load.disabled = false;
+        if (refocus) restoreSettingsFocus(load);
+      }
+    }
   };
 
   function renderCustomModels(items) {
+    // A failed catalog read is separate from an empty list. Keep the
+    // last displayed names and form draft until a successful recheck.
+    const retry = customListUnavailable;
+    customListUnavailable = items === null;
+    if (customListUnavailable) {
+      stopAccountLookup();
+      feedback("custom-status", "Custom models unavailable. Select Check saved defaults to reload the list.", true);
+      return;
+    }
+    if (retry) feedback("custom-status", "Custom model list refreshed.");
     customModels = items || [];
     const list = element("custom-saved");
     list.replaceChildren();
-    if (items === null) feedback("custom-status", "Custom model settings could not be read.", true);
-    for (const item of customModels) {
+    for (const [index,item] of customModels.entries()) {
       const row = node("div", "", "key-row");
       const provider = providers.find(entry => entry.id === item.provider);
       const name = node("strong", provider?.label || item.label);
-      const detail = node("span", item.url ? item.model + " · " + item.url : item.model);
+      const detail = node("span", item.model);
+      if (item.url) {
+        const endpoint = node("bdi");
+        endpoint.dir = "ltr";
+        for (const part of item.url.split(/(\/+)/)) {
+          endpoint.append(part);
+          if (part === "/") endpoint.append(node("wbr"));
+        }
+        detail.append(" ", endpoint);
+      }
       name.translate = detail.translate = false;
       const remove = button("Remove from list", () => changeCustomModels({remove: item.id}));
+      remove.id = "custom-remove-" + index;
+      name.id = remove.id + "-name";
+      detail.id = remove.id + "-detail";
+      remove.setAttribute("aria-labelledby", [remove.id,name.id,detail.id].join(" "));
       row.append(name, detail, remove);
       list.append(row);
     }
     window.dispatchEvent(new Event("game-custom-models-changed"));
   }
 
+  async function saveModelSettings(url, body) {
+    try { return await boundedRequest(url, body); }
+    catch (error) {
+      if (error instanceof ResponseError) throw error;
+      throw Error("Save unconfirmed. Check your model settings before trying again.");
+    }
+  }
+
+  // The service accepts a root, an API base or a full endpoint. Compare
+  // them locally. A model name can exist on several different servers.
+  function customEndpoint(value) {
+    if (typeof value !== "string") return null;
+    try {
+      const url = new URL(value);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+        return null;
+      const path = url.pathname.replace(/\/+$/, "") || "/v1";
+      url.pathname = path.endsWith("/chat/completions") ? path : path + "/chat/completions";
+      return url.href;
+    } catch { return null; }
+  }
+
+  function confirmedCustomChange(body, items, rows) {
+    if (body.remove) return !items.some(item => item.id === body.remove);
+    const added = items.filter(item => item.provider === body.provider && item.model === body.model &&
+      !customModels.some(previous => previous.id === item.id));
+    if (body.provider !== "custom") return added.length === 1 &&
+      rows.some(row => row.id === body.provider && row.choices.some(choice => choice.id === body.model));
+    const endpoint = customEndpoint(body.url);
+    return endpoint && added.filter(item => customEndpoint(item.url) === endpoint &&
+      item.label === (body.label || body.model) && item.hasKey === Boolean(body.secret.trim())).length === 1;
+  }
+
   async function changeCustomModels(body) {
-    const draft = new FormData(modelForm);
+    if (element("custom-fields").disabled) return;
+    stopAccountLookup();
+    const draft = modelDraft();
+    const requestId = customModelReceipts ? newUuid() : null;
+    const submitter = settingsTrigger(document.activeElement?.closest("#custom-form input, #custom-add, #custom-saved button"));
     setModelsBusy(true);
     feedback("custom-status", "Saving…");
     try {
-      const saved = await request("/api/custom-models", {body});
+      const saved = await saveModelSettings("/api/custom-models", requestId ? {...body,requestId} : body);
+      if (requestId && saved?.requestId !== requestId)
+        throw Error("Save unconfirmed. Check your model settings before trying again.");
       checkCustomModels(saved?.customModels);
-      providers = readProviders(saved);
-      renderProviders();
-      // Adding a connection does not save or discard a pending default.
-      for (const {id, choices} of providers) {
-        const value = draft.get(id);
-        if (choices.some(choice => choice.id === value)) {
-          modelForm.elements[id].value = element("power-model-" + id).value = value;
-        }
-      }
+      const rows = readProviders(saved);
+      if (!confirmedCustomChange(body, saved.customModels, rows))
+        throw Error("Save unconfirmed. Check your model settings before trying again.");
+      mergeDefaults(rows, draft);
       renderCustomModels(saved.customModels);
       if (!body.remove) {
         customID.value = element("custom-name").value = "";
@@ -1545,7 +1881,15 @@
       window.dispatchEvent(new Event("game-providers-changed"));
     } catch (error) {
       feedback("custom-status", error.message, true);
-    } finally { setModelsBusy(false); }
+    } finally {
+      setModelsBusy(false);
+      if (submitter) {
+        const target = submitter.isConnected ? submitter : element(submitter.id) ||
+          element("custom-saved").querySelector(".key-row:last-child button") ||
+          (element("custom-editor").open ? element("custom-add") : element("custom-editor").querySelector("summary"));
+        restoreSettingsFocus(target);
+      }
+    }
   }
 
   element("custom-form").onsubmit = event => {
@@ -1560,28 +1904,71 @@
     void changeCustomModels(body);
   };
 
+  // A check only reads settings. Never retry an unconfirmed save or reset
+  // the separate connection form while resolving defaults.
+  async function checkDefaults(draft) {
+    modelFeedback("Checking saved defaults…");
+    try {
+      const settings = await boundedRequest("/api/settings");
+      const rows = readProviders(settings);
+      if (conditionalModelUpdates && settings.conditionalModelUpdates !== true)
+        throw Error("Incomplete model settings. Try again.");
+      if (settings.customModels != null) checkCustomModels(settings.customModels);
+      conditionalModelUpdates = settings.conditionalModelUpdates === true;
+      mergeDefaults(rows, draft);
+      if (settings.customModels !== undefined || customModelReceipts)
+        renderCustomModels(settings.customModels ?? null);
+      window.dispatchEvent(new Event("game-providers-changed"));
+    } catch {
+      modelFeedback("Could not check saved defaults. Your choices are unchanged.", true);
+    }
+  }
+
+  function finishModelAction(submitter) {
+    setModelsBusy(false);
+    if (!submitter) return;
+    const review = element(submitter.id.includes("-power-") ? "power-default-conflicts" : "default-conflicts");
+    const choice = review.querySelector("button");
+    if (choice && (document.activeElement === document.body || document.activeElement === submitter) &&
+        !choice.closest("[inert]") && (isVisibleAction(choice) || isVisibleAction(submitter))) choice.focus();
+    else restoreSettingsFocus(submitter);
+  }
+
+  for (const control of [element("check-models"),element("check-power-models")]) {
+    control.onclick = async () => {
+      if (control.disabled) return;
+      const submitter = settingsTrigger(control);
+      const draft = modelDraft();
+      setModelsBusy(true);
+      try { await checkDefaults(draft); }
+      finally { finishModelAction(submitter); }
+    };
+  }
+
   modelForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (element("save-models").disabled) return;
-    const form = new FormData(modelForm);
-    const changes = Object.fromEntries(providers
-      .filter(({ id, selected }) => form.get(id) !== selected)
-      .map(({ id }) => [id, form.get(id)]));
-    if (Object.keys(changes).length === 0) {
+    const draft = modelDraft();
+    if (!draft.size) {
       modelFeedback("These models are already selected.");
       return;
     }
+    const changes = Object.fromEntries(Array.from(draft, ([id, item]) => [id, item.value]));
+    const expected = Object.fromEntries(Array.from(draft, ([id, item]) => [id, item.selected]));
+    const submitter = settingsTrigger(event.submitter);
     setModelsBusy(true);
+    modelFeedback("Saving…");
     try {
-      const saved = await request("/api/models", { body: changes });
+      const saved = await saveModelSettings("/api/models", conditionalModelUpdates ? {changes, expected} : changes);
       providers = readProviders(saved, changes);
       renderProviders();
       modelFeedback("Research model defaults saved.");
       window.dispatchEvent(new Event("game-providers-changed"));
     } catch (error) {
-      modelFeedback(error.message, true);
+      if (conditionalModelUpdates && error.status === 409) await checkDefaults(draft);
+      else modelFeedback(error.message, true);
     } finally {
-      setModelsBusy(false);
+      finishModelAction(submitter);
     }
   });
 
@@ -1603,20 +1990,23 @@
       if (signal.aborted) return;
       const rows = readProviders(settings);
       if (typeof settings.checkpoint?.checkpoint !== "string" ||
-          (settings.keys && rows.some(({id}) => !Array.isArray(settings.keys[id]?.slots) ||
-            settings.keys[id].slots.some(slot => typeof slot?.model !== "string"))))
+          (settings.keys && !hasKeySlots(settings.keys, rows, {requireRevisions:settings.keySaveReceipts === true})))
         throw Error("Incomplete model settings. Try again.");
       if (settings.customModels != null) checkCustomModels(settings.customModels);
+      conditionalModelUpdates = settings.conditionalModelUpdates === true;
+      keySaveReceipts = settings.keySaveReceipts === true;
+      customModelReceipts = settings.customModelReceipts === true;
       providers = rows;
       keys = settings.keys;
       customProvider.replaceChildren(customProvider.options[0], ...providers.map(item => option(item.id, item.label)));
       setupConnection();
-      renderCustomModels(settings.customModels);
+      renderCustomModels(settings.customModels ?? (customModelReceipts ? null : []));
       element("checkpoint-name").translate = settings.checkpoint.checkpoint === "Native checkpoint";
       element("checkpoint-name").textContent = settings.checkpoint.checkpoint;
       element("checkpoint-revision").textContent = settings.checkpoint.revision ? `Revision ${settings.checkpoint.revision}` : "";
       element("checkpoint").hidden = false;
       renderProviders();
+      setModelsBusy(false);
       if ((optionSearch.value || optionPage.value) && !optionList.contains(document.activeElement)) renderOptions();
       modelFeedback("");
       feedback("keys-status", settings.keyError, Boolean(settings.keyError));
@@ -2190,22 +2580,24 @@
     };
   }
   const scene = document.querySelector(".scene");
-  scene.addEventListener("dragover", event => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-    scene.classList.add("file-hover");
-  });
-  scene.addEventListener("dragleave", event => {
-    if (!scene.contains(event.relatedTarget)) scene.classList.remove("file-hover");
-  });
-  scene.addEventListener("drop", event => {
-    scene.classList.remove("file-hover");
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    useTool("structures");
-    addLocal(Array.from(event.dataTransfer.files));
-  });
+  for (const target of [scene, filePicker.closest(".file-action")]) {
+    target.addEventListener("dragover", event => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      target.classList.add("file-hover");
+    });
+    target.addEventListener("dragleave", event => {
+      if (!target.contains(event.relatedTarget)) target.classList.remove("file-hover");
+    });
+    target.addEventListener("drop", event => {
+      target.classList.remove("file-hover");
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      if (target===scene) useTool("structures");
+      addLocal(Array.from(event.dataTransfer.files));
+    });
+  }
   localPicker.onchange = () => visitLocal(localPicker.selectedIndex);
   element("local-prev").onclick = () => stepLocal(-1);
   element("local-next").onclick = () => stepLocal(1);
@@ -2732,9 +3124,6 @@
       if (note) note.textContent = detail;
       else item.line.append(node("p", detail));
     } else if (note) note.remove();
-    if (item.job) item.line.dataset.job = item.job;
-    else delete item.line.dataset.job;
-    syncStoredJobs();
   }
 
   function failedLabel(sentence) {
@@ -2759,6 +3148,10 @@
       runMessage(`Running ${running + 1} of ${total}…`);
       return;
     }
+    if (actions.some(item => item.line.dataset.outcome === "paused")) {
+      runMessage("Tracking paused");
+      return;
+    }
     if (actions.every(item => item.line.dataset.outcome === "reply")) {
       const allFinished = actions.every(item => item.settled === "finished");
       runMessage(allFinished && total === 1 ? "Finished." :
@@ -2766,226 +3159,256 @@
     }
   }
 
-  function pause(signal, ms) {
-    return new Promise(resolve => {
-      const timer = setTimeout(resolve, ms);
-      signal.addEventListener("abort", () => {
-        clearTimeout(timer);
-        resolve();
-      }, {once: true});
+  const stopWaiting = element("start-stop");
+  const waitNote = element("start-wait");
+  const checkAgainButton = element("start-check");
+  const activeButton = element("start-active");
+  const cancelDialog = element("start-confirm");
+  const receipts = window.gameJobReceipts;
+  let starting, confirming, cancelling;
+  let currentActions = [];
+
+  function syncJobControls() {
+    const busy = Boolean(starting || cancelling);
+    runOptions.disabled = runButton.disabled = busy;
+    if (busy) runButton.setAttribute("aria-busy", "true");
+    else runButton.removeAttribute("aria-busy");
+    stopWaiting.hidden = waitNote.hidden = !starting;
+    const jobs = new Set(currentActions.map(item => item.job).filter(Boolean));
+    checkAgainButton.hidden = busy || !jobs.size;
+    activeButton.hidden = busy || !receipts.read().some(entry => !jobs.has(entry.token));
+    for (const [index,item] of currentActions.entries()) {
+      if (!item.cancel) continue;
+      item.cancel.disabled = Boolean(cancelling);
+      // Use the translated button, visible row number and job name together.
+      // Two jobs may share both a name and a start time.
+      const key = "start-cancel-" + (index + 1);
+      if (item.cancel.id === key) continue;
+      item.cancel.id = key;
+      item.number.id = key + "-number";
+      const name = item.line.querySelector("strong"), time = item.line.querySelector("time");
+      name.id = key + "-name";
+      item.cancel.setAttribute("aria-labelledby", [key, item.number.id, name.id].join(" "));
+      if (time) {
+        time.id = key + "-time";
+        item.cancel.setAttribute("aria-describedby", time.id);
+      }
+    }
+    const warning = element("start-storage");
+    const limited = currentActions.filter(item => item.job && item.storage && item.storage !== "localStorage");
+    warning.hidden = !limited.length;
+    warning.textContent = limited.some(item => item.storage === "memory")
+      ? "Storage unavailable. Keep this page open to track the job."
+      : limited.length ? "Tracking is saved only in this tab." : "";
+  }
+
+  function updateJobTime(time) {
+    time.textContent = new Date(time.dateTime).toLocaleString(document.documentElement.lang, {
+      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
     });
   }
 
-  async function watchRunning(actions, signal) {
-    while (!signal.aborted && actions.some(item => item.line.dataset.outcome === "running")) {
-      for (const item of actions) {
-        if (signal.aborted || item.line.dataset.outcome !== "running" || !item.job) continue;
-        let status;
-        try {
-          status = await request("/api/start-status?job=" + encodeURIComponent(item.job), {signal});
-          signal.throwIfAborted();
-        } catch (error) {
-          if (signal.aborted) return;
-          const gone = error.status === 404;
-          if (gone) item.job = "";
-          recordReply(item, "issue", "Outcome unknown", gone
-            ? "That start is no longer on this page. Check the results before trying again."
-            : "No confirmation. Check the results before trying again.");
-          continue;
-        }
-        const sentence = typeof status?.sentence === "string" ? status.sentence.trim() : "";
-        if (status?.state === "running") continue;
-        if (status?.state === "finished") {
-          item.settled = "finished";
-          item.job = "";
-          recordReply(item, "reply", "Finished.", sentence);
-        } else if (status?.state === "failed") {
-          item.job = "";
-          recordReply(item, "issue", failedLabel(sentence || "The run stopped before it finished."), sentence);
-        } else {
-          recordReply(item, "issue", "Outcome unknown", "No confirmation. Check the results before trying again.");
-        }
+  function describeJob(item) {
+    const ordinal = currentActions.indexOf(item) + 1;
+    element("start-confirm-name").textContent = [ordinal, item.line.querySelector("strong").textContent,
+      item.line.querySelector("time")?.textContent].filter(Boolean).join(" · ");
+  }
+
+  window.addEventListener("game-language-change", () => {
+    element("start-log").querySelectorAll("time").forEach(updateJobTime);
+    if (confirming && cancelDialog.open) describeJob(confirming);
+  });
+
+  function attachJob(item, entry) {
+    item.job = entry.token;
+    item.storage = entry.storage;
+    item.line.dataset.job = item.job;
+    if (entry.started) {
+      const time = node("time", "");
+      time.dateTime = new Date(entry.started).toISOString();
+      updateJobTime(time);
+      item.line.append(time);
+    }
+    item.cancel = button("Cancel job", () => {
+      if (cancelling || !item.job || !currentActions.includes(item)) return;
+      confirming = item;
+      describeJob(item);
+      cancelDialog.showModal();
+    }, "action remove start-cancel");
+    item.cancel.setAttribute("aria-haspopup", "dialog");
+    item.cancel.setAttribute("aria-controls", "start-confirm");
+    item.line.append(item.cancel);
+  }
+
+  function forgetJob(item) {
+    const pending = confirming === item && cancelDialog.open;
+    const refocus = pending || document.activeElement === item.cancel;
+    if (pending) cancelDialog.close();
+    receipts.remove(item.job);
+    item.job = "";
+    delete item.line.dataset.job;
+    item.cancel?.remove();
+    item.cancel = null;
+    if (refocus && runPanel.open) runStatus.focus({preventScroll:true});
+  }
+
+  function applyStatus(item, status, error) {
+    const sentence = typeof status?.sentence === "string" ? status.sentence.trim() : "";
+    if (status?.state === "finished") {
+      item.settled = "finished";
+      forgetJob(item);
+      recordReply(item, "reply", "Finished.", sentence);
+    } else if (status?.state === "failed") {
+      forgetJob(item);
+      recordReply(item, "issue", failedLabel(sentence || "The run stopped before it finished."), sentence);
+    } else if (error?.status === 404) {
+      forgetJob(item);
+      recordReply(item, "issue", "Outcome unknown",
+        "That start is no longer on this page. Check the results before trying again.");
+    } else {
+      recordReply(item, "issue", "Outcome unknown", "No confirmation. Check the results before trying again.");
+    }
+  }
+
+  function pause(signal, ms) {
+    return new Promise(resolve => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
       }
-      if (!signal.aborted && actions.some(item => item.line.dataset.outcome === "running")) {
+      signal.addEventListener("abort", done, {once: true});
+    });
+  }
+
+  async function pollJob(item, signal) {
+    if (signal.aborted || cancelling === item || !item.job || item.line.dataset.outcome !== "running") return;
+    const token = item.job;
+    const revision = item.revision;
+    const read = item.statusRead = new AbortController();
+    let status, error;
+    try {
+      status = await boundedRequest("/api/start-status?job=" + encodeURIComponent(token), undefined, signal, read);
+    } catch (problem) { error = problem; }
+    finally { if (item.statusRead === read) item.statusRead = undefined; }
+    // A later explicit cancellation owns this row even if an old GET completes.
+    if (signal.aborted || item.job !== token || revision !== item.revision || status?.state === "running") return;
+    applyStatus(item, status, error);
+  }
+
+  async function watchRunning(actions, signal) {
+    const running = () => actions.filter(item => item.job && item.line.dataset.outcome === "running");
+    while (!signal.aborted && running().length) {
+      const pending = running();
+      for (let i = 0; i < pending.length && !signal.aborted; i += 4) {
+        await Promise.all(pending.slice(i, i + 4).map(item => pollJob(item, signal)));
+      }
+      if (!signal.aborted && running().length) {
         summarize(actions);
         await pause(signal, 250);
       }
     }
-  }
-
-  const stopWaiting = element("start-stop");
-  const waitNote = element("start-wait");
-  const checkAgainButton = element("start-check");
-  let starting;
-  let cancelRequested = false;
-  let canceling = null;
-  const storedJobKey = "game-start-jobs";
-  const storedJobToken = /^[A-Za-z0-9_-]{1,80}$/;
-
-  function storedJobLabel(value) {
-    const label = value.trim();
-    return label && label.length <= 80 && !/[\\/:]/.test(label) ? label : "Run";
-  }
-
-  function readStoredJobs() {
-    try {
-      const data = JSON.parse(storedJobRaw() || "null");
-      if (!data || !Array.isArray(data.jobs)) return [];
-      const jobs = [];
-      const seen = new Set();
-      for (const entry of data.jobs) {
-        const token = entry?.token;
-        if (jobs.length >= 32 || typeof token !== "string" || !storedJobToken.test(token) || seen.has(token)) continue;
-        seen.add(token);
-        const label = typeof entry.label === "string" ? storedJobLabel(entry.label) : "Run";
-        jobs.push({token, label});
-      }
-      return jobs;
-    } catch {
-      return [];
+    if (signal.aborted) {
+      for (const item of running()) recordReply(item, "paused", "Tracking paused", "Check again to resume tracking.");
     }
+    summarize(actions);
+    runDetails.open = true;
   }
 
-  function syncStoredJobs() {
-    try {
-      const jobs = [];
-      const seen = new Set();
-      for (const line of element("start-log").children) {
-        const token = line.dataset.job;
-        if (!token || !storedJobToken.test(token) || seen.has(token) || jobs.length >= 32) continue;
-        seen.add(token);
-        jobs.push({token, label: storedJobLabel(original(line.querySelector("strong")))});
+  function beginTracking(actions) {
+    currentActions = actions;
+    actions.forEach((item,index) => {
+      if (!item.number) {
+        item.number = node("b", "");
+        item.line.prepend(item.number);
       }
-      if (jobs.length) localStorage.setItem(storedJobKey, JSON.stringify({jobs}));
-      else localStorage.removeItem(storedJobKey);
-      sessionStorage.removeItem(storedJobKey);
-    } catch { /* The receipt on this page still works. */ }
-  }
-
-  function storedJobRaw() {
-    try {
-      const current = localStorage.getItem(storedJobKey);
-      if (current) return current;
-    } catch { /* A tab copy can still resume this page. */ }
-    try {
-      const older = sessionStorage.getItem(storedJobKey);
-      if (!older) return null;
-      try {
-        localStorage.setItem(storedJobKey, older);
-        sessionStorage.removeItem(storedJobKey);
-      } catch { /* Keep the tab copy if the profile store is unavailable. */ }
-      return older;
-    } catch {
-      return null;
-    }
-  }
-
-  function syncCheckAgain() {
-    checkAgainButton.hidden = Boolean(starting) || ![...element("start-log").children].some(line => line.dataset.job);
-  }
-
-  function resumeStoredJobs() {
-    if (starting || element("start-log").children.length) return;
-    const jobs = readStoredJobs();
-    if (!jobs.length) return;
-    const actions = jobs.map(entry => {
-      const line = node("li");
-      const name = node("strong", entry.label);
-      const state = node("span", "Started.");
-      line.dataset.outcome = "running";
-      line.dataset.job = entry.token;
-      line.append(name, state);
-      return {job: entry.token, line, state};
+      item.number.textContent = String(index + 1).padStart(2, "0");
     });
-    element("start-log").replaceChildren(...actions.map(item => item.line));
-    runDetails.hidden = false;
     starting = new AbortController();
-    void watchStoredJobs(actions, starting.signal);
+    runDetails.hidden = false;
+    syncJobControls();
+    return starting.signal;
   }
 
-  async function watchStoredJobs(actions, signal) {
-    stopWaiting.hidden = waitNote.hidden = false;
-    runOptions.disabled = runButton.disabled = true;
-    runButton.setAttribute("aria-busy", "true");
-    syncCheckAgain();
+  function endTracking() {
+    starting = undefined;
+    syncJobControls();
+    showCount();
+  }
+
+  function resumeStoredJobs(explicit = false) {
+    if (starting || cancelling || (!explicit && currentActions.length)) return;
+    const entries = receipts.read();
+    // Keep any visible paused job even when another window has already
+    // removed its receipt. A final read can still tell us what happened.
+    const actions = currentActions.filter(item => item.job);
+    const visible = new Set(actions.map(item => item.job));
+    for (const entry of entries) {
+      if (visible.has(entry.token)) continue;
+      const item = {line: node("li"), state: node("span")};
+      item.line.append(node("strong", entry.label), item.state);
+      attachJob(item, entry);
+      actions.push(item);
+    }
+    if (!actions.length) return syncJobControls();
+    element("start-subject").textContent = "Active jobs";
+    element("start-log").replaceChildren(...actions.map(item => item.line));
+    void watchStoredJobs(actions, explicit);
+  }
+
+  async function watchStoredJobs(actions, refocus) {
+    if (starting || cancelling || !actions.some(item => item.job)) return;
+    const signal = beginTracking(actions);
+    for (const item of actions) {
+      if (item.job) recordReply(item, "running", "Started.");
+    }
+    runDetails.open = true;
+    if (refocus) stopWaiting.focus({preventScroll: true});
     try {
       summarize(actions);
       await watchRunning(actions, signal);
-      if (signal.aborted && !cancelRequested) {
-        for (const item of actions) {
-          if (item.line.dataset.outcome === "running") {
-            recordReply(item, "issue", "Outcome unknown",
-              "You stopped waiting. This request may still finish. Check the results before trying again.");
-          }
-        }
-      }
-      if (!(signal.aborted && cancelRequested)) {
-        summarize(actions);
-        runDetails.open = true;
-      }
     } finally {
       const onStop = document.activeElement === stopWaiting;
-      if (canceling) await canceling;
-      starting = undefined;
-      stopWaiting.hidden = waitNote.hidden = true;
-      runOptions.disabled = runButton.disabled = false;
-      runButton.removeAttribute("aria-busy");
-      syncCheckAgain();
-      showCount();
+      endTracking();
       if (onStop) runStatus.focus({preventScroll: true});
     }
   }
-  // Stop waiting ends the local child this page still holds. It does not
-  // start another request. A start that has no token yet is only a wait.
-  stopWaiting.addEventListener("click", () => { void requestCancel(); });
 
-  function requestCancel() {
-    if (canceling) return canceling;
-    canceling = performCancel().finally(() => { canceling = null; });
-    return canceling;
-  }
-
-  async function performCancel() {
-    cancelRequested = true;
+  window.addEventListener("storage", event => {
+    if (receipts.matches(event.key)) syncJobControls();
+  });
+  activeButton.addEventListener("click", () => resumeStoredJobs(true));
+  checkAgainButton.addEventListener("click", () => void watchStoredJobs(currentActions, true));
+  stopWaiting.addEventListener("click", () => starting?.abort());
+  element("start-keep").addEventListener("click", () => cancelDialog.close());
+  cancelDialog.addEventListener("close", () => { if (!cancelDialog.open) confirming = undefined; });
+  element("start-cancel").addEventListener("click", async () => {
+    const item = confirming;
+    if (!cancelDialog.open || cancelling || !item?.job || !currentActions.includes(item)) return;
+    cancelling = item;
+    item.revision = (item.revision || 0) + 1;
+    // A slow GET for this row must not hold up tracking the other jobs.
+    item.statusRead?.abort();
+    cancelDialog.close();
+    syncJobControls();
+    recordReply(item, "pending", "Requesting cancellation…");
+    runStatus.focus({preventScroll: true});
+    let status, error;
     try {
-      const jobs = [...element("start-log").children]
-        .filter(line => line.dataset.outcome === "running" && storedJobToken.test(line.dataset.job || ""))
-        .map(line => line.dataset.job);
-      starting?.abort();
-      if (!jobs.length) return;
-      const results = await Promise.all(jobs.map(async job => {
-        try {
-          return {job, status: await request("/api/start-cancel", {body: {job}})};
-        } catch (error) {
-          return {job, error};
-        }
-      }));
-      for (const result of results) {
-        const line = [...element("start-log").children].find(row => row.dataset.job === result.job);
-        if (!line) continue;
-        const sentence = typeof result.status?.sentence === "string" ? result.status.sentence.trim() : "";
-        if (result.error || result.status?.state === "running") {
-          setLine(line, "issue", "Outcome unknown",
-            "You stopped waiting. This request may still finish. Check the results before trying again.", true);
-        } else if (result.status?.state === "finished") {
-          setLine(line, "reply", "Finished.", sentence, false);
-        } else if (result.status?.state === "failed") {
-          setLine(line, "issue", failedLabel(sentence || "The run stopped before it finished."), sentence, false);
-        } else {
-          setLine(line, "issue", "Outcome unknown",
-            "You stopped waiting. This request may still finish. Check the results before trying again.", true);
-        }
-      }
-      const rows = [...element("start-log").children];
-      summarize(rows.map(line => ({line, settled: line.dataset.outcome === "reply" &&
-        line.querySelector("span")?.textContent === "Finished." ? "finished" : ""})));
-      runDetails.open = true;
-    } finally {
-      cancelRequested = false;
+      status = await boundedRequest("/api/start-cancel", {job: item.job});
+    } catch (problem) { error = problem; }
+    if (status?.state === "running" || (error && error.status !== 404)) {
+      recordReply(item, "issue", "Cancellation unconfirmed", "Check again to resume tracking.");
+    } else {
+      applyStatus(item, status, error);
     }
-  }
+    cancelling = undefined;
+    syncJobControls();
+    summarize(currentActions);
+  });
   async function runSelected() {
-    if (starting) return;
+    if (starting || cancelling) return;
     const chosen = checkedActions();
     if (!chosen.length) {
       return runError("action", "Select an action.");
@@ -3008,16 +3431,9 @@
     const log = element("start-log");
     element("start-subject").textContent = original(element("start-run"));
     log.replaceChildren(...actions.map(item => item.line));
-    syncStoredJobs();
     runDetails.open = false;
-    runDetails.hidden = false;
     const refocus = document.activeElement === runButton;
-    starting = new AbortController();
-    const {signal} = starting;
-    stopWaiting.hidden = waitNote.hidden = false;
-    runOptions.disabled = runButton.disabled = true;
-    runButton.setAttribute("aria-busy", "true");
-    syncCheckAgain();
+    const signal = beginTracking(actions);
     try {
       for (const item of actions) {
         recordReply(item, "pending", "Waiting for a reply…");
@@ -3050,9 +3466,12 @@
           continue;
         }
         if (state === "running") {
-          if (typeof answer.job === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(answer.job)) {
-            item.job = answer.job;
+          if (receipts.valid(answer.job)) {
+            const entry = {token: answer.job, label: original(item.line.querySelector("strong")), started: Date.now()};
+            attachJob(item, {...entry, storage:receipts.save(entry)});
             recordReply(item, "running", "Started.", sentence);
+            runDetails.open = true;
+            syncJobControls();
             continue;
           }
           recordReply(item, "issue", "Outcome unknown", "No confirmation. Check the results before trying again.");
@@ -3065,35 +3484,15 @@
         }
         recordReply(item, "reply", "Reply received", sentence);
       }
-      if (!signal.aborted && actions.some(item => item.line.dataset.outcome === "running")) {
-        summarize(actions);
-        await watchRunning(actions, signal);
-      }
-      if (signal.aborted && !cancelRequested) {
-        for (const item of actions) {
-          if (item.line.dataset.outcome === "running") {
-            recordReply(item, "issue", "Outcome unknown",
-              "You stopped waiting. This request may still finish. Check the results before trying again.");
-          }
-        }
-      }
-      if (!(signal.aborted && cancelRequested)) {
-        summarize(actions);
-        runDetails.open = true;
-        // Scroll inside the receipt only. Keep the affected row readable
-        // even when a long batch ends below the first screen.
-        const issue = log.querySelector('[data-outcome="issue"]');
-        log.scrollTop = issue ? log.scrollTop + issue.getBoundingClientRect().top - log.getBoundingClientRect().top : 0;
-      }
+      if (!signal.aborted) summarize(actions);
+      await watchRunning(actions, signal);
+      // Scroll inside the receipt only. Keep the affected row readable
+      // even when a long batch ends below the first screen.
+      const issue = log.querySelector('[data-outcome="issue"]');
+      log.scrollTop = issue ? log.scrollTop + issue.getBoundingClientRect().top - log.getBoundingClientRect().top : 0;
     } finally {
       const onStop = document.activeElement === stopWaiting;
-      if (canceling) await canceling;
-      starting = undefined;
-      stopWaiting.hidden = waitNote.hidden = true;
-      runOptions.disabled = runButton.disabled = false;
-      runButton.removeAttribute("aria-busy");
-      syncCheckAgain();
-      showCount();
+      endTracking();
       // Do not reclaim focus or drag the workspace back if the user left.
       if (onStop || (refocus && document.activeElement === document.body && runPanel.open && isVisibleAction())) {
         (onStop ? runStatus : runButton).focus({preventScroll: true});
@@ -3102,72 +3501,8 @@
     }
   }
 
-  checkAgainButton.addEventListener("click", () => void checkAgain());
-  async function checkAgain() {
-    if (starting) return;
-    const lines = [...element("start-log").children].filter(line => line.dataset.job);
-    if (!lines.length) return;
-    starting = new AbortController();
-    const {signal} = starting;
-    const refocus = document.activeElement === checkAgainButton;
-    checkAgainButton.disabled = true;
-    runButton.disabled = true;
-    syncCheckAgain();
-    try {
-      for (const line of lines) {
-        if (signal.aborted || !line.dataset.job) continue;
-        let status;
-        try {
-          status = await request("/api/start-status?job=" + encodeURIComponent(line.dataset.job), {signal});
-          signal.throwIfAborted();
-        } catch (error) {
-          if (signal.aborted) return;
-          const gone = error.status === 404;
-          setLine(line, "issue", "Outcome unknown", gone
-            ? "That start is no longer on this page. Check the results before trying again."
-            : "No confirmation. Check the results before trying again.", !gone);
-          continue;
-        }
-        const sentence = typeof status?.sentence === "string" ? status.sentence.trim() : "";
-        if (status?.state === "running") {
-          setLine(line, "running", "Started.", sentence, true);
-        } else if (status?.state === "finished") {
-          setLine(line, "reply", "Finished.", sentence, false);
-        } else if (status?.state === "failed") {
-          setLine(line, "issue", failedLabel(sentence || "The run stopped before it finished."), sentence, false);
-        } else {
-          setLine(line, "issue", "Outcome unknown", "No confirmation. Check the results before trying again.", true);
-        }
-      }
-      const rows = [...element("start-log").children];
-      const standins = rows.map(line => ({line, settled: line.dataset.outcome === "reply" &&
-        line.querySelector("span")?.textContent === "Finished." ? "finished" : ""}));
-      summarize(standins);
-    } finally {
-      const focusCheck = document.activeElement === checkAgainButton;
-      starting = undefined;
-      checkAgainButton.disabled = false;
-      runButton.disabled = false;
-      syncCheckAgain();
-      if ((refocus || focusCheck) && checkAgainButton.hidden) runStatus.focus({preventScroll: true});
-    }
-  }
-
-  function setLine(line, outcome, text, detail, keepJob) {
-    line.dataset.outcome = outcome;
-    const state = line.querySelector("span");
-    if (state) state.textContent = text;
-    const note = line.querySelector("p");
-    if (detail && detail !== text) {
-      if (note) note.textContent = detail;
-      else line.append(node("p", detail));
-    } else if (note) note.remove();
-    if (!keepJob) delete line.dataset.job;
-    syncStoredJobs();
-  }
-
-  function isVisibleAction() {
-    const rect = runButton.getBoundingClientRect();
+  function isVisibleAction(control = runButton) {
+    const rect = control.getBoundingClientRect();
     const bounds = panelScroll.getBoundingClientRect();
     return rect.width > 0 && rect.top < bounds.bottom && rect.bottom > bounds.top;
   }

@@ -7,8 +7,10 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import stat
+import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
@@ -18,6 +20,10 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import gemmi
+from Bio import SeqIO
+from Bio.Seq import Seq
+from Bio.SeqFeature import FeatureLocation, SeqFeature
+from Bio.SeqRecord import SeqRecord
 
 from rfproteina.disease import handoff_reference, screen, target_interface_attribution
 from rfproteina.disease.archive_redaction import (
@@ -31,6 +37,12 @@ from rfproteina.disease.binder_refold_summary import CAMPAIGN_CRITERIA, METHODS
 from rfproteina.disease.bond_angle_calibration import pinned_reference_digest
 from rfproteina.disease.bond_angle_screen import CALIBRATION_BARS, CALIBRATION_METHOD, validate_calibration
 from rfproteina.disease.campaign_receipts import parse_campaign_json
+from rfproteina.disease.codon_design import (
+    CodingDesign,
+    DesignConstraintError,
+    DesignSearchLimitError,
+    optimize_coding_sequence,
+)
 from rfproteina.disease.generation_report_data import RunInput, _identity, _saved_study
 from rfproteina.disease.generation_report_locale import report_language, tr
 from rfproteina.disease.handoff_evidence import (
@@ -59,6 +71,8 @@ from rfproteina.disease.handoff_qualification import REVIEW_FILE, ExperimentalRe
 from rfproteina.disease.pdbcheck_screen import PDBCHECK_BARS
 from rfproteina.disease.publish import scrub_for_upload, scrubbed_json
 from rfproteina.disease.structure_view import _fixed_labels, _spec_path
+from rfproteina.disease.synthesis import screen_sequence
+from rfproteina.disease.synthesis import verdicts as synthesis_verdicts
 from rfproteina.disease.trace import VALIDATION_FILE
 from rfproteina.disease.validation_checks import SYNTHESIS_REVIEW_RECEIPT, _candidates, _inventory
 from rfproteina.utils.metrics_files import RECEIPT, file_sha256, file_version
@@ -159,12 +173,25 @@ _ARTIFACT_COLUMNS = (
     "exported_sha256",
     "size",
 )
+_SYNTHESIS_REQUEST_NAME = "Synthesis-Request-Draft.csv"
+_SYNTHESIS_REQUEST_COLUMNS = (
+    "run_id", "candidate_id", "component_id", "status", "coding_sequence_file", "coding_genbank_file",
+    "cloning_plan_file", "coding_dna_sha256", "coding_length_bp", "coding_gc_fraction",
+    "coding_host_profile", "codon_profile_sha256", "encoded_tag_name", "encoded_tag_position",
+    "encoded_tag_protein_sequence", "tag_encoded_in_insert", "excluded_coding_dna_motifs",
+    "production_route_review", "vendor", "vector", "assembly_method", "flank_5p", "flank_3p",
+    "insertion_junctions", "order_reference",
+)
 _INVENTORY_KINDS = (
     "candidate_index",
     "component_index",
     "generated_design",
     "designed_sequence",
     "proposed_production_sequences",
+    "proposed_coding_insert_fasta",
+    "proposed_coding_insert_genbank",
+    "proposed_cloning_plan",
+    "proposed_synthesis_request_draft",
     "cif_derived_molecular_graph",
     "isomeric_smiles",
     "saved_ligand_nomination",
@@ -1193,6 +1220,10 @@ def _component_row(run: ReviewedRun, candidate: Candidate, item: Component) -> d
     sequence = item.sequence
     if _exact_protein_sequence(item):
         sequence = _ExactProteinSequence(sequence)
+    coding_prefix = f"{prefix}/sequences/{identifier}" if (
+        item.role == "designed" and item.modality == "protein"
+        and run.modality == "protein" and _exact_protein_sequence(item)
+    ) else ""
     return {
         "run_id": run.id,
         "candidate_id": candidate.id,
@@ -1215,6 +1246,18 @@ def _component_row(run: ReviewedRun, candidate: Candidate, item: Component) -> d
         "chemistry_source": item.chemistry_source,
         "design_file": prefix + "/design.cif",
         "sequence_file": f"{prefix}/sequences/{identifier}.fasta" if item.sequence and item.role == "designed" else "",
+        "coding_sequence_file": coding_prefix + "-coding.fasta" if coding_prefix else "",
+        "coding_genbank_file": coding_prefix + "-coding.gb" if coding_prefix else "",
+        "cloning_plan_file": coding_prefix + "-cloning.json" if coding_prefix else "",
+        "coding_host": "",
+        "coding_method": "",
+        "codon_profile_source": "",
+        "codon_profile_sha256": "",
+        "coding_excluded_sites": "",
+        "coding_route_review": "",
+        "coding_gc_fraction": "",
+        "coding_length_bp": "",
+        "coding_dna_sha256": "",
         "chemistry_file": f"{prefix}/chemistry/{identifier}.mol" if item.mol and item.role == "designed" else "",
     }
 
@@ -1268,6 +1311,173 @@ def _protein_component_fields(run: ReviewedRun, item: Component) -> dict:
         )
     fields["tagged_sequence_file"] = _TAGGED_FASTA if fields["aa_seq_tagged"] else ""
     return fields
+
+
+def normalize_coding_excluded_sites(value: object) -> tuple[str, ...]:
+    """Validate literal motifs to exclude from either strand of the coding insert."""
+    message = "Choose up to 12 unique coding-insert motifs, each 4-20 A/C/G/T bases."
+    if not isinstance(value, list) or len(value) > 12:
+        raise InvalidSelectionError(message)
+    motifs = []
+    for item in value:
+        if not isinstance(item, str):
+            raise InvalidSelectionError(message)
+        motif = item.strip().upper()
+        if not 4 <= len(motif) <= 20 or set(motif) - set("ACGT") or motif in motifs:
+            raise InvalidSelectionError(message)
+        motifs.append(motif)
+    return tuple(motifs)
+
+
+def _reverse_complement(dna: str) -> str:
+    return dna.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+
+
+def _coding_genbank(row: dict, dna: str, host: str) -> bytes:
+    """Describe the proposed linear insert, not a vector or completed plasmid."""
+    protein = str(row["aa_seq_tagged"])
+    if str(Seq(dna).translate(table=1, cds=True)) != protein:
+        raise ValueError("The proposed insert is not a complete coding sequence for this construct.")
+    locus = _digest(f"{row['candidate_id']}|{row['component_id']}|{host}|{_digest(dna.encode('ascii'))}".encode())[:16]
+    record = SeqRecord(Seq(dna), id=locus, name=locus, description="proposed synthetic coding insert")
+    record.annotations.update(molecule_type="DNA", topology="linear", data_file_division="SYN")
+    record.features = [
+        SeqFeature(FeatureLocation(0, len(dna)), type="source", qualifiers={
+            "organism": "synthetic construct", "mol_type": "other DNA",
+        }),
+        SeqFeature(FeatureLocation(0, len(dna)), type="CDS", qualifiers={
+            "product": "proposed His6-TEV tagged protein", "translation": protein,
+            "codon_start": "1", "transl_table": "1",
+            "note": f"Host codon profile: {host}; confirm vector and junctions before synthesis",
+        }),
+        SeqFeature(FeatureLocation(0, 3 * len(DEFAULT_TAG)), type="misc_feature", qualifiers={
+            "note": "proposed N-terminal His6-TEV tag",
+        }),
+        SeqFeature(FeatureLocation(3 * len(DEFAULT_TAG), len(dna) - 3), type="misc_feature", qualifiers={
+            "note": "native designed protein sequence",
+        }),
+    ]
+    stream = io.StringIO()
+    SeqIO.write(record, stream, "genbank")
+    return stream.getvalue().encode("ascii")
+
+
+def _design_coding_insert(row: dict, host: str, excluded_sites: tuple[str, ...]) -> CodingDesign:
+    """Use the same translation and motif checks for preflight and export."""
+    design = optimize_coding_sequence(
+        str(row["aa_seq_tagged"]), host,
+        forbidden_sites={f"excluded_{index}": motif for index, motif in enumerate(excluded_sites, 1)},
+    )
+    if any(motif in design.dna or _reverse_complement(motif) in design.dna for motif in excluded_sites):
+        raise AssertionError("An excluded motif remained in the proposed coding insert.")
+    return design
+
+
+def _export_coding_insert(
+    package: Package, run: ReviewedRun, candidate: Candidate, row: dict, host: str,
+    excluded_sites: tuple[str, ...],
+) -> None:
+    """Add a translation-checked coding draft and an unfilled cloning handoff."""
+    design = _design_coding_insert(row, host, excluded_sites)
+    dna = design.dna
+    excluded = [
+        {"motif": motif, "reverse_complement": _reverse_complement(motif)} for motif in excluded_sites
+    ]
+    dna_sha = _digest(dna.encode("ascii"))
+    route_review = (
+        "Selected codon profile differs from the saved-run E. coli pET production proposal. "
+        "Confirm the expression cassette, vector, and His6-TEV tag for this host before ordering."
+        if host != "ecoli" else ""
+    )
+    row.update(
+        coding_host=host,
+        coding_method=design.method,
+        codon_profile_source=design.profile_source,
+        codon_profile_sha256=design.profile_sha256,
+        coding_excluded_sites="; ".join(excluded_sites),
+        coding_route_review=route_review,
+        coding_gc_fraction=design.gc_fraction,
+        coding_length_bp=len(dna),
+        coding_dna_sha256=dna_sha,
+    )
+    header = f">{candidate.id}|chain={_safe_name(row['chain'])}|component={row['component_id']}|host={host}\n"
+    fasta = header + "\n".join(dna[start:start + 80] for start in range(0, len(dna), 80)) + "\n"
+    package.add(row["coding_sequence_file"], fasta.encode("ascii"), "proposed_coding_insert_fasta",
+                run=run, candidate=candidate)
+    package.add(row["coding_genbank_file"], _coding_genbank(row, dna, host), "proposed_coding_insert_genbank",
+                run=run, candidate=candidate)
+    screen = screen_sequence(dna)
+    plan = {
+        "schema_version": 1,
+        "status": "proposed_coding_insert_only",
+        "candidate_id": candidate.id,
+        "component_id": row["component_id"],
+        "source_design_file": row["design_file"],
+        "coding_sequence_file": row["coding_sequence_file"],
+        "coding_genbank_file": row["coding_genbank_file"],
+        "coding_dna_sha256": dna_sha,
+        "coding_length_bp": len(dna),
+        "terminal_stop_codon": design.stop_codon,
+        "translated_protein_sha256": _digest(str(row["aa_seq_tagged"]).encode("ascii")),
+        "translation_verified": True,
+        "expression_host_profile": host,
+        "profile_organism": design.organism,
+        "codon_profile_source": design.profile_source,
+        "codon_profile_sha256": design.profile_sha256,
+        "codon_profile_cds": design.profile_cds,
+        "codon_profile_codons": design.profile_codons,
+        "genetic_code": design.genetic_code,
+        "coding_method": design.method,
+        "coding_warnings": list(design.warnings),
+        "coding_excluded_sites": excluded,
+        "coding_excluded_sites_scope": "coding_insert_only",
+        "coding_excluded_sites_verified_absent": True,
+        "route_review_flags": [route_review] if route_review else [],
+        "saved_run_production_route": row["synthesis_method"],
+        "tag": {"name": "His6-TEV", "position": "N-terminal", "protein_sequence": DEFAULT_TAG,
+                "encoded_in_insert": True, "basis": "proposed_E_coli_pET_construct"},
+        "synthesis_screen": {"method": screen.method, "measurements": screen.as_record(),
+                             "suggested_verdicts": synthesis_verdicts(screen)},
+        "vendor": None,
+        "vendor_order_status": "not_ordered",
+        "vector": None,
+        "assembly_method": None,
+        "insertion_junctions": None,
+        "plasmid_status": "not_cloned",
+        "review_before_order": [
+            "Confirm expression host, vector sequence, promoter, reading frame, and tag architecture.",
+            "Specify vendor, assembly strategy, junctions or restriction sites, and any required flanks.",
+            "Review sequence-level synthesis flags with the chosen vendor and verify the final construct sequence.",
+        ],
+    }
+    package.add(row["cloning_plan_file"], _json(plan).encode("utf-8"), "proposed_cloning_plan",
+                run=run, candidate=candidate)
+
+
+def _synthesis_request_row(row: dict) -> dict:
+    """Reference the verified insert while leaving laboratory order decisions open."""
+    request = dict.fromkeys(_SYNTHESIS_REQUEST_COLUMNS, "")
+    request.update(
+        run_id=row["run_id"],
+        candidate_id=row["candidate_id"],
+        component_id=row["component_id"],
+        status="proposed_insert_not_ordered",
+        coding_sequence_file=row["coding_sequence_file"],
+        coding_genbank_file=row["coding_genbank_file"],
+        cloning_plan_file=row["cloning_plan_file"],
+        coding_dna_sha256=row["coding_dna_sha256"],
+        coding_length_bp=row["coding_length_bp"],
+        coding_gc_fraction=row["coding_gc_fraction"],
+        coding_host_profile=row["coding_host"],
+        codon_profile_sha256=row["codon_profile_sha256"],
+        encoded_tag_name="His6-TEV",
+        encoded_tag_position="N-terminal",
+        encoded_tag_protein_sequence=DEFAULT_TAG,
+        tag_encoded_in_insert="yes",
+        excluded_coding_dna_motifs=row["coding_excluded_sites"],
+        production_route_review=row["coding_route_review"],
+    )
+    return request
 
 
 def _calibration_fields(candidate: Candidate) -> dict:
@@ -1434,6 +1644,11 @@ def _candidate_files(run: ReviewedRun, candidate: Candidate, components: Sequenc
     missing = []
     if any(component.get("tagged_sequence_file") for component in components):
         available.add("proposed_production_sequences")
+    if any(component.get("coding_sequence_file") and component.get("aa_seq_tagged") for component in components):
+        available.update((
+            "proposed_coding_insert_fasta", "proposed_coding_insert_genbank", "proposed_cloning_plan",
+            "proposed_synthesis_request_draft",
+        ))
     if _trace_records(run, candidate):
         available.add("research_trace")
     else:
@@ -1569,6 +1784,87 @@ def preview(review: Review) -> dict:
             },
         }
     )
+
+
+def _checked_coding_selection(
+    review: Review, ids: list[str], coding_host: str, coding_excluded_sites: list[str] | None,
+) -> tuple[set[str], tuple[str, ...]]:
+    choices = {item.id: item for run in review.runs for item in run.candidates}
+    if not ids or len(set(ids)) != len(ids) or any(key not in choices or not choices[key].selectable for key in ids):
+        raise InvalidSelectionError("Choose one or more available handoff candidates.")
+    if not isinstance(coding_host, str) or coding_host not in {"ecoli", "yeast", "cho"}:
+        raise InvalidSelectionError("Choose a supported coding host: E. coli, yeast, or CHO.")
+    excluded_sites = normalize_coding_excluded_sites(
+        [] if coding_excluded_sites is None else coding_excluded_sites
+    )
+    return set(ids), excluded_sites
+
+
+def preflight_coding_inserts(
+    review: Review, ids: list[str], *, coding_host: str = "ecoli",
+    coding_excluded_sites: list[str] | None = None,
+) -> dict:
+    """Check the exact selected coding inserts without creating package files."""
+    selected, excluded_sites = _checked_coding_selection(review, ids, coding_host, coding_excluded_sites)
+    review.unchanged()
+    components = []
+    for run in review.runs:
+        for candidate in run.candidates:
+            if candidate.id not in selected:
+                continue
+            for item in candidate.identity.components:
+                if item.role != "designed":
+                    continue
+                row = _component_row(run, candidate, item)
+                if not row["coding_sequence_file"]:
+                    continue
+                row.update(_protein_component_fields(run, item))
+                if not row["aa_seq_tagged"]:
+                    continue
+                result = {
+                    "candidate_id": candidate.id,
+                    "component_id": row["component_id"],
+                    "chain": row["chain"],
+                    "coding_sequence_file": row["coding_sequence_file"],
+                    "status": "ready",
+                    "coding_length_bp": None,
+                    "coding_gc_fraction": None,
+                    "coding_dna_sha256": "",
+                    "coding_method": "",
+                    "codon_profile_sha256": "",
+                    "warnings": [],
+                    "error": None,
+                }
+                try:
+                    design = _design_coding_insert(row, coding_host, excluded_sites)
+                    _coding_genbank(row, design.dna, coding_host)
+                except DesignConstraintError as error:
+                    result.update(status="infeasible", error=str(error))
+                except DesignSearchLimitError as error:
+                    result.update(status="search_limit", error=str(error))
+                except ValueError as error:
+                    result.update(status="invalid_construct", error=str(error))
+                else:
+                    result.update(
+                        coding_length_bp=len(design.dna),
+                        coding_gc_fraction=design.gc_fraction,
+                        coding_dna_sha256=_digest(design.dna.encode("ascii")),
+                        coding_method=design.method,
+                        codon_profile_sha256=design.profile_sha256,
+                        warnings=list(design.warnings),
+                    )
+                components.append(result)
+    review.unchanged()
+    ready_count = sum(component["status"] == "ready" for component in components)
+    return {
+        "archive_revision": review.revision,
+        "coding_host": coding_host,
+        "coding_excluded_sites": list(excluded_sites),
+        "components": components,
+        "eligible_count": len(components),
+        "ready_count": ready_count,
+        "blocked_count": len(components) - ready_count,
+    }
 
 
 def _csv(rows: list[dict], columns: Sequence[str] = ()) -> bytes:
@@ -1846,7 +2142,10 @@ def _export_run_files(package: Package, run: ReviewedRun, selected: list[Candida
             )
 
 
-def _export_candidate(package: Package, run: ReviewedRun, candidate: Candidate) -> list[dict]:
+def _export_candidate(
+    package: Package, run: ReviewedRun, candidate: Candidate, coding_host: str,
+    coding_excluded_sites: tuple[str, ...],
+) -> list[dict]:
     prefix = f"runs/{run.id}/candidates/{candidate.id}"
     try:
         text = screen._design_text(candidate.path)
@@ -1867,6 +2166,8 @@ def _export_candidate(package: Package, run: ReviewedRun, candidate: Candidate) 
         components.append(row)
         if item.role != "designed":
             continue
+        if row["coding_sequence_file"] and row["aa_seq_tagged"]:
+            _export_coding_insert(package, run, candidate, row, coding_host, coding_excluded_sites)
         if item.sequence:
             fasta = (
                 f">{candidate.id}|chain={_safe_name(item.chain)}|component={row['component_id']}\n"
@@ -2246,6 +2547,67 @@ def _readme(review: Review, candidates: list[dict], components: list[dict], brie
                     "",
                 ]
             )
+    coding = [row for row in components if row.get("coding_sequence_file") and row.get("coding_host")]
+    if coding:
+        hosts = ", ".join(sorted({row["coding_host"] for row in coding}))
+        protein_notes.extend([
+            "## " + tr("Proposed DNA synthesis and cloning", "Synthèse d'ADN et clonage proposés"),
+            "",
+            tr(
+                f"{len(coding)} translation-checked coding inserts use the selected host profile ({hosts}). "
+                "Each recombinant component has a DNA FASTA, a linear insert GenBank record, and a cloning-plan JSON. "
+                "The N-terminal His6-TEV tag is encoded in the insert. Codon choice is a sequence heuristic; "
+                "it does not verify expression yield or vendor acceptance. The cloning plan records suggested "
+                "synthesis checks and leaves the vendor, vector, assembly method, and junctions "
+                "open for laboratory review. "
+                "No vendor order or physical plasmid is represented by these files.",
+                f"{len(coding)} inserts codants vérifiés par retraduction utilisent "
+                f"le profil de l'hôte choisi ({hosts}). "
+                "Chaque composant recombinant possède un FASTA d'ADN, un fichier GenBank "
+                "de l'insert linéaire et un plan de clonage JSON. L'étiquette His6-TEV "
+                "N-terminale est codée dans l'insert. Le choix des codons est une méthode "
+                "fondée sur la séquence; il ne confirme ni le rendement d'expression ni "
+                "l'acceptation par un fournisseur. Le plan laisse le fournisseur, le vecteur, "
+                "la méthode d'assemblage "
+                "et les jonctions à vérifier par le laboratoire. Ces fichiers ne représentent ni une commande "
+                "passée ni un plasmide physique.",
+            ),
+            "",
+        ])
+        protein_notes.extend([
+            tr(
+                "`Synthesis-Request-Draft.csv` is a batch worksheet that references each exact coding FASTA "
+                "by path and SHA-256. Vendor, vector, assembly method, 5' and 3' flanks, insertion junctions, "
+                "and order reference are blank for laboratory review. This draft does not record an order.",
+                "`Synthesis-Request-Draft.csv` est une fiche groupée qui renvoie à chaque FASTA d'ADN codant "
+                "exact par son chemin et sa somme SHA-256. Le fournisseur, le vecteur, la méthode d'assemblage, "
+                "les flancs 5' et 3', les jonctions d'insertion et la référence de commande restent vides "
+                "pour l'examen du laboratoire. Ce brouillon ne représente pas une commande.",
+            ),
+            "",
+        ])
+        if any(row.get("coding_excluded_sites") for row in coding):
+            protein_notes.extend([
+                tr(
+                    "Selected motifs were checked absent from both strands of each proposed coding insert. "
+                    "This check does not cover vector junctions or added synthesis flanks.",
+                    "L'absence des motifs choisis a été vérifiée sur les deux brins de chaque insert codant proposé. "
+                    "Cette vérification ne couvre pas les jonctions du vecteur ni les flancs ajoutés pour la synthèse.",
+                ),
+                "",
+            ])
+        if any(row.get("coding_route_review") for row in coding):
+            protein_notes.extend([
+                tr(
+                    "**Production-route review required.** A yeast or CHO codon profile does not change the "
+                    "saved-run E. coli pET production proposal or its His6-TEV tag. Review the host-compatible "
+                    "expression cassette and tag before using these inserts for an order.",
+                    "**Révision de la voie de production requise.** Un profil de codons de levure ou de CHO "
+                    "ne change pas la proposition E. coli pET du dossier ni son étiquette His6-TEV. Vérifiez "
+                    "la cassette d'expression et l'étiquette adaptées à l'hôte avant toute commande.",
+                ),
+                "",
+            ])
     lines = [
         "# PROJECT H.U.M.A.N. " + tr("Wet Lab Handoff", "Transfert au laboratoire"),
         "",
@@ -2451,7 +2813,7 @@ def package_inventory(path: Path) -> dict[str, int]:
     return counts
 
 
-def create_package(
+def _create_package_staged(
     review: Review,
     ids: list[str],
     output: Path,
@@ -2461,6 +2823,8 @@ def create_package(
     benchmarks: bool,
     language: str,
     brief: dict | None = None,
+    coding_host: str = "ecoli",
+    coding_excluded_sites: list[str] | None = None,
 ) -> tuple[int, int, int]:
     """Build and check the ZIP. Return the note offset, file size and cover size in bytes."""
     if __package__:
@@ -2468,12 +2832,9 @@ def create_package(
     else:
         from handoff_workbook import build_workbook
 
-    choices = {item.id: (run, item) for run in review.runs for item in run.candidates}
-    if not ids or len(set(ids)) != len(ids) or any(key not in choices or not choices[key][1].selectable for key in ids):
-        raise InvalidSelectionError("Choose one or more available handoff candidates.")
+    selected, excluded_sites = _checked_coding_selection(review, ids, coding_host, coding_excluded_sites)
     instructions = parse_brief(brief, review.revision, ids)
     review.unchanged()
-    selected = set(ids)
     candidates, components, statuses, experiments = [], [], [], []
     metrics = {"generation": [], "evaluation": []}
     methods = defaultdict(list)
@@ -2514,7 +2875,7 @@ def create_package(
                     _status(run, None, "experimental_record", bench["status"], source=VALIDATION_FILE, scope="run")
                 )
             for candidate in shortlist:
-                components.extend(_export_candidate(package, run, candidate))
+                components.extend(_export_candidate(package, run, candidate, coding_host, excluded_sites))
                 candidates.append(_candidate_row(run, candidate, readings.get(candidate.example, ())))
                 statuses.append(
                     _status(run, candidate, "molecular_identity", candidate.identity_status, candidate.identity.blocker)
@@ -2660,6 +3021,15 @@ def create_package(
             ("candidate_id", "component_id", "chain", "role"),
             "component_index",
         )
+        requests = [
+            _synthesis_request_row(row)
+            for row in component_rows if row.get("coding_sequence_file") and row.get("coding_host")
+        ]
+        if requests:
+            package.table(
+                _SYNTHESIS_REQUEST_NAME, requests, _SYNTHESIS_REQUEST_COLUMNS,
+                "proposed_synthesis_request_draft",
+            )
         fasta = []
         for row in component_rows:
             sequence = row.get("aa_seq_tagged")
@@ -2766,3 +3136,35 @@ def create_package(
     _validate_zip(output, package.artifacts)
     review.unchanged()
     return note_start, len(note), cover_length
+
+
+def create_package(
+    review: Review,
+    ids: list[str],
+    output: Path,
+    *,
+    title: str,
+    review_layout: bool,
+    benchmarks: bool,
+    language: str,
+    brief: dict | None = None,
+    coding_host: str = "ecoli",
+    coding_excluded_sites: list[str] | None = None,
+) -> tuple[int, int, int]:
+    """Publish a verified handoff ZIP without replacing an existing output."""
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f"Preserving existing handoff output: {output.name}")
+    with tempfile.NamedTemporaryFile(prefix=".wet-lab-handoff-", suffix=".tmp", dir=output.parent,
+                                     delete=False) as temporary:
+        staged = Path(temporary.name)
+    try:
+        note = _create_package_staged(
+            review, ids, staged, title=title, review_layout=review_layout,
+            benchmarks=benchmarks, language=language, brief=brief, coding_host=coding_host,
+            coding_excluded_sites=coding_excluded_sites,
+        )
+        # A hard link publishes the complete file atomically and fails if output appeared meanwhile.
+        os.link(staged, output)
+        return note
+    finally:
+        staged.unlink(missing_ok=True)

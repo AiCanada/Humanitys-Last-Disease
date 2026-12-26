@@ -244,6 +244,10 @@ Dragging temporarily reduces display resolution. Switching tabs, losing pointer 
 
 For an optional checkpoint, open **Local recovery** and choose **Enable for this edit**. You can also enable recovery for future edits in this browser. Wait for **Up to date** after a change. **Keep draft** at Finish waits for a confirmed local write. If that fails, the editor stays open. Reopen the same file, model and subset in the same browser profile on the same site and choose **Restore draft**. This restores the selection, undo and redo history, camera and display settings. Restoring claims the draft for that window. A different window with older edits can still save a separate copy. Saving or discarding removes the corresponding recovery draft. Browser storage can be cleared, so keep a separate backup.
 
+**Download draft** in **Local recovery** makes a portable `.human-draft.json` file after the first edit, even with browser recovery off. Keep the original document separately. The unencrypted draft contains changes, history, selection and view settings. On the other computer or browser address, open the same original document, model and subset, then choose **Open draft file**. The editor checks the file before asking to replace an existing working copy. This does not claim a separate browser draft. Draft files are limited to 32 MiB and require localhost or a secure browser connection.
+
+Browser storage belongs to the exact address, including the port. Before changing addresses, save a copy or download a draft from the original session. If an older session lacks the draft controls, save or download the working copy before closing it. Its undo history stays in that browser. Never start the launcher on ports 4174 or 4175 to look for an old draft.
+
 1. Choose **Select by** and click an atom. Use **Shift** to extend a selection or **Multiple atoms** to pick in order. Two, three and four atoms give a distance, bond angle and torsion respectively. **Segment** selects a continuous run of the same secondary structure or an inserted fragment.
 2. Drag the XYZ handles, choose **Move** to drag freely or enter coordinates in ångströms and choose **Set position**. With a group selected this moves its center. **Rotate** accepts a named axis or custom direction and an angle in degrees. **Camera** orbits the view. **Focus** frames the selection or placement preview.
 3. Use **Add atom** or **Edit atom** for identity and residue changes. Pick two atoms to set a single, double or triple bond or remove the bond. **Delete** also removes the selected atoms’ connections.
@@ -313,6 +317,10 @@ At final review, choose **Review in Power-Ups / Models**. The setup fields are l
 
 **Save defaults** applies only to the research providers. It leaves the workflow draft unchanged.
 
+Both model menus keep your selection while the local service confirms a save. If the local service fails to confirm a save within 15 seconds, the controls unlock and the status reads **Save unconfirmed**. This also applies to key assignments and custom models. The service may already have saved the change. Check the stored choices before trying again. The app clears the password field at submission and never automatically repeats a save.
+
+**Check saved defaults** reads the latest choices without submitting the form. It updates providers you left alone and keeps your pending choices. If another window saved a different default for the same provider, the updated launcher rejects the entire batch. Compare **Saved default** and **Your choice** for each conflict. **Use saved** accepts the other window’s value. **Keep mine** leaves your choice in the draft until you save again. If a model is no longer offered, use the saved value or select another model. Older launchers can still accept ordinary saves, but both windows need an updated launcher for conflict detection.
+
 Under **Research model defaults**, the OpenAI list includes **Astra 6.3**, **Sol 6.2** and **Astra 6.2**. **Grok 4.8** sends the model ID `grok-4.8` and requires access from the provider. You can also search Home by model name or ID. A running launcher loads new model choices on its next start.
 
 ### API keys in Power-Ups / Models
@@ -321,9 +329,17 @@ Open **Power-Ups / Models → API keys**. Select **Add API key** on the provider
 
 Choose **Edit / remove** beside a saved key to change its assignment, replace it or remove it. Leave the password field blank to keep the existing key when changing its model. A matching key takes priority. If none matches, the provider uses an **Any model** key or its first saved key.
 
+If an edit has no confirmation, **Check saved keys** reads the saved assignments. Escape cancels a pending check. If the list has changed, the dialog closes so you can review the current rows before editing again. **Refresh key list** retries the read without clearing the model draft or custom connection form. These checks cannot tell you which window changed a key or show its value.
+
+The updated launcher returns a separate confirmation ID for each key edit. A missing or mismatched confirmation keeps the edit unconfirmed. If you reenter the same value, an explicit confirmation from the launcher shows **Key already up to date**.
+
+If the encrypted store is unavailable, the app leaves its contents in place. An unrecognized file version, a missing local encryption key or an interrupted restore can cause this warning. Check that the original settings files are together, then use **Refresh key list**. Opening two windows during first setup creates one shared local encryption key.
+
 The quick defaults and the detailed provider cards share one draft. Use **Save defaults** or **Save model defaults** to apply it. Key assignments are saved separately. Use **Disease workflow** to return to the open form. It reads saved changes when you continue.
 
 ### Custom models in Power-Ups / Models
+
+When you add a custom server, the app checks the server address, model ID, display name and whether a key was saved. The updated launcher also identifies each add or remove request. If the reply is incomplete or belongs to another request, use **Check saved defaults** to refresh the list before trying again. Your form entries stay in place except for the password.
 
 Select **OpenAI** or **Claude** under **Research model defaults** to jump to the provider card. **List account models** requests the full account catalog using your configured key. You can also use **Add custom LLM** to enter an exact model ID for an existing provider. Choose a chat model, then select **Add model**. Set the provider default separately to use it in the AI message composer.
 
@@ -363,7 +379,13 @@ For a timed video, choose a complete turn or frame playback in **Forward Simulat
 
 **MP4 frame size** defaults to 720 × 720. The viewer offers 1,080, 1,440 and 2,160 pixels square when the browser and encoder support them. Larger frames use more graphics memory and can take longer than the finished clip. The movie uses the current background. **4× smoothing for MP4** renders four samples for every frame and includes indirect light when selected. A surface finishes drawing before its frame is recorded. Cancelling keeps the last completed video and restores the original camera and frame.
 
-Manual highlights are temporary. They clear when changing models or frames and leave coordinates and model inputs unchanged. The report browser in **Generation Results** reads saved outputs. **Run from any page** is where a run starts, on every page. **Generation checkpoint** chooses Original RFD4 or, when a checkpoint file was given to the launcher, Modified Low Toxic. Select Proteina, refinement, diversification, sequence redesign, any screens, any refolds, any results action, and any validation check, then **Run selected**. **Generations per structure** is a positive whole number, default 1. Each selected structure is generated that many times. Proteina writes that many designs into `home-proteina` inside the selected saved run. Refinement and sequence redesign start from the one generated structure in that run. Each selected screen, refold, results action, or validation check runs that one method. The status stays on Running until each execution reports back. Saved text previews are limited to 96 KiB and CSV previews to 50 rows. Local text reports of up to 2 MiB can be opened in the browser.
+Manual highlights are temporary. They clear when changing models or frames and leave coordinates and model inputs unchanged. The report browser in **Generation Results** reads saved outputs. **Run from any page** is where a run starts, on every page. **Generation checkpoint** chooses Original RFD4 or, when a checkpoint file was given to the launcher, Modified Low Toxic. Select Proteina, refinement, diversification, sequence redesign, any screens, any refolds, any results action, and any validation check, then **Run selected**. **Generations per structure** is a positive whole number, default 1. Each selected structure is generated that many times. Proteina writes that many designs into `home-proteina` inside the selected saved run. Refinement and sequence redesign start from the one generated structure in that run. Each selected screen, refold, results action, or validation check runs that one method. The status stays on Running until each execution reports back.
+
+**Stop waiting** pauses local tracking. Later unsent requests stay unsent. An accepted job can still finish. Use **Check again** to resume status checks or **View other active jobs** to see receipts from other windows. A reload checks accepted jobs without resubmitting them. If the connection was lost before the service supplied a receipt, check your results before retrying.
+
+To stop a specific job, expand **Request details**, choose **Cancel job** and check its row number, name and time. **Keep running** and Escape dismiss the confirmation. If the service does not confirm cancellation, use **Check again**.
+
+The browser lists accepted jobs at the same address, even after a reload. If it can keep status only in this tab or until the page closes, a warning appears. Leave that tab open to keep tracking.
 
 ### AI search
 
@@ -385,11 +407,13 @@ Use **Refresh archive** in Results, Structures or the saved reports section of t
 
 In **Generation Results** (tab 08), choose a **Saved run** and use **Report type** to select **Screening**, **Refolding or confidence**, **HUMAN Protocol** or another category. Choose **All saved reports** to browse across categories. The Home shortcuts and existing bookmarks ending in `#screening`, `#refolding` and `#human` open the corresponding category.
 
-A PDF downloads directly. Text reports open in the viewer. Use **Open local reports** to read multiple files at once. The arrows and file selector switch between reports in the same list.
+A PDF downloads directly. Text reports open in the viewer. Select **Open local reports** or drop CSV, TSV, JSON or TXT files on that control. The arrows and file selector switch between reports. Local reports stay in the browser. Files over 2 MiB require **Open large file locally** and can be up to 64 MiB.
 
 The viewer opens JSON with additional notes in text mode so you can read the whole document. Choose **View table** for any embedded table. The text filter accepts Windows, Unix and older Mac line endings. When you create a PDF, the browser checks its type and opening and closing markers before offering the link. These checks catch empty and interrupted responses. They do not validate the document contents.
 
-The viewer shows regular CSV and TSV files as tables with 50 rows per page. The filter searches the entire available table, including rows on other pages. Switch to **View text** to read the original lines. Irregular tables and tables over 1,024 columns open as text. Archived CSV previews contain at most 50 rows. A notice identifies a limited preview when more rows exist on disk.
+CSV and TSV tables show up to 50 rows and 16 columns per page. The filter searches the entire loaded table. Use **Next matching column** to move across wide results. Irregular tables and tables over 1,024 columns open as text.
+
+The first saved preview is limited to 96 KiB or 50 CSV rows. For a longer CSV, choose **Read all redacted rows** to search every available row, including those beyond the preview. The archive rechecks the file and hides private fields before sending the table. This supports indexed CSV sources up to 2 MiB and redacted tables up to 8 MiB. A failed read keeps the preview open. Print previews keep their original limits.
 
 ### Generation PDF for Disease and Longevity
 
@@ -446,6 +470,32 @@ the laboratory-specific ordering and protocol details where needed.
 and checksums. **Download verified ZIP** appears when the verification receipt
 matches the archive revision and shortlist. If the run selection or shortlist
 changes, acquire the data again. **Return to manual record** restores the earlier manual draft.
+
+For a handoff ZIP, choose the coding DNA host profile: E. coli, yeast or CHO.
+Exact recombinant protein components receive a translation-checked DNA FASTA,
+a linear insert GenBank record and a cloning-plan JSON. The proposed N-terminal
+His6-TEV tag is part of the coding insert. The plan leaves the synthesis vendor,
+vector, assembly method and junctions for laboratory review; the ZIP records
+neither a placed order nor a cloned plasmid. Peptides, modified chains and
+unverified sequences do not receive coding DNA files.
+When eligible inserts exist, `Synthesis-Request-Draft.csv` lists one row per
+insert with its FASTA path and checksum. Vendor, vector, assembly, flanks,
+junctions and order fields are blank for laboratory review. The table is a
+request draft, not a placed order or a completed plasmid.
+Selecting yeast or CHO changes the codon profile only. The saved-run production
+proposal may still specify E. coli pET and His6-TEV, so review the expression
+system and tag architecture before using the insert for an order.
+Optionally enter up to 12 literal DNA motifs (4–20 A/C/G/T bases each) to
+exclude from coding inserts on both strands. This checks the insert sequence;
+the lab must still check the chosen vector and assembly junctions.
+After choosing candidates, host and motifs, select **Check coding inserts**.
+This checks every eligible insert before ZIP creation and shows its proposed
+length, GC fraction, DNA checksum and any design warnings. A constraint failure,
+construct validation failure or unresolved search limit prevents ZIP creation for that
+shortlist until the settings are changed and checked again. A shortlist with no
+eligible coding inserts may still be exported after the check. Changing the
+shortlist, selected runs, host or motifs invalidates the check. This is a
+sequence feasibility check, not vendor acceptance or verification of a plasmid.
 
 Dans l’onglet 09, ouvrez **Transfert au laboratoire · Fiche de projet**, puis
 **Vérifier la fiche**. La fiche comprend l’objectif de la campagne, les livrables
@@ -646,6 +696,10 @@ node game-ui/smoke-page-view.mjs "$CHROME_BINARY" 4195
 node game-ui/smoke-framing.mjs "$EDGE_BINARY" 4195
 node game-ui/smoke-keyboard.mjs "$CHROME_BINARY" 4195
 ```
+
+For the report reader, start the same temporary fixture with `--tables` and run `node game-ui/smoke-reports.mjs "$CHROME_BINARY" 4195 --tables`. The extra fixture uses 560 rows and 57 columns. Add `--max --touch` to cover the local 64 MiB limit and touch controls. Add `--failures` to exercise timeouts and recovery of the filtered preview.
+
+Use `smoke-workflows.mjs` with `--settings` for interrupted and unconfirmed saves. Add `--defaults` for conflicting edits, removed choices and read-only confirmation. Add `--connections` to check the account list, custom models and key editor with simulated replies. No provider account or saved key is needed. The [Mirror check](../Cell/README.md#phone-browser-access) can also exercise two browser profiles with an isolated preferences folder. Run `node game-ui/smoke-sessions.mjs "$CHROME_BINARY" 4195` separately for job status across windows, storage limits and keyboard focus during cancellation. Run one suite at a time per fixture.
 
 For `smoke-workflows.mjs`, use `--phone` for a narrow window, `--reflow` for 320 CSS pixels or `--touch` for touch input. Add `--classic` for the light theme. Use a Firefox executable for the mouse and keyboard cases. To test an existing Playwright WebKit installation, replace the executable argument with `--webkit` or `--webkit=path/to/playwright/index.mjs`. The same browser choices work for the preview checks.
 

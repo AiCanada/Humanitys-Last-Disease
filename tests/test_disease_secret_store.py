@@ -29,10 +29,13 @@ import json
 import os
 import stat
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, local
 
 import pytest
 
+from rfproteina.disease import key_store
 from rfproteina.disease.key_store import (
     KeySlot,
     forget_secret,
@@ -177,6 +180,84 @@ def test_both_secrets_share_one_master_key(store: Path) -> None:
     assert (store / "master.key").read_bytes() == created
     assert load_secret("af3_session") == {"cookie": FAKE}
     assert load_api_keys() == {"grok": "xai-fake-key-for-this-test"}
+
+
+def test_first_time_writers_share_the_same_master(store: Path, monkeypatch) -> None:
+    """Both writers observe the same empty directory before either can initialize it."""
+    readers = Barrier(2, timeout=5)
+    seen = local()
+    read_master = key_store._read_master
+
+    def simultaneous_read(directory: Path) -> bytes | None:
+        secret = read_master(directory)
+        if secret is None and not getattr(seen, "started", False):
+            seen.started = True
+            readers.wait()
+        return secret
+
+    monkeypatch.setattr(key_store, "_read_master", simultaneous_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(save_secret, "custom_llms", {"models": []})
+        second = pool.submit(save_key_slots, {"openai": (KeySlot(FAKE, "example"),)})
+        first.result(timeout=10)
+        second.result(timeout=10)
+    assert load_secret("custom_llms") == {"models": []}
+    assert load_key_slots() == {"openai": (KeySlot(FAKE, "example"),)}
+    assert not list(store.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("prior", ["api_keys", "custom_llms", "af3_session"])
+def test_missing_master_preserves_every_existing_store(store: Path, prior: str) -> None:
+    if prior == "api_keys":
+        save_api_keys({"openai": FAKE})
+    else:
+        save_secret(prior, {"label": "example"})
+    master = store / "master.key"
+    original = master.read_bytes()
+    master.unlink()
+    existing = {path.name: path.read_bytes() for path in store.glob("*.json")}
+    with pytest.raises(ValueError):
+        save_api_keys({"claude": "replacement"})
+    with pytest.raises(ValueError):
+        save_secret("custom_llms", {"label": "replacement"})
+    assert not master.exists()
+    assert existing == {path.name: path.read_bytes() for path in store.glob("*.json")}
+    master.write_bytes(original)
+    if prior == "api_keys":
+        assert load_api_keys() == {"openai": FAKE}
+    else:
+        assert load_secret(prior) == {"label": "example"}
+
+
+@pytest.mark.parametrize("size", [0, 12, 16, 31, 33])
+def test_incomplete_master_is_never_replaced(store: Path, size: int) -> None:
+    store.mkdir()
+    master = store / "master.key"
+    master.write_bytes(b"x" * size)
+    with pytest.raises(ValueError):
+        save_api_keys({"openai": FAKE})
+    with pytest.raises(ValueError):
+        save_secret("custom_llms", {"models": []})
+    assert master.read_bytes() == b"x" * size
+    assert not list(store.glob("*.json"))
+
+
+@pytest.mark.parametrize(
+    "header", ['"version":true', '"version":1.0', '"version":2,"version":1', '"version":1,"new":0']
+)
+def test_unsupported_or_ambiguous_envelopes_raise(store: Path, header: str) -> None:
+    save_secret("custom_llms", {"models": []})
+    save_api_keys({"openai": FAKE})
+    for name in ("api_keys.json", "custom_llms.enc.json"):
+        path = store / name
+        token = json.loads(path.read_bytes())["token"]
+        path.write_text("{" + header + ',"token":' + json.dumps(token) + "}", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_secret("custom_llms")
+    with pytest.raises(ValueError):
+        load_key_slots()
+    with pytest.raises(ValueError):
+        load_api_keys()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")

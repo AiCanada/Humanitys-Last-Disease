@@ -6,6 +6,7 @@
   const body = el("record-body"), grid = el("record-grid");
   const changeView = el("record-switch"), count = el("record-count");
   const large = el("record-large");
+  const more = el("record-more"), moreNote = el("record-more-note");
   const chooser = el("record-file");
   const previousFile = el("record-prev"), nextFile = el("record-next");
   const form = el("pdf-form"), selection = el("pdf-runs");
@@ -29,6 +30,7 @@
   let indexController, previewRead;
   const parsed = new Map();
   const previewBudget = 16 * 1024 * 1024;
+  const archiveTimeout = 20000;
   let previewBytes = 0;
   let lastLookup = 0;
   let currentTab;
@@ -133,6 +135,20 @@
     el("record-"+key+"-next").disabled = end>=max;
   }
 
+  function revealColumn(header) {
+    if (!header || !grid.clientWidth) return;
+    const left = header.getBoundingClientRect().left - grid.getBoundingClientRect().left - grid.clientLeft;
+    grid.scrollLeft += left - Math.max(0,(grid.clientWidth-header.offsetWidth)/2);
+  }
+
+  // A phone can change width without a new query. Keep the chosen column
+  // on screen after a fold or rotation, without moving keyboard focus.
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => {
+      if (dialog.open && !grid.hidden) revealColumn(grid.querySelector(".record-focus"));
+    }).observe(grid);
+  }
+
   function paintPage(page, focus = 0) {
     const {grid:table,number,pages,first,last,matches,total} = page;
     record.page = page;
@@ -153,7 +169,7 @@
     if (!matches) caption.push(page.filtered ? "No matches" : "No rows");
     if (table) {
       body.textContent = "";
-      if (matches) caption.push("Rows "+first+"–"+last+" of "+matches);
+      if (matches && (!page.limited || page.filtered || pages>1)) caption.push("Rows "+first+"–"+last+" of "+matches);
       if (page.limited) caption.push("Preview limited to the first "+total+" rows");
       grid.querySelector("table").setAttribute("aria-colcount",page.width);
       el("record-head").replaceChildren(rowCells(page.columns,"th",page));
@@ -169,7 +185,7 @@
       const header = el("record-head").rows[0].cells[column-page.column];
       if (header && (focus || page.hitColumns.length)) {
         header.classList.add("record-focus");
-        grid.scrollLeft = Math.max(0,header.offsetLeft-(grid.clientWidth-header.offsetWidth)/2);
+        revealColumn(header);
       }
     } else {
       body.toggleAttribute("data-ui-notice", !matches);
@@ -187,6 +203,7 @@
 
   function stopReading() {
     clearTimeout(record?.timer);
+    clearTimeout(record?.startup);
     record?.worker?.terminate();
     record = null;
   }
@@ -197,6 +214,9 @@
     filter.value = "";
     filter.disabled = true;
     grid.hidden = changeView.hidden = large.hidden = true;
+    more.hidden = moreNote.hidden = true;
+    more.disabled = false;
+    moreNote.textContent = "";
     el("record-columns").hidden = el("record-pages").hidden = el("record-hit").hidden = true;
     el("record-head").replaceChildren();
     el("record-rows").replaceChildren();
@@ -234,14 +254,24 @@
     else send();
   }
 
-  function startWorker(file, focusSearch) {
-    const session = record = {worker:new Worker("report-reader.js"),busy:true};
+  function startWorker(file, focusSearch, preview = null) {
+    const initial = preview ? {grid:true,search:filter.value,number:1,column:0} : undefined;
+    const session = record = {worker:new Worker("report-reader.js"),busy:true,request:initial};
     const failure = error => {
-      if (record === session) showNotice(error === "json" ? "This file contains invalid JSON." : "This report could not be read.");
+      if (record !== session) return;
+      if (preview && !session.page) {
+        stopReading();
+        record = preview;
+        paintPage(preview.reader.page({grid:preview.page.grid,search:filter.value,number:preview.page.number,
+          column:preview.focusColumn}),preview.focusColumn);
+        return tableFailure();
+      }
+      showNotice(error === "json" ? "This file contains invalid JSON." : "This report could not be read.");
     };
     session.worker.onmessageerror = session.worker.onerror = () => failure();
     session.worker.onmessage = ({data}) => {
       if (record !== session) return;
+      clearTimeout(session.startup);
       if (data.error) return failure(data.error);
       session.busy = false;
       if (session.timer) return;
@@ -251,12 +281,63 @@
         return sendPage(session,request);
       }
       const first = !session.page;
+      if (first && preview) {
+        more.hidden = moreNote.hidden = true;
+        more.disabled = false;
+        preview = null;
+      }
       paintPage(data.page,session.request?.column);
-      if (first && focusSearch && [document.body,el("record-close")].includes(document.activeElement)) filter.focus();
+      if (first && focusSearch && [document.body,el("record-close"),more].includes(document.activeElement)) filter.focus();
     };
     dialog.setAttribute("aria-busy","true");
-    session.worker.postMessage({file});
+    if (preview) {
+      filter.disabled = true;
+      el("record-pages").hidden = el("record-columns").hidden = el("record-hit").hidden = true;
+      changeView.hidden = true;
+      session.startup = setTimeout(failure, archiveTimeout);
+    }
+    try { session.worker.postMessage({file,request:initial}); }
+    catch { failure(); }
   }
+
+  function tableFailure() {
+    more.disabled = false;
+    moreNote.hidden = false;
+    moreNote.textContent = "Could not read the full table. The preview is still available. Retry or open a local file.";
+    dialog.setAttribute("aria-busy","false");
+  }
+
+  // The initial saved preview and the print path remain bounded. Only
+  // an explicit click asks the server for the complete, redacted CSV.
+  more.onclick = async () => {
+    const file = previews[chooser.selectedIndex];
+    if (!file?.link || !/\.csv$/i.test(file.name) || !record?.reader || more.disabled) return;
+    const request = ++previewId;
+    const controller = new AbortController();
+    const timeout = setTimeout(()=>controller.abort(),archiveTimeout);
+    previewRead = {file,controller,full:true};
+    more.disabled = true;
+    moreNote.hidden = false;
+    moreNote.textContent = "Reading report…";
+    dialog.setAttribute("aria-busy","true");
+    try {
+      const response = await fetch(file.link+"/table", {signal:controller.signal,redirect:"error"});
+      if (!response.ok) throw Error();
+      const data = await response.blob();
+      if (!dialog.open || request!==previewId) return;
+      if (!data.size || data.size>8*1024*1024) throw Error();
+      // Keep the filter when it targets a row outside the preview. A
+      // failed worker must put back the last usable preview as well.
+      const preview = record;
+      const saved = new File([data],file.name,{type:"text/csv"});
+      startWorker(saved,true,preview);
+    } catch {
+      if (dialog.open && request===previewId) tableFailure();
+    } finally {
+      clearTimeout(timeout);
+      if (request===previewId) previewRead = undefined;
+    }
+  };
 
   function openReports(files, position) {
     if (!files.length || dialog.open) return;
@@ -298,7 +379,7 @@
     const file = previews[position];
     if (!file) return;
     const request = ++previewId;
-    if (previewRead?.file !== file) {
+    if (previewRead?.file !== file || previewRead?.full) {
       previewRead?.controller.abort();
       previewRead = undefined;
     }
@@ -329,13 +410,15 @@
       }
       if (!previewRead) {
         const controller = new AbortController();
-        previewRead = {file,controller,promise:readReport(file,controller.signal)};
+        const timeout = file.link && setTimeout(()=>controller.abort(),archiveTimeout);
+        previewRead = {file,controller,promise:readReport(file,controller.signal).finally(()=>clearTimeout(timeout))};
       }
       const text = await previewRead.promise;
       if (!dialog.open || request !== previewId) return;
       if (!text) return showNotice("This report is empty.");
       record = {reader:parsePreview(file,text)};
       paintPage(record.reader.page());
+      more.hidden = !file.link || !/\.csv$/i.test(file.name) || (record.page.grid && !record.page.limited);
       if (focusSearch && document.activeElement===el("record-close")) filter.focus();
     } catch (error) {
       if (!dialog.open || request !== previewId) return;
@@ -541,12 +624,42 @@
       input.accept = ".json,.csv,.tsv,.txt";
       const open = node("label", "Open local reports", "action file-action");
       open.append(input);
+      const help = node("p","Drop CSV, TSV, JSON or TXT files here to read them locally.","input-help record-drop-help");
+      help.id = "record-drop-" + category;
+      help.setAttribute("role","status");
+      input.setAttribute("aria-describedby",help.id);
+      const accept = entries => {
+        if (!entries.length || currentTab !== tab) return;
+        const files = entries.filter(file => /\.(csv|tsv|json|txt)$/i.test(file.name));
+        help.textContent = files.length !== entries.length
+          ? "Skipped unsupported files. Choose CSV, TSV, JSON or TXT."
+          : "Drop CSV, TSV, JSON or TXT files here to read them locally.";
+        help.dataset.error = String(files.length !== entries.length);
+        if (files.length) openReports(files,0);
+      };
       input.onchange = () => {
         const files = Array.from(input.files);
         input.value = "";
-        if (currentTab === tab) openReports(files, 0);
+        accept(files);
       };
-      section.append(open);
+      const drop = node("div","","record-drop");
+      drop.append(open,help);
+      drop.ondragover = event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        drop.classList.add("file-hover");
+      };
+      drop.ondragleave = event => {
+        if (!drop.contains(event.relatedTarget)) drop.classList.remove("file-hover");
+      };
+      drop.ondrop = event => {
+        drop.classList.remove("file-hover");
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        accept(Array.from(event.dataTransfer.files));
+      };
+      section.append(drop);
     }
     const tab = section.closest("[role=tabpanel]").id;
     const tools = category === "generation" ? printTools(documents) : null;

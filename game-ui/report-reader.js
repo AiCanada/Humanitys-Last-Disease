@@ -49,7 +49,7 @@
   // JSON.parse can silently replace repeated keys, negative zero or precise
   // numbers. A table or reformat is safe only if compacting the original
   // preserves every token in order, including whitespace inside strings.
-  function roundTrips(text, data) {
+  function roundTrips(text, data, savedCsv) {
     let compact;
     try { compact = JSON.stringify(data); } catch { return false; }
     if (compact === text) return true;
@@ -57,6 +57,17 @@
     for (let i=0; i<text.length; ++i) {
       const c = text[i];
       if (!quoted && (c === " " || c === "\r" || c === "\n" || c === "\t")) continue;
+      // The saved CSV endpoint escapes non-ASCII text in JSON. Match one
+      // UTF-16 unit at a time, only inside string tokens. Keep literal
+      // backslashes, duplicate keys and numeric token checks unchanged.
+      if (savedCsv && quoted && !escaped && c === "\\" && text[i+1] === "u") {
+        const code = parseInt(text.slice(i+2,i+6),16);
+        if (code >= 128 && code === compact.charCodeAt(at)) {
+          i += 5;
+          at++;
+          continue;
+        }
+      }
       if (c !== compact[at++]) return false;
       if (escaped) escaped = false;
       else if (c === "\\") escaped = true;
@@ -159,7 +170,7 @@
         if (json || text.trimStart().startsWith("{")) {
           let data;
           try { data = JSON.parse(text); } catch (error) { if (json) throw error; }
-          if (data !== undefined && roundTrips(text, data)) {
+          if (data !== undefined && roundTrips(text, data, !local && /\.csv$/i.test(name))) {
             if (json) this.text = formatted(text, data);
             this.table = jsonTable(data);
           }

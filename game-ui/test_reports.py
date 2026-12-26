@@ -1,5 +1,7 @@
 """Exercise the read-only report browser using isolated archive fixtures."""
 
+import csv
+import io
 import json
 import tempfile
 import unittest
@@ -102,6 +104,32 @@ class ReportTest(unittest.TestCase):
         table.write_bytes(b"id,number\nrow,2,unknown\n")
         with self.assertRaises(ValueError):
             read_report(self.run, document["id"])
+
+    def test_complete_table_preserves_rows_and_redacts_across_batch_boundaries(self) -> None:
+        raw = io.StringIO(newline="")
+        writer = csv.writer(raw)
+        writer.writerow(["id", "account", "comment", "location", *[f"label{n}" for n in range(53)]])
+        for i in range(560):
+            writer.writerow([f"00{i}", "private field", 'Été, "quoted"\r\nnext', "/private/place", *(["a"] * 53)])
+        path = self.save("inference_metrics/per_example_metrics.csv", raw.getvalue().encode())
+        (document,) = list_reports(self.run)
+        self.assertTrue(self.preview(document)["moreRows"])
+        data, mime = read_report(self.run, document["id"], full_table=True)
+        self.assertEqual(mime, "text/plain; charset=utf-8")
+        self.assertNotIn(b"private", data)
+        rows = list(csv.reader(io.StringIO(data.decode(), newline="")))
+        self.assertEqual(len(rows), 561)
+        self.assertTrue(all(len(row) == 57 for row in rows))
+        self.assertEqual(rows[-1][:4], ["00559", "[redacted]", 'Été, "quoted"\r\nnext', "[path]"])
+        with patch("reports.TABLE_LIMIT", 20), self.assertRaises(ValueError):
+            read_report(self.run, document["id"], full_table=True)
+        path.write_bytes(raw.getvalue().encode() + b"invalid,row\n")
+        self.assertTrue(self.preview(document)["moreRows"])
+        with self.assertRaises(ValueError):
+            read_report(self.run, document["id"], full_table=True)
+        path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            read_report(self.run, document["id"], full_table=True)
 
     def test_unrecognized_files_links_and_stale_selection(self) -> None:
         outside = self.root / "outside"

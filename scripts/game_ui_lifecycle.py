@@ -15,6 +15,7 @@ SERVER = Path(__file__).resolve().parents[1] / "game-ui" / "serve.py"
 PID = re.compile(r"\bpid=(\d+),")
 # Start-GameUI.ps1 handles this result separately from startup errors.
 REUSE_EXISTING = 10
+RESERVED_PORTS = frozenset({4174, 4175})
 
 
 def sockets(*options: str) -> list[str]:
@@ -54,24 +55,31 @@ def launcher_identity(pid: int) -> str | None:
 
 
 def find_launchers(port: int) -> tuple[dict[int, str], set[int]]:
-    """Return this checkout's listeners and the owners of the requested loopback port."""
+    """Only the requested loopback listener can be a restart candidate."""
+    if port in RESERVED_PORTS:
+        raise RuntimeError("Ports 4174 and 4175 are reserved for another program.")
     launchers: dict[int, str] = {}
     requested: set[int] = set()
+    elsewhere: set[int] = set()
     for line in sockets("-ltnp"):
         columns = line.split(maxsplit=5)
         if len(columns) < 5:
             continue
         address = columns[3]
         owners = {int(pid) for pid in PID.findall(columns[5])} if len(columns) > 5 else set()
+        if address.rsplit(":", 1)[-1] != str(port):
+            elsewhere.update(owners)
+            continue
         matching = {}
         for pid in owners:
             if (identity := launcher_identity(pid)) is not None:
                 matching[pid] = identity
-        if address.rsplit(":", 1)[-1] == str(port):
-            if address != f"127.0.0.1:{port}" or not owners or owners != matching.keys():
-                raise RuntimeError(f"Port {port} is already used by another program in WSL.")
-            requested.update(owners)
+        if address != f"127.0.0.1:{port}" or not owners or owners != matching.keys():
+            raise RuntimeError(f"Port {port} is already used by another program in WSL.")
+        requested.update(owners)
         launchers.update(matching)
+    if requested & elsewhere:
+        raise RuntimeError("This listener also serves another port. Leave it running and choose a different port.")
     return launchers, requested
 
 
@@ -106,6 +114,9 @@ def prepare_launch(port: int, wait: float = 8, *, inspect_only: bool = False) ->
     for pid, identity in launchers.items():
         if pid in busy or launcher_identity(pid) != identity:
             continue
+        current, owners = find_launchers(port)
+        if pid not in owners or current.get(pid) != identity:
+            raise RuntimeError("The Game UI listener changed during startup. Please try again.")
         # Another browser or a child process can arrive after the first scan.
         if busy_launchers({pid: identity}):
             if pid in requested:

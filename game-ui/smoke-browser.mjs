@@ -8,9 +8,11 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
+// Keep the launch default and Mirror recovery suggestions in the same order.
+export const sharedDesktopPorts = Object.freeze([4183, 4176]);
 export async function withBrowser(binary, test, options = {}) {
-  const {sharedWindow, sharedPort = 4175, afterRestart} = options;
-  if (sharedWindow) assert.ok([4175, 4183].includes(sharedPort), 'Unsupported shared Game UI port');
+  const {sharedWindow, sharedPort = sharedDesktopPorts[0], afterRestart} = options;
+  if (sharedWindow) assert.ok(sharedDesktopPorts.includes(sharedPort), 'Unsupported shared Game UI port');
   const root = realpathSync(tmpdir());
   const profile = mkdtempSync(join(root, sharedWindow ? 'human-cell-' : 'human-ui-smoke-'));
   try {
@@ -26,7 +28,7 @@ export async function withBrowser(binary, test, options = {}) {
 }
 
 async function runProfile(binary, test, profile, {
-  sharedWindow = false, sharedPort = 4175, highPerformance = false, webgl1Only = false, webglDisabled = false,
+  sharedWindow = false, sharedPort = sharedDesktopPorts[0], highPerformance = false, webgl1Only = false, webglDisabled = false,
 }) {
   let browser, closed, expectedStop = false;
   try {

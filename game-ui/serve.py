@@ -31,6 +31,7 @@ import yaml
 import zstandard
 
 from rfproteina.disease import custom_llms
+from rfproteina.disease.codon_design import DesignConstraintError, DesignSearchLimitError
 from rfproteina.disease.dispatch import local_job_status, stop_local
 from rfproteina.disease.edited_structures import SAVE_REQUEST_LIMIT, save_edited_structure
 from rfproteina.disease.generation_report_locale import REPORT_LANGUAGES
@@ -47,7 +48,15 @@ from rfproteina.disease.home_start import (
     start_validation,
     usable_checkpoint,
 )
-from rfproteina.disease.key_store import KeySlot, load_key_slots, load_model_choices, save_key_slots, save_model_choices
+from rfproteina.disease.key_store import (
+    KeySlot,
+    SettingsBusyError,
+    load_key_slots,
+    load_model_choices,
+    save_key_slots,
+    save_model_choices,
+    settings_write_lock,
+)
 from rfproteina.disease.machines import discover_remote_machines, pick_remote_machine
 from rfproteina.disease.publish import scrub_for_upload
 from rfproteina.disease.research import (
@@ -188,7 +197,7 @@ def _public_start(receipt: StartReceipt) -> dict[str, str]:
 
 # Bump with incompatible changes to the page/launcher contract. An older
 # process can serve the current files without understanding their requests.
-GAME_UI_PROTOCOL = "6"
+GAME_UI_PROTOCOL = "7"
 LANGUAGE_CATALOGS = (
     "shell",
     "forms",
@@ -213,11 +222,13 @@ PHONE_PAGE = {
 }
 _SCRIPTS = (
     "locale", "directories", "generation-report", "binder-settings", "manual-edits", "dynamic-viewer",
-    "workflow", "workflow-pages", "game", "viewer", "movie", "mp4", "session-panel", "report-reader", "records",
+    "workflow", "workflow-pages", "game", "viewer", "movie", "mp4",
+    "session-panel", "job-receipts", "report-reader", "records",
     "wet-lab-handoff",
     "longevity-references", "assets/instruments",
     "structure-model", "structure-templates", "structure-io", "structure-lighting",
-    "structure-export", "structure-studio", "structure-view", "structure-canvas", "structure-recovery", "structure-editor",
+    "structure-export", "structure-studio", "structure-view", "structure-canvas",
+    "structure-recovery", "structure-editor",
 )
 STATIC = {
     "/": (UI / "index.html", "text/html; charset=utf-8"),
@@ -235,10 +246,12 @@ STATIC = {
 # from the last bundle on the first visit to their respective tools.
 BUNDLES = {
     "/bundles/engine.js": (
-        "/assets/3dmol.js", "/assets/secondary.js", "/assets/instruments.js", "/mp4.js", "/structure-export.js", "/movie.js",
+        "/assets/3dmol.js", "/assets/secondary.js", "/assets/instruments.js",
+        "/mp4.js", "/structure-export.js", "/movie.js",
     ),
     "/bundles/workspace.js": (
-        "/session-panel.js", "/report-reader.js", "/records.js", "/directories.js", "/generation-report.js", "/binder-settings.js",
+        "/session-panel.js", "/job-receipts.js", "/report-reader.js", "/records.js",
+        "/directories.js", "/generation-report.js", "/binder-settings.js",
         "/manual-edits.js", "/dynamic-viewer.js", "/workflow-pages.js", "/workflow.js",
         "/structure-model.js", "/structure-templates.js", "/structure-io.js", "/structure-lighting.js",
         "/structure-studio.js", "/structure-view.js", "/structure-canvas.js", "/structure-recovery.js",
@@ -285,8 +298,28 @@ def _validated_ai_message(message: object) -> str:
     return message
 
 
+def _settings_receipt(data: dict) -> dict[str, str | bool]:
+    """Keep confirmation IDs out of both the settings store and provider requests."""
+    if "requestId" not in data:
+        return {}
+    identifier = data.pop("requestId")
+    if not isinstance(identifier, str) or not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", identifier):
+        raise RequestError(HTTPStatus.BAD_REQUEST, "Invalid settings request.")
+    return {"requestId": identifier}
+
+
+def _saved_defaults() -> dict[str, str]:
+    try:
+        return load_model_choices(strict=True)
+    except ValueError:
+        raise RequestError(
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            "Could not read saved model defaults. Check the local preferences file and retry.",
+        ) from None
+
+
 def _preferred_models() -> list[dict]:
-    saved = load_model_choices()
+    saved = _saved_defaults()
     return [
         {
             "id": provider,
@@ -360,6 +393,8 @@ class DisplayCache:
 class GameServer(ThreadingHTTPServer):
     def __init__(self, port: int, modified_ckpt: Path | None = None, *,
                  phone_engine: PhoneCpuEngine | None = None, phone_session: str | None = None):
+        if port in RESERVED_PORTS:
+            raise ValueError("Ports 4174 and 4175 are reserved for another program.")
         if phone_session is not None and (phone_engine is None or not re.fullmatch("[0-9a-f]{64}", phone_session)):
             raise ValueError("Invalid phone engine session.")
         super().__init__((HOST, port), Handler)
@@ -451,7 +486,7 @@ class GameServer(ThreadingHTTPServer):
         secret = secret.strip()
         if len(secret) > 8192 or (secret and not secret.strip("*•")):
             raise RequestError(HTTPStatus.BAD_REQUEST, "Enter an API key value.")
-        with self.settings_lock:
+        with self.settings_lock, settings_write_lock():
             all_slots = load_key_slots()
             previous = all_slots.get(provider, ())
             if not revision.isascii() or not hmac.compare_digest(revision, self.revision(provider, previous)):
@@ -480,26 +515,53 @@ class GameServer(ThreadingHTTPServer):
             return self.keys(all_slots)
 
     def update_models(self, data: dict) -> list[dict]:
-        if not data or any(provider not in PROVIDERS for provider in data):
+        # Older clients send the provider map directly. New clients also
+        # include the defaults they saw, only for the providers they edited.
+        expected = None
+        if data.keys() == {"changes", "expected"}:
+            data, expected = data["changes"], data["expected"]
+            if (
+                not isinstance(data, dict)
+                or not isinstance(expected, dict)
+                or data.keys() != expected.keys()
+                or not all(isinstance(value, str) and value.strip() for value in expected.values())
+            ):
+                raise RequestError(HTTPStatus.BAD_REQUEST, "Invalid settings request.")
+        if not data or any(
+            provider not in PROVIDERS or not isinstance(choice, str) or not choice.strip()
+            for provider, choice in data.items()
+        ):
             raise RequestError(HTTPStatus.BAD_REQUEST, "Select a research model.")
-        with self.settings_lock:
+
+        def validate(current: dict[str, str]) -> None:
             for provider, choice in data.items():
-                if choice not in dict(model_choices(provider)):
+                offered = choice in dict(model_choices(provider))
+                if expected is not None and (
+                    not offered or panel_model(provider, current) not in (expected[provider], choice)
+                ):
+                    raise RequestError(
+                        HTTPStatus.CONFLICT, "Model defaults changed. Check saved defaults before saving."
+                    )
+                if not offered:
                     raise RequestError(
                         HTTPStatus.BAD_REQUEST, "Select a default research model offered for this provider."
                     )
-            save_model_choices(data)
+
+        with self.settings_lock:
+            save_model_choices(data, validate=validate)
             return _preferred_models()
 
     def update_custom_models(self, data: dict) -> dict:
-        with self.settings_lock:
+        with self.settings_lock, settings_write_lock():
+            # Validate the preferences before changing the model catalog.
+            saved = _saved_defaults()
             if data.keys() == {"remove"}:
                 item = next((row for row in custom_llms.catalog() if row["id"] == data["remove"]), None)
                 if not item:
                     raise RequestError(HTTPStatus.CONFLICT, "The custom model is no longer available.")
                 provider, model = item["provider"], item["model"]
                 if provider in PROVIDERS and (
-                    load_model_choices().get(provider) == model
+                    saved.get(provider) == model
                     or any(slot.model == model for slot in load_key_slots().get(provider, ()))
                 ):
                     raise RequestError(
@@ -692,10 +754,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._proxy_workflow(target)
                 return
             if self.path not in (
-                "/api/keys", "/api/models", "/api/pdf", "/api/start", "/api/start-cancel", "/api/ai/message", "/api/ai/scrub-message",
+                "/api/keys", "/api/models", "/api/pdf", "/api/start", "/api/start-cancel",
+                "/api/ai/message", "/api/ai/scrub-message",
                 "/api/workflow", "/api/workflow/stop", "/api/machines/browse", "/api/directories",
                 "/api/generation-report", "/api/custom-models", "/api/account-models",
-                "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff",
+                "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff/preflight", "/api/wet-lab-handoff",
                 "/api/phone-engine/test", "/api/structures/save",
             ):
                 raise RequestError(HTTPStatus.NOT_FOUND, "Resource unavailable.")
@@ -717,7 +780,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             # A generation report can carry the same long target lists as the workflow form.
             data = self._read_json(limit=PROXY_BODY_LIMIT if self.path in {
-                "/api/generation-report", "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff"
+                "/api/generation-report", "/api/wet-lab-handoff/preview", "/api/wet-lab-handoff/preflight",
+                "/api/wet-lab-handoff",
             } else BODY_LIMIT)
             if self.path == "/api/pdf":
                 self._export_pdf(data)
@@ -725,6 +789,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._validate_generation_report(data)
             elif self.path == "/api/wet-lab-handoff/preview":
                 self._wet_lab_handoff(data, preview=True)
+            elif self.path == "/api/wet-lab-handoff/preflight":
+                self._wet_lab_handoff(data, preview=False, preflight=True)
             elif self.path == "/api/wet-lab-handoff":
                 self._wet_lab_handoff(data, preview=False)
             elif self.path == "/api/start":
@@ -743,9 +809,14 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/ai/scrub-message":
                 self._scrub_ai_message(data)
             elif self.path == "/api/keys":
-                self._json({"keys": self.server.update_key(data)})
+                receipt = _settings_receipt(data)
+                keys = self.server.update_key(data)
+                if receipt and data["mode"] == "edit" and keys[data["provider"]]["revision"] == data["revision"]:
+                    receipt["unchanged"] = True
+                self._json({"keys": keys, **receipt})
             elif self.path == "/api/custom-models":
-                self._json(self.server.update_custom_models(data))
+                receipt = _settings_receipt(data)
+                self._json({**self.server.update_custom_models(data), **receipt})
             elif self.path == "/api/account-models":
                 provider = data.get("provider")
                 if data.keys() != {"provider"} or provider not in ("openai", "claude"):
@@ -789,6 +860,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(error)}, error.status)
         except custom_llms.ModelError as error:
             self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        except SettingsBusyError:
+            self._json(
+                {"error": "Another window is saving settings. Try again shortly."}, HTTPStatus.SERVICE_UNAVAILABLE
+            )
         except (OSError, ValueError):
             self._json(
                 {"error": "Settings could not be saved. Check the local settings store."},
@@ -811,6 +886,9 @@ class Handler(BaseHTTPRequestHandler):
         self._json(
             {
                 "providers": providers,
+                "conditionalModelUpdates": True,
+                "keySaveReceipts": True,
+                "customModelReceipts": True,
                 "keys": keys,
                 "keyError": key_error,
                 "checkpoint": _generation_model(),
@@ -987,7 +1065,7 @@ class Handler(BaseHTTPRequestHandler):
             ) from error
         self._send(payload, "application/pdf")
 
-    def _wet_lab_handoff(self, data: dict, *, preview: bool) -> None:
+    def _wet_lab_handoff(self, data: dict, *, preview: bool, preflight: bool = False) -> None:
         """Re-index opaque run IDs and bind the export to the reviewed archive bytes."""
         if __package__:
             from . import wet_lab_handoff as handoff
@@ -1004,18 +1082,28 @@ class Handler(BaseHTTPRequestHandler):
             revision, candidates = None, []
         else:
             revision, candidates = data.get("archive_revision"), data.get("candidates")
+            coding_host = data.get("coding_host", "ecoli")
+            coding_excluded_sites = data.get("coding_excluded_sites", [])
             if (
                 not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
                 or not isinstance(candidates, list) or not candidates
                 or not all(isinstance(item, str) for item in candidates)
                 or len(set(candidates)) != len(candidates)
                 or ("brief" in data and not isinstance(data["brief"], dict))
-                or data.keys() - {
+                or not isinstance(coding_host, str) or coding_host not in {"ecoli", "yeast", "cho"}
+                or data.keys() - ({
+                    "runs", "candidates", "archive_revision", "lookup_missing_references", "coding_host",
+                    "coding_excluded_sites",
+                } if preflight else {
                     "runs", "candidates", "archive_revision", "title", "review", "benchmarks", "language", "brief",
-                    "lookup_missing_references",
-                }
+                    "lookup_missing_references", "coding_host", "coding_excluded_sites",
+                })
             ):
                 raise RequestError(HTTPStatus.BAD_REQUEST, "Choose one or more available handoff candidates.")
+            try:
+                coding_excluded_sites = list(handoff.normalize_coding_excluded_sites(coding_excluded_sites))
+            except handoff.InvalidSelectionError as error:
+                raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
         try:
             snapshot = self.server.library.refresh(REPOSITORY)
             selected = {key: snapshot.runs[key].folder for key in ids}
@@ -1027,12 +1115,18 @@ class Handler(BaseHTTPRequestHandler):
             if preview:
                 self._json(handoff.preview(reviewed))
                 return
+            if preflight:
+                self._json(handoff.preflight_coding_inserts(
+                    reviewed, candidates, coding_host=coding_host, coding_excluded_sites=coding_excluded_sites,
+                ))
+                return
             with tempfile.TemporaryDirectory(prefix="wet-lab-handoff-") as temporary:
                 output = Path(temporary) / "Wet-Lab-Handoff.zip"
                 with self.server.pdf_lock:
                     note = handoff.create_package(
                         reviewed, candidates, output, title=title, review_layout=review_layout,
-                        benchmarks=benchmarks, language=language, brief=data.get("brief"),
+                        benchmarks=benchmarks, language=language, brief=data.get("brief"), coding_host=coding_host,
+                        coding_excluded_sites=coding_excluded_sites,
                     )
                     inventory = handoff.package_inventory(output)
                 self._send_file(output, "application/zip", note=note, inventory=inventory)
@@ -1040,6 +1134,16 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.CONFLICT, str(error)) from None
         except (handoff.InvalidSelectionError, handoff.InvalidBriefError) as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
+        except DesignConstraintError:
+            raise RequestError(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                "No coding insert satisfies the excluded motifs and base-run limit. Change the motifs or construct.",
+            ) from None
+        except DesignSearchLimitError:
+            raise RequestError(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                "Codon search reached its state budget; a valid insert may still exist. Reduce the excluded motifs.",
+            ) from None
         except Exception as error:
             if reviewed is not None:
                 try:
@@ -1161,7 +1265,10 @@ class Handler(BaseHTTPRequestHandler):
             if not separator:
                 self._json({"reports": list_reports(folder)})
                 return
-            data, mime = read_report(folder, document_id)
+            if document_id.endswith("/table"):
+                data, mime = read_report(folder, document_id.removesuffix("/table"), full_table=True)
+            else:
+                data, mime = read_report(folder, document_id)
             self._send(data, mime)
         except ValueError as error:
             raise RequestError(HTTPStatus.UNPROCESSABLE_ENTITY, "This report could not be displayed.") from error

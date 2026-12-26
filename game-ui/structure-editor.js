@@ -69,6 +69,11 @@
         ["retry","Check again"],["disable","Turn off recovery"],["forget","Delete draft"]].map(([key,text])=>
           '<button type="button" data-action="recovery" data-recovery="'+key+'" class="'+
           (key==="recover" ? "se-primary" : key==="forget" ? "se-danger" : "")+'" hidden>'+text+'</button>').join("")+
+      '</div><div class="se-transfer">'+
+      '<p>Move edits, history and view to another browser. Keep the original file. Draft files are unencrypted.</p>'+
+      '<div class="se-row"><button type="button" data-action="recovery" data-recovery="export">Download draft</button>'+
+      '<button type="button" data-action="recovery" data-recovery="import">Open draft file</button></div>'+
+      '<input type="file" class="se-draft-file" accept=".json,application/json" hidden>'+
       '</div></div></details>'+
       '<div class="se-tabs">'+button("selection","Edit atoms")+button("insert","Insert Structure")+
       '</div><div class="se-selection">'+
@@ -502,13 +507,28 @@
       if (error && !this.find("save-fields").hidden) this.revealSave();
     }
     error(e) { this.announce(e.message || "The edit could not be applied.",true); }
-    async recoveryAction(control) {
+    async recoveryAction(control,file) {
       if (this.inserting || this.canvas.drag) {
         this.announce("Finish or cancel the preview or drag before restoring.",true);
         return;
       }
+      const action = control.dataset.recovery;
+      if (action==="import" && !file) {
+        const picker = this.find("draft-file"), owner = this.recovery;
+        picker.value = "";
+        picker.onchange = () => {
+          const selected = picker.files?.[0];
+          picker.value = "";
+          if (selected && !this.busy && this.recovery===owner) void this.recoveryAction(control,selected);
+        };
+        picker.click();
+        return;
+      }
       this.busy = true;
-      try { await this.recovery.act(control.dataset.recovery); }
+      try {
+        if (action==="import" || action==="export") await this.recovery.transfer(file);
+        else await this.recovery.act(action);
+      }
       catch (error) { this.recovery.problem(error); }
       finally {
         this.busy = false;

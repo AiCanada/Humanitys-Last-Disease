@@ -408,6 +408,8 @@ html:has(dialog#structure-editor[open]) { overflow: hidden; }
   }
   .se-recovery .se-row { flex-wrap: wrap; align-items: stretch; }
   .se-recovery .se-row button { flex: 1 1 108px; overflow-wrap: anywhere; }
+  .se-transfer { display: grid; gap: 8px; border-top: 1px solid var(--se-line); padding-top: 9px; }
+  .se-transfer p { color: var(--se-muted); margin: 0; font-size: 12px; line-height: 1.45; }
   .se-recovery + .se-tabs { margin-top: 6px; }
   .se-selection .se-section { border-top: 0; padding-top: 0; margin: 0; }
   .se-status:empty, .se-values:empty { display: none; }

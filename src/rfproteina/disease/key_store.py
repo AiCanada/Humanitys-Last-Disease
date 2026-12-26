@@ -13,11 +13,16 @@ import hashlib
 import hmac
 import json
 import os
+import stat
+import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_bytes
 
 from cryptography.fernet import Fernet, InvalidToken
+from filelock import FileLock, Timeout
 
 from rfproteina.disease.publish import refuse_repository_key_store
 
@@ -105,39 +110,83 @@ def save_key_slots(slots: dict[str, tuple[KeySlot, ...] | list[KeySlot]]) -> Non
         raise ValueError(_UNWRITABLE) from None
 
 
-def load_model_choices() -> dict[str, str]:
-    """Return saved model ids. A missing or unreadable file is empty.
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate preference field.")
+    return fields
 
-    Model ids are not secrets. They are stored beside the encrypted keys, not
-    inside the ciphertext.
+
+def load_model_choices(*, strict: bool = False) -> dict[str, str]:
+    """Return saved model ids. A missing file is empty.
+
+    The settings editor and writers request a strict read so a damaged or
+    newer file cannot be mistaken for empty preferences. Other readers can
+    still use the built-in defaults if the file is unavailable.
     """
     path = key_directory() / "models.json"
-    if not path.is_file():
-        return {}
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise ValueError("Invalid preferences file.")
+        payload = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields if strict else None)
+    except FileNotFoundError:
         return {}
-    body = payload.get("models") if isinstance(payload, dict) else None
-    if not isinstance(body, dict):
+    except (OSError, ValueError, RecursionError):
+        if strict:
+            raise ValueError("Saved model choices could not be read.") from None
         return {}
-    return _clean(body)
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), dict):
+        if strict:
+            raise ValueError("Saved model choices could not be read.")
+        return {}
+    cleaned = _clean(payload["models"])
+    version = payload.get("version", 1)
+    if strict and (
+        type(version) is not int
+        or version != 1
+        or payload.keys() - {"version", "models"}
+        or cleaned != payload["models"]
+    ):
+        raise ValueError("Saved model choices could not be read.")
+    return cleaned
 
 
-def save_model_choices(models: dict[str, str]) -> bool:
-    """Store model ids beside the encrypted keys. Returns whether the file changed."""
+class SettingsBusyError(ValueError):
+    """Another local settings change still owns the writer lock."""
+
+
+@contextmanager
+def settings_write_lock() -> Iterator[None]:
+    """Serialize related preference, provider and catalog changes across local launchers."""
+    directory = key_directory()
+    refuse_repository_key_store(directory)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = FileLock(directory / ".settings.lock", timeout=4, mode=0o600)
+    try:
+        lock.acquire()
+    except Timeout:
+        raise SettingsBusyError("Another window is saving settings. Try again shortly.") from None
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def save_model_choices(models: dict[str, str], *, validate: Callable[[dict[str, str]], None] | None = None) -> bool:
+    """Check and merge preferences under one lock shared by local launchers."""
     incoming = _clean(models)
     if not incoming:
         return False
-    current = load_model_choices()
-    merged = dict(current)
-    merged.update(incoming)
-    if merged == current:
-        return False
-    refuse_repository_key_store(key_directory())
-    document = json.dumps({"version": 1, "models": merged}, indent=2) + "\n"
     try:
-        _write_private(key_directory() / "models.json", document.encode("utf-8"))
+        with settings_write_lock():
+            current = load_model_choices(strict=True)
+            if validate:
+                validate(current)
+            merged = current | incoming
+            if merged == current:
+                return False
+            document = json.dumps({"version": 1, "models": merged}, indent=2) + "\n"
+            _write_private(key_directory() / "models.json", document.encode("utf-8"))
     except OSError:
         raise ValueError("Saved model choices could not be written.") from None
     return True
@@ -174,24 +223,7 @@ def load_secret(name: str) -> dict[str, object]:
     blob that will not decrypt means the store is damaged and signing in again
     would overwrite whatever else is in it.
     """
-    path = _secret_path(name)
-    if not path.is_file():
-        return {}
-    directory = key_directory()
-    secret = _read_master(directory)
-    if secret is None:
-        raise ValueError(_SECRET_UNREADABLE)
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        token = payload.get("token") if isinstance(payload, dict) and payload.get("version") == 1 else None
-        if not isinstance(token, str) or not token:
-            raise ValueError(_SECRET_UNREADABLE)
-        body = json.loads(_cipher(secret).decrypt(token.encode("ascii")).decode("utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError, InvalidToken, ValueError):
-        raise ValueError(_SECRET_UNREADABLE) from None
-    if not isinstance(body, dict):
-        raise ValueError(_SECRET_UNREADABLE)
-    return body
+    return _read_encrypted(_secret_path(name), _SECRET_UNREADABLE) or {}
 
 
 def save_secret(name: str, body: dict[str, object]) -> None:
@@ -209,10 +241,7 @@ def save_secret(name: str, body: dict[str, object]) -> None:
         path.unlink(missing_ok=True)
         return
     try:
-        secret = _read_master(directory)
-        if secret is None:
-            secret = token_bytes(32)
-            _write_private(directory / "master.key", secret)
+        secret = _master_for_write(directory)
         token = _cipher(secret).encrypt(json.dumps(body, separators=(",", ":"), sort_keys=True).encode("utf-8"))
         _write_private(path, (json.dumps({"version": 1, "token": token.decode("ascii")}) + "\n").encode("ascii"))
     except (OSError, UnicodeError, ValueError, TypeError):
@@ -242,50 +271,71 @@ def _secret_path(name: str) -> Path:
     return key_directory() / f"{name}.enc.json"
 
 
-def _read_body() -> dict[str, object] | None:
-    """The decrypted store, or None when the file is absent. A bad file raises."""
-    directory = key_directory()
-    store = directory / "api_keys.json"
-    if not store.is_file():
-        return None
-    secret = _read_master(directory)
-    if secret is None:
-        raise ValueError(_UNREADABLE)
+def _read_encrypted(path: Path, error: str) -> dict[str, object] | None:
+    """Only an absent file is empty. Never interpret an unknown format as a new store."""
     try:
-        payload = json.loads(store.read_text(encoding="utf-8"))
-        token = payload.get("token") if isinstance(payload, dict) and payload.get("version") == 1 else None
-        if not isinstance(token, str) or not token:
-            raise ValueError(_UNREADABLE)
-        raw = _cipher(secret).decrypt(token.encode("ascii"))
-        body = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError, InvalidToken, ValueError):
-        raise ValueError(_UNREADABLE) from None
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            if path.is_symlink():
+                raise ValueError(error) from None
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(error)
+        secret = _read_master(path.parent)
+        if secret is None:
+            raise ValueError(error)
+        payload = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+        if (
+            not isinstance(payload, dict)
+            or payload.keys() != {"version", "token"}
+            or type(payload["version"]) is not int
+            or payload["version"] != 1
+            or not isinstance(payload["token"], str)
+            or not payload["token"]
+        ):
+            raise ValueError(error)
+        raw = _cipher(secret).decrypt(payload["token"].encode("ascii"))
+        body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
+    except (OSError, InvalidToken, ValueError, RecursionError):
+        raise ValueError(error) from None
     if not isinstance(body, dict):
+        raise ValueError(error)
+    return body
+
+
+def _read_body() -> dict[str, object] | None:
+    body = _read_encrypted(key_directory() / "api_keys.json", _UNREADABLE)
+    if body is None:
+        return None
+    if "version" in body:
+        if type(body["version"]) is not int or body["version"] != 2 or body.keys() != {"version", "slots"}:
+            raise ValueError(_UNREADABLE)
+    elif _clean(body) != body:
+        # Legacy stores are flat provider maps. Ignoring unfamiliar fields
+        # would silently drop them on the next edit.
         raise ValueError(_UNREADABLE)
     return body
 
 
 def _slots_from_body(body: dict[str, object]) -> dict[str, tuple[KeySlot, ...]]:
     raw = body.get("slots")
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or raw.keys() - set(_PROVIDERS):
         raise ValueError(_UNREADABLE)
     found: dict[str, tuple[KeySlot, ...]] = {}
     for name in _PROVIDERS:
         rows = raw.get(name, [])
-        if rows in (None, []):
-            continue
         if not isinstance(rows, list):
             raise ValueError(_UNREADABLE)
         parsed: list[KeySlot] = []
         for row in rows:
-            if not isinstance(row, dict):
+            if not isinstance(row, dict) or row.keys() - {"secret", "model"}:
                 raise ValueError(_UNREADABLE)
-            secret = row.get("secret", "")
+            secret = row.get("secret")
             model = row.get("model", "")
-            if not isinstance(secret, str) or not isinstance(model, str):
+            if not isinstance(secret, str) or not secret.strip() or not isinstance(model, str):
                 raise ValueError(_UNREADABLE)
-            if secret.strip():
-                parsed.append(KeySlot(secret.strip(), model.strip()))
+            parsed.append(KeySlot(secret.strip(), model.strip()))
         if parsed:
             found[name] = tuple(parsed)
     return found
@@ -294,10 +344,7 @@ def _slots_from_body(body: dict[str, object]) -> dict[str, tuple[KeySlot, ...]]:
 def _write_store(body: dict[str, object]) -> None:
     directory = key_directory()
     refuse_repository_key_store(directory)
-    secret = _read_master(directory)
-    if secret is None:
-        secret = token_bytes(32)
-        _write_private(directory / "master.key", secret)
+    secret = _master_for_write(directory)
     token = _cipher(secret).encrypt(json.dumps(body, separators=(",", ":")).encode("utf-8"))
     document = json.dumps({"version": 1, "token": token.decode("ascii")}) + "\n"
     _write_private(directory / "api_keys.json", document.encode("ascii"))
@@ -319,6 +366,37 @@ def _read_master(directory: Path) -> bytes | None:
     secret = path.read_bytes()
     if len(secret) < 16:
         return None
+    return secret
+
+
+def _master_for_write(directory: Path) -> bytes:
+    """Initialize once across all local writers, including the separate credential files."""
+    secret = _read_master(directory)
+    if secret is None:
+        # Some callers already hold the preferences lock. All writers can
+        # acquire this separate lock during first use without nesting it.
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with FileLock(directory / ".initialize.lock", timeout=4, mode=0o600):
+            secret = _read_master(directory)
+            if secret is None:
+                secret = _initialize_master(directory)
+    # All releases create 32 bytes. Preserve legacy read compatibility, but
+    # never write a replacement store using a potentially truncated file.
+    if len(secret) != 32:
+        raise ValueError(_SECRET_UNWRITABLE)
+    return secret
+
+
+def _initialize_master(directory: Path) -> bytes:
+    # Preserve the existing files if a restore is incomplete or the key is damaged.
+    for name in ("master.key", "api_keys.json", *(f"{item}.enc.json" for item in _SECRET_FILES)):
+        try:
+            (directory / name).lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError(_SECRET_UNWRITABLE)
+    secret = token_bytes(32)
+    _write_private(directory / "master.key", secret)
     return secret
 
 
@@ -348,18 +426,24 @@ def _machine_tag() -> bytes:
 
 def _write_private(path: Path, data: bytes) -> None:
     directory = path.parent
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(directory, 0o700)
-    temporary = directory / f".{path.name}.tmp"
+    # A different writer may have its own pending replacement. Keep our
+    # staging file private and replace the destination only after a full write.
+    fd, name = tempfile.mkstemp(dir=directory, prefix=f".{path.name}.", suffix=".tmp")
+    temporary = Path(name)
     try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            os.write(fd, data)
+            remaining = memoryview(data)
+            while remaining:
+                written = os.write(fd, remaining)
+                if not written:
+                    raise OSError("Incomplete settings write.")
+                remaining = remaining[written:]
+            os.fsync(fd)
         finally:
             os.close(fd)
         os.chmod(temporary, 0o600)
         os.replace(temporary, path)
-        os.chmod(path, 0o600)
-    except OSError:
+    finally:
         temporary.unlink(missing_ok=True)
-        raise

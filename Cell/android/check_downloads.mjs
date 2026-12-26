@@ -31,6 +31,15 @@ function receiver() {
         } else if (msg.type === 'done') {
           if (receipt.bytes !== receipt.size) return fail('Short file');
           const file = new Blob(parts, {type: receipt.mime});
+          if (file.type === 'application/json' && receipt.name === 'working-copy.human-draft.json') {
+            const envelope = JSON.parse(await file.text());
+            if (envelope.format !== 'human-editor-draft' || envelope.version !== 1 ||
+                !envelope.payload?.history?.steps?.length) return fail('Draft content');
+            window.testDraftFile = new File([file],receipt.name,{type:file.type});
+            receipt.done = true;
+            port1.close();
+            return;
+          }
           if (file.type === 'application/json') {
             if (!/^HUMAN-copies-[0-9TZ-]+\.json$/.test(receipt.name)) return fail('Backup name');
             const text = await file.text();

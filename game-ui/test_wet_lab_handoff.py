@@ -15,6 +15,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from Bio import SeqIO
+from Bio.Seq import Seq
 from Bio.SeqUtils.ProtParam import ProteinAnalysis
 from openpyxl import load_workbook
 from pypdf import PdfReader
@@ -22,6 +23,7 @@ from pypdf import PdfReader
 from rfproteina.disease import screen
 from rfproteina.disease.archive import save_generation
 from rfproteina.disease.archive_redaction import FILENAME, redact_cif_author
+from rfproteina.disease.codon_design import DesignConstraintError
 from rfproteina.disease.generation_report_data import RunInput, build_generation_report
 from rfproteina.disease.generation_run_status import generation_run_status
 from rfproteina.disease.handoff_molecules import identify
@@ -882,7 +884,12 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(proposed["aa_seq_native"], "AC")
         self.assertEqual(proposed["aa_seq_tagged"], "MGSSHHHHHHSSGENLYFQGAC")
         self.assertEqual(proposed["tagged_sequence_file"], "sequences_tagged.fasta")
+        self.assertTrue(proposed["coding_sequence_file"].endswith("-coding.fasta"))
+        self.assertTrue(proposed["coding_genbank_file"].endswith("-coding.gb"))
+        self.assertTrue(proposed["cloning_plan_file"].endswith("-cloning.json"))
         self.assertIn("proposed_production_sequences", legacy["available_files"])
+        self.assertIn("proposed_coding_insert_genbank", legacy["available_files"])
+        self.assertIn("proposed_synthesis_request_draft", legacy["available_files"])
         before = {path: file_sha256(path) for run in (first, second) for path in run.rglob("*") if path.is_file()}
         output = self.root / "Wet-Lab-Handoff.zip"
         handoff.create_package(
@@ -944,17 +951,83 @@ class HandoffTest(unittest.TestCase):
             )
             self.assertEqual(str(record.seq), sequence)
             self.assertEqual(designed["tagged_sequence_file"], "sequences_tagged.fasta")
+            self.assertEqual(designed["coding_host"], "ecoli")
+            self.assertTrue(designed["codon_profile_source"])
+            self.assertRegex(designed["codon_profile_sha256"], r"^[0-9a-f]{64}$")
+            self.assertTrue(designed["coding_method"])
+            (coding,) = SeqIO.parse(io.StringIO(archive.read(designed["coding_sequence_file"]).decode()), "fasta")
+            dna = str(coding.seq)
+            self.assertEqual(str(Seq(dna).translate()), sequence + "*")
+            self.assertEqual(hashlib.sha256(dna.encode()).hexdigest(), designed["coding_dna_sha256"])
+            (genbank,) = SeqIO.parse(io.StringIO(archive.read(designed["coding_genbank_file"]).decode()), "genbank")
+            self.assertEqual(str(genbank.seq), dna)
+            self.assertEqual(genbank.annotations["topology"], "linear")
+            cds = next(feature for feature in genbank.features if feature.type == "CDS")
+            self.assertEqual(cds.qualifiers["translation"], [sequence])
+            self.assertEqual(int(cds.location.end), len(dna))
+            self.assertEqual(str(cds.translate(genbank.seq)), sequence)
+            plan = json.loads(archive.read(designed["cloning_plan_file"]))
+            self.assertEqual(plan["status"], "proposed_coding_insert_only")
+            self.assertEqual(plan["coding_dna_sha256"], designed["coding_dna_sha256"])
+            self.assertEqual(plan["codon_profile_source"], designed["codon_profile_source"])
+            self.assertEqual(plan["codon_profile_sha256"], designed["codon_profile_sha256"])
+            self.assertEqual(plan["genetic_code"], 1)
+            self.assertEqual(plan["terminal_stop_codon"], dna[-3:])
+            self.assertEqual(plan["route_review_flags"], [])
+            self.assertEqual(plan["vendor_order_status"], "not_ordered")
+            self.assertEqual(plan["plasmid_status"], "not_cloned")
+            self.assertIsNone(plan["vector"])
+            self.assertTrue(plan["tag"]["encoded_in_insert"])
+            (request,) = csv.DictReader(io.StringIO(archive.read("Synthesis-Request-Draft.csv").decode()))
+            self.assertEqual(list(request), list(handoff._SYNTHESIS_REQUEST_COLUMNS))
+            self.assertEqual(request["status"], "proposed_insert_not_ordered")
+            self.assertEqual(request["candidate_id"], designed["candidate_id"])
+            self.assertEqual(request["component_id"], designed["component_id"])
+            self.assertEqual(request["coding_sequence_file"], designed["coding_sequence_file"])
+            self.assertEqual(request["coding_genbank_file"], designed["coding_genbank_file"])
+            self.assertEqual(request["cloning_plan_file"], designed["cloning_plan_file"])
+            self.assertEqual(request["coding_dna_sha256"], hashlib.sha256(dna.encode()).hexdigest())
+            self.assertEqual(request["coding_dna_sha256"], plan["coding_dna_sha256"])
+            self.assertEqual(int(request["coding_length_bp"]), len(dna))
+            self.assertEqual(int(request["coding_length_bp"]), plan["coding_length_bp"])
+            self.assertEqual(
+                float(request["coding_gc_fraction"]), plan["synthesis_screen"]["measurements"]["gc_fraction"]
+            )
+            self.assertEqual(request["coding_host_profile"], plan["expression_host_profile"])
+            self.assertEqual(request["codon_profile_sha256"], plan["codon_profile_sha256"])
+            self.assertEqual(request["encoded_tag_name"], plan["tag"]["name"])
+            self.assertEqual(request["encoded_tag_position"], plan["tag"]["position"])
+            self.assertEqual(request["encoded_tag_protein_sequence"], plan["tag"]["protein_sequence"])
+            self.assertEqual(request["tag_encoded_in_insert"], "yes")
+            self.assertEqual(request["excluded_coding_dna_motifs"], "")
+            self.assertEqual(request["production_route_review"], "")
+            for unresolved in (
+                "vendor", "vector", "assembly_method", "flank_5p", "flank_3p", "insertion_junctions",
+                "order_reference",
+            ):
+                self.assertEqual(request[unresolved], "")
             (record,) = SeqIO.parse(io.StringIO(archive.read(designed["sequence_file"]).decode()), "fasta")
             self.assertEqual(str(record.seq), native)
             self.assertEqual(constructs.cell(2, headings["Proposed production sequence"]).value, sequence)
+            self.assertEqual(constructs.cell(2, headings["Coding host profile"]).value, "ecoli")
+            self.assertEqual(constructs.cell(2, headings["Codon profile SHA-256"]).value,
+                             designed["codon_profile_sha256"])
+            self.assertEqual(
+                constructs.cell(2, headings["Proposed coding insert GenBank"]).value,
+                designed["coding_genbank_file"],
+            )
             readme = archive.read("README.md").decode()
             self.assertIn(tag, readme)
             self.assertIn("Theoretical protein construct properties", readme)
             self.assertIn("cystine pairing", readme)
             self.assertIn("TEV cleavage leaves the final glycine", readme)
+            self.assertIn("No vendor order or physical plasmid", readme)
+            self.assertIn("Synthesis-Request-Draft.csv", readme)
+            self.assertIn("Draft synthesis request worksheet", archive.read("Start-Here.html").decode())
             lab = constructs.cell(2, headings["Expression host"])
             self.assertIsNone(lab.value)
             self.assertFalse(lab.protection.locked)
+
             artifacts = csv.DictReader(io.StringIO(archive.read("artifacts.csv").decode()))
             for row in artifacts:
                 if row["path"]:
@@ -969,6 +1042,118 @@ class HandoffTest(unittest.TestCase):
         (first / "experimental_validation.json").write_text('{"status":"changed"}', encoding="utf-8")
         with self.assertRaises(handoff.ArchiveChangedError):
             handoff.review_runs(folders(self.root), revision=review.revision)
+
+    def test_coding_insert_motif_exclusions_and_failed_export_preserve_outputs(self) -> None:
+        self.assertEqual(handoff.normalize_coding_excluded_sites([" gggc "]), ("GGGC",))
+        for invalid in (None, "GGGC", ["ATG"], ["ATGGN"], ["GGGC", " gggc "], ["ATGC"] * 13):
+            with self.subTest(invalid=invalid), self.assertRaises(handoff.InvalidSelectionError):
+                handoff.normalize_coding_excluded_sites(invalid)
+
+        archive_run(self.root, source_run(self.root, "motifs"), "TARGET")
+        review = handoff.review_runs(folders(self.root))
+        candidate = handoff.preview(review)["candidates"][0]
+        output = self.root / "Motif-Handoff.zip"
+        handoff.create_package(
+            review, [candidate["candidate_id"]], output,
+            title="Motif fixture", review_layout=False, benchmarks=False, language="en",
+            coding_excluded_sites=[" gggc "],
+        )
+        with ZipFile(output) as archive:
+            components = list(csv.DictReader(io.StringIO(archive.read("molecular_components.csv").decode())))
+            designed = next(row for row in components if row["chain"] == "B")
+            dna_fasta = io.StringIO(archive.read(designed["coding_sequence_file"]).decode())
+            dna = str(next(SeqIO.parse(dna_fasta, "fasta")).seq)
+            plan = json.loads(archive.read(designed["cloning_plan_file"]))
+            self.assertEqual(designed["coding_excluded_sites"], "GGGC")
+            self.assertEqual(plan["coding_excluded_sites"], [{"motif": "GGGC", "reverse_complement": "GCCC"}])
+            self.assertEqual(plan["coding_excluded_sites_scope"], "coding_insert_only")
+            self.assertTrue(plan["coding_excluded_sites_verified_absent"])
+            baseline_dna = handoff.optimize_coding_sequence(designed["aa_seq_tagged"], "ecoli").dna
+            self.assertIn("GGGC", baseline_dna)
+            self.assertNotEqual(dna, baseline_dna)
+            self.assertNotIn("GGGC", dna)
+            self.assertNotIn("GCCC", dna)
+            (constrained_record,) = SeqIO.parse(
+                io.StringIO(archive.read(designed["coding_genbank_file"]).decode()), "genbank"
+            )
+            (baseline_record,) = SeqIO.parse(
+                io.StringIO(handoff._coding_genbank(designed, baseline_dna, "ecoli").decode()), "genbank"
+            )
+            self.assertNotEqual(constrained_record.id, baseline_record.id)
+            self.assertEqual(str(constrained_record.seq), dna)
+            (request,) = csv.DictReader(io.StringIO(archive.read("Synthesis-Request-Draft.csv").decode()))
+            self.assertEqual(request["excluded_coding_dna_motifs"], "GGGC")
+            self.assertEqual(request["coding_dna_sha256"], plan["coding_dna_sha256"])
+            self.assertIn("vector junctions", archive.read("README.md").decode())
+            sheet = load_workbook(io.BytesIO(archive.read("Lab-Submission.xlsx")))["Constructs"]
+            headings = {cell.value: cell.column for cell in sheet[1]}
+            self.assertEqual(sheet.cell(2, headings["Excluded coding DNA motifs"]).value, "GGGC")
+
+        original = output.read_bytes()
+        with self.assertRaises(FileExistsError):
+            handoff.create_package(
+                review, [candidate["candidate_id"]], output,
+                title="Motif fixture", review_layout=False, benchmarks=False, language="en",
+            )
+        self.assertEqual(output.read_bytes(), original)
+        impossible = self.root / "Impossible-Handoff.zip"
+        with self.assertRaises(DesignConstraintError):
+            handoff.create_package(
+                review, [candidate["candidate_id"]], impossible,
+                title="Motif fixture", review_layout=False, benchmarks=False, language="en",
+                coding_excluded_sites=["ATGG"],
+            )
+        self.assertFalse(impossible.exists())
+        self.assertEqual(list(self.root.glob(".wet-lab-handoff-*.tmp")), [])
+
+    def test_coding_preflight_matches_multi_insert_yeast_export(self) -> None:
+        for name in ("first", "second"):
+            archive_run(self.root, source_run(self.root, name), name)
+        review = handoff.review_runs(folders(self.root))
+        ids = [row["candidate_id"] for row in handoff.preview(review)["candidates"]]
+        self.assertEqual(len(ids), 2)
+        with self.assertRaises(handoff.InvalidSelectionError):
+            handoff.preflight_coding_inserts(review, [ids[0], ids[0]])
+        with self.assertRaises(handoff.InvalidSelectionError):
+            handoff.preflight_coding_inserts(review, ["unknown"])
+        blocked = handoff.preflight_coding_inserts(
+            review, ids, coding_host="yeast", coding_excluded_sites=["ATGG"],
+        )
+        self.assertEqual((blocked["eligible_count"], blocked["ready_count"], blocked["blocked_count"]), (2, 0, 2))
+        self.assertTrue(all(item["status"] == "infeasible" and item["error"] for item in blocked["components"]))
+        with patch.object(handoff, "_design_coding_insert", side_effect=handoff.DesignSearchLimitError("Search limit")):
+            uncertain = handoff.preflight_coding_inserts(review, ids, coding_host="yeast")
+        self.assertEqual(uncertain["blocked_count"], 2)
+        self.assertTrue(all(item["status"] == "search_limit" for item in uncertain["components"]))
+        with patch.object(handoff, "_coding_genbank", side_effect=ValueError("Not a complete CDS")):
+            invalid = handoff.preflight_coding_inserts(review, ids, coding_host="yeast")
+        self.assertEqual(invalid["blocked_count"], 2)
+        self.assertTrue(all(item["status"] == "invalid_construct" for item in invalid["components"]))
+        checked = handoff.preflight_coding_inserts(review, ids, coding_host="yeast")
+        self.assertEqual((checked["eligible_count"], checked["ready_count"], checked["blocked_count"]), (2, 2, 0))
+        self.assertEqual(checked["coding_host"], "yeast")
+        self.assertEqual(checked["coding_excluded_sites"], [])
+        self.assertEqual(len({item["coding_sequence_file"] for item in checked["components"]}), 2)
+        self.assertTrue(all(item["coding_method"] and item["codon_profile_sha256"] for item in checked["components"]))
+        output = self.root / "Yeast-Handoff.zip"
+        handoff.create_package(
+            review, ids, output, title="Yeast fixture", review_layout=False, benchmarks=False, language="en",
+            coding_host="yeast",
+        )
+        with ZipFile(output) as archive:
+            requests = list(csv.DictReader(io.StringIO(archive.read("Synthesis-Request-Draft.csv").decode())))
+            self.assertEqual(len(requests), 2)
+            self.assertEqual({item["coding_sequence_file"] for item in requests},
+                             {item["coding_sequence_file"] for item in checked["components"]})
+            for item in checked["components"]:
+                (request,) = [row for row in requests if row["coding_sequence_file"] == item["coding_sequence_file"]]
+                self.assertEqual(request["coding_dna_sha256"], item["coding_dna_sha256"])
+                self.assertEqual(int(request["coding_length_bp"]), item["coding_length_bp"])
+                self.assertEqual(float(request["coding_gc_fraction"]), item["coding_gc_fraction"])
+                self.assertEqual(request["codon_profile_sha256"], item["codon_profile_sha256"])
+                self.assertEqual(request["coding_host_profile"], "yeast")
+                dna = "".join(archive.read(item["coding_sequence_file"]).decode("ascii").splitlines()[1:])
+                self.assertEqual(hashlib.sha256(dna.encode()).hexdigest(), item["coding_dna_sha256"])
 
     def test_proposed_constructs_respect_peptide_chemistry_and_recorded_modality(self) -> None:
         peptide = "A" * 40 + "CC"
@@ -999,6 +1184,9 @@ class HandoffTest(unittest.TestCase):
         self.assertIn("proposed_production_sequences", previews["peptide"]["available_files"])
         for target in ("dna", "unknown"):
             self.assertNotIn("proposed_production_sequences", previews[target]["available_files"])
+        for target in previews:
+            self.assertNotIn("proposed_coding_insert_genbank", previews[target]["available_files"])
+            self.assertNotIn("proposed_synthesis_request_draft", previews[target]["available_files"])
         self.assertEqual(preview_components["peptide", "B"]["aa_seq_tagged"], peptide)
         self.assertEqual(preview_components["peptide", "B"]["ext_coeff_m1cm1"], 125)
         self.assertEqual(preview_components["peptide", "B"]["max_intrachain_disulfide_pairs"], 1)
@@ -1018,6 +1206,11 @@ class HandoffTest(unittest.TestCase):
                 if component["role"] == "target"
             )
         )
+        no_coding = handoff.preflight_coding_inserts(
+            review, [row["candidate_id"] for row in shortlist], coding_host="cho",
+        )
+        self.assertEqual((no_coding["eligible_count"], no_coding["blocked_count"]), (0, 0))
+        self.assertEqual(no_coding["components"], [])
         output = self.root / "Constructs.zip"
         handoff.create_package(
             review,
@@ -1030,6 +1223,7 @@ class HandoffTest(unittest.TestCase):
         )
         ids = {row["target"]: row["candidate_id"] for row in shortlist}
         with ZipFile(output) as archive:
+            self.assertNotIn("Synthesis-Request-Draft.csv", archive.namelist())
             components = {
                 (row["candidate_id"], row["chain"]): row
                 for row in csv.DictReader(io.StringIO(archive.read("molecular_components.csv").decode()))
@@ -1073,6 +1267,11 @@ class HandoffTest(unittest.TestCase):
                 self.assertEqual(row["pi_theoretical"], "")
                 self.assertEqual(row["ext_coeff_m1cm1"], "")
                 self.assertEqual(row["tagged_sequence_file"], "")
+                self.assertEqual(row["coding_sequence_file"], "")
+                self.assertEqual(row["coding_genbank_file"], "")
+                self.assertEqual(row["cloning_plan_file"], "")
+            self.assertEqual(designed["coding_sequence_file"], "")
+        self.assertEqual(handoff.package_inventory(output)["proposed_synthesis_request_draft"], 0)
 
         run = next(run for run in review.runs if run.target == "peptide")
         candidate = run.candidates[0]

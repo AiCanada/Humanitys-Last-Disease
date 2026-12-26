@@ -1,6 +1,8 @@
 // Run only with smoke-editor.py and a fresh temporary profile. Exercise
 // actual document controls and disk-backed IndexedDB across browser processes.
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {withBrowser} from './smoke-browser.mjs';
 
@@ -300,12 +302,46 @@ async function recover(browser) {
   const originalCamera=await camera(run);
   assert.deepEqual(originalCamera.settings,["ball","orthographic","dramatic"]);
   assert.match(originalCamera.selection,/2 selected/);
+  // Save in this disposable profile. The file picker must receive the
+  // browser's own download, including the format and name it chose.
+  await browser.call("Browser.setDownloadBehavior",{behavior:"allow",downloadPath:browser.profile,eventsEnabled:true});
+  const pending = browser.waitFor("Browser.downloadWillBegin");
+  await run('click("export")');
+  const {params:{suggestedFilename}} = await pending;
+  assert.equal(suggestedFilename,"working-copy.human-draft.json");
+  const path = join(browser.profile,suggestedFilename);
+  let payload;
+  for (let retry=0;retry<=100;retry++) {
+    try { payload = await readFile(path,"utf8"); break; }
+    catch (error) { if (error.code!=="ENOENT" || retry===100) throw error; }
+    await delay(100);
+  }
+  assert.equal(JSON.parse(payload).format,"human-editor-draft");
+  assert.doesNotMatch(payload,/RECOVERY TEST|HETATM|127\.0\.0\.1|blob:/);
   await keep();
   await until('!se(".se-recovery")');
   assert.deepEqual(await run('countRecords()'),[1,1]);
   await open(example,'revisit.pdb');
   await state('found',{dirty:false});
   assert.deepEqual(await run('[...se(".se-recovery-summary").querySelectorAll("b")].map(n=>n.textContent)'),["1","1","2"]);
+  await browser.call("Page.setInterceptFileChooserDialog",{enabled:true});
+  try {
+    const chooser = browser.waitFor("Page.fileChooserOpened");
+    await run('click("import")');
+    const {params:{backendNodeId}} = await chooser;
+    await browser.call("DOM.setFileInputFiles",{backendNodeId,files:[path]});
+  } finally {
+    await browser.call("Page.setInterceptFileChooserDialog",{enabled:false});
+  }
+  await until('se(".se-status").textContent.includes("draft restored")');
+  await state("found",{dirty:true,guarded:true,history:'Undo 1  ·  Redo 1'});
+  await delay(450);
+  assert.deepEqual(await camera(run),originalCamera);
+  await run('click("redo")');
+  await state("found",{history:'Undo 2  ·  Redo 0'});
+  assert.deepEqual(await run("countRecords()"),[1,1]);
+  console.log("Transferred draft retained camera, scope, selection and redo without replacing the browser draft.");
+  dialogs.push(/Replace the current working copy/);
   await run('click("recover")');
   await state("stored",{dirty:true,guarded:true,history:'Undo 1  ·  Redo 1'});
   await delay(450);

@@ -99,6 +99,72 @@ await withTestPage(binary, async page=>{
   await until('window.gameRecords && one("#results input[accept]")');
   await act('const tab=el("tab-results");if(tab.ariaSelected!=="true") (tab.ariaExpanded==="true" ? one(\'.window-pick[aria-controls="results"]\') : tab).click()');
   await until('el("tab-results").ariaSelected==="true"');
+  if (opts.includes("--tables")) {
+    await until('one("#results [data-records] .result-button")');
+    await act('Array.from(document.querySelectorAll("#results [data-records] .result-button")).find(n=>n.textContent.includes("per_example_metrics")).click()');
+    await until('ready() && visible("record-more") && cell()==="row1"');
+    await expect('count().includes("first 50 rows") && !grid.textContent.includes("private field")');
+    await act('filter("ecole")');
+    await until('ready() && head()?.textContent==="field57" && one(".record-match")?.textContent.includes("École")');
+    await expect('contained() && visible("record-more")');
+    if (opts.includes("--failures")) {
+      // Simulate both sides of a stalled read. Use the actual deadlines,
+      // then retry with an unmodified request and worker below.
+      const restored = 'ready() && !el("record-more").disabled && visible("record-more-note") && '+
+        'el("record-more-note").textContent.includes("preview is still available") && '+
+        'el("record-filter").value==="ecole" && head()?.textContent==="field57" && contained()';
+      await act(`const normal=window.fetch;
+        window.fetch=function(url,options) {
+          if (!String(url).endsWith("/table")) return normal.call(this,url,options);
+          window.fetch=normal;
+          return new Promise((_,reject)=>options.signal.addEventListener("abort",()=>{
+            window.testReadAborted=true;
+            reject(options.signal.reason);
+          },{once:true}));
+        }`);
+      await tap("record-more");
+      await until('window.testReadAborted && '+restored,32000);
+      for (const stuck of [false,true]) {
+        await act(`const normal=window.Worker;
+          window.testWorkerStopped=false;
+          window.Worker=class {
+            constructor() { window.Worker=normal; }
+            postMessage() { if (!${stuck}) throw Error("Test clone failure"); }
+            terminate() { window.testWorkerStopped=true; }
+          }`);
+        await tap("record-more");
+        await until('window.testWorkerStopped && '+restored,32000);
+      }
+      console.log("Aborted read, rejected worker message and stalled worker preserved the filtered preview.");
+    }
+    await act('filter("ete")');
+    await until('ready() && count().includes("No matches")');
+    await tap("record-more");
+    await until('ready() && !visible("record-more") && head()?.textContent==="field57"');
+    await expect('one(".record-match").textContent.includes("Été") && contained() && !grid.textContent.includes("private field")');
+    await act('filter("")');
+    await until('ready() && el("record-page").max==="12" && cell()==="row1"');
+    await expect('count().includes("Rows 1–50 of 560") && grid.textContent.includes("[redacted]")');
+    await act('el("record-page").focus()');
+    await page.key("End");
+    await until('ready() && count().includes("Rows 551–560 of 560")');
+    await expect('el("record-rows").rows[9].cells[0].textContent==="row560" && el("record-page-next").disabled');
+    await tap("record-prev");
+    await until('ready() && cell()==="second" && !visible("record-more")');
+    await tap("record-close");
+    await until('!dlg.open');
+    console.log("Saved 560 × 57 archive, redaction, retained search beyond row 50, final page and file switch passed.");
+  }
+  await act('const target=one("#results .record-drop"), files=new DataTransfer();'+
+    'files.items.add(new File(["skip"],"invalid.bin"));'+
+    'target.dispatchEvent(new DragEvent("drop",{dataTransfer:files,bubbles:true,cancelable:true}));');
+  await expect('!dlg.open && one("#results .record-drop-help").dataset.error==="true"');
+  await act('const target=one("#results .record-drop"), files=new DataTransfer();'+
+    'files.items.add(new File(["id,note\\ndropped,local"],"example.csv"));'+
+    'target.dispatchEvent(new DragEvent("drop",{dataTransfer:files,bubbles:true,cancelable:true}));');
+  await until('ready() && cell()==="dropped" && !visible("record-more")');
+  await tap("record-close");
+  await until('!dlg.open');
   await page.evaluate("("+choose+")("+max+")");
   await until('ready() && cell()==="row1"');
   await expect('grid.querySelectorAll("td").length===800 && el("record-page").max==="3" && el("record-column").max==="1024"');
@@ -120,6 +186,7 @@ await withTestPage(binary, async page=>{
   for (const [width,height] of [[320,640],[344,882],[882,344],[768,936],[936,768]]) {
     await size(width,height);
     await delay(190);
+    await until('ready() && contained()');
     await tap("record-hit");
     await until('ready() && contained()');
     await expect('dlg.scrollWidth<=dlg.clientWidth+1 && ["page","column"].every(k=>Math.abs(el("record-"+k+"-prev").getBoundingClientRect().y-el("record-"+k+"-next").getBoundingClientRect().y)<2)');

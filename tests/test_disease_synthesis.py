@@ -12,6 +12,7 @@ import pytest
 from rfproteina.disease.synthesis import (
     SYNTHESIS_BARS,
     SequenceUnreadableError,
+    _hairpin,
     screen_sequence,
     verdicts,
 )
@@ -62,8 +63,18 @@ def test_a_hairpin_stem_is_found_where_it_sits() -> None:
     assert screen_sequence("AAAGAAAGAAAGAAAGAAAGAAAG").longest_hairpin_stem == 0
 
 
+def test_hairpin_growth_keeps_the_minimum_loop_and_span() -> None:
+    two_base_loop = "ACCGTTGCATTTGCAACGGT"
+    three_base_loop = "ACCGTTGCATTTTGCAACGGT"
+    assert screen_sequence(two_base_loop).longest_hairpin_stem == 8
+    assert screen_sequence(three_base_loop).longest_hairpin_stem == 9
+    assert _hairpin(three_base_loop, stem=9, loop=3, span=20) == (0, None)
+    assert _hairpin(three_base_loop, stem=9, loop=3, span=21) == (9, 1)
+
+
 def test_an_rna_sequence_is_accepted_and_a_protein_is_not() -> None:
     assert screen_sequence("AUGCAUGCAUGC").alphabet == "rna"
+    assert screen_sequence("GGCCUUAAGGGUUAAGGCC").longest_hairpin_stem == 8
     with pytest.raises(SequenceUnreadableError, match="not_a_nucleic"):
         screen_sequence("MKTIIALSYIF")
     with pytest.raises(SequenceUnreadableError, match="empty_sequence"):

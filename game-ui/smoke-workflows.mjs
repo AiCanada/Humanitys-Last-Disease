@@ -279,10 +279,26 @@ async function testRequests(page, audit) {
   for (let i = 0; i < 100 && (await fixture()).statusReads < 1; i++) await delay(20);
   await act('el("start-stop").focus()');
   await page.key('Enter');
+  await wait('!el("run-selected").disabled && !el("start-check").hidden && el("start-status").textContent==="Tracking paused"');
+  const paused = await fixture();
+  assert.deepEqual(paused.cancels, [], 'Stopping the wait must leave an accepted job alone');
+  assert.deepEqual(await check(history), ['paused']);
+  assert.ok(await check('localStorage.getItem("game-start-job:job-1")'));
+  await click('el("start-check")');
+  await wait('!el("start-stop").hidden && el("start-log").children[0].dataset.outcome==="running"');
+  await click('el("start-log").querySelector(".start-cancel")');
+  await wait('el("start-confirm").open && document.activeElement === el("start-keep")');
+  assert.ok(await check('el("start-confirm-name").textContent.includes(el("start-log").querySelector("strong").textContent)'));
+  await page.key('Escape');
+  await wait('!el("start-confirm").open');
+  assert.deepEqual((await fixture()).cancels, [], 'Escape keeps the job running');
+  await click('el("start-log").querySelector(".start-cancel")');
+  await click('el("start-cancel")');
   await wait('!el("run-selected").disabled && el("start-check").hidden && el("start-log").textContent.includes("The run stopped before it finished.")');
   const stopped = await fixture();
   assert.equal(stopped.requests.length, 1, 'Stopping a running job sends no second submission');
-  assert.deepEqual(stopped.cancels, ['job-1'], 'Stop waiting cancels that start');
+  assert.deepEqual(stopped.cancels, ['job-1'], 'Only explicit confirmation cancels that start');
+  assert.equal(await check('localStorage.getItem("game-start-job:job-1")'), null);
   assert.equal(await check('el("start-status").dataset.error'), 'true');
   assert.equal(await check('localStorage.getItem("game-start-jobs")'), null);
   assert.equal(await check('sessionStorage.getItem("game-start-jobs")'), null);
@@ -291,7 +307,7 @@ async function testRequests(page, audit) {
   await fixture({clear: true, faults: ['sticky-running']});
   await click('el("run-selected")');
   await wait('el("start-log").children[0].dataset.outcome==="running" && !el("start-stop").hidden');
-  const stored = await check('localStorage.getItem("game-start-jobs")');
+  const stored = await check('localStorage.getItem("game-start-job:job-1")');
   assert.equal(typeof stored, 'string');
   assert.doesNotMatch(stored, /[/\\]/);
   assert.doesNotMatch(stored, /Command/);
@@ -308,6 +324,7 @@ async function testRequests(page, audit) {
   await fixture({faults: []});
   await wait('el("start-status").textContent==="Finished." && el("start-check").hidden');
   assert.equal((await fixture()).requests.length, 1, 'The resumed start finishes without another submission');
+  assert.equal(await check('localStorage.getItem("game-start-job:job-1")'), null);
   assert.equal(await check('localStorage.getItem("game-start-jobs")'), null);
   assert.equal(await check('sessionStorage.getItem("game-start-jobs")'), null);
   await act('el("home-start").open=false');
@@ -803,6 +820,64 @@ async function testPassiveClose(page) {
   console.log('Final closure before the status check kept both unchanged pages in place and disabled stale actions.');
 }
 
+async function testModelSettings(page, audit) {
+  const {act,check,wait,click} = run(page);
+  await fixture({clear:true});
+  await page.navigate(origin + '/?settings#power');
+  await wait('el("model-fixture")?.options.length===2 && !el("save-models").disabled');
+  await act('select("power")');
+  // All saves end in this page. No account or provider is contacted.
+  await act(`window.preferenceFetch=window.fetch; window.preferencePosts=[];
+    window.fetch=(url,options)=>{
+      if(url!=="/api/models") return preferenceFetch(url,options);
+      preferencePosts.push(JSON.parse(options.body));
+      return new Promise((resolve,reject)=>{
+        window.answerPreferences=resolve;
+        options.signal?.addEventListener("abort",()=>{
+          window.preferenceTimeout=true;
+          reject(options.signal.reason);
+        },{once:true});
+      });
+    };
+    fill(el("power-model-fixture"),"second");`);
+  const ready='!el("save-models").disabled && !el("save-power-models").disabled';
+  const intact='el("model-fixture").value==="second" && el("power-model-fixture").value==="second"';
+  const error='el("model-status").dataset.error==="true" && el("power-model-status").dataset.error==="true"';
+  const provider={id:"fixture",label:"Offline",selected:"demo",choices:[{id:"demo",label:"Demo"},{id:"second",label:"Second"}]};
+  try {
+    await act('el("save-models").focus()');
+    await page.key("Enter");
+    await wait('preferencePosts.length===1 && el("save-power-models").disabled && el("model-status").textContent==="Saving…"');
+    await act('el("save-models").click();el("save-power-models").click()');
+    await wait("window.preferenceTimeout && "+ready+" && "+error,24000);
+    assert.equal(await check('document.activeElement.id'),"save-models");
+    assert.ok(await check('el("model-status").textContent.includes("Save unconfirmed")'));
+    assert.ok(await check(intact));
+    assert.deepEqual(await check("preferencePosts"),[{fixture:"second"}]);
+    await audit?.reload();
+    await audit?.check("settings-unconfirmed");
+    for (const providers of [[],[provider],[provider,provider],[{...provider,selected:"second"}]]) {
+      await click('el("save-power-models")');
+      await wait('el("save-models").disabled');
+      if (!providers.length) await act('el("tab-power").focus()');
+      await act('answerPreferences(Response.json('+JSON.stringify({providers})+'))');
+      await wait(ready);
+      if (!providers.length) assert.equal(await check('document.activeElement.id'),"tab-power");
+      assert.ok(await check(intact));
+      assert.equal(await check(error),providers[0]?.selected!=="second");
+    }
+    await click('el("save-models")');
+    assert.ok(await check('el("model-status").textContent==="These models are already selected."'));
+    assert.deepEqual(await check("preferencePosts"),Array.from({length:5},()=>({fixture:"second"})));
+    const snapshot = await fixture();
+    assert.deepEqual(snapshot.requests,[]);
+    assert.deepEqual(snapshot.cancels,[]);
+    console.log("Timed-out, empty, stale and duplicate model replies kept both menus intact. One confirmed save.");
+  } finally {
+    await act('window.fetch=preferenceFetch');
+  }
+}
+
 async function testStartup(page, audit) {
   const {wait, check, act, click} = run(page);
   async function checkHeader() {
@@ -957,12 +1032,29 @@ try {
     if (audit) console.log(JSON.stringify({version: page.version, size, touch, classic, axe: audit.axe}));
     const suites = {
       requests: testRequests, forms: testForms, recovery: testRecovery, peers: testPeers,
-      closing: testPassiveClose, startup: testStartup,
+      closing: testPassiveClose, startup: testStartup, settings: testModelSettings,
       session: (page,audit)=>sessionAudit({page,audit,origin,fixture,run}),
     };
     if (options.includes('--panels')) {
       const {panelAudit} = await import('./smoke-panel-access.mjs');
-      suites.panels = (page,audit)=>panelAudit({page,audit,fixture,run});
+      suites.panels = async (page,audit)=>{
+        // Previous suites include intentional requests. Count every
+        // request made during keyboard navigation independently.
+        await fixture({clear:true});
+        await panelAudit({page,audit,fixture,run});
+      };
+    }
+    if (options.includes('--connections')) {
+      const {connectionAudit,keyRecoveryAudit,catalogRecoveryAudit} = await import('./smoke-connections.mjs');
+      suites.connections = async (page,audit) => {
+        await connectionAudit({page,audit,origin,fixture,run});
+        await keyRecoveryAudit({page,audit,origin,fixture,run});
+        await catalogRecoveryAudit({page,audit,origin,fixture,run});
+      };
+    }
+    if (options.includes('--defaults')) {
+      const {defaultsAudit} = await import('./smoke-defaults.mjs');
+      suites.defaults = (page,audit) => defaultsAudit({page,audit,origin,fixture,run});
     }
     assert.ok(!options.includes('--focus') || suites.panels, 'Use --focus with --panels');
     const selected = options.filter(key => !['--phone', '--touch', '--reflow', '--classic', '--manual', '--readability', '--focus'].includes(key) && !key.startsWith('--axe='));

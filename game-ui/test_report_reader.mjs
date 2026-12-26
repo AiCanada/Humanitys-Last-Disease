@@ -132,6 +132,24 @@ test("an unsafe JSON reformat never replaces the original numbers or duplicate k
   assert.equal(open(valid,"table.json").page().rows[0][0]," a  b ");
 });
 
+test("escaped Unicode in a saved table preserves literal backslashes and precision safeguards", () => {
+  const encoded = '{"columns":["\\u00c9cole"],"rows":[["\\u00e9t\\u00e9 \\ud83d\\udfe2"],["\\\\u00e9"]],"moreRows":true}';
+  const reader = open(encoded,"sample.csv",false);
+  const page = reader.page();
+  assert.ok(page.grid && page.limited);
+  assert.equal(page.columns[0],"École");
+  assert.equal(page.rows[0][0],"été 🟢");
+  assert.equal(page.rows[1][0],"\\u00e9");
+  assert.equal(reader.page({search:"ete"}).matches,1);
+  assert.equal(reader.page({grid:false}).text,encoded);
+  for (const tail of ['"rows":[[-0]]','"rows":[[0.100000000000000001]]','"rows":[[1]],"rows":[[2]]']) {
+    const text = '{"columns":["\\u00c9cole"],'+tail+'}';
+    const result = open(text,"sample.csv",false).page();
+    assert.equal(result.canSwitch,false);
+    assert.equal(result.text,text);
+  }
+});
+
 test("metadata, redaction envelope, invalid JSON and unusually deep nesting", () => {
   const table = {columns:["A"],rows:[[null],[3]],moreRows:true};
   const saved = open(JSON.stringify(table),"test.csv",false).page();

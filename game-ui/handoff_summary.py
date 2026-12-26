@@ -66,6 +66,12 @@ _DESCRIPTIONS = {
     "generated_design": ("Design coordinates", "Coordonnées de la conception"),
     "designed_sequence": ("Designed sequence", "Séquence conçue"),
     "proposed_production_sequences": ("Proposed production sequences", "Séquences de production proposées"),
+    "proposed_coding_insert_fasta": ("Proposed coding DNA FASTA", "ADN codant proposé en FASTA"),
+    "proposed_coding_insert_genbank": ("Proposed coding insert GenBank", "Insert codant proposé en GenBank"),
+    "proposed_cloning_plan": ("Proposed cloning plan", "Plan de clonage proposé"),
+    "proposed_synthesis_request_draft": (
+        "Draft synthesis request worksheet", "Fiche provisoire de demande de synthèse"
+    ),
     "cif_derived_molecular_graph": ("Molecular graph from CIF", "Graphe moléculaire du CIF"),
     "isomeric_smiles": ("Isomeric SMILES", "SMILES isomérique"),
     "matched_saved_molecular_graph": ("Saved molecular graph", "Graphe moléculaire enregistré"),

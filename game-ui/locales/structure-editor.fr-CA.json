@@ -1,4 +1,12 @@
 {
+  "Move edits, history and view to another browser. Keep the original file. Draft files are unencrypted.": "Transférez vos modifications, l’historique et la vue vers un autre navigateur. Conservez le fichier d’origine. Les brouillons ne sont pas chiffrés.",
+  "Download draft": "Télécharger le brouillon",
+  "Open draft file": "Ouvrir un brouillon",
+  "Draft files require a secure browser connection or localhost.": "Les brouillons exigent une connexion sécurisée ou un accès sur localhost.",
+  "Draft download prepared. Keep the original file to reopen it.": "Téléchargement du brouillon préparé. Conservez le fichier d’origine pour le rouvrir.",
+  "Draft files must be 32 MB or smaller.": "La taille du brouillon ne doit pas dépasser 32 Mo.",
+  "Open the same original file, model and selection of chains before loading this draft.": "Ouvrez le même fichier d’origine, le même modèle et la même sélection de chaînes avant de charger ce brouillon.",
+  "Could not prepare a draft. Save a copy before leaving.": "Impossible de préparer le brouillon. Enregistrez une copie avant de quitter.",
   "Framing": "Cadrage",
   "Current view": "Vue actuelle",
   "Fit structure": "Ajuster la structure",

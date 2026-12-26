@@ -512,6 +512,18 @@ async function exercise({call, send, events, waitFor}, restart = false, restore 
   const changed = await draft();
   assert.notEqual(changed[1], original[1]);
   assert.deepEqual(changed.slice(2), [false, false]);
+  if (current) {
+    const i = await evaluate('receipts.length');
+    await tap('#structure-editor .se-recovery > summary');
+    await tap('#structure-editor [data-recovery=export]');
+    await until('receipts['+i+']?.done || receipts['+i+']?.error','Draft transfer');
+    const receipt = await evaluate('receipts['+i+']');
+    assert.ok(receipt.done,JSON.stringify(receipt));
+    assert.equal(receipt.name,'working-copy.human-draft.json');
+    assert.equal(receipt.bytes,receipt.size);
+    assert.deepEqual(await draft(),changed,'Downloading must keep the unsaved edit');
+    await tap('#structure-editor .se-recovery > summary');
+  }
   await tab('home');
   await until('workspace.dataset.draft==="paused"', 'Pause');
   await viewport(cover);
@@ -552,6 +564,32 @@ async function exercise({call, send, events, waitFor}, restart = false, restore 
   assert.deepEqual(await draft(), original);
   await tap('#structure-editor [data-action=close]');
   await until('!workspace.dataset.draft', 'Close');
+  if (current) {
+    await tab('viewer');
+    await tap('#scene-edit-structure');
+    await until('workspace.dataset.draft==="editing" && !q("#structure-editor [data-recovery=import]")?.disabled',
+      'New working copy');
+    await viewport(cover);
+    await tap('#structure-editor .se-recovery > summary');
+    // Replace only the native picker. Feed the exact transferred bytes
+    // through the input's normal change event on the cover display.
+    await read('q(".se-draft-file").click = () => {window.draftPickerOpened=true}');
+    await tap('#structure-editor [data-recovery=import]');
+    assert.equal(await evaluate('window.draftPickerOpened'),true);
+    await read(`const input=q('.se-draft-file'), transfer=new DataTransfer();
+      delete input.click;
+      transfer.items.add(window.testDraftFile);
+      input.files=transfer.files;
+      input.dispatchEvent(new Event("change",{bubbles:true}));`);
+    await until('!q(".se-dirty").hidden && !q("[data-action=undo]").disabled','Restored phone draft');
+    assert.deepEqual(await draft(),changed);
+    await tap('#structure-editor [data-action=undo]');
+    assert.deepEqual(await draft(),original);
+    await tap('#structure-editor [data-action=close]');
+    await until('!workspace.dataset.draft','Close restored copy');
+    await viewport(inner);
+    console.log('Phone draft download, exact transfer, cover-screen import and undo passed.');
+  }
   await tab('machines');
   await navigate('/');
   assert.equal(await read('return el("tab-machines").ariaSelected'), 'true');

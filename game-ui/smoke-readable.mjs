@@ -3,7 +3,7 @@
 // the disposable browser session except through its local debugging pipe.
 import assert from 'node:assert/strict';
 
-function collect(editorOrigin) {
+async function collect(editorOrigin) {
   if (window.paintAudit || (editorOrigin ? location.origin!==editorOrigin : !document.title.startsWith('UI test')))
     throw Error('Use an isolated UI fixture');
   const frames = [document, document.getElementById('workflow-frame')?.contentDocument]
@@ -23,9 +23,23 @@ function collect(editorOrigin) {
     return colors.get(value);
   };
   const tagged = [];
+  // Each mask must cover the same pixels. Automatic rotation moves the
+  // X/Y/Z labels between screenshots, including onto a previous disc rim.
+  // Use the ordinary pause control, then restore it even if capture fails.
+  const spin = document.querySelector('#spin:enabled[data-active="true"]');
+  const resume = spin && document.querySelector('[data-view-axis]:enabled')?.checkVisibility();
+  const compass = () => Array.from(document.querySelectorAll('[data-view-axis]'), button => {
+    const {x,y} = button.getBoundingClientRect();
+    return [x,y];
+  }).flat().join(',');
+  let position;
   window.paintAudit = {
     images: [],
+    check() {
+      if (compass() !== position) throw Error('Orientation labels moved during the contrast check');
+    },
     mask(value) {
+      this.check();
       for (const sheet of masks) sheet.replaceSync(
         '* { -webkit-text-fill-color:'+value+' !important; text-shadow:none !important; caret-color:transparent !important; }');
     },
@@ -33,8 +47,21 @@ function collect(editorOrigin) {
       for (const node of tagged) node.removeAttribute('data-ui-audit');
       for (const doc of frames) doc.adoptedStyleSheets=doc.adoptedStyleSheets.filter(s=>!masks.includes(s));
       delete window.paintAudit;
+      if (resume && spin.dataset.active==='false') spin.click();
     },
   };
+  if (resume) spin.click();
+  // Pausing also changes the translated status. Allow text reflow and
+  // the compass ResizeObserver to finish before measuring any glyphs.
+  await Promise.all(frames.map(doc => doc.fonts.ready));
+  position = compass();
+  for (let stable = 0, attempts = 0; stable < 2; attempts++) {
+    if (attempts === 30) throw Error('Orientation labels did not settle before the contrast check');
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const next = compass();
+    stable = next === position ? stable + 1 : 0;
+    position = next;
+  }
   for (const doc of frames) {
     const win=doc.defaultView;
     const holder=win.frameElement;
@@ -165,6 +192,7 @@ export async function readability({evaluate,call},id,editorOrigin=null) {
     for (const value of ['transparent','white','black']) {
       await evaluate('window.paintAudit.mask("'+value+'")');
       const {data}=await call('Page.captureScreenshot',{format:'png',fromSurface:true});
+      await evaluate('window.paintAudit.check()');
       assert.ok(data.startsWith('iVBORw0KGgo') && !/[^a-zA-Z0-9+/=]/.test(data),'Invalid PNG at '+id);
       // Keep image bytes in separate ASCII-only messages. Large mixed
       // UTF-8 expressions can damage a screenshot on the Windows pipe.

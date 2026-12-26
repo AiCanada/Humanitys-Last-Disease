@@ -3,6 +3,21 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {request as httpRequest} from 'node:http';
 import {identity,mirrorPage,pinPeer,relay,shareTargets,verifyDesktop} from '../shared.mjs';
+import {sharedDesktopPorts} from '../../game-ui/smoke-browser.mjs';
+
+test('Mirror refuses reserved ports before reading and only recommends a launchable desktop', async()=>{
+  const launcher=readFileSync(new URL('../Start-SharedCell.ps1',import.meta.url),'utf8');
+  const option=launcher.split('\n').find(line=>line.includes('$DesktopPort ='));
+  const allowed=option.match(/\d{4}/g).map(Number);
+  assert.equal(allowed.pop(),sharedDesktopPorts[0]);
+  assert.deepEqual(allowed.sort(),[...sharedDesktopPorts].sort());
+  assert.deepEqual(sharedDesktopPorts,[4183,4176]);
+  let reads=0;
+  for (const port of [4174,4175]) {
+    await assert.rejects(verifyDesktop(4177,port,async()=>{reads++}),/Unsupported Game UI port/);
+  }
+  assert.equal(reads,0);
+});
 
 test('one launcher assigns two explicit same-account phones separate windows and ports',()=>{
   const host='100.64.0.1',one='100.64.0.2',two='100.64.0.3';
@@ -59,9 +74,9 @@ test('a late peer lookup cannot reinstate a disconnected phone or keep a session
 
 test('Mirror only opens a complete desktop with the current camera, drafts and reports',async()=>{
   const shell='<span id="tab-home"></span><span id="session-label"></span><script src="bundles/workspace.js"></script>';
-  const bundle=['session-panel','structure-recovery','report-reader'].map(name=>
+  const bundle=['session-panel','structure-recovery','report-reader','job-receipts'].map(name=>
     readFileSync(new URL('../../game-ui/'+name+'.js',import.meta.url),'utf8'));
-  const mock=({html=shell,editor='1',protocol='6',scripts=bundle,status=200,type='application/javascript'}={})=>{
+  const mock=({html=shell,editor='1',protocol='7',scripts=bundle,status=200,type='application/javascript'}={})=>{
     const calls=[];
     const read=async(url,options)=>{
       assert.equal(options.redirect,'error');
@@ -75,26 +90,26 @@ test('Mirror only opens a complete desktop with the current camera, drafts and r
     };
     return {calls,read};
   };
-  for(const [port,desktop] of [[4177,4183],[4182,4175]]){
+  for(const [port,desktop] of [[4177,4183],[4182,4176]]){
     const {calls,read}=mock();
     await verifyDesktop(port,desktop,read);
     const base='http://127.0.0.1:'+desktop+'/';
     assert.deepEqual(calls,[base,base+'bundles/workspace.js']);
   }
-  for(const bad of [{editor:''},{protocol:'5'},{html:shell.replace('bundles/workspace.js','session-panel.js')},
+  for(const bad of [{editor:''},{protocol:'5'},{protocol:'6'},{html:shell.replace('bundles/workspace.js','session-panel.js')},
     {status:404},{type:'text/html'},...bundle.map((_,i)=>({scripts:bundle.filter((_,j)=>i!==j)}))]){
     const {read,calls}=mock(bad);
-    await assert.rejects(verifyDesktop(4177,4175,read),/outdated or incomplete.*-DesktopPort 4183/);
+    await assert.rejects(verifyDesktop(4177,4176,read),/outdated or incomplete.*-DesktopPort 4183/);
     assert.ok(calls.length<=2);
-    assert.ok(calls.every(url=>url.startsWith('http://127.0.0.1:4175/')));
+    assert.ok(calls.every(url=>url.startsWith('http://127.0.0.1:4176/')));
   }
   const api=mock({editor:'',html:'<span id="tab-home"></span>'});
-  await verifyDesktop(4180,4175,api.read);
+  await verifyDesktop(4180,4176,api.read);
   assert.deepEqual(api.calls,['http://127.0.0.1:4181/']);
   const offline=async()=>{throw Error('Disconnected');};
-  await assert.rejects(verifyDesktop(4177,4175,offline),/Start Game UI/);
+  await assert.rejects(verifyDesktop(4177,4176,offline),/Start Game UI/);
   await assert.rejects(verifyDesktop(4177,4183,async(url,options)=>
-    url.endsWith('.js') ? offline() : mock().read(url,options)),/-DesktopPort 4175/);
+    url.endsWith('.js') ? offline() : mock().read(url,options)),/-DesktopPort 4176/);
 });
 
 function query(server,port,path='/',headers={},method='GET'){
@@ -309,7 +324,7 @@ test('concurrent relays have independent sessions, expiry and destinations',asyn
     t.after(()=>server.close());
     return server;
   };
-  const [a,b]=await Promise.all([create(4177,4175),create(4182,4183)]);
+  const [a,b]=await Promise.all([create(4177,4176),create(4182,4183)]);
   const [ca,cb]=await Promise.all([openMirror(a,4177),openMirror(b,4182)]);
   const post=(server,port,cookie,extra={})=>query(server,port,'/api/start',
     {'X-Game-UI':'1',Cookie:cookie,...extra},'POST').then(r=>r.statusCode);
@@ -331,7 +346,7 @@ test('concurrent relays have independent sessions, expiry and destinations',asyn
   assert.equal(await post(b,4182,both),200);
   assert.equal(await post(a,4177,await openMirror(a,4177)),200);
   assert.deepEqual(submitted.map(x=>x[0]),[4177,4182,4182,4177]);
-  for(const [port,url] of submitted) assert.equal(url,port===4177?'http://127.0.0.1:4175/':'http://127.0.0.1:4183/');
+  for(const [port,url] of submitted) assert.equal(url,port===4177?'http://127.0.0.1:4176/':'http://127.0.0.1:4183/');
 });
 
 test('peer changes, offline devices and unverifiable leases close access',()=>{

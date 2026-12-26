@@ -55,7 +55,7 @@ function Get-GameUIPageState([string]$Address) {
             $response.Content.Contains('id="workspace"') -and
             $response.Content.Contains('id="molecule"') -and
             ($response.Content.Contains('src="game.js"') -or $response.Content.Contains('src="bundles/workspace.js"'))) {
-            if ($response.Headers['X-Game-UI-Protocol'] -eq '6' -and
+            if ($response.Headers['X-Game-UI-Protocol'] -eq '7' -and
                 $response.Headers['X-Game-UI-Editor'] -eq '1' -and
                 $response.Content.Contains('src="bundles/workspace.js"')) { return 'Ready' }
             return 'Incompatible'
@@ -126,8 +126,9 @@ try {
         # inspect alternate ports. Never stop their listeners.
         while ($check -eq 10 -and $state -eq 'Incompatible' -and
                -not $PSBoundParameters.ContainsKey('Port') -and $Port -lt 65535) {
-            do { $Port++ } while (($Port -eq 4174 -or $Port -eq 4175) -and $Port -lt 65535)
-            if ($Port -eq 4174 -or $Port -eq 4175) { break }
+            # The first alternative is also supported by Desktop Mirror.
+            # Leave the phone relay and independent service ports alone.
+            if ($Port -eq 4176) { $Port = 4183 } else { $Port++ }
             Write-Host "Keep the existing workflow open on $page. Checking a separate Game UI on port $Port." -ForegroundColor Yellow
             $page = "http://127.0.0.1:$Port/"
             & $wsl @distroArgs --exec "$repoPath/.venv/bin/python" -B "$repoPath/scripts/game_ui_lifecycle.py" --inspect $Port

@@ -38,6 +38,9 @@ export async function layoutChecks({call, load, url, selectWindow}) {
       }
     }
   }
+  if (failures.length) {
+    console.error(`Checked ${views} panel views at ${sizes.length} sizes and ${keyboardChecks} keyboard layouts`);
+  }
   assert.deepEqual(failures, [], 'Workspace layout and control labels');
   console.log(`${views} panel views and expand/restore cycles passed at ${sizes.length} sizes in English and French`);
   console.log(`Keyboard focus, tab order and wraparound passed at ${keyboardChecks} sizes`);
@@ -120,12 +123,30 @@ async function inspectTabs(selectWindow, language) {
     await wait(() => tab.ariaSelected === 'true' && el(id).checkVisibility());
     if (id === 'pdf') {
       await wait(() => !el('project-review').disabled);
-      el('handoff-project').open = true;
+      // Missing controls are failures. Record each one so an incomplete
+      // page cannot prevent checking every other tab, language and size.
+      for (const name of ['handoff-project', 'wet-lab-handoff', 'handoff-coding-host',
+        'handoff-coding-excluded-sites', 'handoff-coding-preflight',
+        'handoff-coding-preflight-result', 'handoff-create']) {
+        const control = el(name);
+        if (!control) issues.add('missing required control #' + name);
+        else if (name === 'handoff-project') control.open = true;
+        else if (name !== 'handoff-coding-preflight-result' && !visible(control))
+          issues.add('hidden required control #' + name);
+      }
     }
     await frame();
     await frame();
     const bounds = panels.getBoundingClientRect();
     if (id === 'viewer') checkGallery();
+    if (id === 'pdf') {
+      for (const item of panels.querySelectorAll('#handoff-project, #wet-lab-handoff, #handoff-summary, ' +
+          '#handoff-coding-host, #handoff-coding-excluded-sites, #handoff-coding-preflight, ' +
+          '#handoff-coding-preflight-result, #handoff-create')) {
+        if (visible(item) && item.scrollWidth > item.clientWidth + 2)
+          issues.add('wet lab handoff overflow #' + item.id);
+      }
+    }
     for (const selector of ['.masthead', '.hud-footer', '#workspace-panel', '#panel-fullscreen', '#close-panel']) {
       const item = document.querySelector(selector);
       if (!visible(item) || !inside(item)) issues.add(id + ' off-screen ' + selector);

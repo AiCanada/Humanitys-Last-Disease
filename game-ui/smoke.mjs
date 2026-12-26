@@ -10,7 +10,7 @@ import {
 import {layoutChecks} from './smoke-layout.mjs';
 
 const chrome = process.argv[2] ?? process.env.CHROME_BINARY;
-const port = Number(process.argv[3] ?? 4174);
+const port = Number(process.argv[3] ?? 4176);
 const options = new Set(process.argv.slice(4));
 const audit = options.has('--audit');
 const enabled = flag => audit || options.has(flag);
@@ -19,6 +19,7 @@ if (!chrome || chrome === '--help' || process.argv.includes('--help')) {
   if (!chrome) process.exitCode = 2;
 } else {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Expected a local port number');
+  assert.ok(port !== 4174 && port !== 4175, 'Use a non-reserved Game UI port');
   const supported = ['--audit', '--models', '--edits', '--movie', '--layout', '--performance', '--generations'];
   let isolated;
   for (const arg of options) {
@@ -56,7 +57,7 @@ function handoffV2Fixture() {
       selectable: i !== 1, suggested: i === 0, components: i === 0 ? [{
         chain: 'B', role: 'designed', modality: 'protein', synthesis_method: 'Recombinant (E. coli pET)',
         aa_seq_native: 'AC', aa_seq_tagged: 'MGSSHHHHHHSSGENLYFQGAC',
-        length_aa: 22, mw_da_tagged: 2460.6, pi_theoretical: 6.58, ext_coeff_m1cm1: 1490, disulfide_basis: 'unrecorded',
+        length_aa: 2, mw_da_tagged: 2460.6, pi_theoretical: 6.58, ext_coeff_m1cm1: 1490, disulfide_basis: 'unrecorded',
         redox_guidance: 'Disulfide status requires confirmation. Review DTT/TCEP use.',
         tagged_sequence_file: 'sequences_tagged.fasta', auto_qc_flags: 'WARN: Odd number of Cysteines (1)',
       }] : i === 101 ? [{
@@ -483,6 +484,24 @@ async function smoke(binary, url, mode, archive) {
             data.candidates[0].decoded_design_sha256 = 'f'.repeat(64);
           }
           stub(data);
+        } else if ((testHandoffV2 || testLanguage) && target.pathname === '/api/wet-lab-handoff/preflight' && request.method === 'POST') {
+          const payload = JSON.parse(request.postData);
+          const expectedRuns = testHandoffV2 ? handoffV2Fixture().runs : ['fixture'];
+          const expectedCandidates = testHandoffV2 ? handoffV2Fixture().candidates.map(item => item.candidate_id) :
+            ['passer', 'manual'];
+          assert.deepEqual(payload.runs, expectedRuns);
+          assert.match(payload.archive_revision, /^[0-9a-f]{64}$/);
+          assert.ok(payload.candidates.length && payload.candidates.every(id => expectedCandidates.includes(id)));
+          assert.equal(new Set(payload.candidates).size, payload.candidates.length);
+          assert.equal(payload.coding_host, 'ecoli');
+          assert.deepEqual(payload.coding_excluded_sites, []);
+          assert.ok(!Object.keys(payload).some(key => ![
+            'runs', 'archive_revision', 'candidates', 'coding_host', 'coding_excluded_sites',
+            'lookup_missing_references',
+          ].includes(key)));
+          stub({archive_revision: payload.archive_revision, coding_host: payload.coding_host,
+            coding_excluded_sites: payload.coding_excluded_sites, components: [],
+            eligible_count: 0, ready_count: 0, blocked_count: 0});
         } else if (testHandoffV2 && target.pathname === '/api/wet-lab-handoff' && request.method === 'POST') {
           const {runs, archive_revision} = handoffV2Fixture();
           const payload = JSON.parse(request.postData);
@@ -502,7 +521,8 @@ async function smoke(binary, url, mode, archive) {
             delete payload.brief;
           }
           assert.deepEqual(payload, {runs, archive_revision, candidates: ['fixture-id-0', 'one-id-101'],
-            language: 'fr-CA', review: true, benchmarks: true, title: ''});
+            language: 'fr-CA', review: true, benchmarks: true, title: '',
+            coding_host: 'ecoli', coding_excluded_sites: []});
           const cover = Buffer.from('PROJECT H.U.M.A.N.\nÉtude témoin\n');
           const note = Buffer.concat([cover, Buffer.from('Record index')]);
           const inventory = handoffV2Receipt();
@@ -1617,6 +1637,13 @@ async function checkLanguage(selectWindow, reload) {
   // choose its readable candidates, excluding molecular identities that are blocked.
   el('project-acquire').click();
   const candidateBox = id => el('handoff-candidates').querySelector(`input[value="${id}"]`);
+  const checkCoding = async () => {
+    if (!el('handoff-create').disabled || el('handoff-coding-preflight').disabled) return false;
+    el('handoff-coding-preflight').click();
+    return await waitFor(() => !el('handoff-create').disabled &&
+      el('handoff-coding-preflight-result').textContent.includes(
+        catalog['No eligible coding inserts. The package can still be created without coding DNA.']));
+  };
   if (!await waitFor(() => !el('project-acquired-inventory').hidden && candidateBox('passer')?.checked && candidateBox('manual')?.checked) ||
       !candidateBox('blocked')?.disabled || candidateBox('blocked').checked || el('project-name').value.includes('IL6R-Binder-v2') ||
       el('project-goal').value.includes('Site I')) return 'acquire saved run without a prior review';
@@ -1633,12 +1660,14 @@ async function checkLanguage(selectWindow, reload) {
   el('handoff-passers').click();
   if (!candidateBox('passer').checked || candidateBox('manual').checked) return 'verified-only suggestions';
   candidateBox('manual').click();
+  if (!await checkCoding()) return 'coding preflight enables the first handoff ZIP';
   el('handoff-create').click();
   const zip = el('handoff-download');
   if (!await waitFor(() => !zip.hidden && zip.hreflang === 'fr-CA' && !link.hidden)) return 'independent handoff ZIP';
   el('handoff-clear').click();
   if (!zip.hidden || link.hidden) return 'candidate selection preserves PDF';
   candidateBox('manual').click();
+  if (!await checkCoding()) return 'changed shortlist requires a fresh coding preflight';
   el('handoff-create').click();
   if (!await waitFor(() => !el('handoff-candidates').children.length && el('handoff-status').textContent === catalog['The saved archive changed. Review handoff candidates again.']))
     return 'stale handoff selection requests refresh';
@@ -1666,6 +1695,13 @@ async function checkHandoffV2(selectWindow, inventoryReceipt) {
       await new Promise(done => setTimeout(done, 25));
     }
     return false;
+  };
+  const checkCoding = async () => {
+    if (!el('handoff-create').disabled || el('handoff-coding-preflight').disabled) return false;
+    el('handoff-coding-preflight').click();
+    return await waitFor(() => !el('handoff-create').disabled &&
+      el('handoff-coding-preflight-result').textContent.includes(
+        'No eligible coding inserts. The package can still be created without coding DNA.'));
   };
   const set = (id, value) => {
     const field = el('handoff-' + id);
@@ -1738,6 +1774,16 @@ async function checkHandoffV2(selectWindow, inventoryReceipt) {
   if (priority.children.length !== 6) return 'add local priority candidate';
   added.querySelector('[data-project-column="id"]').value = 'MANUAL_001';
   added.querySelector('[data-project-column="notes"]').value = '<img src=x> pending QC';
+  const length = added.querySelector('[data-project-column="length"]');
+  for (const value of ['49', '50', '80', '81']) {
+    length.value = value;
+    length.dispatchEvent(new Event('input', {bubbles: true}));
+    if (priorityValues(added)[1] !== value) return 'priority length update at ' + value;
+    toggle.click();
+    if (preview.hidden || !preview.querySelector('.sheet-priority tbody tr:last-child')?.textContent.includes(value))
+      return 'priority length preview at ' + value;
+    toggle.click();
+  }
   const checkFolder = paths => {
     const entries = new DataTransfer();
     for (const path of paths) {
@@ -1755,6 +1801,7 @@ async function checkHandoffV2(selectWindow, inventoryReceipt) {
   if (preview.hidden || preview.querySelectorAll('[data-match=true]').length !== 2 ||
       preview.querySelectorAll('[data-match=false]').length !== 3) return 'preview filename matches';
   if (preview.querySelectorAll('.sheet-priority tbody tr').length !== 6 || preview.querySelector('img') ||
+      !preview.querySelector('.sheet-priority tbody tr:last-child')?.textContent.includes('81') ||
       !['Manual target <50 nM', 'Manifest review <pending>', 'MANUAL_001', '<img src=x> pending QC'].every(text => preview.textContent.includes(text)))
     return 'edited project goal, description and added candidate remain literal in preview';
   const previousPrint = window.print;
@@ -1815,6 +1862,10 @@ async function checkHandoffV2(selectWindow, inventoryReceipt) {
       !el('handoff-count').textContent.includes('4 incomplete records') ||
       !el('handoff-count').textContent.includes('1 blocked design')) return 'review totals or empty selection';
   box(first).click();
+  if (summary.children.length !== 1) return 'first selected candidate';
+  el('handoff-clear').click();
+  if (summary.children.length) return 'cleared shortlist';
+  box(first).click();
   el('handoff-next').click();
   el('handoff-next').click();
   if (rows() !== 3 || !el('handoff-next').disabled || !box(last)) return 'last handoff page';
@@ -1830,6 +1881,11 @@ async function checkHandoffV2(selectWindow, inventoryReceipt) {
       el('project-name').value.includes('IL6R-Binder-v2') || el('project-goal').value.includes('Site I') ||
       el('project-host').value.includes('IL6R_des_089') || el('project-single-point').value.includes('50 nM biotinylated IL-6R'))
     return 'acquired workflow project must not reuse the example target or manual SOP';
+  const acquiredLengths = () => [...priority.children].map(row => priorityValues(row)[1]);
+  if (priority.children.length !== 2 || acquiredLengths().join() !== '2,2' ||
+      !priorityValues(priority.children[0])[0].includes(first) ||
+      !priorityValues(priority.children[1])[0].includes(last))
+    return 'acquired priority rows preserve native sequence lengths across pages';
   if (preview.hidden) toggle.click();
   if (preview.hidden || ![first, last, 'T-1', 'T-50', '2.4606', '6.58', 'A280 ε 1490', 'Native length'].every(text => preview.textContent.includes(text)) ||
       preview.textContent.includes('IL6R_des_089') || preview.textContent.includes('CTRL_POS_01') ||
@@ -1843,20 +1899,24 @@ async function checkHandoffV2(selectWindow, inventoryReceipt) {
       inventory.querySelector('[data-verified=true]') || inventory.textContent.includes('constructs_codon_opt.gb') ||
       inventory.textContent.includes('protocol_purification_assay.pdf') || preview.querySelector('[data-match=true]'))
     return 'acquired inventory is planned and does not claim unverified ZIP or example files';
+  if (!await checkCoding() || el('project-create').disabled)
+    return 'acquired shortlist requires coding preflight before export';
   record.open = false;
   const lookup = el('handoff-rcsb');
   if (lookup.checked || overview().textContent.includes('Public reference checks')) return 'offline preview by default';
   lookup.click();
   if (!await waitFor(() => overview()?.textContent.includes('Public reference checks 1') &&
-      !el('project-create').disabled && summary.children.length === 2)) return 'reference lookup lost project selection';
+      !lookup.disabled && summary.children.length === 2)) return 'reference lookup lost project selection';
+  if (!await checkCoding() || el('project-create').disabled) return 'reference lookup refreshes coding preflight';
   set('run', 'one');
   if (!box(last)?.checked || !['Deposited accession P12345', 'RCSB SIFTS accession Q12345',
     'Different accessions require review.', 'Scientific qualification failed'].every(
     text => overview().textContent.includes(text))) return 'public target context must preserve the model verdict';
   lookup.click();
   if (!await waitFor(() => !lookup.disabled && overview() && !overview().textContent.includes('Public reference checks') &&
-      !el('project-create').disabled && summary.children.length === 2 && box(first)?.checked))
+      summary.children.length === 2 && box(first)?.checked))
     return 'offline re-review retained a public response or lost the shortlist';
+  if (!await checkCoding() || el('project-create').disabled) return 'offline review refreshes coding preflight';
   summary.querySelector('summary').click();
   if (!await waitFor(() => summary.textContent.includes('fixture_gap'))) return 'recorded gaps';
   set('search', 'ETE meme nom');
@@ -1864,6 +1924,8 @@ async function checkHandoffV2(selectWindow, inventoryReceipt) {
   set('run', 'one');
   if (rows() !== 1 || !box(last)?.checked || !el('handoff-count').textContent.includes('1 selected outside the filter'))
     return 'duplicate display names need distinct run filters';
+  if (summary.children.length !== 2 || acquiredLengths().join() !== '2,2')
+    return 'visible filters must not change the shortlist or native lengths';
   if (!['Angles measured 4 / 4', 'Outliers 1 (|Z| > 4)', 'Local outlier limit 0', 'Matched 2025.11 reference',
     'Intended target atom pairs at 4 Å 0', 'Fusion carrier atom pairs at 4 Å 17'].every(
       text => overview().textContent.includes(text))) return 'qualification measurements filtered by run';
@@ -1874,8 +1936,11 @@ async function checkHandoffV2(selectWindow, inventoryReceipt) {
     return 'qualification reasons must remain open on shortlist changes';
   if (!el('project-create').disabled) return 'changed shortlist must invalidate the project snapshot';
   el('project-acquire').click();
-  if (!await waitFor(() => !el('project-create').disabled) || !box(last)?.checked || summary.children.length !== 2)
+  if (!await waitFor(() => !el('project-acquire').disabled) || !box(last)?.checked || summary.children.length !== 2)
     return 'reacquire both reviewed records after a shortlist change';
+  if (!await checkCoding() || el('project-create').disabled)
+    return 'reacquired shortlist requires a new coding preflight';
+  if (acquiredLengths().join() !== '2,2') return 'reacquired shortlist preserves native lengths';
   if (rows() !== 1 || el('handoff-run').value !== 'one' || el('handoff-search').value !== 'ETE meme nom' ||
       !overview().textContent.includes('Measurement sets 3'))
     return 'acquisition must reload new screen results and retain the current filters';
@@ -2065,9 +2130,11 @@ async function checkHandoffV2(selectWindow, inventoryReceipt) {
   }
   box('fixture-id-2').click();
   el('project-acquire').click();
-  if (!await waitFor(() => !el('project-create').disabled && box('fixture-id-2')?.checked) ||
+  if (!await waitFor(() => !el('project-acquire').disabled && box('fixture-id-2')?.checked) ||
       summary.children.length !== 1 || box(first)?.checked || task.value !== 'My own request')
     return 'manual reselection restores only the confirmed candidate and preserves the brief';
+  if (!await checkCoding() || el('project-create').disabled)
+    return 'manual reselection needs a current coding check';
   record.open = false;
   el('pdf-all').click();
   if (rows() || summary.children.length || !el('handoff-create').disabled) return 'changed runs require review';

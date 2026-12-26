@@ -597,6 +597,19 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 #model-fields .text-button { overflow-wrap: anywhere; }
 #model-fields select[size] { padding: 3px; font-size: 12px; }
 #model-fields select[size] option { padding: 3px 6px; }
+#power .model-actions { align-items: center; gap: 4px 14px; margin-top: 12px; }
+#power .model-actions .text-button::after { content: none; }
+.model-review fieldset {
+  min-width: 0; margin: 8px 0 12px; padding: 6px 10px 10px;
+  border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: 5px;
+  font-size: 12px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.model-review legend { max-width: 100%; color: var(--amber); font-weight: 600; padding: 0 5px; }
+.model-review fieldset > div { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.model-review fieldset > div + div { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.model-review fieldset > div > span { flex: 1 1 120px; min-width: 0; }
+.model-review small { display: block; color: var(--muted); font-size: 11px; }
+.model-review .action { min-width: min(100%, 108px); max-width: 100%; }
 #power :is(#binder-title, #provider-title, #custom-editor, .provider) { scroll-margin-top: 12px; }
 #binder-settings .field-head { flex-wrap: wrap; gap: 4px 9px; }
 #binder-stage { color: var(--mint); font-size: 11px; line-height: 1.5; }
@@ -647,7 +660,9 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 .provider, .result-button, .host-list li { border: 1px solid #2c4652; border-radius: 5px 2px; background: #0b1b25; }
 #power > .field-head { flex-wrap: wrap; gap: 4px; }
 #power .input-help { margin-block: 7px 12px; font-size: 11px; }
-#power-return { padding-block: 2px; }
+#power-return, #refresh-keys { padding-block: 2px; }
+#refresh-keys { min-height: 34px; }
+#refresh-keys::after { content: none; }
 #providers { grid-template-columns: repeat(auto-fit, minmax(min(100%, 302px), 1fr)); }
 .provider { container-type: inline-size; padding: 10px; min-width: 0; }
 .provider-header { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
@@ -662,9 +677,15 @@ html:lang(fr) .quick-actions .action { overflow-wrap: anywhere; white-space: nor
 #custom-editor summary { color: var(--mint); font-weight: 600; }
 #custom-fields { min-width: 0; padding: 8px 0; margin: 0; border: 0; }
 #custom-fields .action { width: 100%; margin-top: 10px; }
-#custom-saved .key-row { grid-template-columns: minmax(0, 1fr) auto; }
-#custom-saved .key-row span { grid-column: 1; }
-#custom-saved .key-row button { grid-area: 1 / 2 / 3; }
+#custom-saved .key-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; }
+#custom-saved .key-row strong { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+#custom-saved .key-row > span { grid-column: 1 / -1; min-width: 0; line-height: 1.55; }
+#custom-saved .key-row bdi { display: block; }
+#custom-saved .key-row .action { grid-area: 1 / 2; max-width: 100%; }
+@container (max-width: 290px) {
+  #custom-saved .key-row { grid-template-columns: minmax(0, 1fr); }
+  #custom-saved .key-row .action { grid-area: auto; justify-self: start; margin-top: 4px; }
+}
 .key-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 7px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .key-row > span, .pair-files span { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .key-row .key-mask { color: var(--mint); letter-spacing: .05em; }
@@ -827,14 +848,18 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
   padding: 8px;
   line-height: 1.5;
   color: var(--muted);
-  counter-increment: action;
 }
-#start-log li::before { content: counter(action, decimal-leading-zero); font-size: 11px; }
+#start-log li > b { font-size: 11px; font-weight: inherit; }
 #start-log strong { color: var(--ink); flex: 1 1 6em; font-weight: 500; }
 #start-log span { font-size: 11px; }
 #start-log li[data-outcome="reply"] span { color: var(--mint); }
 #start-log li[data-outcome="pending"] span, #start-log li[data-outcome="running"] span { color: var(--amber); }
-#start-check { margin: 8px 0 0; }
+#start-check, #start-active { margin: 8px 0 0; }
+#start-log time { font: 500 12px/1.4 system-ui,sans-serif; font-variant-numeric: tabular-nums; }
+#start-log .start-cancel { margin-inline-start: auto; min-height: 38px; padding: 5px 10px; font-size: 12px; }
+#start-log li[data-outcome="paused"] span { color: var(--ink); }
+#start-storage { color: var(--run-issue); margin: 8px 0 0; }
+#start-confirm-name { overflow-wrap: anywhere; }
 #start-log li[data-outcome="issue"] :is(span, p) { color: var(--run-issue); }
 #start-log p { flex: 1 0 100%; min-width: 0; }
 @container actions (min-width: 600px) {
@@ -1077,6 +1102,11 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
 #retry-archive { margin-bottom: 12px; }
 #wet-lab-handoff { margin: 22px 0; padding: 16px 0 4px; border-top: 1px solid var(--line); min-width: 0; }
 #handoff-title { margin: 0 0 10px; font-size: 14px; }
+.handoff-workflow { margin-block: 10px 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
+.handoff-workflow h4 { margin: 0 0 8px; color: var(--mint); font-size: 13px; }
+.handoff-workflow ol { margin: 0; padding-inline-start: 20px; font-size: 12px; }
+.handoff-workflow li + li { margin-top: 8px; }
+.handoff-workflow p { margin: 2px 0 0; }
 #handoff-project {
   margin-bottom: 16px;
   padding: 0 14px;
@@ -1104,6 +1134,7 @@ kbd { border: 1px solid #415b64; padding: 1px 6px; border-radius: 3px; color: va
   .project-counts { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
   .field { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .field :is(input, textarea) { display: block; min-width: 0; margin-top: 5px; min-height: 32px; }
+  #project-lab-progress select { display: block; width: 100%; min-width: 0; margin-top: 5px; min-height: 32px; }
   textarea { resize: vertical; line-height: 1.5; }
   .field-head { flex-wrap: wrap; gap: 4px 10px; margin-bottom: 8px; }
   h4.field { font-size: 13px; font-weight: 600; }
@@ -1359,6 +1390,11 @@ details:not([open]) > [data-records] { display: none; }
 #results-to-pdf + .input-help { margin: 6px 0 12px; }
 #report-search { margin-top: 8px; }
 [data-records] .file-action { margin-top: 11px; }
+.record-drop-help { margin: 6px 0 0; overflow-wrap: anywhere; line-height: 1.5; }
+.record-drop-help[data-error=true] { color: var(--run-issue); }
+.record-drop.file-hover .file-action, .file-action.file-hover {
+  border-color: var(--mint); outline: 2px dashed var(--mint); outline-offset: 2px;
+}
 [data-records] .result-button { color: #b1efe5; text-decoration: none; font-size: 12px; }
 #record-dialog { width: min(760px, 95vw); }
 #record-dialog[open], #record-dialog .panel-content { display: flex; flex-direction: column; }
@@ -1384,13 +1420,14 @@ details:not([open]) > [data-records] { display: none; }
   #record-hit { flex: 1 1 100%; }
 }
 #record-grid { position: relative; }
+#record-count { text-wrap: balance; font-variant-numeric: tabular-nums; }
 #record-grid .record-match { background: color-mix(in srgb, var(--mint) 17%, transparent);
   box-shadow: inset 0 -2px var(--mint); }
 #record-grid .record-focus { box-shadow: inset 0 -3px currentColor; }
 #record-body mark { color: var(--raised, var(--panel)); background: var(--mint); font-weight: 600; }
 #record-dialog[aria-busy=true] #record-navigation { opacity: .7; }
 @media (pointer: coarse) {
-  .record-range :is(input, .action), #record-large, #record-hit { min-height: 48px; min-width: 48px; }
+  .record-range :is(input, .action), #record-large, #record-more, #record-hit { min-height: 48px; min-width: 48px; }
 }
 #record-grid { max-height: 51dvh; overflow: auto; border: 1px solid var(--line); scrollbar-width: thin; }
 #record-grid table { width: 100%; border-spacing: 0; font: 12px/1.5 "IBM Plex Mono", monospace; }

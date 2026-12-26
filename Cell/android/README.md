@@ -120,6 +120,10 @@ desktop IP in Mirror selects the default phone port `4177`. Each phone port
 can serve a separate phone and window. Only the selected tab follows the window.
 Form entries, scroll position and downloads stay on the device where you used them.
 
+If the desktop at 4183 is outdated, leave its active jobs alone and select
+an up-to-date Game UI on 4176 with `-DesktopPort 4176`. The launcher checks
+the interface version and required scripts before opening the shared window.
+
 For [browser access](../README.md#phone-browser-access), open the same Mirror
 URL in Chrome on Android or Safari on iPhone.
 

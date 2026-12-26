@@ -166,28 +166,33 @@ def _hairpin(text: str, stem: int, loop: int, span: int) -> tuple[int, int | Non
     """Longest reverse-complement stem within ``span`` bases, with at least ``loop`` between."""
     best = 0
     where: int | None = None
-    complement = {base: _COMPLEMENT.get(base, "N") for base in set(text)}
-    for start in range(0, max(0, len(text) - stem)):
+    complement = {**_COMPLEMENT, "A": "U" if "U" in text else "T"}
+    minimum_span = 2 * stem + loop
+    if span < minimum_span:
+        return best, where
+    for start in range(0, len(text) - minimum_span + 1):
         piece = text[start : start + stem]
         if "N" in piece:
             continue
         target = "".join(complement[base] for base in reversed(piece))
         window_start = start + stem + loop
-        window = text[window_start : start + span]
-        index = window.find(target)
-        if index == -1:
-            continue
-        width = stem
-        while True:
-            left = text[start : start + width + 1]
-            if len(left) <= width or "N" in left:
-                break
-            grown = "".join(complement[base] for base in reversed(left))
-            if window.find(grown) == -1:
-                break
-            width += 1
-        if width > best:
-            best, where = width, start + 1
+        window_end = min(len(text), start + span)
+        cursor = window_start
+        while (hit := text.find(target, cursor, window_end)) != -1:
+            end = hit + stem
+            # Keep the right end fixed as the stem grows inward. This bounds
+            # both the loop and the total span at every width.
+            maximum = (end - start - loop) // 2
+            if maximum > best:
+                width = stem
+                while (
+                    width < maximum
+                    and complement.get(text[start + width]) == text[end - width - 1]
+                ):
+                    width += 1
+                if width > best:
+                    best, where = width, start + 1
+            cursor = hit + 1
     return best, where
 
 

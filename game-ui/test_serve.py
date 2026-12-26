@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -20,12 +21,21 @@ from urllib.request import Request, urlopen
 
 from library import RECORD_LIMIT
 from pypdf import PdfReader
-from serve import AI_SYSTEM_MESSAGE, BUNDLES, STATIC, STRUCTURE_EVIDENCE_SYSTEM, DisplayCache, GameServer, Handler
+from serve import (
+    AI_SYSTEM_MESSAGE,
+    BUNDLES,
+    STATIC,
+    STRUCTURE_EVIDENCE_SYSTEM,
+    DisplayCache,
+    GameServer,
+    Handler,
+    RequestError,
+)
 from workflow import WorkflowError
 
-from rfproteina.disease import custom_llms
-from rfproteina.disease.home_start import StartReceipt
+from rfproteina.disease import custom_llms, key_store
 from rfproteina.disease.generation_report_controls import ReportForm
+from rfproteina.disease.home_start import StartReceipt
 from rfproteina.disease.key_store import (
     KeySlot,
     key_directory,
@@ -54,8 +64,8 @@ class IndependentWorkflowTest(unittest.TestCase):
     """Exercise the actual launcher routes with two inert forms and no TCP listeners."""
 
     def setUp(self) -> None:
-        with patch.object(ThreadingHTTPServer, "__init__", lambda server, *_: setattr(server, "server_port", 4174)):
-            self.server = GameServer(4174)
+        with patch.object(ThreadingHTTPServer, "__init__", lambda server, *_: setattr(server, "server_port", 4176)):
+            self.server = GameServer(4176)
         script = (
             "import sys\n"
             "from rfproteina.disease.ui import BrowserSession\n"
@@ -121,7 +131,8 @@ class SettingsTest(unittest.TestCase):
         self.addCleanup(self.thread.join)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, path: str, body: dict | None = None, *, origin: str | None = None) -> tuple[int, dict]:
+    def request(self, path: str, body: dict | None = None, *, origin: str | None = None,
+                timeout: float = 4) -> tuple[int, dict]:
         headers = {}
         data = None
         if body is not None:
@@ -133,16 +144,22 @@ class SettingsTest(unittest.TestCase):
             data = json.dumps(body, ensure_ascii=False).encode()
         request = Request(self.server.origin + path, data=data, headers=headers)
         try:
-            reply = urlopen(request, timeout=4)
+            reply = urlopen(request, timeout=timeout)
         except HTTPError as error:
             reply = error
         with reply:
             return reply.status, json.load(reply)
 
+    def test_reserved_server_ports_fail_before_creating_a_socket(self) -> None:
+        with patch.object(ThreadingHTTPServer, "__init__", side_effect=AssertionError("unexpected bind")):
+            for port in (4174, 4175):
+                with self.subTest(port=port), self.assertRaisesRegex(ValueError, "reserved"):
+                    GameServer(port)
+
     def test_running_server_identifies_its_workflow_protocol_independently_of_page_files(self) -> None:
         for path in ("/", "/api/workflow"):
             with self.subTest(path=path), urlopen(self.server.origin + path, timeout=4) as response:
-                self.assertEqual(response.headers["X-Game-UI-Protocol"], "6")
+                self.assertEqual(response.headers["X-Game-UI-Protocol"], "7")
                 self.assertEqual(response.headers["X-Game-UI-Editor"], "1")
                 self.assertEqual(response.headers["Cross-Origin-Resource-Policy"], "same-origin")
                 self.assertEqual(response.headers["X-Frame-Options"], "DENY")
@@ -200,14 +217,53 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(self.request(route + "/preview", {
             "runs": ids, "lookup_missing_references": True, "reference_url": "https://example.invalid",
         })[0], 400)
-        status, preview = self.request(route + "/preview", {"runs": ids})
+        status, preview = self.request(route + "/preview", {"runs": ids}, timeout=60)
         self.assertEqual(status, 200)
         body = {
             "runs": ids, "candidates": [preview["candidates"][0]["candidate_id"]],
             "archive_revision": preview["archive_revision"], "review": False, "benchmarks": False, "language": "fr-CA",
         }
+        preflight_route = route + "/preflight"
+        preflight_body = {
+            "runs": ids, "candidates": body["candidates"], "archive_revision": body["archive_revision"],
+            "coding_host": "cho", "coding_excluded_sites": [" gggc "],
+        }
+        for invalid in (
+            {**preflight_body, "candidates": ["unknown"]},
+            {**preflight_body, "candidates": body["candidates"] * 2},
+            {**preflight_body, "coding_host": "unknown"},
+            {**preflight_body, "coding_excluded_sites": ["GGNC"]},
+            {**preflight_body, "language": "en"},
+        ):
+            with self.subTest(invalid_preflight=invalid):
+                self.assertEqual(self.request(preflight_route, invalid, timeout=60)[0], 400)
+        self.assertEqual(self.request(preflight_route, {
+            **preflight_body, "archive_revision": "0" * 64,
+        }, timeout=60)[0], 409)
+        status, blocked = self.request(preflight_route, {
+            **preflight_body, "coding_excluded_sites": ["ATGG"],
+        }, timeout=60)
+        self.assertEqual(status, 200)
+        self.assertEqual((blocked["eligible_count"], blocked["ready_count"], blocked["blocked_count"]), (1, 0, 1))
+        self.assertEqual(blocked["components"][0]["status"], "infeasible")
+        status, checked = self.request(preflight_route, preflight_body, timeout=60)
+        self.assertEqual(status, 200)
+        self.assertEqual((checked["eligible_count"], checked["ready_count"], checked["blocked_count"]), (1, 1, 0))
+        self.assertEqual(checked["coding_host"], "cho")
+        self.assertEqual(checked["coding_excluded_sites"], ["GGGC"])
         self.assertEqual(self.request(route, {**body, "candidates": ["unknown"]})[0], 400)
         self.assertEqual(self.request(route, {**body, "lookup_missing_references": "true"})[0], 400)
+        for invalid_host in ("unknown", None, 1, []):
+            with self.subTest(coding_host=invalid_host):
+                self.assertEqual(self.request(route, {**body, "coding_host": invalid_host})[0], 400)
+        for invalid_sites in (None, "GGGC", ["ATG"], ["GGNC"], ["GGGC", " gggc "], ["ATGC"] * 13):
+            with self.subTest(coding_excluded_sites=invalid_sites):
+                self.assertEqual(self.request(route, {**body, "coding_excluded_sites": invalid_sites})[0], 400)
+        body["coding_host"] = "cho"
+        body["coding_excluded_sites"] = [" gggc "]
+        status, error = self.request(route, {**body, "coding_excluded_sites": ["ATGG"]}, timeout=60)
+        self.assertEqual(status, 422)
+        self.assertIn("No coding insert satisfies", error["error"])
         remote = Request(self.server.origin + route, data=json.dumps(body).encode(), headers={
             "Content-Type": "application/json", "Origin": "https://example.invalid", "X-Game-UI": "1"})
         with self.assertRaises(HTTPError) as blocked:
@@ -229,6 +285,8 @@ class SettingsTest(unittest.TestCase):
                 expected = (
                     "candidate_index", "component_index", "generated_design", "designed_sequence",
                     "proposed_production_sequences", "cif_derived_molecular_graph", "isomeric_smiles",
+                    "proposed_coding_insert_fasta", "proposed_coding_insert_genbank", "proposed_cloning_plan",
+                    "proposed_synthesis_request_draft",
                     "saved_ligand_nomination", "matched_saved_molecular_graph",
                     "laboratory_workbook", "package_guide", "full_run_generation_report", "evidence_status",
                     "recorded_metrics", "candidate_assessments", "experimental_records", "method_evidence",
@@ -243,6 +301,34 @@ class SettingsTest(unittest.TestCase):
                 self.assertEqual(inventory["generated_design"], len(body["candidates"]))
                 self.assertEqual(inventory["designed_sequence"], 1)
                 self.assertEqual(inventory["proposed_production_sequences"], 1)
+                self.assertEqual(inventory["proposed_coding_insert_fasta"], 1)
+                self.assertEqual(inventory["proposed_coding_insert_genbank"], 1)
+                self.assertEqual(inventory["proposed_cloning_plan"], 1)
+                self.assertEqual(inventory["proposed_synthesis_request_draft"], 1)
+                cloning_name = next(name for name in archive.namelist() if name.endswith("-cloning.json"))
+                cloning = json.loads(archive.read(cloning_name))
+                self.assertEqual(cloning["expression_host_profile"], "cho")
+                self.assertTrue(cloning["route_review_flags"])
+                self.assertIn("E. coli pET", cloning["saved_run_production_route"])
+                self.assertRegex(cloning["codon_profile_sha256"], r"^[0-9a-f]{64}$")
+                self.assertEqual(cloning["coding_excluded_sites"], [
+                    {"motif": "GGGC", "reverse_complement": "GCCC"},
+                ])
+                self.assertEqual(cloning["coding_excluded_sites_scope"], "coding_insert_only")
+                self.assertTrue(cloning["coding_excluded_sites_verified_absent"])
+                (request_row,) = csv.DictReader(StringIO(archive.read("Synthesis-Request-Draft.csv").decode()))
+                self.assertEqual(request_row["status"], "proposed_insert_not_ordered")
+                self.assertEqual(request_row["coding_dna_sha256"], cloning["coding_dna_sha256"])
+                self.assertEqual(request_row["cloning_plan_file"], cloning_name)
+                self.assertEqual(request_row["coding_host_profile"], "cho")
+                self.assertEqual(request_row["excluded_coding_dna_motifs"], "GGGC")
+                self.assertEqual(request_row["coding_dna_sha256"], checked["components"][0]["coding_dna_sha256"])
+                self.assertEqual(request_row["vendor"], "")
+                self.assertEqual(request_row["order_reference"], "")
+                coding_name = next(name for name in archive.namelist() if name.endswith("-coding.fasta"))
+                dna = "".join(archive.read(coding_name).decode("ascii").splitlines()[1:])
+                self.assertNotIn("GGGC", dna)
+                self.assertNotIn("GCCC", dna)
                 self.assertEqual(inventory["cif_derived_molecular_graph"], 0)
                 self.assertEqual(inventory["isomeric_smiles"], 0)
                 self.assertGreater(inventory["run_provenance"], 0)
@@ -491,6 +577,47 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(self.request("/api/keys", remove)[0], 200)
         self.assertEqual(load_key_slots()["grok"], (KeySlot("test-legacy-secret", chosen),))
 
+    def test_key_changes_leave_unknown_stores_untouched(self) -> None:
+        _, settings = self.request("/api/settings")
+        revision = settings["keys"]["openai"]["revision"]
+        change = {"mode": "add", "provider": "openai", "secret": "sample", "revision": revision}
+        path = key_directory() / "api_keys.json"
+        for document in (
+            {"version": 3, "slots": {}},
+            {"version": 2, "slots": {}, "metadata": []},
+            {"version": 2, "slots": {"unrecognized": []}},
+            {"version": 2, "slots": {"openai": [{"model": "sample"}]}},
+            {"version": 2, "slots": {"openai": [{"secret": "sample", "extra": 1}]}},
+            {"openai": ["unsupported"]},
+        ):
+            with self.subTest(document=document):
+                key_store._write_store(document)
+                before = path.read_bytes()
+                status, settings = self.request("/api/settings")
+                self.assertEqual(status, 200)
+                self.assertIsNone(settings["keys"])
+                self.assertTrue(settings["keyError"])
+                self.assertEqual(self.request("/api/keys", change)[0], 500)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_key_save_echoes_only_a_valid_request_id_alongside_the_public_metadata(self) -> None:
+        _, settings = self.request("/api/settings")
+        self.assertIs(settings["keySaveReceipts"], True)
+        identifier = "e74c9437-06de-44e3-b5d1-16bf27bc2ce4"
+        edit = {"mode": "edit", "provider": "openai", "index": 0, "revision": "sample"}
+        with patch.object(self.server, "update_key", return_value=settings["keys"]) as write:
+            for invalid in (None, 7, [], "unknown", identifier + " "):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual(self.request("/api/keys", {**edit, "requestId": invalid})[0], 400)
+            write.assert_not_called()
+            status, reply = self.request("/api/keys", {**edit, "requestId": identifier})
+            self.assertEqual(status, 200)
+            self.assertEqual(reply, {"keys": settings["keys"], "requestId": identifier})
+            write.assert_called_once_with(edit)
+            self.assertEqual(self.request("/api/keys", edit), (200, {"keys": settings["keys"]}))
+            unchanged = {**edit, "requestId": identifier, "revision": settings["keys"]["openai"]["revision"]}
+            self.assertEqual(self.request("/api/keys", unchanged), (200, {**reply, "unchanged": True}))
+
     def test_model_save_requires_same_origin_and_valid_choice(self) -> None:
         _, settings = self.request("/api/settings")
         provider = settings["providers"][0]
@@ -503,6 +630,129 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(load_model_choices(), update)
         _, after = self.request("/api/settings")
         self.assertEqual(after["providers"][0]["selected"], chosen)
+
+    def test_model_defaults_reject_a_stale_batch_but_merge_independent_edits(self) -> None:
+        _, settings = self.request("/api/settings")
+        self.assertIs(settings["conditionalModelUpdates"], True)
+        original = {row["id"]: row["selected"] for row in settings["providers"]}
+        first, second = [name for name, _ in model_choices("openai") if name != original["openai"]][:2]
+        other = next(name for name, _ in model_choices("grok") if name != original["grok"])
+
+        def submit(**changes: str) -> tuple[int, dict]:
+            return self.request("/api/models", {
+                "changes": changes,
+                "expected": {key: original[key] for key in changes},
+            })
+
+        self.assertEqual(submit(openai=first)[0], 200)
+        self.assertEqual(submit(grok=other, openai=second)[0], 409)
+        self.assertEqual(load_model_choices(), {"openai": first})
+        self.assertEqual(submit(grok=other)[0], 200)
+        with patch("rfproteina.disease.key_store._write_private") as write:
+            self.assertEqual(submit(openai=first)[0], 200)
+            write.assert_not_called()
+        self.assertEqual(load_model_choices(), {"openai": first, "grok": other})
+
+    def test_model_defaults_validate_the_whole_request(self) -> None:
+        chosen = model_choices("openai")[0][0]
+        change = {"openai": chosen}
+        for value in (None, [], {}, {"openai": []}, {"openai": None}, {"openai": ""},
+                      {"grok": chosen}, {**change, "grok": chosen}):
+            with self.subTest(value=value):
+                for left, right in ((change, value), (value, change)):
+                    self.assertEqual(self.request("/api/models", {"changes": left, "expected": right})[0], 400)
+        for invalid in ({"openai": []}, {"changes": change}, {"expected": change},
+                        {"changes": change, "expected": change, "extra": True}):
+            self.assertEqual(self.request("/api/models", invalid)[0], 400)
+        self.assertEqual(self.request("/api/models", {"changes": {"openai": "removed"}, "expected": change})[0], 409)
+        self.assertEqual(load_model_choices(), {})
+
+    def test_model_defaults_two_launchers_cannot_both_win_a_conflict(self) -> None:
+        # Independent server locks, same isolated preferences directory.
+        other = self.enterContext(GameServer(0))
+        base = panel_model("openai")
+        choices = [name for name, _ in model_choices("openai") if name != base][:2]
+        barrier = threading.Barrier(2, timeout=4)
+
+        def save(server: GameServer, choice: str) -> int:
+            barrier.wait()
+            try:
+                server.update_models({"expected": {"openai": base}, "changes": {"openai": choice}})
+            except RequestError as error:
+                return error.status
+            return 200
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(save, (self.server, other), choices))
+        self.assertCountEqual(results, [200, 409])
+        self.assertEqual(load_model_choices(), {"openai": choices[results.index(200)]})
+
+    def test_model_defaults_never_overwrite_unreadable_preferences(self) -> None:
+        path = key_directory() / "models.json"
+        update = {"openai": model_choices("openai")[0][0]}
+        for original in (
+            b"{", b"null", b'{"models":[]}', b'{"version":2,"models":{}}', b'{"version":true,"models":{}}',
+            b'{"models":{"openai":42}}', b'{"models":{},"future":true}', b'{"models":{},"models":{}}', b"\xff",
+        ):
+            with self.subTest(original=original):
+                path.write_bytes(original)
+                self.assertEqual(load_model_choices(), {})
+                status, response = self.request("/api/settings")
+                self.assertEqual(status, 500)
+                self.assertIn("saved model defaults", response["error"])
+                self.assertEqual(self.request("/api/models", update)[0], 500)
+                self.assertEqual(path.read_bytes(), original)
+        with patch.object(custom_llms, "register") as register:
+            self.assertEqual(self.request("/api/custom-models", {"provider": "openai", "model": "example"})[0], 500)
+            register.assert_not_called()
+
+    def test_model_defaults_short_write_and_interrupted_replace_preserve_existing_files(self) -> None:
+        path = key_directory() / "models.json"
+        other = path.with_name(".models.json.tmp")
+        other.write_bytes(b"other pending write")
+        payload = b'{"models":{"openai":"sample"}}'
+        with patch.object(key_store, "os", wraps=os) as system:
+            system.write.side_effect = lambda fd, data: os.write(fd, data[:4])
+            key_store._write_private(path, payload)
+            self.assertGreater(system.write.call_count, 1)
+            system.fsync.assert_called_once()
+            self.assertEqual(path.read_bytes(), payload)
+        for step in ("write", "fsync", "replace"):
+            with self.subTest(step=step), patch.object(key_store, "os", wraps=os) as system:
+                if step == "write":
+                    system.write.return_value = 0
+                else:
+                    getattr(system, step).side_effect = OSError("interrupted")
+                with self.assertRaises(OSError):
+                    key_store._write_private(path, b'{"models":{}}')
+                self.assertEqual(path.read_bytes(), payload)
+                self.assertEqual(other.read_bytes(), b"other pending write")
+                self.assertCountEqual(path.parent.iterdir(), [path, other])
+
+    def test_model_defaults_catalog_and_key_changes_share_a_writer_lock(self) -> None:
+        update = {"openai": model_choices("openai")[0][0]}
+        lock_type = key_store.FileLock
+
+        def immediate(path: Path, *, timeout: float, mode: int) -> key_store.FileLock:
+            self.assertGreater(timeout, 0)
+            self.assertLess(timeout, 15)
+            return lock_type(path, timeout=0, mode=mode)
+
+        with key_store.settings_write_lock(), patch.object(key_store, "FileLock", immediate):
+            for route, data in (
+                ("/api/models", update),
+                ("/api/custom-models", {"provider": "openai", "model": "pending"}),
+                ("/api/keys", {"provider": "openai", "mode": "edit", "index": 0, "revision": "outdated"}),
+            ):
+                with self.subTest(route=route):
+                    status, response = self.request(route, data)
+                    self.assertEqual(status, 503)
+                    self.assertIn("Another window", response["error"])
+            self.assertEqual(self.request("/api/settings")[0], 200)
+            self.assertEqual(load_model_choices(), {})
+            self.assertEqual(custom_llms.catalog(), [])
+        self.assertEqual(self.request("/api/models", update)[0], 200)
+        self.assertEqual(load_model_choices(), update)
 
     def test_model_tab_offers_and_saves_added_models_without_changing_defaults(self) -> None:
         self.enterContext(patch.dict(os.environ, {"RFD4_OPENAI_MODEL": "", "RFD4_GROK_MODEL": ""}))
@@ -542,6 +792,31 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(self.request("/api/models", {"openrouter": model_choices("openrouter")[0][0]})[0], 200)
         self.assertEqual(self.request("/api/custom-models", remove)[0], 200)
         self.assertNotIn(model, dict(model_choices("openrouter")))
+
+    def test_custom_model_save_confirms_the_request_without_storing_the_receipt(self) -> None:
+        _, settings = self.request("/api/settings")
+        self.assertIs(settings["customModelReceipts"], True)
+        model = {"provider": "custom", "model": "local", "url": "https://sample.invalid/", "label": "Sample"}
+        change = {**model, "secret": "catalog-test-value"}
+        identifier = "22cd560b-a1f4-4178-bc44-14f9c0853172"
+        for invalid in (None, 7, [], "unknown", identifier + " "):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.request("/api/custom-models", {**change, "requestId": invalid})[0], 400)
+        self.assertEqual(custom_llms.catalog(), [])
+        status, saved = self.request("/api/custom-models", {**change, "requestId": identifier})
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["requestId"], identifier)
+        self.assertNotIn(change["secret"], json.dumps(saved))
+        self.assertNotIn(identifier, json.dumps(key_store.load_secret("custom_llms")))
+        (item,) = saved["customModels"]
+        self.assertEqual(item["url"], "https://sample.invalid/v1/chat/completions")
+        self.assertIs(item["hasKey"], True)
+        second = "497dde15-5782-4073-8b14-9ec6db526fd8"
+        status, removed = self.request("/api/custom-models", {"requestId": second, "remove": item["id"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(removed["requestId"], second)
+        self.assertEqual(removed["customModels"], [])
+        self.assertNotIn("requestId", self.request("/api/settings")[1])
 
     def test_custom_server_uses_only_its_own_key_and_never_follows_redirects(self) -> None:
         from rfproteina.disease.ui import research_from_fields
@@ -961,6 +1236,29 @@ class SettingsTest(unittest.TestCase):
                 self.assertNotIn("Private example", result["error"])
                 self.assertNotIn("/private/", result["error"])
 
+    def test_explicit_saved_table_request_stays_within_the_indexed_run(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("serve.REPOSITORY", root))
+        run = root / "disease_runs/generations/example/target/run"
+        (run / "inference_metrics").mkdir(parents=True)
+        (run / "generation.json").write_text('{"disease_name":"Example"}', encoding="utf-8")
+        table = run / "inference_metrics/per_example_metrics.csv"
+        table.write_bytes(b"id,account\n" + b"first,private\n" * 50 + b"last,private\n")
+        _, library = self.request("/api/library")
+        route = "/api/reports/" + library["runs"][0]["id"]
+        _, index = self.request(route)
+        paths = {record["name"]: route + "/" + record["id"] for record in index["reports"]}
+        path = next(value for name, value in paths.items() if name.endswith(".csv"))
+        self.assertTrue(self.request(path)[1]["moreRows"])
+        with urlopen(self.server.origin + path + "/table", timeout=4) as response:
+            data = response.read()
+        self.assertIn(b"last,[redacted]", data)
+        self.assertNotIn(b"private", data)
+        self.assertEqual(self.request(paths["generation.json"] + "/table")[0], 404)
+        self.assertEqual(self.request(path + "/extra/table")[0], 404)
+        table.unlink()
+        self.assertEqual(self.request(path + "/table")[0], 404)
+
     def test_saved_records_and_pdf_require_indexed_runs(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch("serve.REPOSITORY", root))
@@ -1058,7 +1356,10 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(plan["screens"], [])
         planned.assert_called_once()
-        with patch("serve.start_design", return_value=StartReceipt("Proteina started, process 7.", "running", "job-7-example-token")) as designed:
+        with patch(
+            "serve.start_design",
+            return_value=StartReceipt("Proteina started, process 7.", "running", "job-7-example-token")
+        ) as designed:
             status, answer = self.request(
                 "/api/start",
                 {"kind": "design", "method": "refine", "runId": run_id, "checkpoint": "original"},
@@ -1095,7 +1396,10 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual(busy["error"], "A start is already running.")
         message = "Proteina started, process 99. Output goes to home-proteina in that run."
-        with patch("serve.start_proteina", return_value=StartReceipt(message, "running", "job-99-example-token")) as started:
+        with patch(
+            "serve.start_proteina",
+            return_value=StartReceipt(message, "running", "job-99-example-token")
+        ) as started:
             status, answer = self.request("/api/start", {"kind": "proteina", "runId": run_id})
         self.assertEqual(status, 200)
         self.assertEqual(answer["state"], "running")
@@ -1106,7 +1410,10 @@ class SettingsTest(unittest.TestCase):
         started.assert_called_once()
         self.assertEqual(started.call_args.args[0].resolve(), run.resolve())
         self.assertEqual(started.call_args.kwargs["generations"], 1)
-        with patch("serve.start_proteina", return_value=StartReceipt("Proteina started, process 7.", "finished")) as counted:
+        with patch(
+            "serve.start_proteina",
+            return_value=StartReceipt("Proteina started, process 7.", "finished")
+        ) as counted:
             status, answer = self.request(
                 "/api/start", {"kind": "proteina", "runId": run_id, "generations": 7},
             )
@@ -1257,13 +1564,22 @@ class SettingsTest(unittest.TestCase):
     def test_a_running_child_outlives_the_finished_record_cap(self) -> None:
         import time
 
-        from rfproteina.disease.dispatch import _FINISHED_JOBS, local_job_status, local_job_token, start_local, stop_running
+        from rfproteina.disease.dispatch import (
+            _FINISHED_JOBS,
+            local_job_status,
+            local_job_token,
+            start_local,
+            stop_running,
+        )
 
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         flag = folder / "release"
         self.addCleanup(stop_running)
         self.addCleanup(flag.write_text, "x", encoding="utf-8")
-        script = "import pathlib, sys, time\np = pathlib.Path(sys.argv[1])\nwhile not p.exists():\n    time.sleep(0.05)\n"
+        script = (
+            "import pathlib, sys, time\np = pathlib.Path(sys.argv[1])\n"
+            "while not p.exists():\n    time.sleep(0.05)\n"
+        )
         held_argv = [sys.executable, "-c", script, str(flag)]
         start_local(held_argv, cwd=folder)
         held = local_job_token(held_argv, cwd=folder)

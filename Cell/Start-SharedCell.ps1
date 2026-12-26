@@ -1,7 +1,7 @@
 # Share one window with Android or iOS, or serve the independent Android app.
 [CmdletBinding()]
 param([string]$Phone, [string]$Browser, [ValidateSet('4177','4182')][string]$MirrorPort = '4177',
-    [ValidateSet('4175','4183')][string]$DesktopPort = '4183',
+    [ValidateSet('4176','4183')][string]$DesktopPort = '4183',
     [switch]$Independent, [string]$SecondPhone)
 $ErrorActionPreference = 'Stop'
 if ($PSBoundParameters.ContainsKey('SecondPhone') -and
@@ -35,9 +35,6 @@ if ($Independent) {
     ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 }
 if (-not $Browser -or -not $Phone) { throw 'Supply -Browser and -Phone.' }
-if ($DesktopPort -eq '4175') {
-    throw 'Ports 4174 and 4175 are reserved for another program. Use -DesktopPort 4183.'
-}
 $version = [version](& node.exe -p 'process.versions.node')
 if ($version -lt [version]'24.2.0') { throw 'Shared Cell needs Node.js 24.2 or later.' }
 $port = if ($Independent) { '4180' } else { $MirrorPort }

@@ -8,6 +8,7 @@ import {withBrowser} from '../../game-ui/smoke-browser.mjs';
 import {relay} from '../shared.mjs';
 
 const browser = process.argv[2], host = '127.0.0.1', desktopPort = 4183, port = 4182;
+const preferences = process.argv.includes('--defaults');
 assert.ok(browser, 'Pass a Chrome or Edge binary');
 const desktop = 'http://'+host+':'+desktopPort+'/', mirror = 'http://'+host+':'+port+'/';
 async function checkFixture() {
@@ -15,6 +16,7 @@ async function checkFixture() {
   assert.equal(response.status,200);
   const state = await response.json();
   assert.equal(state.fixture,'two-sample-panels','Run smoke-workflows.py on 4183 first');
+  if (preferences) assert.equal(state.temporaryPreferences,true,'Use an isolated --model-store fixture');
   assert.deepEqual(state.requests,[],'Use a clean fixture with no test jobs');
 }
 await checkFixture();
@@ -57,6 +59,72 @@ async function client({call,waitFor,events},url,phone) {
   return {read,active,selected,click,choose,link,ready};
 }
 
+async function checkDefaults(desk, phone, connect, writes) {
+  const value = id => 'document.getElementById('+JSON.stringify(id)+').value';
+  const choose = (client,id,model) => client.read(`(() => {
+    const field=document.getElementById(${JSON.stringify(id)});
+    field.value=${JSON.stringify(model)};
+    field.dispatchEvent(new Event("change",{bubbles:true}));
+  })()`);
+  const menu = id => desk.read(`(() => {
+    const field=document.getElementById("model-${id}");
+    return [field.value,...Array.from(field.options,o=>o.value).filter(v=>v!==field.value)];
+  })()`);
+  const read = async () => {
+    const reply = await fetch(desktop+'api/settings',{redirect:'error',signal:AbortSignal.timeout(4000)});
+    const {providers,conditionalModelUpdates} = await reply.json();
+    assert.equal(conditionalModelUpdates,true);
+    return ['openai','grok'].map(id=>providers.find(item=>item.id===id).selected);
+  };
+  const saved = client => until(()=>client.read(
+    'document.getElementById("model-status").textContent==="Research model defaults saved."'
+  ),'Expected a confirmed save');
+  await desk.choose('power');
+  await phone.selected('power');
+  for (const client of [desk,phone]) {
+    await until(()=>client.read('document.getElementById("model-openai")?.options.length>=3'),'Missing default menus');
+  }
+  const [original,local,remote] = await menu('openai');
+  const [other,independent] = await menu('grok');
+  assert.ok(local && remote && independent);
+  assert.deepEqual(await read(),[original,other]);
+  await choose(phone,'power-model-openai',remote);
+  await choose(phone,'model-grok',independent);
+  await choose(desk,'model-openai',local);
+  await desk.click('save-models');
+  await saved(desk);
+  assert.deepEqual(await read(),[local,other]);
+  connect(false);
+  await until(async()=>await phone.link()==='lost','Expected an offline Mirror');
+  await phone.click('check-models');
+  await until(()=>phone.read('document.getElementById("model-status").dataset.error==="true"'),'Missing read error');
+  assert.equal(await phone.read(value('model-openai')),remote);
+  assert.equal(await phone.read(value('power-model-grok')),independent);
+  connect(true);
+  await phone.ready();
+  assert.equal(writes(),0,'Reconnecting must not submit defaults');
+
+  await phone.click('save-power-models');
+  const review = 'document.getElementById("power-default-conflicts")';
+  await until(()=>phone.read(review+'.querySelectorAll("fieldset").length===1'),'Expected a stale write conflict');
+  assert.equal(await phone.read('document.getElementById("save-models").disabled'),true);
+  assert.deepEqual(await read(),[local,other],'A conflict must reject the complete batch');
+  await phone.click('check-models');
+  await until(()=>phone.read('!document.getElementById("check-models").disabled'),'Check did not finish');
+  assert.equal(await phone.read(review+'.hidden'),false);
+  await phone.read(review+'.querySelectorAll("button")[1].click()');
+  assert.equal(writes(),1,'Review is read-only until the next explicit save');
+  await phone.click('save-models');
+  await saved(phone);
+  assert.equal(writes(),2);
+  assert.deepEqual(await read(),[remote,independent]);
+  await desk.click('check-power-models');
+  await until(async()=>await desk.read(value('model-openai'))===remote,'Desktop still shows its previous choice');
+  assert.equal(await desk.read(value('power-model-grok')),independent);
+  assert.equal(writes(),2);
+  console.log('Temporary defaults survived a Mirror outage. Stale batch rejected, explicit review and fresh save passed.');
+}
+
 await withBrowser(browser,async local=>{
   const desk=await client(local,desktop,false);
   await desk.choose('viewer');
@@ -64,7 +132,7 @@ await withBrowser(browser,async local=>{
   assert.equal(await desk.link(),undefined);
   assert.equal(await desk.read('document.querySelector("[data-read=desktop]")'),null);
 
-  let online=true, roots=0, gets=0;
+  let online=true, roots=0, gets=0, modelWrites=0;
   const posts=[];
   const server=relay({host,phone:host,port,desktopPort,call:local.call,authorized:()=>online});
   server.on('request',req=>{
@@ -72,7 +140,8 @@ await withBrowser(browser,async local=>{
     if(req.url==='/shared-navigation') {
       if(req.method==='POST') posts.push(req.headers['x-cell-tab']);
       else gets++;
-    } else if(req.method==='POST' && req.url!=='/api/directories') errors.push('Unexpected POST '+req.url);
+    } else if(preferences && req.method==='POST' && req.url==='/api/models') modelWrites++;
+    else if(req.method==='POST' && req.url!=='/api/directories') errors.push('Unexpected POST '+req.url);
   });
   const listening=once(server,'listening');
   server.listen(port,host);
@@ -165,6 +234,12 @@ await withBrowser(browser,async local=>{
       assert.deepEqual(errors,[]);
       await checkFixture();
       console.log('Relay loss, read-only retries, focus, timestamps and cookie renewal passed without replay or job requests.');
+      if (preferences) {
+        assert.equal(modelWrites,0);
+        await checkDefaults(desk,phone,next=>{online=next;},()=>modelWrites);
+        assert.deepEqual(errors,[]);
+        await checkFixture();
+      }
     });
   } finally {
     server.close();

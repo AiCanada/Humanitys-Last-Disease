@@ -20,6 +20,7 @@ from rfproteina.disease.publish import scrubbed_json
 TEXT_LIMIT = 2 * 1024 * 1024
 PDF_LIMIT = 32 * 1024 * 1024
 PREVIEW_LIMIT = 96 * 1024
+TABLE_LIMIT = 8 * 1024 * 1024
 _FILES = (
     ("generation", "generation.json"),
     ("generation", "inference_metrics/aggregated_metrics.csv"),
@@ -145,18 +146,44 @@ def list_reports(run: Path) -> list[dict]:
     ]
 
 
-def _table(raw: bytes) -> dict:
-    reader = csv.reader(io.StringIO(raw.decode("utf-8-sig")), strict=True)
+def _table_rows(raw: bytes) -> tuple[list[str], Iterator[list[str]]]:
+    reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
     columns = next(reader, [])
     if not columns or len(columns) > 1024:
         raise ValueError("Invalid table header.")
     private = {i for i, key in enumerate(columns) if _SENSITIVE.search(key)}
-    rows = []
-    for row in islice(reader, 50):
-        if len(row) != len(columns):
-            raise ValueError("Invalid table row.")
-        rows.append(["[redacted]" if i in private else value for i, value in enumerate(row)])
-    return {"columns": columns, "rows": rows, "moreRows": next(reader, None) is not None}
+
+    def rows() -> Iterator[list[str]]:
+        for row in reader:
+            if len(row) != len(columns):
+                raise ValueError("Invalid table row.")
+            yield ["[redacted]" if i in private else value for i, value in enumerate(row)]
+
+    return columns, rows()
+
+
+def _table(raw: bytes) -> dict:
+    columns, reader = _table_rows(raw)
+    return {"columns": columns, "rows": list(islice(reader, 50)), "moreRows": next(reader, None) is not None}
+
+
+def _complete_table(raw: bytes) -> bytes:
+    """Apply the preview's redactions before passing CSV to the local paging worker."""
+    columns, rows = _table_rows(raw)
+    output = io.BytesIO()
+    # Bound the expanded output and the in-memory rows even for a dense
+    # file of empty cells. Only return a complete, successfully parsed table.
+    batch = [columns]
+    size = max(1, 8192 // len(columns))
+    while batch:
+        block = io.StringIO(newline="")
+        clean = json.loads(scrubbed_json(_redact(batch), indent=0))
+        csv.writer(block).writerows(clean)
+        output.write(block.getvalue().encode("utf-8"))
+        if output.tell() > TABLE_LIMIT:
+            raise ValueError("Expanded table too large.")
+        batch = list(islice(rows, size))
+    return output.getvalue()
 
 
 def _redact(value: object, depth: int = 0) -> object:
@@ -176,10 +203,10 @@ def _redact(value: object, depth: int = 0) -> object:
     return value
 
 
-def read_report(run: Path, identifier: str) -> tuple[bytes, str]:
+def read_report(run: Path, identifier: str, *, full_table: bool = False) -> tuple[bytes, str]:
     """Recheck availability on every request. The client supplies only an opaque ID."""
     doc = next((d for d in _documents(run, identifier) if _identifier(d.category, d.name) == identifier), None)
-    if doc is None:
+    if doc is None or (full_table and doc.path.suffix != ".csv"):
         raise FileNotFoundError
     if doc.category == "pdf":
         data = read_regular(doc.path, PDF_LIMIT, "report", ValueError)
@@ -190,6 +217,8 @@ def read_report(run: Path, identifier: str) -> tuple[bytes, str]:
         record = doc.section
         if record is None:
             raw = read_regular(doc.path, TEXT_LIMIT, "report", ValueError)
+            if full_table:
+                return _complete_table(raw), "text/plain; charset=utf-8"
             record = _table(raw) if doc.path.suffix == ".csv" else _json(raw)
         text = scrubbed_json(_redact(record))
     except (csv.Error, UnicodeError, ValueError, RecursionError) as error:

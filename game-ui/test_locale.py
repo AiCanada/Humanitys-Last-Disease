@@ -32,6 +32,7 @@ class DisplayPhrases(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.stack: list[tuple[str, bool]] = []
         self.phrases: dict[str, int] = {}
+        self.ids: dict[str, list[int]] = {}
 
     def _add(self, text: str) -> None:
         text = _normalize(text)
@@ -41,6 +42,8 @@ class DisplayPhrases(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         fields = dict(attrs)
+        if identifier := fields.get("id"):
+            self.ids.setdefault(identifier, []).append(self.getpos()[0])
         excluded = tag in _IGNORE or "contenteditable" in fields or fields.get("translate") == "no"
         if self.stack and self.stack[-1][1]:
             excluded = True
@@ -147,7 +150,7 @@ class LocaleTest(unittest.TestCase):
     def test_fixed_local_service_errors_are_translated(self) -> None:
         # Only literals from the app belong in the catalog. Do not collect
         # exception details, request data or messages returned by providers.
-        messages = set()
+        messages: dict[str, list[str]] = {}
         for name in (
             "serve",
             "workflow",
@@ -164,7 +167,7 @@ class LocaleTest(unittest.TestCase):
                 if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
                     for value in node.exc.args:
                         if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                            messages.add(value.value)
+                            messages.setdefault(value.value, []).append(f"{name}.py:{value.lineno}")
                 elif isinstance(node, ast.Dict):
                     for key, value in zip(node.keys, node.values, strict=True):
                         if (
@@ -173,9 +176,10 @@ class LocaleTest(unittest.TestCase):
                             and isinstance(value, ast.Constant)
                             and isinstance(value.value, str)
                         ):
-                            messages.add(value.value)
+                            messages.setdefault(value.value, []).append(f"{name}.py:{value.lineno}")
         self.assertIn("Invalid directory request.", messages)
-        self.assertFalse(messages - self.phrases.keys(), messages - self.phrases.keys())
+        missing = messages.keys() - self.phrases.keys()
+        self.assertFalse(missing, {text: messages[text] for text in sorted(missing)})
 
     def test_legacy_launcher_recovery_is_available_in_french(self) -> None:
         message = "Keep this session open. Use the Game UI desktop shortcut to open this tool in the updated version."
@@ -220,6 +224,8 @@ class LocaleTest(unittest.TestCase):
         parser.feed((UI / "index.html").read_text(encoding="utf-8"))
         parser.close()
         self.assertFalse(parser.stack)
+        duplicates = {name: lines for name, lines in parser.ids.items() if len(lines) > 1}
+        self.assertFalse(duplicates, f"Ambiguous control or label ids in index.html: {duplicates}")
         self.assertIn("Home", parser.phrases)
         missing = [f"index.html:{line} {text}" for text, line in parser.phrases.items() if text not in self.phrases]
         self.assertFalse(missing, "\n".join(missing))

@@ -6,13 +6,14 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {isIPv4} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
-import {withBrowser} from '../game-ui/smoke-browser.mjs';
+import {sharedDesktopPorts,withBrowser} from '../game-ui/smoke-browser.mjs';
 
 // A busy desktop can keep serving its current session while a second
 // shared window runs the current UI. Keep requests and tab sync together.
 function backendFor(port, desktopPort) {
   if(![4177,4180,4182].includes(port)) throw Error('Unsupported Cell port.');
-  if(![4175,4183,4212].includes(desktopPort)) throw Error('Unsupported Game UI port.');
+  // The inert smoke-pair server has its own port. Never suggest it to users.
+  if(!sharedDesktopPorts.includes(desktopPort) && desktopPort!==4212) throw Error('Unsupported Game UI port.');
   return 'http://127.0.0.1:'+(port===4180 ? 4181 : desktopPort)+'/';
 }
 const client = readFileSync(new URL('./shared/sync.js',import.meta.url));
@@ -23,7 +24,7 @@ const shellLimit = 8*1024*1024;
 // in-memory route table still lacks the corresponding scripts. Check the
 // same bundle contract as Start-GameUI before opening a shared window.
 function currentShell(page,protocol,editor) {
-  return protocol==='6' && editor==='1' && page.includes('id="tab-home"') &&
+  return protocol==='7' && editor==='1' && page.includes('id="tab-home"') &&
     page.includes('id="session-label"') && page.includes('src="bundles/workspace.js"');
 }
 
@@ -58,11 +59,11 @@ export async function verifyDesktop(port,desktopPort,read=fetch) {
   if(currentShell(page.text,page.headers.get('x-game-ui-protocol'),page.headers.get('x-game-ui-editor'))){
     try {
       const bundle=await readAsset(backend+'bundles/workspace.js',options,read,/^(?:text|application)\/javascript\b/i);
-      if(['window.gameCameraHeader','window.StructureRecovery','window.ReportReader']
+      if(['window.gameCameraHeader','window.StructureRecovery','window.ReportReader','window.gameJobReceipts =']
         .every(name=>bundle.text.includes(name))) return;
     } catch { /* Give the same recovery steps for a missing or partial bundle. */ }
   }
-  const other=desktopPort===4175?4183:4175;
+  const other=sharedDesktopPorts.find(candidate=>candidate!==desktopPort);
   throw Error('The desktop on '+backend+' is outdated or incomplete. Restart it when idle, or start '+
     'the current Game UI on '+other+' and run Start-SharedCell.ps1 with -DesktopPort '+other+'.');
 }
@@ -242,7 +243,7 @@ function forward(req,res,send,mirror,backend) {
   req.pipe(upstream);
 }
 
-export function relay({host,phone,call,authorized,route=forward,port=4177,desktopPort=4175}) {
+export function relay({host,phone,call,authorized,route=forward,port=4177,desktopPort=sharedDesktopPorts[0]}) {
   const backend=backendFor(port,desktopPort);
   const mirror=port!==4180;
   const authority=host+':'+port;
@@ -367,8 +368,9 @@ async function shareWindow({host,id,phone,port},binary,desktopPort,status) {
   else await serve();
 }
 async function main() {
-  const [binary,phone,tailscale='tailscale.exe',portText='4177',desktopText='4175',secondPhone]=process.argv.slice(2);
+  const [binary,phone,tailscale='tailscale.exe',portText='4177',desktopText=String(sharedDesktopPorts[0]),secondPhone]=process.argv.slice(2);
   const port=Number(portText),desktopPort=Number(desktopText);
+  if(!sharedDesktopPorts.includes(desktopPort)) throw Error('Unsupported Game UI port.');
   const run=promisify(execFile);
   // Share only an in-flight daemon lookup. No cached permission or cookies
   // are reused across windows, and a slow lookup does not block the relay.

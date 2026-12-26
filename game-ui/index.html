@@ -19,6 +19,7 @@
   <script src="structure-export.js" defer></script>
   <script src="movie.js" defer></script>
   <script src="session-panel.js" defer></script>
+  <script src="job-receipts.js" defer></script>
   <script src="report-reader.js" defer></script>
   <script src="records.js" defer></script>
   <script src="directories.js" defer></script>
@@ -213,7 +214,9 @@
             <span id="start-count" class="input-help"></span>
           </div>
           <p id="start-status" class="feedback" role="status" aria-atomic="true" tabindex="-1"></p>
-          <p id="start-wait" class="input-help" hidden>Stopping leaves later requests unsent. The current one may still finish.</p>
+          <p id="start-wait" class="input-help" hidden>Stop waiting pauses tracking and leaves later requests unsent. Accepted jobs keep running.</p>
+          <p id="start-storage" class="input-help" role="status" hidden></p>
+          <button type="button" class="action" id="start-active" hidden>View other active jobs</button>
           <details id="start-replies" hidden>
             <summary>Request details</summary>
             <p id="start-subject" class="run-target"></p>
@@ -437,7 +440,7 @@
                     <textarea translate="no" id="project-deliverable-manifest" aria-labelledby="project-deliverable-description project-deliverable-manifest-name" rows="2" maxlength="500">Master metadata, sequences, MW, pI, and in silico metrics for 24 designs + 2 controls.</textarea>
                   </li>
                   <li><code id="project-deliverable-genbank-name">constructs_codon_opt.gb</code><span>Unchecked</span>
-                    <textarea translate="no" id="project-deliverable-genbank" aria-labelledby="project-deliverable-description project-deliverable-genbank-name" rows="2" maxlength="500">GenBank files cloned into pET-28a(+) with N-terminal His6-TEV tag.</textarea>
+                    <textarea translate="no" id="project-deliverable-genbank" aria-labelledby="project-deliverable-description project-deliverable-genbank-name" rows="2" maxlength="500">Requested GenBank insert designs for planned pET-28a(+) cloning with an N-terminal His6-TEV tag; cloning status unconfirmed.</textarea>
                   </li>
                   <li><code id="project-deliverable-fasta-name">sequences_aa.fasta</code><span>Unchecked</span>
                     <textarea translate="no" id="project-deliverable-fasta" aria-labelledby="project-deliverable-description project-deliverable-fasta-name" rows="2" maxlength="500">Raw amino acid sequences (tag-free and tagged).</textarea>
@@ -449,18 +452,38 @@
                     <textarea translate="no" id="project-deliverable-protocol" aria-labelledby="project-deliverable-description project-deliverable-protocol-name" rows="2" maxlength="500">Recommended E. coli expression and BLI screening SOP.</textarea>
                   </li>
                 </ul>
-                  <p class="input-help" id="project-manual-scope">Manual record edits stay in this tab until reload. They do not change saved workflow data.</p>
+                  <p class="input-help" id="project-manual-scope">Prefilled values are an editable example. Manual record edits stay in this tab until reload and do not change saved workflow data.</p>
                 <section id="project-acquired-inventory" aria-labelledby="project-acquired-title" hidden>
                   <h4 class="field" id="project-acquired-title">Acquired package inventory</h4>
                   <ul id="project-acquired-files" aria-labelledby="project-acquired-title"></ul>
                   <p class="input-help" id="project-acquired-scope"></p>
                 </section>
               </div>
+              <section class="project-section project-field-wide" id="project-lab-progress" aria-labelledby="project-progress-title">
+                <h4 class="field" id="project-progress-title">Lab-reported progress</h4>
+                <p class="input-help" id="project-progress-help">Record the status the lab reports for this project. These edits stay in this tab until reload.</p>
+                <div class="project-fields">
+                  <label class="field"><span>Reverse translation and codon optimization</span>
+                    <select id="project-codon-status" aria-describedby="project-progress-help">
+                      <option value="">Not reported</option>
+                      <option value="in-progress">In progress</option>
+                      <option value="completed">Completed</option>
+                    </select>
+                  </label>
+                  <label class="field"><span>Gene synthesis and cloning</span>
+                    <select id="project-synthesis-status" aria-describedby="project-progress-help">
+                      <option value="">Not reported</option>
+                      <option value="in-progress">In progress</option>
+                      <option value="completed">Completed</option>
+                    </select>
+                  </label>
+                </div>
+              </section>
               <div class="project-section project-field-wide">
                 <h4 class="field" id="project-ordering-title">Candidate summary &amp; ordering specs</h4>
                 <div class="project-fields">
                   <label class="field project-field-wide"><span>Gene synthesis</span>
-                    <textarea translate="no" id="project-gene-synthesis" rows="3" maxlength="1000">Codon-optimized for E. coli BL21(DE3); 5' NdeI and 3' XhoI flanking sites included for subcloning into pET-28a(+).</textarea>
+                    <textarea translate="no" id="project-gene-synthesis" rows="3" maxlength="1000">Request E. coli BL21(DE3)-reviewed coding inserts and proposed 5' NdeI and 3' XhoI junctions for pET-28a(+); confirm the final vector map before ordering.</textarea>
                   </label>
                   <label class="field project-field-wide"><span>Tag architecture</span>
                     <input id="project-tag" type="text" value="MGSSHHHHHHSSGENLYFQG-[Binder_Sequence]" maxlength="500" autocomplete="off">
@@ -673,6 +696,19 @@
           </form>
           <section id="wet-lab-handoff" aria-labelledby="handoff-title">
             <h3 class="field" id="handoff-title" tabindex="-1">Wet Lab Handoff</h3>
+            <section class="handoff-workflow" aria-labelledby="handoff-workflow-title">
+              <h4 id="handoff-workflow-title">From protein sequence to plasmid</h4>
+              <ol>
+                <li>
+                  <strong>Reverse translation and codon optimization</strong>
+                  <p>Software converts the amino acid sequence into a DNA coding sequence. When several codons encode the same amino acid, it chooses codons suited to the intended expression host, such as E. coli, yeast, or CHO cells.</p>
+                </li>
+                <li>
+                  <strong>Gene synthesis and cloning</strong>
+                  <p>A synthesis vendor such as Twist Bioscience or IDT makes the DNA. The lab can clone the gene into a plasmid, a circular DNA carrier, and include a tag such as a His-tag to help purify the protein later.</p>
+                </li>
+              </ol>
+            </section>
             <p class="input-help">Select saved runs above, then review their individual candidates and evidence.</p>
             <label class="check-line">
               <input type="checkbox" id="handoff-rcsb" aria-describedby="handoff-rcsb-help">
@@ -793,6 +829,21 @@
                 <p id="handoff-brief-status" class="feedback" role="status"></p>
               </div>
             </fieldset>
+            <label class="field" for="handoff-coding-host">Codon usage profile for coding DNA
+              <select id="handoff-coding-host" aria-describedby="handoff-coding-host-help">
+                <option value="ecoli">E. coli</option>
+                <option value="yeast">S. cerevisiae yeast</option>
+                <option value="cho">CHO cells</option>
+              </select>
+            </label>
+            <p class="input-help" id="handoff-coding-host-help">This selection sets the codon usage profile for proposed coding inserts. The saved-run production route and His6-TEV tag may still be E. coli pET, including when yeast or CHO is selected. Confirm the expression system, vector, tag, and assembly design before ordering. The ZIP does not indicate that DNA was ordered or cloned.</p>
+            <label class="field" for="handoff-coding-excluded-sites">DNA motifs to avoid in coding inserts (optional)
+              <textarea id="handoff-coding-excluded-sites" rows="2" maxlength="300" spellcheck="false" autocomplete="off" translate="no" aria-describedby="handoff-coding-excluded-sites-help" placeholder="GAATTC, GGTCTC"></textarea>
+            </label>
+            <p class="input-help" id="handoff-coding-excluded-sites-help">Enter up to 12 A/C/G/T motifs of 4–20 bases, separated by commas or spaces. The coding insert will avoid each motif on both strands. Vector sequence and assembly junctions still need laboratory review.</p>
+            <button type="button" class="action" id="handoff-coding-preflight" disabled>Check coding inserts</button>
+            <div class="input-help" id="handoff-coding-preflight-result"></div>
+            <p class="input-help">This check finds coding sequences under the selected constraints. It does not confirm vendor acceptance or a complete plasmid design.</p>
             <button type="button" class="action primary" id="handoff-create" disabled>Create Wet Lab Handoff package</button>
             <p class="feedback" role="status" id="handoff-status"></p>
             <a class="action" id="handoff-download" download="Wet-Lab-Handoff.zip" hidden>Download Wet Lab Handoff ZIP</a>
@@ -853,8 +904,12 @@
             <h3 id="research-model-title" tabindex="-1">Research model defaults</h3>
             <p class="input-help">Select a provider name to see its models and API keys.</p>
             <div class="model-fields" id="model-fields"></div>
-            <button type="submit" class="action primary" id="save-models" disabled>Save defaults</button>
+            <div class="form-actions model-actions">
+              <button type="submit" class="action primary" id="save-models" disabled>Save defaults</button>
+              <button type="button" class="text-button" id="check-models" aria-describedby="model-status" disabled>Check saved defaults</button>
+            </div>
             <p class="feedback" id="model-status" role="status">Loading model settings…</p>
+            <div class="model-review" id="default-conflicts" hidden></div>
             <button type="button" class="text-button" id="retry-settings" aria-describedby="model-status" hidden>Retry loading settings</button>
           </form>
           <section id="custom-models">
@@ -891,6 +946,7 @@
           </section>
           <div class="field-head">
             <h3 id="provider-title" tabindex="-1">API keys</h3>
+            <button type="button" class="text-button" id="refresh-keys" aria-describedby="keys-status" disabled>Refresh key list</button>
             <button type="button" class="text-button" id="power-return" data-open="disease" data-jump="workflow-frame" hidden>Disease workflow</button>
           </div>
           <p class="input-help">Keys are optional and stored encrypted on this computer. Commands, job files and research reports omit them. Add a key for each model that needs its own.</p>
@@ -907,10 +963,12 @@
               <label class="field provider-model">Default model <select></select></label>
             </article>
           </template>
-          <div class="form-actions">
+          <div class="form-actions model-actions">
             <button type="submit" class="action primary" id="save-power-models" form="model-form" disabled>Save model defaults</button>
+            <button type="button" class="text-button" id="check-power-models" aria-describedby="power-model-status" disabled>Check saved defaults</button>
           </div>
           <p class="feedback" id="power-model-status" role="status"></p>
+          <div class="model-review" id="power-default-conflicts" hidden></div>
           <p class="input-help">Choose Edit / remove to change a key’s model or remove the key.</p>
           <section id="binder-settings" aria-labelledby="binder-title">
             <div class="field-head">
@@ -1578,6 +1636,20 @@
     </footer>
   </main>
 
+  <dialog id="start-confirm" role="alertdialog" aria-labelledby="start-confirm-title" aria-describedby="start-confirm-name start-confirm-note">
+    <header class="panel-head">
+      <h2 id="start-confirm-title">Cancel this job?</h2>
+    </header>
+    <div class="panel-content">
+      <p id="start-confirm-name" class="run-target"></p>
+      <p id="start-confirm-note">The service will be asked to stop this job. Other jobs will continue.</p>
+      <div class="form-actions">
+        <button type="button" id="start-keep" class="action primary" autofocus>Keep running</button>
+        <button type="button" id="start-cancel" class="action remove">Cancel job</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="workflow-leave" role="alertdialog" aria-labelledby="workflow-leave-title" aria-describedby="workflow-leave-note">
     <header class="panel-head">
       <h2 id="workflow-leave-title">Close the Disease workflow?</h2>
@@ -1644,6 +1716,8 @@
         <button type="button" class="action" id="record-switch" aria-controls="record-body record-grid" hidden>View text</button>
       </div>
       <button type="button" class="action primary" id="record-large" hidden>Open large file locally</button>
+      <button type="button" class="action" id="record-more" aria-describedby="record-more-note" hidden>Read all redacted rows</button>
+      <p class="input-help" id="record-more-note" role="status" hidden></p>
       <p id="record-count" class="feedback" role="status"></p>
       <div id="record-navigation">
         <div class="record-range" id="record-pages" hidden>
@@ -1690,6 +1764,7 @@
           <button type="button" id="remove-key" class="action remove" hidden>Remove key</button>
         </div>
         <p class="feedback" id="key-editor-status" role="status"></p>
+        <button type="button" class="action" id="check-key-change" aria-describedby="key-editor-status" hidden>Check saved keys</button>
       </div>
     </form>
   </dialog>

@@ -7,11 +7,14 @@ Only the test's allowlisted requests reach the application handler.
 from __future__ import annotations
 
 import argparse
+import csv
+import os
 import tempfile
 from http import HTTPStatus
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import sleep
+from unittest.mock import patch
 from urllib.parse import parse_qs
 
 import serve
@@ -149,7 +152,9 @@ def examples() -> dict:
 
 SAMPLE_SETTINGS = {
     "providers": [
-        {"id": "fixture", "label": "Offline", "selected": "demo", "choices": [{"id": "demo", "label": "Demo"}]},
+        {"id": "fixture", "label": "Offline", "selected": "demo", "choices": [
+            {"id": "demo", "label": "Demo"}, {"id": "second", "label": "Second"},
+        ]},
     ],
     "keys": {"fixture": {"slots": []}}, "keyError": "", "customModels": [],
     "checkpoint": {"checkpoint": "Offline sample"},
@@ -168,6 +173,11 @@ ACTIONS = {
 
 
 class SampleHandler(serve.Handler):
+    def _run_folder(self, run_id: str) -> Path:
+        if self.server.table_folder and run_id == "sample-a":
+            return self.server.table_folder
+        raise FileNotFoundError
+
     def do_GET(self) -> None:
         path = self.path.partition("?")[0]
         if self.headers.get_all("Host") != [self.server.host]:
@@ -176,6 +186,7 @@ class SampleHandler(serve.Handler):
             with self.server.notes:
                 self._json({
                     "fixture": "two-sample-panels", "requests": self.server.calls,
+                    "temporaryPreferences": self.server.model_store,
                     "statusReads": self.server.status_reads,
                     "cancels": self.server.cancels,
                     "disease": self.server.workflow.events, "longevity": self.server.longevity_workflow.events,
@@ -197,10 +208,42 @@ class SampleHandler(serve.Handler):
             self._start_status()
         elif path == "/api/library":
             self._json(examples())
+        elif self.server.table_folder and path.startswith("/api/reports/sample-a"):
+            super().do_GET()
         elif path.startswith("/api/reports/"):
             self._json({"reports": []})
         elif path == "/api/machines":
             self._json({"system": "Demo", "processors": 2, "hosts": []})
+        elif path == "/api/settings" and self.server.model_store:
+            with self.server.settings_lock:
+                providers = serve._preferred_models()
+            self._json({
+                **SAMPLE_SETTINGS,
+                "conditionalModelUpdates": True,
+                "providers": providers,
+                "keys": {item["id"]: {"slots": []} for item in providers},
+            })
+        elif path == "/api/settings" and "sample-defaults" in self.server.faults:
+            # Two offline menus. Writes remain blocked by this fixture.
+            self._json({
+                **SAMPLE_SETTINGS,
+                "conditionalModelUpdates": True,
+                "providers": [
+                    {**SAMPLE_SETTINGS["providers"][0], "id": name, "label": label,
+                     "choices": [*SAMPLE_SETTINGS["providers"][0]["choices"], {"id": "third", "label": "Third"}]}
+                    for name, label in (("first", "Sample A"), ("other", "Sample B"))
+                ],
+                "keys": {"first": {"slots": []}, "other": {"slots": []}},
+            })
+        elif path == "/api/settings" and "sample-account" in self.server.faults:
+            # Display-only metadata. No key store, external client or provider requests.
+            self._json({
+                **SAMPLE_SETTINGS,
+                "providers": [{**SAMPLE_SETTINGS["providers"][0], "id": "openai", "label": "Offline account"}],
+                "keySaveReceipts": "key-receipts" in self.server.faults,
+                "customModelReceipts": "key-receipts" in self.server.faults,
+                "keys": {"openai": {"slots": [{"model": "demo"}], "revision": "offline-1"}},
+            })
         elif path == "/api/settings":
             self._json(SAMPLE_SETTINGS)
         elif path in ("/api/ai/providers", "/api/ai/presets"):
@@ -217,6 +260,8 @@ class SampleHandler(serve.Handler):
             self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
+        if self.path == "/api/models" and self.server.model_store:
+            return super().do_POST()
         if self.path in ("/api/workflow", "/api/workflow/stop") or (
             (target := serve.live_target(self.path)) is not None and serve.panel_request(target)[1] == "/"
         ):
@@ -333,10 +378,29 @@ class SampleHandler(serve.Handler):
         self._json({"state": "failed", "sentence": "The run stopped before it finished."})
 
 
-def run(port: int) -> None:
-    with tempfile.TemporaryDirectory(prefix="panel-check-") as folder, serve.GameServer(port) as server:
+def sample_tables(folder: Path) -> Path:
+    metrics = folder / "inference_metrics"
+    metrics.mkdir()
+    with (metrics / "per_example_metrics.csv").open("w", encoding="utf-8", newline="") as out:
+        writer = csv.writer(out)
+        writer.writerow(["id", "account", *[f"field{i}" for i in range(3, 58)]])
+        for i in range(1, 561):
+            last = {1: "École", 560: 'Été, "end"\r\nline'}.get(i, "value")
+            writer.writerow([f"row{i}", "private field", *(["x"] * 54), last])
+    (metrics / "aggregated_metrics.csv").write_bytes(b"id,note\nsecond,other\n")
+    return folder
+
+
+def run(port: int, *, tables: bool = False, model_store: bool = False) -> None:
+    with (
+        tempfile.TemporaryDirectory(prefix="panel-check-") as folder,
+        patch.dict(os.environ, {"RFD4_KEY_DIR": str(Path(folder) / "preferences")}),
+        serve.GameServer(port) as server,
+    ):
         serve.REPOSITORY = ui.STRUCTURE_REPOSITORY = Path(folder)
         server.RequestHandlerClass = SampleHandler
+        server.model_store = model_store
+        server.table_folder = sample_tables(Path(folder)) if tables else None
         server.workflow, server.longevity_workflow = SampleForms(), SampleForms()
         server.notes, server.calls, server.faults, server.status_reads = Lock(), [], set(), 0
         server.cancels, server.cancelled = [], False
@@ -355,4 +419,7 @@ def run(port: int) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=4195)
-    run(parser.parse_args().port)
+    parser.add_argument("--tables", action="store_true", help="Include a temporary 560-row CSV archive.")
+    parser.add_argument("--model-store", action="store_true", help="Allow model defaults only in temporary storage.")
+    args = parser.parse_args()
+    run(args.port, tables=args.tables, model_store=args.model_store)

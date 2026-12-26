@@ -94,6 +94,11 @@ is needed for Mirror.
 
 The phone loads the same Game UI and backend as the shared desktop window.
 Both use the existing 4183 server. The app sizes its controls for each screen.
+
+If a running desktop uses an older version, keep its tab open while work finishes.
+Mirror accepts Game UI on 4183 or 4176. To use an up-to-date desktop already
+running on 4176, pass `-DesktopPort 4176`. This changes the loopback service
+for the shared window. The phone still connects to the selected Mirror port.
 The phone can operate the application, including starting jobs and changing
 settings. Only select a trusted phone. Sharing uses a direct
 Tailscale IPv4 listener and checks the peer identity and owner. No public listener
@@ -113,6 +118,14 @@ an interrupted request.
 
 Run `node --test Cell/tests/shared.test.mjs Cell/tests/shared-sync.test.mjs`
 for the relay and tab synchronization checks.
+
+To check concurrent model defaults through the real Mirror relay, use free
+loopback ports 4183 and 4182. Start the fixture from the repository root
+with `.venv/bin/python -B game-ui/smoke-workflows.py --port 4183 --model-store`.
+In a second shell, run `node Cell/android/check_mirror.mjs "$CHROME_BINARY" --defaults`.
+The two browser profiles share a temporary preferences folder. The check
+simulates a lost connection, a conflicting save and a user-approved retry.
+Stop the fixture with Ctrl+C to remove the temporary preferences.
 
 ### Android apps
 

@@ -21,6 +21,11 @@ if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; th
   exit 2
 fi
 
+if [ "$port" -eq 4174 ] || [ "$port" -eq 4175 ]; then
+  echo "Ports 4174 and 4175 are reserved for another program. Choose another port." >&2
+  exit 2
+fi
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 python="$root/.venv/bin/python"
 server="$root/game-ui/serve.py"

@@ -55,7 +55,7 @@ function acquiredProjectData(result, candidates) {
   const unique = values => [...new Set(values.filter(value => typeof value === "string" && value.trim()))];
   const runs = unique(result.runs?.length ? result.runs : metadata.map(row => row.run_id));
   const runNames = unique(runs.map(id => result.run_files?.[id]?.name ?? metadata.find(row => row.run_id === id)?.original_run_name ?? id));
-  const targets = unique([...metadata.map(row => row.target), ...runs.map(id => result.run_files?.[id]?.target)]);
+  const targets = unique(metadata.map(row => row.target));
   const diseases = unique(metadata.map(row => row.disease));
   const entries = unique(metadata.map(row => row.entry_id));
   const targetRecords = unique(metadata.map(row => [row.target, row.entry_id, row.target_chain && `chain ${row.target_chain}`].filter(Boolean).join(" · ")));
@@ -63,6 +63,7 @@ function acquiredProjectData(result, candidates) {
   const suggested = row => Number(Boolean(row.suggested && row.identity_status === "verified"));
   const ordered = [...selected].sort((a, b) => suggested(b) - suggested(a));
   const components = ordered.flatMap(row => (row.components ?? []).filter(item => item.role === "designed").map(item => ({row, item})));
+  const codingComponents = components.filter(({item}) => item.coding_sequence_file && item.aa_seq_tagged);
   const numeric = value => Number.isFinite(value) ? String(value) : "";
   const methods = unique(components.map(({item}) => item.synthesis_method));
   const tags = unique(components.map(({item}) => {
@@ -118,10 +119,13 @@ function acquiredProjectData(result, candidates) {
       entries.length && `Entry IDs: ${entries.join(" · ")}`].filter(Boolean).join("\n").slice(0, 1000),
     "project-designs": selected.length, "project-positive": 0, "project-negative": 0,
     "project-gene-synthesis": [methods.length && `Proposed production routes: ${methods.join(" · ")}.`,
-      "Codon-optimized GenBank files are not available from the saved run export."].filter(Boolean).join(" "),
+      codingComponents.length ?
+        "On successful export, the Wet Lab Handoff ZIP includes proposed coding DNA FASTA and GenBank files for exact recombinant proteins, a synthesis request draft covering eligible inserts, and a cloning plan for each insert. Excluded DNA motifs can prevent export when no valid coding sequence exists. The saved-run route and His6-TEV tag may still be E. coli pET. Confirm the expression system, vector, assembly method, and vendor order with the lab." :
+        "No proposed coding DNA insert or synthesis request draft is available for the selected candidates. Confirm the sequence and production route with the lab."].filter(Boolean).join(" "),
     "project-tag": tags.join(" · ").slice(0, 500),
     "project-tag-note": tags.length ? "Tag architecture is derived from the proposed production sequence. Confirm vector and cleavage site before ordering." : "",
-    "project-host": methods.includes("Recombinant (E. coli pET)") ? "Proposed E. coli pET expression. Host strain unrecorded." : "",
+    "project-host": methods.includes("Recombinant (E. coli pET)") ?
+      "Saved-run production route proposes E. coli pET. The ZIP selector changes the codon usage profile only; confirm the expression host, strain, vector, and tag, especially for yeast or CHO." : "",
     "project-scale": "", "project-lysis": "", "project-elution": "", "project-qc": "", "project-biochemical-qc": qc,
     "project-target": (targetRecords.length ? targetRecords : targets).join(" · ").slice(0, 1000),
     "project-sensors": "", "project-assay-buffer": "", "project-single-point": "", "project-hit-criteria": "",
@@ -148,6 +152,10 @@ function acquiredProjectData(result, candidates) {
     add("runs/…/candidates/…/design.cif", ["generated_design"], selected.length);
     add("runs/…/candidates/…/sequences/*.fasta", ["designed_sequence"], expectedComponents(item => Boolean(item.sequence_file || item.sequence), "designed_sequence"));
     add("sequences_tagged.fasta", ["proposed_production_sequences"], Number(components.some(({item}) => item.tagged_sequence_file) || selected.some(row => available(row, "proposed_production_sequences"))));
+    add("runs/.../candidates/.../sequences/*-coding.fasta", ["proposed_coding_insert_fasta"], expectedComponents(item => Boolean(item.coding_sequence_file && item.aa_seq_tagged), "proposed_coding_insert_fasta"));
+    add("runs/.../candidates/.../sequences/*-coding.gb", ["proposed_coding_insert_genbank"], expectedComponents(item => Boolean(item.coding_genbank_file && item.aa_seq_tagged), "proposed_coding_insert_genbank"));
+    add("runs/.../candidates/.../sequences/*-cloning.json", ["proposed_cloning_plan"], expectedComponents(item => Boolean(item.cloning_plan_file && item.aa_seq_tagged), "proposed_cloning_plan"));
+    add("Synthesis-Request-Draft.csv", ["proposed_synthesis_request_draft"], Number(codingComponents.length > 0));
     add("runs/…/candidates/…/chemistry/*.mol · *.smi", ["cif_derived_molecular_graph", "isomeric_smiles"], 2 * expectedComponents(item => Boolean(item.chemistry_file), "chemistry"));
     add(HANDOFF_INVENTORY_NAMES.matched_saved_molecular_graph, ["matched_saved_molecular_graph"], expectedComponents(item => item.chemistry_source === "matched saved nomination and CIF", "matched_saved_molecular_graph"));
     add(HANDOFF_INVENTORY_NAMES.saved_ligand_nomination, ["saved_ligand_nomination"], selected.filter(row => available(row, "saved_ligand_nomination")).length);
@@ -162,7 +170,7 @@ function acquiredProjectData(result, candidates) {
     const evidenceMethods = unique([...runs.flatMap(id => result.run_evidence?.[id] ?? []),
       ...selected.flatMap(row => [...(row.evidence ?? []), ...(row.refolds ?? [])])].map(item => item.method));
     add("evidence/methods/*.csv", ["method_evidence"], evidenceMethods.length);
-    const inputCount = runs.reduce((total, id) => total + (unique(metadata.filter(row => row.run_id === id).flatMap(row => row.available_inputs ?? [])).length ||
+    const inputCount = runs.reduce((total, id) => total + (unique(all.filter(row => row.run_id === id).flatMap(row => row.available_inputs ?? [])).length ||
       Number(Boolean(result.run_files?.[id]?.available?.includes("conditioning_input")))), 0);
     add("runs/…/inputs/", ["conditioning_input"], inputCount);
     add(HANDOFF_INVENTORY_NAMES.run_provenance, ["run_provenance"], runs.filter(id => result.run_files?.[id]?.available?.includes("run_provenance")).length);
@@ -190,11 +198,50 @@ function handoffFileNames(files) {
   return names;
 }
 
+function parseCodingExcludedSites(raw = "") {
+  const sites = [...new Set(String(raw).split(/[\s,]+/).filter(Boolean).map(site => site.toUpperCase()))];
+  if (sites.some(site => site.length < 4 || site.length > 20 || /[^ACGT]/.test(site))) {
+    return {sites: [], error: "Use 4–20 A/C/G/T bases per excluded DNA site, separated by commas or spaces."};
+  }
+  if (sites.length > 12) return {sites: [], error: "Choose no more than 12 unique excluded DNA sites."};
+  return {sites, error: ""};
+}
+
+function codingPreflightKey(data) {
+  if (!data) return "";
+  return JSON.stringify({
+    runs: [...data.runs].sort(), archive_revision: data.archive_revision,
+    candidates: [...data.candidates].sort(), coding_host: data.coding_host,
+    coding_excluded_sites: data.coding_excluded_sites,
+  });
+}
+
+function codingPreflightState(saved, current) {
+  if (!saved || !current || saved.key !== codingPreflightKey(current)) return {current: false, ready: false};
+  const value = saved.result;
+  if (!value || value.archive_revision !== current.archive_revision || value.coding_host !== current.coding_host ||
+      JSON.stringify(value.coding_excluded_sites) !== JSON.stringify(current.coding_excluded_sites) ||
+      !Array.isArray(value.components) || !Number.isInteger(value.eligible_count) ||
+      !Number.isInteger(value.ready_count) || !Number.isInteger(value.blocked_count)) {
+    return {current: false, ready: false};
+  }
+  const candidates = new Set(current.candidates);
+  const ready = value.components.filter(item => item.status === "ready").length;
+  const blocked = value.components.filter(item => ["infeasible", "search_limit", "invalid_construct"].includes(item.status)).length;
+  if (value.components.some(item => !candidates.has(item.candidate_id) || !item.component_id ||
+      !["ready", "infeasible", "search_limit", "invalid_construct"].includes(item.status)) ||
+      value.eligible_count !== value.components.length || value.ready_count !== ready ||
+      value.blocked_count !== blocked) return {current: false, ready: false};
+  return {current: true, ready: blocked === 0};
+}
+
 window.createWetLabHandoff = () => {
   const el = id => document.getElementById(id);
   const review = el("handoff-preview"), passers = el("handoff-passers"), clear = el("handoff-clear");
   const lookup = el("handoff-rcsb");
   const create = el("handoff-create"), download = el("handoff-download"), status = el("handoff-status");
+  const codingHost = el("handoff-coding-host"), codingExcludedSites = el("handoff-coding-excluded-sites");
+  const codingPreflight = el("handoff-coding-preflight"), codingPreflightResult = el("handoff-coding-preflight-result");
   const note = el("handoff-note"), noteDownload = el("handoff-note-download"), message = el("handoff-message");
   const copyStatus = el("handoff-copy-status");
   const table = el("handoff-candidates"), wrap = el("handoff-table-wrap"), count = el("handoff-count");
@@ -212,7 +259,7 @@ window.createWetLabHandoff = () => {
   const selected = new Set();
   const byId = new Map();
   let summaries = new WeakMap();
-  let result, request, zipURL, noteURL;
+  let result, request, zipURL, noteURL, checkedCoding;
   let needsSelection = false;
   let matches = [], start = 0, qualificationPanel;
   const boxes = new Map();
@@ -220,6 +267,10 @@ window.createWetLabHandoff = () => {
     generated_design: "Design coordinates", conditioning_input: "Conditioning inputs", run_provenance: "Run provenance",
     research_trace: "Research traces", designed_sequence: "Sequences", chemistry: "Molecular chemistry",
     proposed_production_sequences: "Proposed production sequences",
+    proposed_coding_insert_fasta: "Proposed coding DNA FASTA",
+    proposed_coding_insert_genbank: "Proposed coding DNA GenBank",
+    proposed_cloning_plan: "Proposed cloning plans",
+    proposed_synthesis_request_draft: "Draft synthesis request worksheet",
     refold_prediction: "Refolded structures", refold_confidence: "Refolding confidence",
   };
   const labels = {
@@ -254,6 +305,7 @@ window.createWetLabHandoff = () => {
     const build = el("project-create"), verifiedDownload = el("project-download");
     const acquiredInventory = el("project-acquired-inventory"), acquiredFiles = el("project-acquired-files");
     const acquiredScope = el("project-acquired-scope");
+    const labProgress = [...el("project-lab-progress").querySelectorAll("select")];
     const manualElements = [el("project-files"), el("project-files-title").closest(".field-head"),
       el("project-manual-scope"), folder.closest("label"), el("project-scope"), clearCheck, testNote];
     const sourceFields = [project, el("project-goal"), ...counts];
@@ -366,10 +418,12 @@ window.createWetLabHandoff = () => {
       if (!manualDraft) {
         manualDraft = {
           fields: [...editor.querySelectorAll("input[id], textarea[id]")].map(field => [field, field.value, field.readOnly]),
+          labProgress: labProgress.map(field => field.value),
           priority: priorityValues(), hidden: manualElements.map(item => item.hidden),
         };
       }
       const data = acquiredProjectData(value, candidates);
+      for (const field of labProgress) field.value = "";
       acquired = {inventory: data.inventory, revision: value.archive_revision,
         candidates: new Set(candidates.map(item => item.candidate_id)), stale: false, receipt: null};
       verifiedDownload.hidden = true;
@@ -396,6 +450,7 @@ window.createWetLabHandoff = () => {
         field.value = value;
         field.readOnly = readOnly;
       }
+      labProgress.forEach((field, index) => { field.value = manualDraft.labProgress[index]; });
       priorityRows.replaceChildren(...manualDraft.priority.map(priorityRow));
       el("project-priority-title").textContent = "Top priority candidates (Tier 1 — test first if batching)";
       el("project-priority-add").hidden = false;
@@ -468,7 +523,8 @@ window.createWetLabHandoff = () => {
         list.className = name;
         for (const input of inputs) {
           const pair = node("div");
-          const value = input.type === "number" ? input.valueAsNumber : input.value.trim() || translate("Unassigned");
+          const value = input instanceof HTMLSelectElement ? caption(input.selectedOptions[0]) :
+            input.type === "number" ? input.valueAsNumber : input.value.trim() || translate("Unassigned");
           pair.append(node("dt", caption(input.labels[0].querySelector("span"))), node("dd", value));
           list.append(pair);
         }
@@ -534,6 +590,8 @@ window.createWetLabHandoff = () => {
           "Browser test files only. These names do not confirm any project materials.";
         sheet.append(files, node("p", translate(scope)));
       }
+      section("Lab-reported progress");
+      fields("sheet-fields", labProgress);
       line("sheet-section", node("h2", translate("Candidate summary & ordering specs")), node("strong", caption(total)));
       fields("sheet-counts", counts);
       fields("sheet-fields", ["project-gene-synthesis", "project-tag", "project-tag-note"].map(el));
@@ -639,6 +697,73 @@ window.createWetLabHandoff = () => {
   function setStatus(text = "", error = false) {
     status.textContent = text;
     status.dataset.error = error ? "true" : "false";
+  }
+  function codingInput() {
+    const excluded = parseCodingExcludedSites(codingExcludedSites.value);
+    if (!result || !selected.size || excluded.error) return null;
+    const runs = settings().runs;
+    if (!Array.isArray(runs) || runs.length !== result.runs.length ||
+        !runs.every(id => result.runs.includes(id))) return null;
+    return {
+      runs, archive_revision: result.archive_revision, candidates: [...selected].sort(),
+      coding_host: codingHost.value, coding_excluded_sites: excluded.sites,
+    };
+  }
+  function codingCheck() {
+    return codingPreflightState(checkedCoding, codingInput());
+  }
+  function renderCodingCheck() {
+    codingPreflightResult.replaceChildren();
+    if (!result || !selected.size) return;
+    const check = codingCheck();
+    if (!check.current) {
+      codingPreflightResult.append(node("p", "Check coding inserts before creating the ZIP."));
+      return;
+    }
+    const value = checkedCoding.result;
+    if (!value.eligible_count) {
+      codingPreflightResult.append(node("p", "No eligible coding inserts. The package can still be created without coding DNA."));
+      return;
+    }
+    const summary = node("p");
+    summary.append(node("span", "Coding sequences found"), " ", node("bdi", `${value.ready_count} / ${value.eligible_count}`, true));
+    if (value.blocked_count) summary.append(" · ", node("span", "Coding inserts requiring review"), " ",
+      node("bdi", value.blocked_count, true));
+    codingPreflightResult.append(summary);
+    const list = node("ul");
+    for (const item of value.components) {
+      const line = node("li");
+      line.append(node("bdi", `${item.candidate_id} / ${item.component_id}`, true), " · ",
+        node("span", item.status === "ready" ? "Coding sequence found" :
+          item.status === "infeasible" ? "No coding sequence satisfies the selected constraints" :
+            item.status === "search_limit" ? "Codon search limit reached; feasibility is unknown" :
+              "Coding construct validation failed"));
+      if (item.status === "ready") {
+        line.append(" · ", node("bdi", `${item.coding_length_bp} bp · GC ${item.coding_gc_fraction}`, true));
+      }
+      const details = node("details");
+      details.append(node("summary", "Coding check details"));
+      if (item.coding_dna_sha256) {
+        const digest = node("p");
+        digest.append(node("span", "Coding DNA SHA-256"), ": ", node("code", item.coding_dna_sha256, true));
+        details.append(digest);
+      }
+      if (item.coding_method) {
+        const method = node("p");
+        method.append(node("span", "Coding design method"), ": ", node("code", item.coding_method, true));
+        details.append(method);
+      }
+      for (const warning of item.warnings ?? []) details.append(node("p", warning));
+      if (item.error) details.append(node("p", item.error));
+      if (details.childElementCount > 1) line.append(details);
+      list.append(line);
+    }
+    codingPreflightResult.append(list);
+  }
+  function invalidateCodingCheck() {
+    if (request?.kind === "preflight") cancelRequest();
+    checkedCoding = undefined;
+    renderCodingCheck();
   }
   function resetDownload() {
     projectRecordUi.clearReceipt();
@@ -879,7 +1004,7 @@ window.createWetLabHandoff = () => {
     resetDownload();
     setStatus();
     const valid = refreshBrief();
-    create.disabled = Boolean(request) || !result || !selected.size || !valid;
+    create.disabled = Boolean(request) || !result || !selected.size || !valid || !codingCheck().ready;
     projectRecordUi.build.disabled = create.disabled || !projectRecordUi.sameSelection(result?.archive_revision, [...selected]);
   }
   instructions.oninput = instructions.onchange = event => {
@@ -1009,7 +1134,9 @@ window.createWetLabHandoff = () => {
     review.textContent = request?.kind === "preview" ? "Reviewing saved candidates…" : "Review handoff candidates";
     passers.disabled = busy || !rows.some(item => item.suggested && item.selectable && !selected.has(item.candidate_id));
     clear.disabled = busy || !selected.size;
-    create.disabled = !refreshBrief() || busy || !result || !selected.size;
+    codingPreflight.disabled = busy || !codingInput();
+    codingPreflight.textContent = request?.kind === "preflight" ? "Checking coding inserts…" : "Check coding inserts";
+    create.disabled = !refreshBrief() || busy || !result || !selected.size || !codingCheck().ready;
     projectRecordUi.build.disabled = create.disabled || !projectRecordUi.sameSelection(result?.archive_revision, [...selected]);
     create.textContent = request?.kind === "export" ? "Creating Wet Lab Handoff package…" : "Create Wet Lab Handoff package";
     for (const [item, box] of boxes) {
@@ -1041,6 +1168,7 @@ window.createWetLabHandoff = () => {
     cancelRequest();
     result = undefined;
     selected.clear();
+    checkedCoding = undefined;
     projectRecordUi.acquireStatus.textContent = "";
     projectRecordUi.invalidate(undefined);
     byId.clear();
@@ -1054,6 +1182,7 @@ window.createWetLabHandoff = () => {
     table.replaceChildren();
     wrap.hidden = true;
     resetDownload();
+    renderCodingCheck();
     setStatus(message);
     refreshControls();
   }
@@ -1107,6 +1236,7 @@ window.createWetLabHandoff = () => {
   function selectionChanged() {
     if (selected.size) needsSelection = false;
     projectRecordUi.invalidate(result?.archive_revision, [...selected]);
+    invalidateCodingCheck();
     resetDownload();
     setStatus();
     updateSummary();
@@ -1236,9 +1366,11 @@ window.createWetLabHandoff = () => {
       completeness.append(...blockerDetails(item));
       const absent = [...(result.run_files?.[item.run_id]?.missing ?? []), ...(item.missing_files ?? [])];
       if (absent.length) completeness.append(detail("Missing or unavailable files", absent.join("\n")));
-      completeness.append(detail("Available package files", { design: item.selectable ? item.design_file : null,
+      completeness.append(detail("Proposed package files", { design: item.selectable ? item.design_file : null,
         inputs: item.available_inputs, refolds: item.artifacts, components: item.components.map(component => ({
           chain: component.chain, sequence: component.sequence_file, production_sequence: component.tagged_sequence_file,
+          coding_dna: component.coding_sequence_file, coding_genbank: component.coding_genbank_file,
+          cloning_plan: component.cloning_plan_file,
           chemistry: component.chemistry_file,
         })) }));
       rows.push(row);
@@ -1317,6 +1449,36 @@ window.createWetLabHandoff = () => {
   }
   review.onclick = () => readReview();
   lookup.onchange = () => result && readReview({refresh: true});
+  codingPreflight.onclick = async () => {
+    const data = codingInput();
+    if (!data || request) return;
+    const key = codingPreflightKey(data);
+    const current = request = {kind: "preflight", key, controller: new AbortController()};
+    checkedCoding = undefined;
+    renderCodingCheck();
+    setStatus("Checking coding inserts against the selected host and DNA motifs…");
+    refreshControls();
+    try {
+      if (lookup.checked) data.lookup_missing_references = true;
+      const response = await post("/api/wet-lab-handoff/preflight", data, current);
+      const value = await response.json();
+      if (request !== current) return;
+      const checked = {key, result: value};
+      if (!codingPreflightState(checked, codingInput()).current) {
+        throw new Error("The coding check no longer matches this shortlist and its settings. Check again.");
+      }
+      checkedCoding = checked;
+      renderCodingCheck();
+      setStatus(value.blocked_count ? "Some coding inserts need review before the ZIP can be created." :
+        "Coding check complete. This does not confirm vendor acceptance.", Boolean(value.blocked_count));
+    } catch (error) {
+      if (request !== current) return;
+      if (error.status === 409 || error.status === 404) resetReview();
+      setStatus(error.message || "The coding check could not be completed.", true);
+    } finally {
+      if (request === current) { request = undefined; refreshControls(); }
+    }
+  };
   function acquireProject() { return readReview({acquire: true}); }
   passers.onclick = () => {
     if (!result || request) return;
@@ -1329,9 +1491,21 @@ window.createWetLabHandoff = () => {
   };
   create.onclick = async () => {
     if (!result || request || !selected.size) return;
+    if (!codingCheck().ready) {
+      setStatus("Check coding inserts for the current shortlist and settings before creating the ZIP.", true);
+      return;
+    }
     const brief = readBrief();
     if (briefIssue(brief)) { updateBrief(); return; }
-    const data = { ...settings(), candidates: [...selected], archive_revision: result.archive_revision };
+    const excluded = parseCodingExcludedSites(codingExcludedSites.value);
+    if (excluded.error) {
+      codingExcludedSites.setAttribute("aria-invalid", "true");
+      setStatus(excluded.error, true);
+      codingExcludedSites.focus();
+      return;
+    }
+    const data = { ...settings(), candidates: [...selected], archive_revision: result.archive_revision,
+      coding_host: codingHost.value, coding_excluded_sites: excluded.sites };
     if (lookup.checked) data.lookup_missing_references = true;
     if (brief) data.brief = brief;
     const current = request = { kind: "export", controller: new AbortController() };
@@ -1371,6 +1545,24 @@ window.createWetLabHandoff = () => {
       if (request === current) { request = undefined; refreshControls(); }
     }
   };
+  codingHost.onchange = () => {
+    if (request?.kind === "export") cancelRequest();
+    invalidateCodingCheck();
+    resetDownload();
+    const error = parseCodingExcludedSites(codingExcludedSites.value).error;
+    setStatus(error, Boolean(error));
+    refreshControls();
+  };
+  codingExcludedSites.oninput = codingExcludedSites.onchange = () => {
+    if (request?.kind === "export") cancelRequest();
+    invalidateCodingCheck();
+    resetDownload();
+    const error = parseCodingExcludedSites(codingExcludedSites.value).error;
+    if (error) codingExcludedSites.setAttribute("aria-invalid", "true");
+    else codingExcludedSites.removeAttribute("aria-invalid");
+    setStatus(error, Boolean(error));
+    refreshControls();
+  };
   function runsChanged() {
     const hadReview = Boolean(result || request);
     needsSelection = false;
@@ -1401,6 +1593,8 @@ window.createWetLabHandoff = () => {
   });
   window.addEventListener("game-pdf-options", () => {
     if (request?.kind === "export") cancelRequest();
+    if (request?.kind === "preflight" && request.key !== codingPreflightKey(codingInput())) cancelRequest();
+    if (checkedCoding && !codingCheck().current) invalidateCodingCheck();
     if (zipURL) setStatus("");
     resetDownload();
     refreshControls();
