@@ -1359,7 +1359,7 @@ def _cellgemma_measurement_schema() -> dict:
     count = {"type": "integer", "minimum": 0, "maximum": 2**63 - 1}
     digest = {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64}
     rev = {"type": "string", "pattern": "^[0-9a-f]{40}$", "minLength": 40, "maxLength": 40}
-    symbol = {"type": "string", "pattern": "^[A-Z0-9][A-Z0-9-]{0,31}$", "maxLength": 32}
+    symbol = {"type": "string", "pattern": "^[A-Z0-9][A-Z0-9.-]{0,31}$", "maxLength": 32}
     gene = {
         "type": "object", "properties": {
             "symbol": symbol, "direction": {"enum": ["up", "down"]}, "model_rank": count,

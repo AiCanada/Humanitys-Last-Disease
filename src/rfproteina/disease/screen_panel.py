@@ -385,12 +385,29 @@ def run(
 
             report = catalogue_methods.BY_KEY[key].run(directory, example)
             if key == "cellgemma":
+                from rfproteina.disease.mcp_api import _Prose
+
+                # The free-text filter mistakes the nine-letter prefix of these two
+                # HGNC symbols for a peptide. Keep the same local label for the
+                # profile and its corresponding signed rows.
+                profile = report.get("expression_profile")
+                if isinstance(profile, dict) and isinstance(profile.get("genes"), list):
+                    labels = ("CSGALNACT1", "CSGALNACT2")
+                    profile["genes"] = [
+                        _Prose(gene) if gene in labels else gene
+                        for gene in profile["genes"]
+                    ]
+                    for row in report.get("genes") or ():
+                        if isinstance(row, dict) and row.get("symbol") in labels:
+                            row["symbol"] = _Prose(row["symbol"])
+                    if report.get("first_gene") in labels:
+                        report["first_gene"] = _Prose(report["first_gene"])
                 # These are file identities from the producer. Preserve them before
                 # the browser and MCP apply their sequence filtering to the report.
                 for field in (
                     "control_sha256", "control_source_sha256",
-                    "mean_delta_global_sha256", "decoder_weights_sha256", "prompt_sha256",
-                    "ligand_candidates_sha256",
+                    "mean_delta_global_sha256", "decoder_weights_sha256", "prompt_sha256", "expression_profile_sha256",
+                    "ligand_candidates_sha256", "expression_context_sha256",
                 ):
                     digest = report.get(field)
                     if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):

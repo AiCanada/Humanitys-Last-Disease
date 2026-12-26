@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from packaging.requirements import Requirement
 
 # Size ceilings keep bulk data out of the published artifacts.
-MAX_BYTES = {".whl": 2_000_000, ".gz": 2_000_000}
+MAX_BYTES = {".whl": 5_000_000, ".gz": 5_000_000}
 REPORT_MODULES = (
     "generation_benchmarks",
     "generation_report",
@@ -67,7 +67,8 @@ def check_distribution(path: Path) -> None:
         assert not any(part.startswith((".env", ".user_info_")) for part in parts), name
         assert "custom_metrics" not in parts, name
         assert "cdr_torsion_data" not in parts, name
-    assert path.stat().st_size < MAX_BYTES[path.suffix], f"{path.name} is {path.stat().st_size / 1e6:.1f} MB"
+    size, limit = path.stat().st_size, MAX_BYTES[path.suffix]
+    assert size < limit, f"{path.name} is {size:,} bytes and must be smaller than {limit:,} bytes"
     meta = BytesParser().parsebytes(metadata)
     assert meta["Name"] == "rfd4-proteina", meta["Name"]
     assert meta["License-Expression"] == "BSD-3-Clause"

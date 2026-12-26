@@ -361,6 +361,7 @@ html.game-workflow:not(:where(.manual-review, .dynamic-review, .longevity-setup)
   [data-candidate-decisions] [data-decision=fail], .status-hit { color: var(--error); }
   [data-candidate-decisions] [data-decision=undecided] { color: var(--warning); }
   .cellgemma-genes thead th { background: var(--control); }
+  a.cellgemma-download { color: var(--surface); }
   .axis-board > input:checked ~ .axis-panels { background: var(--surface); border-color: var(--line); }
   /* Keep the workflow's original form fields intact. The read-only buttons
      switch categories without changing which methods are selected. */

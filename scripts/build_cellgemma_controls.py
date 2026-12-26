@@ -91,7 +91,11 @@ def _split_field(value: str) -> list[str]:
     return [part.strip().upper() for part in value.split("|") if part.strip()]
 
 
-def _load_hgnc(path: Path) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, list[str]], dict[str, dict[str, object]]]:
+_SymbolTable = dict[str, list[str]]
+_GeneRecords = dict[str, dict[str, object]]
+
+
+def _load_hgnc(path: Path) -> tuple[_SymbolTable, _SymbolTable, _SymbolTable, _GeneRecords]:
     approved: dict[str, list[str]] = {}
     previous: dict[str, list[str]] = {}
     alias: dict[str, list[str]] = {}
@@ -127,7 +131,7 @@ def _column_identity(header: str) -> tuple[str, str] | None:
     return symbol, accession
 
 
-def _depmap_profiles(path: Path) -> dict[str, dict[str, float]]:
+def _depmap_profiles(path: Path) -> dict[str, dict[str, object]]:
     wanted = {item["profile_id"] for item in _FILL_LINE.values()}
     kept: dict[str, str] = {}
     with path.open(encoding="utf-8", newline="") as handle:
@@ -144,7 +148,7 @@ def _depmap_profiles(path: Path) -> dict[str, dict[str, float]]:
     if missing:
         raise SystemExit(f"The DepMap table has no profile {sorted(missing)[0]}.")
     header = next(csv.reader([header_line]))
-    profiles: dict[str, dict[str, float]] = {}
+    profiles: dict[str, dict[str, object]] = {}
     for profile, line in kept.items():
         values = next(csv.reader([line]))
         if len(values) != len(header):
@@ -176,7 +180,9 @@ def _depmap_profiles(path: Path) -> dict[str, dict[str, float]]:
     return profiles
 
 
-def _depmap_count(counts: dict[str, object], gene: str, hgnc_id: str | None, by_id: dict[str, dict[str, object]]) -> tuple[float, str] | None:
+def _depmap_count(
+    counts: dict[str, object], gene: str, hgnc_id: str | None, by_id: _GeneRecords,
+) -> tuple[float, str] | None:
     by_symbol = counts["symbol"]
     by_ensembl = counts["ensembl"]
     if not isinstance(by_symbol, dict) or not isinstance(by_ensembl, dict):
@@ -216,7 +222,10 @@ def _measured_same_gene(
     return value, symbol
 
 
-def _best_base(dataset: str, genes: list[str], approved, previous, alias, by_id) -> tuple[str, list[str], list[float], str | None, dict[str, float]]:
+def _best_base(
+    dataset: str, genes: list[str], approved: _SymbolTable, previous: _SymbolTable, alias: _SymbolTable,
+    by_id: _GeneRecords,
+) -> tuple[str, list[str], list[float], str | None, dict[str, float]]:
     ranked: list[tuple[int, int, str]] = []
     root_names = bundled_dataset_names()
     for source in sorted(root_names):
@@ -235,7 +244,10 @@ def _best_base(dataset: str, genes: list[str], approved, previous, alias, by_id)
     return source, symbols, values, cell_id, dict(zip(symbols, values, strict=True))
 
 
-def _write_partial(dataset: str, destination: Path, approved, previous, alias, by_id, profiles, gtex) -> bool:
+def _write_partial(
+    dataset: str, destination: Path, approved: _SymbolTable, previous: _SymbolTable, alias: _SymbolTable,
+    by_id: _GeneRecords, profiles: dict[str, dict[str, object]], gtex: dict,
+) -> bool:
     genes = mean_shift_genes(dataset)
     source, _symbols, values, cell_id, lookup = _best_base(dataset, genes, approved, previous, alias, by_id)
     target = math.fsum(math.expm1(value) for value in values)
@@ -382,14 +394,64 @@ def _reference_tables(reference: Path) -> tuple[dict, ...]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build reference control profiles for decoders without bundled cells.")
+    parser = argparse.ArgumentParser(description="Build installed CellGemma references or import a run-local control.")
     parser.add_argument("--output-dir", type=Path, help="Use this directory for the controls and their source records.")
     parser.add_argument("--check", action="store_true", help="Verify every required control and source record.")
+    custom = parser.add_subparsers(dest="action").add_parser(
+        "from-h5ad", help="Prepare one documented control profile from a local raw-count AnnData file.",
+    )
+    custom.add_argument("source", type=Path, help="Trusted local .h5ad file.")
+    custom.add_argument("--dataset", required=True, choices=sorted(set(DECODERS) - {"l1000"}))
+    custom.add_argument("--run-dir", required=True, type=Path, help="Existing destination run directory.")
+    custom.add_argument("--matrix", required=True, help="Raw-count matrix, X, raw.X or layers/<name>.")
+    custom.add_argument("--gene-column", help="Gene symbol or ID column in var. Defaults to its index.")
+    custom.add_argument("--biotype-column", help="Gene biotype annotation in var. Required without --hgnc.")
+    custom.add_argument("--hgnc", type=Path, help="Local HGNC complete-set TSV to resolve symbols and gene IDs.")
+    custom.add_argument("--target-sum", required=True, type=float, help="Library total used by this assay.")
+    scope = custom.add_mutually_exclusive_group()
+    scope.add_argument("--assay-matched", action="store_true", help="Confirm matching assay, cell context and scale.")
+    scope.add_argument("--measured-only", action="store_true",
+                       help="Preview signed mentions on measured panel genes only. No expression estimates.")
+    selection = custom.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--where", nargs=2, metavar=("OBS_COLUMN", "VALUE"),
+                           help="Match exact text, an integer or true/false. Missing values never match.")
+    selection.add_argument("--all-cells", action="store_true", help="Use all rows of a controls-only file.")
     options = parser.parse_args(argv)
+    if options.action and (options.output_dir is not None or options.check):
+        parser.error("from-h5ad writes only to --run-dir. Use --check and --output-dir separately.")
     _ensure_data_path()
     root = model_dir()
     if root is None or not root.is_dir():
         raise SystemExit("CellGemma is not installed.")
+    if options.action == "from-h5ad":
+        try:
+            from rfproteina.disease.cellgemma_h5ad import prepare_control
+        except ModuleNotFoundError as exc:
+            if exc.name != "h5py":
+                raise
+            raise SystemExit("H5AD import requires h5py. Install the cellgemma-h5ad extra.") from exc
+        try:
+            control, source = prepare_control(
+                options.source, options.run_dir, options.dataset, matrix=options.matrix,
+                gene_column=options.gene_column, biotype_column=options.biotype_column,
+                where=tuple(options.where) if options.where else None, target_sum=options.target_sum,
+                assay_matched=options.assay_matched, hgnc=options.hgnc, measured_only=options.measured_only,
+            )
+        except FileExistsError:
+            print("A custom control or source record already exists. No files were replaced.", file=sys.stderr)
+            return 1
+        except OSError:
+            print("Check the H5AD file and the existing, writable run directory.", file=sys.stderr)
+            return 1
+        except ValueError as exc:
+            print(f"Could not import the control. {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"dataset": options.dataset, "control_file": control, "control_source_file": source}))
+        if options.measured_only:
+            print("Measured-only preview. Absent genes are excluded. No expression estimates.", file=sys.stderr)
+        elif not options.assay_matched:
+            print("Assay match unconfirmed. This control supports signed gene lists only.", file=sys.stderr)
+        return 0
     bundled = bundled_dataset_names()
     destination = options.output_dir or root.parent / "controls"
     required = [dataset for dataset in DECODERS if dataset not in bundled]

@@ -1,10 +1,4 @@
-"""Load the local CellGemma snapshot and run one published prediction.
-
-Imported only by ``scripts/cellgemma_worker.py``. The project environment does
-not carry this model. Sampling is the model card's evaluation setup
-(temperature 0.7, 8192 new tokens, sampling on) together with the snapshot's
-own ``top_k`` and ``top_p``.
-"""
+"""Shared token parsing and the isolated CellGemma worker's inference code."""
 
 from __future__ import annotations
 
@@ -13,6 +7,11 @@ import json
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from torch import Tensor, nn
 
 FEATURE_WIDTH = 12
 
@@ -33,25 +32,37 @@ def expression_scope_issues(record: Mapping) -> list[str]:
 
 def turn_wrap(prompt: str) -> str:
     """The Gemma 4 turn wrapper. Tokenize this with ``add_special_tokens=False``."""
+    if "<" in prompt or ">" in prompt:
+        raise ValueError("Pass an unwrapped CellGemma prompt without model control tokens.")
     return f"<bos><|turn>user\n{prompt}<turn|>\n<|turn>model\n"
+
+
+def ranked_mentions(text: str, allowed: set[str]) -> tuple[list[tuple[str, str, int]], int]:
+    """Keep token order, counting ranks separately within each residual direction."""
+    rows = []
+    counts = {"up": 0, "down": 0}
+    discarded = 0
+    for token in text.split():
+        symbol = token[1:].upper()
+        if not token.isascii() or token[0] not in "+-" or not symbol or symbol not in allowed:
+            discarded += 1
+            continue
+        direction = "up" if token[0] == "+" else "down"
+        rows.append((direction, symbol, counts[direction]))
+        counts[direction] += 1
+    return rows, discarded
 
 
 def parse_genes(text: str, allowed: set[str]) -> tuple[list[str], list[str], int]:
     """Split a generation into known up and down genes, in the model's order."""
-    up: list[str] = []
-    down: list[str] = []
-    discarded = 0
-    for token in text.split():
-        if len(token) > 1 and token[0] in "+-" and token[1:].upper() in allowed:
-            (up if token[0] == "+" else down).append(token[1:].upper())
-        else:
-            discarded += 1
-    return up, down, discarded
+    rows, discarded = ranked_mentions(text, allowed)
+    return ([gene for direction, gene, _ in rows if direction == "up"],
+            [gene for direction, gene, _ in rows if direction == "down"], discarded)
 
 
-def _decoder_class(torch):
+def _decoder_class(torch: ModuleType) -> type[nn.Module]:
     class _Decoder(torch.nn.Module):
-        def __init__(self, input_dim, hidden_dims, max_exp_arg=88.0):
+        def __init__(self, input_dim: int, hidden_dims: list[int], max_exp_arg: float = 88.0):
             super().__init__()
             self.input_dim = input_dim
             self.max_exp_arg = max_exp_arg
@@ -62,7 +73,7 @@ def _decoder_class(torch):
                 width = hidden
             self.mlp = torch.nn.Sequential(*layers, torch.nn.Linear(width, 1))
 
-        def forward(self, features, control_expression):
+        def forward(self, features: Tensor, control_expression: Tensor) -> Tensor:
             eps = 1e-6
             control = control_expression.view(-1, 1)
             raw = self.mlp(torch.cat([features, control], dim=1))
@@ -74,7 +85,7 @@ def _decoder_class(torch):
     return _Decoder
 
 
-def _device_map(torch) -> dict:
+def _device_map(torch: ModuleType) -> dict:
     """Keep the 8B weights in memory. An 8 GB GPU cannot hold them alone."""
     if not torch.cuda.is_available():
         return {"device_map": {"": "cpu"}}
@@ -84,7 +95,7 @@ def _device_map(torch) -> dict:
     return {"device_map": "auto"}
 
 
-def _load_decoder_weights(path: Path, job: dict):
+def _load_decoder_weights(path: Path, job: dict) -> dict[str, Tensor]:
     import safetensors.torch
 
     # Standalone jobs written before decoder fingerprints used the snapshot directly.
@@ -110,6 +121,7 @@ def predict(model_dir: Path, job: dict) -> dict:
     decoder_config = json.loads(config_path.read_text(encoding="utf-8"))
     if decoder_config.get("input_dim") != FEATURE_WIDTH:
         raise RuntimeError(f"The {dataset} decoder does not take {FEATURE_WIDTH} features.")
+    wrapped = turn_wrap(job["prompt"])
     tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(
         model_dir,
@@ -119,7 +131,6 @@ def predict(model_dir: Path, job: dict) -> dict:
         **_device_map(torch),
     ).eval()
     print("language model loaded", file=sys.stderr, flush=True)
-    wrapped = turn_wrap(job["prompt"])
     inputs = tokenizer(wrapped, return_tensors="pt", add_special_tokens=False)
     inputs = inputs.to(model.device)
     end_of_turn = tokenizer.convert_tokens_to_ids("<turn|>")
@@ -144,28 +155,15 @@ def predict(model_dir: Path, job: dict) -> dict:
     ended = generated_tokens > 0 and int(outputs[0, -1]) in (tokenizer.eos_token_id, end_of_turn)
     text = tokenizer.decode(outputs[0, prompt_tokens:], skip_special_tokens=True).strip()
     genes = list(job["genes"])
-    allowed = set(genes)
-    up, down, discarded = parse_genes(text, allowed)
+    ranked, discarded = ranked_mentions(text, set(genes))
     gene_to_index = {gene: index for index, gene in enumerate(genes)}
     baseline = job["baseline"]
     control = job["control_expression"]
-    # Keep the order of every mention, including repeated symbols.
-    seen = {"up": 0, "down": 0}
-    mentions: list[tuple[str, str, int, int]] = []
-    for token in text.split():
-        if len(token) < 2 or token[0] not in "+-" or token[1:].upper() not in allowed:
-            continue
-        direction = "up" if token[0] == "+" else "down"
-        gene = token[1:].upper()
-        mentions.append((direction, gene, seen[direction], gene_to_index[gene]))
-        seen[direction] += 1
-    if seen["up"] != len(up) or seen["down"] != len(down):
-        raise RuntimeError("The generated gene list could not be ranked.")
     rows = [
         {"symbol": gene, "direction": direction, "model_rank": rank}
-        for direction, gene, rank, _ in mentions
+        for direction, gene, rank in ranked
     ]
-    if mentions and ended and job["decoder_matches_perturbations"] and not expression_scope_issues(job):
+    if ranked and ended and job["decoder_matches_perturbations"] and not expression_scope_issues(job):
         decoder = _decoder_class(torch)(decoder_config["input_dim"], decoder_config["hidden_dims"])
         weights = model_dir / "decoders" / dataset / "model.safetensors"
         decoder.load_state_dict(_load_decoder_weights(weights, job))
@@ -173,21 +171,27 @@ def predict(model_dir: Path, job: dict) -> dict:
         task = [0.0] * 7 + [1.0]
         features = []
         controls = []
-        for direction, _gene, rank, index in mentions:
+        up_count = sum(direction == "up" for direction, _, _ in ranked)
+        down_count = len(ranked) - up_count
+        for direction, gene, rank in ranked:
             features.append(
-                [1.0 if direction == "up" else 0.0, float(rank), float(len(up)), float(len(down)), *task]
+                [1.0 if direction == "up" else 0.0, float(rank), float(up_count), float(down_count), *task]
             )
-            controls.append(float(baseline[index]))
+            controls.append(float(baseline[gene_to_index[gene]]))
         with torch.no_grad():
             deltas = decoder(torch.tensor(features, dtype=torch.float32), torch.tensor(controls, dtype=torch.float32))
         values = deltas.cpu().numpy().flatten()
-        for row, (_, _, _, index), delta in zip(rows, mentions, values, strict=True):
+        for row, delta in zip(rows, values, strict=True):
+            index = gene_to_index[row["symbol"]]
             change = float(delta)
             if change != change or change in (float("inf"), float("-inf")):
                 raise RuntimeError("The expression decoder returned a non-finite value.")
+            expression = float(baseline[index]) + change
+            if expression < 0:
+                raise RuntimeError("The expression decoder returned negative expression.")
             row.update({
-                "predicted_expression": float(baseline[index]) + change,
-                "predicted_lfc": float(baseline[index]) + change - float(control[index]),
+                "predicted_expression": expression,
+                "predicted_lfc": expression - float(control[index]),
             })
     return {
         "prompt_sha256": job["prompt_sha256"],

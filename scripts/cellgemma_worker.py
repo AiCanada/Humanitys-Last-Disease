@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -71,8 +72,10 @@ def main(argv: list[str] | None = None) -> int:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         job = json.loads(args.job.read_text(encoding="utf-8"))
+        if hashlib.sha256(job["prompt"].encode("utf-8")).hexdigest() != job["prompt_sha256"]:
+            raise ValueError("The CellGemma prompt changed before tokenization.")
         payload = module.predict(args.model_dir, job)
-        args.out.write_text(json.dumps(payload), encoding="utf-8")
+        args.out.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
     except Exception as exc:
         message = str(exc).replace(str(args.model_dir), "the local snapshot")
         print(message.splitlines()[-1][:300] if message else type(exc).__name__, file=sys.stderr)

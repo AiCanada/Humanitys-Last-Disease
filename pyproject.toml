@@ -84,6 +84,7 @@ catalogue-screens = [
 ]
 httk = ["rdkit==2025.9.6"]
 cellprofiler = ["pillow>=11,<14"]
+cellgemma-h5ad = ["h5py>=3.11,<4"]
 pksim = ["rdkit==2025.9.6"]
 cypstrate = ["rdkit==2025.9.6"]
 toxscan = ["rdkit==2025.9.6", "lmdb==1.7.5", "scikit-learn>=1.5,<2", "threadpoolctl>=3,<4"]

@@ -375,7 +375,8 @@ The snapshot contains the language-model weights, the tokenizer, every
 bundled decoder, `controls_sample.json` and `kg_sentences.json`. The decoders are
 `tahoe`, `l1000`, `emeraldbay`, `sciplex`, `hepg2`, `jurkat`, `k562`, `rpe1`, `vcc`,
 `norman`, `parse`, `dong` and `tisch`. This revision's sample controls cover `tahoe`
-and `k562` only. Set `cell_index` for those two and omit `control_file`.
+and `k562` only. Select a bundled cell with `cell_index` or supply a custom
+control. A manifest cannot contain both `cell_index` and `control_file`.
 
 For the other eleven decoders, omit both `cell_index` and `control_file` to use the
 installed reference for the selected dataset. The picker checks that the profile and
@@ -451,14 +452,102 @@ A supplied profile can combine measurements from different sources. Even when th
 and decoder belong to the same assay family, check the cell context, technology and
 normalization before interpreting a numerical change. [Google DeepMind decoder guidance](https://huggingface.co/google/cellgemma-e4b#5-choosing-an-expressiondecoder)
 
+### Import a custom AnnData control
+
+The optional `cellgemma-h5ad` extra supplies the HDF5 reader. The importer reads
+a trusted local `.h5ad` file and writes a new JSON profile and source record into
+an existing run. It leaves the matrix, existing profiles and run manifest untouched.
+
+This example selects rows whose `condition` is `control`. Set
+`ASSAY_LIBRARY_TOTAL` to the normalization total used for the intended assay.
+
+```sh
+python scripts/build_cellgemma_controls.py from-h5ad controls.h5ad \
+  --run-dir runs/example --dataset sciplex --matrix layers/counts \
+  --where condition control --gene-column gene_symbol \
+  --biotype-column gene_type --target-sum "$ASSAY_LIBRARY_TOTAL"
+```
+
+Merge the printed fields into the run's `cellgemma.json` and remove `cell_index`.
+Keep the two files together.
+
+```json
+{
+  "dataset": "sciplex",
+  "control_file": "sciplex.custom.json",
+  "control_source_file": "sciplex.custom.source.json"
+}
+```
+
+- Select the raw-count matrix with `X`, `raw.X` or `layers/<name>`. The reader
+  accepts dense, CSR and CSC arrays and uses `raw.var` for `raw.X`. Use
+  `--all-cells` only when every row belongs to the same control group.
+- `--where` matches the stored column type, including categorical and
+  [nullable AnnData columns](https://anndata.scverse.org/en/stable/fileformat-prose.html#nullable-integers-booleans-and-strings).
+  Text is case-sensitive. For integers, use decimal digits without leading zeros.
+  For booleans, use `true` or `false`. Missing labels never match, even when
+  their stored placeholder is zero or false. The reader processes observation
+  labels and sparse indexes in blocks.
+- The importer uppercases the HGNC symbols in the feature index or the specified
+  `--gene-column`. For HGNC IDs or versioned Ensembl gene IDs, pass
+  `--hgnc hgnc_complete_set.txt` using the [HGNC tab-separated complete set](https://hgnc.genenames.org/download/archive/).
+  This table can also supply the coding annotation instead of `--biotype-column`.
+  Ambiguous mappings and duplicate coding symbols stop the import.
+- The importer sums raw counts across selected cells, filters to protein-coding
+  genes, scales by the total across **all** coding genes, applies `log1p` and
+  writes the decoder's gene order. It rejects fractional or negative counts
+  and empty libraries. Full imports require every panel gene. Measured zeros stay zero. L1000
+  needs its own processed scale and uses the JSON route.
+- The source record includes file and selection digests, counts, scaling target
+  and assay declaration. It omits the input path, cell names and selection value.
+  By default a custom import supports signed mentions only. Add `--assay-matched`
+  only after verifying the study, cell context and normalization against the decoder.
+
+#### When a gene panel differs
+
+An HGNC release can use different names or coding annotations from an older
+decoder panel. Check the selected feature column and the annotation release
+first. For a preview with incomplete coverage, add `--measured-only` to the
+import command. Use the two filenames it prints, such as `sciplex.measured.json`
+and `sciplex.measured.source.json`.
+
+This option ranks only the measured coding genes shared with the decoder.
+All measured coding genes still contribute to the library total. The importer
+leaves absent genes out of both ranked lists and never fills them with zeros.
+The source record gives the measured and full panel sizes. Unknown identifiers
+in an HGNC lookup, ambiguous matches and zero overlap still stop the import.
+A preview cannot use `--assay-matched` or produce expression estimates.
+It retains signed mentions only for the shared genes.
+
+### Prompt and output settings
+
 Place `cellgemma.json` in the finished run. A small-molecule entry uses the candidate's
 SMILES from `ligand_candidates.tsv` when that row exists. Duplicate rows for that
 candidate or an unreadable table block the screen. The receipt records the table's
 SHA-256 when the table is present, and a change during execution invalidates the result.
 If a manifest lists several drugs, supply a SMILES for each one. At least one must match
-the candidate's nominated structure when its row is present. A gene knockdown or a
-cytokine uses the gene's sentence from the snapshot. A clinical entry is the treatment name.
-The screen presents combination entries to the model in their manifest order.
+the candidate's nominated structure when its row is present. Concentrations in pM,
+nM, uM, µM, μM, mM or M are rendered in uM using decimal arithmetic.
+
+The [pinned template](https://huggingface.co/google/cellgemma-e4b/blob/6212145e0131d3744171739ea5232afc6aaa7c76/README.md)
+uses a distinct format for each modality. A knockdown uses the `Gene knockdown`
+label and its knowledge-graph description. A cytokine uses its symbol followed by
+its description. A bare symbol in the graph is insufficient. Clinical entries use
+only the treatment name. Combinations retain their manifest order. Leave out chat
+turns, system messages, thinking tokens and extra prompt labels.
+
+Both lists contain up to 1,000 positive entries ranked in the model's single
+precision. The second list ranks the control plus the decoder's mean shift,
+clipped at zero. The screen adds the fixed preamble, final `Target` cue and
+one Gemma turn wrapper.
+
+For a shorter sample, set `"max_tokens": 1024` or `"max_tokens": 2048`.
+The field accepts integers from 1 to 8,192 and defaults to 8,192.
+`max_new_tokens` is an equivalent spelling. Use only one of the two fields.
+Temperature remains 0.7, top-k 64 and top-p 0.95. The budget counts tokens,
+so the number of recognized genes and the elapsed time can vary. The panel
+shows how many tokens were generated. An end token in the last position
+counts as a completed sample.
 
 ```json
 {
@@ -500,6 +589,38 @@ The summary explains the mismatch and omits those numbers. Earlier saved runs re
 token count without recording how the sample ended. When you reopen one, the summary
 shows its signed counts and marks completion as unknown.
 The original values remain available in its technical record.
+
+### Full expression profiles
+
+For complete, compatible samples with unique signed mentions, **Download expression
+profile (CSV)** in the local screening panel provides one row per gene on the control
+panel. The JSON receipt stores `expression_profile` with parallel `genes`,
+`predicted_expression` and `predicted_lfc` arrays. The zero-based `decoded_indices`
+locate mentioned genes in that panel, in generation order.
+
+The CSV column `residual_source` distinguishes `decoder` values from
+`mean_baseline` values. Unmentioned genes retain the mean prediction, so their
+change from the control can be nonzero. The change is predicted expression minus
+control on the dataset's own scale. A residual sign can differ from this change.
+
+The signed preview in the browser and MCP shows up to 64 mentions. Open
+**Explore expression profile** in the browser to search the full panel by
+part of a gene symbol. Use **Source** to separate decoded and baseline rows.
+**Vs. control** filters by change from the control. The bars use one scale
+across all pages and filters. **Sort by** can order genes by expression,
+absolute change or signed change.
+
+The table shows 25 rows at a time. **Save matches (CSV)** includes every
+matching row in the selected order and preserves the stored numeric precision.
+**Download expression profile (CSV)** always saves the full panel in its
+original order. Search and filtering run locally in the browser.
+
+The panel checks the saved profile's digest, dimensions, scope and signed
+rows before enabling either export. New receipts also bind the profile to
+its recorded inputs and sampling settings. A warning appears if the run's
+current inputs differ or cannot be checked. A verified historical profile
+remains available in that case. Partial samples, inconsistent profiles and
+older receipts without full vectors have no profile download.
 
 On held-out treatments, the correlation between predicted and measured changes was 0.56
 on Tahoe and 0.28 on SciPlex. The average response across treatments scored 0.26 and 0.10

@@ -242,7 +242,77 @@ def _cellgemma_result_lines(record: Mapping) -> list[str]:
     return lines
 
 
-def cellgemma_result_html(record: Mapping) -> str:
+def _cellgemma_explorer(size: int, decoded: int) -> str:
+    """Enhance an existing verified CSV on demand. No second copy of the gene data."""
+    return f"""
+<details class="cellgemma-profile" data-genes="{size}" data-decoded="{decoded}" hidden>
+  <summary>Explore expression profile</summary>
+  <div class="cg-body">
+    <p class="cg-guide">Decoded genes have a model estimate. Other genes retain the dataset baseline.</p>
+    <div class="cg-filters">
+      <label>Gene symbol
+        <input data-cg="query" type="search" placeholder="Find a gene" maxlength="32"
+               autocomplete="off" spellcheck="false" enterkeyhint="search">
+      </label>
+      <label>Source
+        <select data-cg="source" aria-label="Estimate source">
+          <option value="all">All</option>
+          <option value="decoder">Decoded</option>
+          <option value="mean_baseline">Baseline</option>
+        </select>
+      </label>
+      <label>Vs. control
+        <select data-cg="sign" aria-label="Change from control">
+          <option value="all">All</option>
+          <option value="positive">Higher</option>
+          <option value="negative">Lower</option>
+          <option value="zero">Unchanged</option>
+        </select>
+      </label>
+      <label>Sort by
+        <select data-cg="order">
+          <option value="panel">Panel order</option>
+          <option value="gene">Gene symbol</option>
+          <option value="expression">Highest expression</option>
+          <option value="magnitude">Largest absolute change</option>
+          <option value="increase">Change, highest first</option>
+          <option value="decrease">Change, lowest first</option>
+        </select>
+      </label>
+    </div>
+    <div class="cg-actions">
+      <span role="status" aria-atomic="true"><span>Matches</span> <b data-cg="count" translate="no"></b></span>
+      <button type="button" class="nav" data-cg="reset" aria-label="Clear filters">Reset</button>
+      <button type="button" class="nav" data-cg="save">Save matches (CSV)</button>
+    </div>
+    <p data-cg="empty" hidden>No genes match these filters.</p>
+    <div data-cg="results">
+      <div class="cg-table" role="region" tabindex="0" aria-label="Full expression profile">
+        <table>
+          <thead><tr>
+            <th scope="col">Gene</th>
+            <th scope="col">Predicted expression</th>
+            <th scope="col">Change from control</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="cg-pages">
+        <button type="button" class="nav" data-cg="prev" aria-label="Previous page">Previous</button>
+        <label>Page <input data-cg="page" type="text" inputmode="numeric" maxlength="5"
+                           autocomplete="off" aria-label="Page number"></label>
+        <span translate="no">/ <span data-cg="pages"></span></span>
+        <button type="button" class="nav" data-cg="next" aria-label="Next page">Next</button>
+      </div>
+      <p class="cg-guide">Bars show change from control on one scale across the full profile.
+      CSV files keep the original precision.</p>
+    </div>
+  </div>
+  <p class="notice" data-cg="error" hidden>The profile table could not be opened. Reopen the saved result.</p>
+</details>"""
+
+
+def cellgemma_result_html(record: Mapping, *, local_profile: bool = False) -> str:
     """Keep the summary and per-gene preview on the same validated, bounded receipt."""
     from rfproteina.disease.mcp_cellgemma import project_cellgemma
 
@@ -250,6 +320,37 @@ def cellgemma_result_html(record: Mapping) -> str:
     summary = "".join(f"<p>{_esc(line)}</p>" for line in view["interpretation"])
     if view["status"] == "untested":
         return summary
+    generated, limit = view.get("generated_token_count"), view.get("max_new_tokens")
+    metrics = []
+    if type(generated) is int and type(limit) is int and 0 <= generated <= limit and limit > 0:
+        metrics.append(("Generated tokens", f"{generated:,} / {limit:,}"))
+    download = ""
+    if local_profile and "expression_profile" in record:
+        import base64
+
+        from rfproteina.disease.cellgemma import profile_csv
+
+        data = profile_csv(record)
+        if data is None:
+            return '<p class="screen-readout">The full expression profile could not be verified.</p>'
+        else:
+            profile = record["expression_profile"]
+            count = len(profile["genes"])
+            decoded = len(profile["decoded_indices"])
+            link = base64.b64encode(data).decode("ascii")
+            metrics.extend([
+                ("Genes in profile", f"{count:,}"), ("Decoded genes", f"{decoded:,}"),
+                ("Baseline only", f"{count - decoded:,}"),
+            ])
+            download = (
+                f'<a class="cellgemma-download" download="cellgemma-expression.csv" href="data:text/csv;base64,{link}">'
+                'Download expression profile (CSV)</a>'
+                + _cellgemma_explorer(count, decoded)
+            )
+    if metrics:
+        items = "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in metrics)
+        summary += f'<dl class="cellgemma-metrics">{items}</dl>'
+    summary += download
     genes = view.get("genes", [])
     count = len(genes)
     omitted = view.get("gene_rows_omitted", 0)

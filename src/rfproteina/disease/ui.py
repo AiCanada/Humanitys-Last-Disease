@@ -433,6 +433,21 @@ label.field span, .hint { display: block; font-weight: 400; color: #52616e;
 [data-screening-methods] p[id^="screen-performance-"] {
   max-width: 85ch; margin-bottom: 1em; font-size: 14px; line-height: 1.5; color: #283e49; }
 .screen-validation { display: block; margin-top: .45em; color: #52616e; }
+[data-screening-methods], [data-screening-methods] fieldset { min-width: 0; overflow-wrap: anywhere; }
+[data-screening-methods] pre { max-width: 100%; overflow: auto; }
+.cellgemma-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
+  gap: .45rem; margin: 1em 0 .65em; }
+.cellgemma-metrics > div { padding: .6rem; border-radius: 6px; background: var(--control, #f2f8f6);
+  border: 1px solid var(--line, #d4e4df); }
+.cellgemma-metrics dt { font-size: 12px; color: var(--muted, #47615e); }
+.cellgemma-metrics dd { font-size: 16px; font-weight: 600; margin: .15rem 0 0; font-variant-numeric: tabular-nums; }
+.cellgemma-download { display: inline-block; max-width: 100%; box-sizing: border-box; border-radius: 5px;
+  padding: .65em .9em; margin-bottom: 1em; text-decoration: none; font-weight: 600; font-size: 14px;
+  background: var(--mint, #086252); color: var(--surface, white); }
+.cellgemma-download:hover, .cellgemma-download:focus-visible { text-decoration: underline; }
+.cellgemma-genes summary { cursor: pointer; font-weight: 600; }
+.cellgemma-genes table { min-width: 32rem; overflow-wrap: normal; }
+.cellgemma-genes thead th:nth-child(n+3) { text-align: right; }
 .tox21-conditions > div, .cellgemma-genes > div, [data-candidate-decisions] { max-width: 100%; overflow-x: auto; }
 .tox21-conditions table, .cellgemma-genes table, [data-candidate-decisions] table {
   width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -448,7 +463,10 @@ label.field span, .hint { display: block; font-weight: 400; color: #52616e;
 [data-candidate-decisions] [data-decision=undecided] { color: #6c5014; }
 @media screen {
   [data-candidate-decisions], .cellgemma-genes > div { max-height: 22rem; }
-  .cellgemma-genes thead th { position: sticky; top: 0; background: #f2f8f6; }
+  .cellgemma-genes thead th { position: sticky; top: 0; z-index: 2; background: #f2f8f6; }
+  .cellgemma-genes thead th:first-child { left: 0; z-index: 3; }
+  .cellgemma-genes tbody th { position: sticky; left: 0; z-index: 1; background: var(--surface, white);
+    min-width: 6rem; max-width: 9rem; overflow-wrap: anywhere; }
 }
 input[type=text], input[type=number], input[type=password], select, textarea {
   width: 100%; box-sizing: border-box; margin-top: 3px; padding: 6px 9px;
@@ -7311,6 +7329,7 @@ def _saved_catalogue_snapshot(directory: Path, candidate_id: str | None, *, incl
 
 def _scientific_result_detail(
     outcome: dict, *, previous_inputs: bool = False, method_label: str = "", candidate_id: str | None = None,
+    directory: Path | None = None,
 ) -> str:
     from rfproteina.disease import local_screens
     from rfproteina.disease.catalogue_methods import HISTORY_BY_KEY as BY_KEY
@@ -7325,9 +7344,14 @@ def _scientific_result_detail(
         tox21_conditions_html,
     )
 
-    body = (json.dumps(outcome["measurement"], ensure_ascii=False, indent=2)
-            if "measurement" in outcome else outcome.get("reason", ""))
     method = outcome.get("id")
+    technical = outcome.get("measurement")
+    if method == "cellgemma" and isinstance(technical, Mapping):
+        # Keep dense arrays out of the expandable JSON. The original receipt
+        # keeps every value, and the verified profile is available as a CSV.
+        technical = {key: value for key, value in technical.items() if key != "expression_profile"}
+    body = (json.dumps(technical, ensure_ascii=False, indent=2)
+            if "measurement" in outcome else outcome.get("reason", ""))
     read_prediction = COMPOUND_PREDICTION_READERS.get(method)
     if method == "pdbcheck":
         read_prediction = _pdbcheck_lines
@@ -7368,8 +7392,22 @@ def _scientific_result_detail(
             return (f'{verdicts}<details><summary>{_esc(caption)}</summary>{time}'
                     f'<p>{_esc(reason)}</p>{at_execution}</details>')
         if method == "cellgemma":
+            from rfproteina.disease.cellgemma import inputs_match
+
             # Earlier receipts can carry execution status on the outer result only.
-            reading = cellgemma_result_html({"status": outcome["status"], **measurement})
+            if measurement.get("status", outcome["status"]) != outcome["status"]:
+                reading = '<p class="screen-readout">The full expression profile could not be verified.</p>'
+            else:
+                reading = cellgemma_result_html({"status": outcome["status"], **measurement}, local_profile=True)
+                if directory is not None and outcome["status"] in ("reported", "partial"):
+                    match = inputs_match(directory, measurement)
+                    if match is not True:
+                        warning = (
+                            "The run inputs changed or are unavailable. This result describes the earlier inputs."
+                            if match is False else
+                            "This record lacks the file fingerprints needed to check the current inputs."
+                        )
+                        reading = f'<p class="screen-readout"><strong>{warning}</strong></p>' + reading
         elif imported_reference:
             if measurement.get("method") == method:
                 reading = recorded_observations_html(measurement) or (
@@ -7479,6 +7517,7 @@ def _scientific_screen_panel(
             )
         detail = _scientific_result_detail(
             outcome, previous_inputs=previous_inputs, method_label=choice.method.label, candidate_id=candidate_id,
+            directory=directory,
         ) if outcome else ""
         if key == "cellgemma" and detail:
             detail = f'<div id="screen-cellgemma-result" tabindex="-1">{detail}</div>'
@@ -8107,6 +8146,20 @@ def _page_titles() -> tuple[str, str]:
     )
 
 
+@lru_cache(maxsize=1)
+def _cellgemma_profile_assets() -> tuple[str, str]:
+    """Only pages with a local verified profile need the explorer assets."""
+    root = Path(__file__).parent
+    try:
+        return (
+            (root / "cellgemma_profile.css").read_text(encoding="utf-8"),
+            (root / "cellgemma_profile.js").read_text(encoding="utf-8"),
+        )
+    except (OSError, UnicodeError):
+        # The original full CSV and signed preview still work without scripting.
+        return "", ""
+
+
 def _page(
     title: str, body: str, submit: str, *, restart: bool = True, extra_actions: str = "",
     extra_style: str = "", extra_script: str = "", local_assets: bool = False,
@@ -8117,6 +8170,11 @@ def _page(
     last submit control in the form. A step name appears below the title.
     """
     session = _session_buttons() if restart else ""
+    if '<details class="cellgemma-profile"' in body:
+        style, script = _cellgemma_profile_assets()
+        extra_style += "\n" + style
+        extra_script += "\n;" + script
+        local_assets = True
     page_title, heading = _page_titles()
     step = "" if title == PANEL_TITLE else f'<p class="step-title">{_esc(title)}</p>\n'
     # Results with an interactive structure must work fully offline. Use

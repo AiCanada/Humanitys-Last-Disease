@@ -12,7 +12,7 @@ from rfproteina.disease.mcp_api import _AttestationDigest, _AttestationRevision,
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _REVISION = re.compile(r"[0-9a-f]{40}")
-_SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9-]{0,31}")
+_SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9.-]{0,31}")
 _PREVIEW_ROWS = 64
 _MAX_COUNT = 2**63 - 1
 _DIGEST_FIELDS = (
@@ -82,12 +82,14 @@ def _record_genes(source: Mapping, result: dict) -> None:
         if not isinstance(row, Mapping):
             continue
         symbol, direction, rank = row.get("symbol"), row.get("direction"), row.get("model_rank")
-        if not isinstance(symbol, str) or not _SYMBOL.fullmatch(symbol) or _redact(symbol) != symbol:
+        # Apply the public filter even to a fresh receipt with locally typed labels.
+        if not isinstance(symbol, str) or not _SYMBOL.fullmatch(symbol) or _redact(str(symbol)) != symbol:
             continue
         if direction not in ("up", "down") or not _count(rank):
             continue
         shown = {"symbol": symbol, "direction": direction, "model_rank": rank}
         if (estimates and symbols[symbol] == 1 and _number(row.get("predicted_expression"))
+                and row["predicted_expression"] >= 0
                 and _number(row.get("predicted_lfc"))):
             shown.update(predicted_expression=row["predicted_expression"], predicted_lfc=row["predicted_lfc"])
         result["genes"].append(shown)
@@ -166,7 +168,7 @@ def project_cellgemma(value: object) -> dict:
     _record_revisions(value, result)
     first = value.get("first_gene")
     if (result["status"] != "untested" and isinstance(first, str) and _SYMBOL.fullmatch(first)
-            and _redact(first) == first):
+            and _redact(str(first)) == first):
         result["first_gene"] = first
     _record_genes(value, result)
     provenance = value.get("corpus_provenance")
